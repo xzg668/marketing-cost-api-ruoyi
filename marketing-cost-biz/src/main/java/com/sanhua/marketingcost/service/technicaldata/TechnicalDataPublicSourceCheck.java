@@ -78,15 +78,48 @@ public class TechnicalDataPublicSourceCheck {
 
   private List<TechnicalDataSourceFact> checkSelectedSources(QuoteBomReadContext context,
       java.util.Set<TechnicalDataModuleType> selected) {
+    return checkSelectedSources(context, selected, u9::read);
+  }
+
+  /** Temporary checks share the source rules but cannot create/backfill U9 monthly cards. */
+  public List<TechnicalDataSourceFact> previewDataSources(QuoteBomReadContext context) {
+    var facts=new ArrayList<TechnicalDataSourceFact>();
+    for(var type:TechnicalDataModuleType.values()) {
+      if(type==TechnicalDataModuleType.PRICE) continue;
+      try { facts.addAll(previewDataSources(context,java.util.Set.of(type))); }
+      catch(RuntimeException error) { facts.add(fact(context,type,TechnicalDataAvailability.ERROR,
+          "SOURCE_QUERY_FAILED","当前资料来源读取失败，请重新核实",null)); }
+    }
+    return List.copyOf(facts);
+  }
+
+  @org.springframework.transaction.annotation.Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  public List<TechnicalDataSourceFact> previewDataSources(QuoteBomReadContext context,
+      java.util.Set<TechnicalDataModuleType> selected) {
+    return checkSelectedSources(context,java.util.Set.copyOf(selected),u9::preview);
+  }
+
+  private List<TechnicalDataSourceFact> checkSelectedSources(QuoteBomReadContext context,
+      java.util.Set<TechnicalDataModuleType> selected,
+      java.util.function.Function<QuoteBomReadContext, CurrentU9BomResult> originalReader) {
     List<TechnicalDataSourceFact> facts = new ArrayList<>();
     boolean needsBom = selected.stream().anyMatch(type -> java.util.Set.of(TechnicalDataModuleType.PROFILE,
         TechnicalDataModuleType.DRAWING_BOM, TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER,
         TechnicalDataModuleType.PACKAGE, TechnicalDataModuleType.MANUFACTURING).contains(type));
     var productType = needsBom ? productTypes.resolve(context.productCode(), context.materialOrganizationCode()) : null;
     boolean bare = productType != null && productType.productType() == com.sanhua.marketingcost.enums.QuoteProductType.BARE;
-    var originalBom = needsBom ? checkOriginalBom(context, facts, selected, bare) : null;
+    var originalBom = needsBom ? checkOriginalBom(context, facts, selected, bare, originalReader) : null;
     if (selected.contains(TechnicalDataModuleType.PACKAGE)) {
-      var source = packaging.check(context, originalBom);
+      TechnicalDataSourceFact source;
+      try {
+        var complete=originalBom==TechnicalDataAvailability.MISSING?completeBoms.read(context):null;
+        source=complete==null?packaging.check(context,originalBom):packaging.checkRows(context,
+            TechnicalBomPreparationSource.rows(complete.bom(),complete.version().getId(),"TECH_BOM_CHECK",context.scanAt()),
+            "TECH_BOM:"+complete.version().getId()+":"+complete.fingerprint());
+      } catch(RuntimeException error) {
+        source=fact(context,TechnicalDataModuleType.PACKAGE,TechnicalDataAvailability.ERROR,
+            "PACKAGE_SOURCE_ERROR","包装来源检查失败，请重试",null);
+      }
       facts.add(bare && source.availability() == TechnicalDataAvailability.MISSING
           ? fact(context, TechnicalDataModuleType.PACKAGE, source.availability(), "BARE_PACKAGE_MISSING",
               source.reason(), source.sourceReference()) : source);
@@ -99,10 +132,11 @@ public class TechnicalDataPublicSourceCheck {
 
   private TechnicalDataAvailability checkOriginalBom(
       QuoteBomReadContext context, List<TechnicalDataSourceFact> facts,
-      java.util.Set<TechnicalDataModuleType> selected, boolean bare) {
+      java.util.Set<TechnicalDataModuleType> selected, boolean bare,
+      java.util.function.Function<QuoteBomReadContext, CurrentU9BomResult> originalReader) {
     CurrentU9BomResult result;
     try {
-      result = repriceBom.original(context, () -> u9.read(context));
+      result = repriceBom.original(context, () -> originalReader.apply(context));
     } catch (RuntimeException exception) {
       result = CurrentU9BomResult.error("U9 原始 BOM 查询失败，请核实来源后重查");
     }

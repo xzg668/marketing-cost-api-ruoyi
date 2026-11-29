@@ -33,6 +33,10 @@ public class TechnicalManufacturingInputs {
 
   public Map<String, Input> byParentPath(Long itemId, String month) {
     var selected = sources.preparationSources(itemId, month);
+    return byParentPath(itemId,month,selected);
+  }
+
+  public Map<String,Input> byParentPath(Long itemId,String month,Map<String,TechnicalDataCostingSources.Source> selected) {
     var full = selected.get("DRAWING_BOM");
     if (full != null && codec.technicalBom(full.version()) != null) return completeBom.read(full);
     var result = new LinkedHashMap<>(drawingInputs.read(selected.get("DRAWING_BOM")));
@@ -46,6 +50,14 @@ public class TechnicalManufacturingInputs {
         details.selectList(
             Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
                 .eq(QuoteBomSupplementDetail::getSupplementVersionId, content.evidence().drawingSourceVersionId()));
+    result.putAll(byParentPath(content,source.version().getId(),rows));
+    return Map.copyOf(result);
+  }
+
+  public Map<String,Input> byParentPath(
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing content,
+      Long versionId,java.util.List<QuoteBomSupplementDetail> rows) {
+    var result=new LinkedHashMap<String,Input>();
     var submittedPaths = new java.util.HashSet<String>();
     for (var material : content.items()) {
       var parents =
@@ -61,7 +73,7 @@ public class TechnicalManufacturingInputs {
       var parent = parents.getFirst();
       requireRawRelation(rows, parent, material);
       if (!submittedPaths.add(parent.getPath())) throw new IllegalArgumentException("制造件补录节点重复");
-      result.put(parent.getPath(), new Input(source.version().getId(), parent.getPath(), material));
+      result.put(parent.getPath(), new Input(versionId, parent.getPath(), material));
     }
     return Map.copyOf(result);
   }
@@ -101,6 +113,19 @@ public class TechnicalManufacturingInputs {
     }
   }
 
+  public Input forParent(BomCostingRow parent,TechnicalBomCalculationInput input) {
+    if(input==null) return forParent(parent);
+    var value=input.manufacturing().get(parent.getPath());
+    if(value!=null && !Objects.equals(value.material().parentMaterialNo(),parent.getMaterialCode()))
+      throw new IllegalArgumentException("临时制造件身份与结算节点不一致");
+    return value;
+  }
+  public java.util.List<com.sanhua.marketingcost.entity.BomU9Source> completeBomChildren(
+      BomCostingRow parent,TechnicalBomCalculationInput input) {
+    if(input==null) return completeBomChildren(parent);
+    return input.completeBom()==null?null:completeBom.children(input.completeBom(),0L,parent.getPath());
+  }
+
   public Input forParent(BomCostingRow parent) {
     if (parent == null || parent.getOaFormItemId() == null) return null;
     var input =
@@ -124,8 +149,26 @@ public class TechnicalManufacturingInputs {
       String businessUnit,
       java.util.List<com.sanhua.marketingcost.service.settlement.BomSettlementNode> nodes,
       com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult publicResult) {
+    return byproductsFromInputs(month,businessUnit,nodes,publicResult,byParentPath(itemId,month));
+  }
+
+  public com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult byproductsFromInputs(
+      String month,String businessUnit,java.util.List<com.sanhua.marketingcost.service.settlement.BomSettlementNode> nodes,
+      com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult publicResult,Map<String,Input> inputs) {
+    return byproductsFromInputs(month,businessUnit,nodes,publicResult,inputs,false);
+  }
+  public com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult previewByproductsFromInputs(
+      String month,String businessUnit,java.util.List<com.sanhua.marketingcost.service.settlement.BomSettlementNode> nodes,
+      com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult publicResult,Map<String,Input> inputs) {
+    return byproductsFromInputs(month,businessUnit,nodes,publicResult,inputs,true);
+  }
+  private com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult byproductsFromInputs(
+      String month,String businessUnit,java.util.List<com.sanhua.marketingcost.service.settlement.BomSettlementNode> nodes,
+      com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult publicResult,Map<String,Input> inputs,boolean partial) {
     var values = new java.util.ArrayList<>(publicResult.byproducts());
-    for (var input : byParentPath(itemId, month).values()) {
+    var incompleteInputs=new java.util.ArrayList<>(publicResult.inputIssues());
+    for (var input : inputs.values()) {
+      try {
       var material = input.material();
       if (nodes.stream().noneMatch(node -> input.parentPath().equals(node.path()))) continue;
       // 有实际 U9 副产品仍沿用公共来源。
@@ -161,9 +204,13 @@ public class TechnicalManufacturingInputs {
               null,
               businessUnit,
               input.parentPath()));
+      } catch(IllegalArgumentException incomplete) {
+        if(!partial) throw incomplete;
+        incompleteInputs.add(input.parentPath()+"："+incomplete.getMessage());
+      }
     }
     return new com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult(
-        java.util.List.copyOf(values), publicResult.scrapRefs(), publicResult.warnings());
+        java.util.List.copyOf(values), publicResult.scrapRefs(), publicResult.warnings(),incompleteInputs);
   }
 
   public record Input(Long versionId, String parentPath, RawMaterial material) {}

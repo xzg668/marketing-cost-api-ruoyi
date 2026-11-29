@@ -139,10 +139,20 @@ public interface BomCostingRowMapper extends BaseMapper<BomCostingRow> {
           + "AND oa_form_item_id=#{oaFormItemId} "
           + "AND top_product_code=#{topProductCode} "
           + "AND period_month=#{periodMonth} "
+          + "AND NOT EXISTS (SELECT 1 FROM lp_quote_effective_bom_node n "
+          + "JOIN lp_quote_bom_monthly_snapshot s ON s.id=n.origin_monthly_snapshot_id "
+          + "WHERE n.build_batch_id=CAST(r.build_batch_id AS BINARY) AND s.bom_source IN ('TECH_REFERENCE','TECH_UPLOAD') "
+          + "AND s.sync_status != 'SUCCESS') "
           + "ORDER BY path ASC, id ASC")
   List<BomCostingRow> selectQuoteCostingSnapshot(
       @Param("oaNo") String oaNo,
       @Param("oaFormItemId") Long oaFormItemId,
       @Param("topProductCode") String topProductCode,
       @Param("periodMonth") String periodMonth);
+  @Select("SELECT EXISTS(SELECT 1 FROM lp_quote_effective_bom_node n "
+      + "JOIN lp_quote_bom_monthly_snapshot s ON s.id=n.origin_monthly_snapshot_id "
+      + "WHERE n.build_batch_id=#{batch} AND s.bom_source IN ('TECH_REFERENCE','TECH_UPLOAD') "
+      + "AND s.sync_status != 'SUCCESS')")
+  boolean hasUnsubmittedTechnicalBatch(@Param("batch") String batch);
+
 }

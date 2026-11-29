@@ -34,10 +34,13 @@ public class PackageComponentPricePrepareStrategyImpl
   static final String GAP_TYPE_MISSING_PRICE = "MISSING_PRICE";
 
   private final PackageComponentPriceService packageComponentPriceService;
+  private final com.sanhua.marketingcost.service.technicaldata.TechnicalBomPackageInputs technicalPackages;
 
   public PackageComponentPricePrepareStrategyImpl(
-      PackageComponentPriceService packageComponentPriceService) {
+      PackageComponentPriceService packageComponentPriceService,
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomPackageInputs technicalPackages) {
     this.packageComponentPriceService = packageComponentPriceService;
+    this.technicalPackages = technicalPackages;
   }
 
   @Override
@@ -178,10 +181,24 @@ public class PackageComponentPricePrepareStrategyImpl
     request.setPriceAsOfTime(priceAsOfTime);
     request.setCalcBatchId(prepareNo);
 
-    PackagePriceResult priceResult =
-        persist
-            ? packageComponentPriceService.ensurePrice(request)
-            : packageComponentPriceService.calculatePrice(request);
+    PackagePriceResult priceResult;
+    com.sanhua.marketingcost.entity.BomRawHierarchy technicalParent=null;
+    if(!persist && scenarioContext.technicalInput()!=null) {
+      var rows=scenarioContext.technicalInput().effective().sourceRows();
+      var selected=rows.stream().filter(row->java.util.Objects.equals(parent.getRawHierarchyNodeId(),row.getId())
+          && java.util.Objects.equals(parent.getMaterialCode(),row.getMaterialCode())).toList();
+      if(selected.size()!=1) throw new IllegalArgumentException("当前包装父节点身份不唯一");
+      var source=selected.getFirst();technicalParent=source;
+      var children=rows.stream().filter(row->java.util.Objects.equals(source.getLevel()+1,row.getLevel())
+          && java.util.Objects.equals(source.getMaterialCode(),row.getParentCode())
+          && row.getPath()!=null && row.getPath().startsWith(source.getPath())).toList();
+      priceResult=packageComponentPriceService.calculateInput(request,source,children);
+    } else {
+      var captured=technicalPackages.read(parent);
+      if(captured!=null) technicalParent=captured.parent();
+      priceResult=captured!=null?packageComponentPriceService.calculateInput(request,captured.parent(),captured.children())
+          :persist?packageComponentPriceService.ensurePrice(request):packageComponentPriceService.calculatePrice(request);
+    }
     if (priceResult == null || priceResult.getPrice() == null) {
       List<PackageComponentPricePrepareResult.Gap> gaps =
           List.of(
@@ -209,7 +226,7 @@ public class PackageComponentPricePrepareStrategyImpl
                   com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
       recordBaseUses(planItem, scenarioContext, priceResult, new MonthlyPriceDocumentCodec(json));
       prepared.setInputSnapshotJson(
-          new PackageCalculationEvidence(json).capture(price, priceResult.getDetails()));
+          new PackageCalculationEvidence(json).capture(price, priceResult.getDetails(),technicalParent));
       return prepared;
     }
 

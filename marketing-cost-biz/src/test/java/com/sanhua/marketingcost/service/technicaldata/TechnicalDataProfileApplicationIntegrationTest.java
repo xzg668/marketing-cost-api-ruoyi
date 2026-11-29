@@ -20,6 +20,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 @DisplayName("TW-07 产品来源只读、单件费用与提交完整性：真实 MySQL")
 class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final java.util.concurrent.atomic.AtomicLong IDS = new java.util.concurrent.atomic.AtomicLong(9_770_000);
   private static final TechnicalDataActor TECH = actor(101L, "王工", "technical:data:task:list", "technical:data:task:edit");
   private static final TechnicalDataActor ADMIN = actor(1L, "管理员", "technical:data:admin:operate");
@@ -167,7 +173,7 @@ class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(frozen.getContentSnapshotJson()).contains("unitMouldFee", "0.3").doesNotContain("\"moduleType\":\"SALARY\"");
   }
 
-  @Test void absentLegacyFeeJsonDoesNotBlockSubmissionAndAdminCannotAccessDraft() {
+  @Test void absentLegacyFeeJsonDoesNotBlockSubmissionAndAdminCannotAccessProfileDraft() {
     var product = fixture();
     var saved = profiles.save(product.id(), update(false, null, null, null, 0), TECH);
     // Legacy PROFILE has no fee object; its required product data remains valid.
@@ -179,8 +185,9 @@ class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> validation.validate(taskId(product), 101L, ADMIN))
         .isInstanceOfSatisfying(TechnicalDataTaskException.class, error -> assertThat(error.code()).isEqualTo(TechnicalDataTaskErrorCode.FORBIDDEN));
     var adminView = tasks.detail(taskId(product), ADMIN).products().getFirst();
-    assertThat(adminView.productStatus()).isEqualTo("PENDING");
-    assertThat(adminView.currentEditVersionId()).isNull();
+    // Admin retains the current draft identity for salary maintenance, while PROFILE stays private.
+    assertThat(adminView.productStatus()).isEqualTo("EDITING");
+    assertThat(adminView.currentEditVersionId()).isEqualTo(saved.versionId());
     assertThat(adminView.profile().versionId()).isNull();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, taskId(product))).isZero();
   }

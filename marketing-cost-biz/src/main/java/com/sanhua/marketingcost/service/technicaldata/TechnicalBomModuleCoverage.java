@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 /** Material inputs now come from the complete BOM; existing OA participants still submit their own scope. */
 @Component
 public class TechnicalBomModuleCoverage {
-  public static final Set<String> TYPES = Set.of("MANUFACTURING", "AUXILIARY", "SOLDER");
+  public static final Set<String> TYPES = Set.of("MANUFACTURING", "AUXILIARY", "SOLDER", "PACKAGE");
   public static final String SOURCE = "TECH_BOM_COVERED";
   private final QuoteTechnicalDataRepository repository;
   private final QuoteTechModuleMapper modules;
@@ -40,6 +40,25 @@ public class TechnicalBomModuleCoverage {
     for (var module : repository.lockModules(draft.getProductId())) {
       if (!TYPES.contains(module.getModuleType())
           || !Set.of("PENDING", "NOT_REQUIRED", "EDITING", "READY", "RETURNED").contains(module.getModuleStatus())) continue;
+      if ("PACKAGE".equals(module.getModuleType()) && !completePackaging(bom)) {
+        if (module.getAssigneeUserId()==null && "TECH_BOM_MATERIALS_AVAILABLE".equals(module.getRequirementReasonCode())) {
+          var requirement=new TechnicalDataModuleRequirement("PACKAGE",true,"PACKAGE_SOURCE_MISSING",
+              "当前BOM不再包含完整包装，请核对保留的包装输入",TechnicalDataAvailability.MISSING,fingerprint,now);
+          if(modules.refreshRequirement(module.getId(),module.getRowVersion(),requirement,
+              module.getCurrentVersionId()==null?"PENDING":"EDITING")!=1)
+            throw conflict("包装资料已变化，请刷新后保存");
+          continue;
+        }
+        if (covered(module)) {
+          module.setModuleStatus("EDITING");
+          module.setReferenceSourceType(null);
+          module.setLastValidationCode(null);
+          module.setLastValidationMessage("当前BOM不再包含完整包装，请核对保留的包装输入");
+          if (repository.updateModule(module,module.getRowVersion(),now)!=1)
+            throw conflict("包装资料已变化，请刷新后保存");
+        }
+        continue;
+      }
       if (module.getAssigneeUserId() == null) {
         var requirement = new TechnicalDataModuleRequirement(module.getModuleType(), false,
             "TECH_BOM_MATERIALS_AVAILABLE", "已有（来自BOM），无需重复补录", TechnicalDataAvailability.AVAILABLE,
@@ -73,11 +92,24 @@ public class TechnicalBomModuleCoverage {
     var version = repository.findVersion(source.getCurrentVersionId()).orElseThrow();
     var bom = content.technicalBom(version);
     if (!Objects.equals(version.getProductId(), covered.getProductId()) || bom == null
+        || "PACKAGE".equals(covered.getModuleType()) && !completePackaging(bom)
         || !Objects.equals(covered.getReferenceFingerprint(), json.dataFingerprint(bom.inputBasis()))
         || !content.sameSourceEvidence(json.read(covered.getReferenceSnapshotJson()),
             json.read(json.write(new Evidence(covered.getProductId(), covered.getReferenceFingerprint())))))
       return List.of("引用的完整BOM已变化，请先保存BOM并重新提交受影响板块");
     return List.of();
+  }
+
+  private static boolean completePackaging(TechnicalBomContent bom) {
+    // Resolved categories are part of the validated BOM. Use the same path-aware
+    // packaging structure rule as the current-input check, including repeated nodes.
+    var codes=bom.nodes().stream().filter(node -> "包装组件".equals(node.categoryName()))
+        .map(TechnicalBomContent.Node::resolvedMaterialCode).collect(java.util.stream.Collectors.toSet());
+    if(codes.isEmpty()) return false;
+    var rows=TechnicalBomPreparationSource.rows(bom,0L,"TB:COVERAGE",bom.checkedAt());
+    var nodes=rows.stream().map(row -> new TechnicalDataPackageStructure.Node(row.getMaterialCode(),
+        row.getParentCode(),row.getPath(),row.getLevel(),row.getPriceOrgCode())).toList();
+    return TechnicalDataPackageStructure.missingParents(nodes,codes).isEmpty();
   }
 
   private TechnicalDataTaskException conflict(String message) {

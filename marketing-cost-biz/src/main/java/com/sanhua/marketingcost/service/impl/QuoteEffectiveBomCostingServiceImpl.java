@@ -67,12 +67,6 @@ public class QuoteEffectiveBomCostingServiceImpl implements QuoteEffectiveBomCos
     return prepare(oaNo, oaFormItemId, effectiveBomService.prepareCostingCandidate(oaNo, oaFormItemId));
   }
 
-  @Override
-  @Transactional(rollbackFor = Exception.class)
-  public QuoteBomCostingBuildResponse prepareTechnical(String oaNo, Long oaFormItemId, String month) {
-    return prepare(oaNo, oaFormItemId, effectiveBomService.prepareTechnicalCandidate(oaNo, oaFormItemId, month));
-  }
-
   private QuoteBomCostingBuildResponse prepare(String oaNo, Long oaFormItemId, QuoteEffectiveBomCostingCandidate candidate) {
     OaFormItem item = requireItem(oaFormItemId);
     if (candidate == null

@@ -140,13 +140,15 @@ public class TechnicalDataDocumentSubmissionService {
       var productView = views.stream().filter(view -> view.id() == id).findFirst().orElseThrow()
           .products().getFirst();
       var modules = taskRepository.findModules(productView.id());
+      var product = products.findProduct(productView.id()).orElseThrow();
+      var draft = product.getCurrentEditVersionId() == null ? null
+          : products.findVersion(product.getCurrentEditVersionId()).orElseThrow();
+      boolean savedInRound = modules.stream().anyMatch(module ->
+          person.processingModules().contains(module.getModuleType()) && "READY".equals(module.getModuleStatus()));
       var plate = productView.profile().plateMaterial();
       boolean plateConfirmed = !person.processingModules().contains("PROFILE") || plate == null
           || plate.historical() || plate.saved() != null && !plate.sourceChanged();
       if (!plateConfirmed) {
-        var product = products.findProduct(productView.id()).orElseThrow();
-        var draft = product.getCurrentEditVersionId() == null ? null
-            : products.findVersion(product.getCurrentEditVersionId()).orElseThrow();
         // 与提交校验、冻结共用规则：退回后未修改的资料可沿用原提交快照。
         plateConfirmed = reuse.unchanged(product, draft, "PROFILE");
       }
@@ -162,6 +164,7 @@ public class TechnicalDataDocumentSubmissionService {
                 module ->
                   type.equals(module.getModuleType()) &&
                   (Set.of("READY", "FROZEN", "SUBMITTED", "APPROVED").contains(module.getModuleStatus())
+                      || savedInRound && "RETURNED".equals(module.getModuleStatus()) && reuse.unchanged(product, draft, type)
                       || "PRICE".equals(type) && productView.modules().stream().anyMatch(view ->
                           "PRICE".equals(view.moduleType()) && Set.of("SHARED_MODULE_SAVED", "SHARED_MODULE_SUBMITTED")
                               .contains(view.requirementReasonCode())))
@@ -273,6 +276,16 @@ public class TechnicalDataDocumentSubmissionService {
       }
       taskViews.detail(task.getId(), actor);
       sharedPrices.prepareSharedReference(task.getId(), actor);
+    }
+    String employee = context.technicianEmployeeNo(actor.userId());
+    String batchId = UUID.randomUUID().toString();
+    batches.insert(batchId, "I03", formId, actor.userId(), request.idempotencyKey(), request.fingerprint());
+    var submittedProducts = new ArrayList<TechnicalDataSubmissionRemark.SubmittedProduct>();
+    for (var task : selected) {
+      var person = own(task.getId(), actor.userId());
+      var product = products.lockActiveProducts(task.getId()).getFirst();
+      // Other products may have refreshed sources during preparation. Recheck this product
+      // immediately before freezing; any failure rolls back the whole document candidate.
       var checked = validation.validate(task.getId(), actor.userId(), actor);
       if (!checked.valid()) throw conflict(
         checked
@@ -282,14 +295,6 @@ public class TechnicalDataDocumentSubmissionService {
           .distinct()
           .collect(Collectors.joining("；"))
       );
-    }
-    String employee = context.technicianEmployeeNo(actor.userId());
-    String batchId = UUID.randomUUID().toString();
-    batches.insert(batchId, "I03", formId, actor.userId(), request.idempotencyKey(), request.fingerprint());
-    var submittedProducts = new ArrayList<TechnicalDataSubmissionRemark.SubmittedProduct>();
-    for (var task : selected) {
-      var person = own(task.getId(), actor.userId());
-      var product = products.lockActiveProducts(task.getId()).getFirst();
       var snapshot = snapshots.prepare(
         task.getId(),
         batchId,

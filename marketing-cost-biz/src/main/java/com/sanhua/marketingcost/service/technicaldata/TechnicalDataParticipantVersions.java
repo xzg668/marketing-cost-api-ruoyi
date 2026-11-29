@@ -109,7 +109,7 @@ public class TechnicalDataParticipantVersions {
     if (materialTypes.contains("MANUFACTURING") && !manufacturing.validateCurrent(product, codec.manufacturing(draft)).isEmpty()) {
       throw conflict("制造件原材料或来源尚未核实完整，不能冻结提交");
     }
-    if (types.contains("PACKAGE") && !packaging.validateCurrent(product, draft).isEmpty()) {
+    if (materialTypes.contains("PACKAGE") && !packaging.validateCurrent(product, draft).isEmpty()) {
       throw conflict("包装母件底数、子件用量或来源尚未核实完整，不能冻结提交");
     }
     if (materialTypes.contains("AUXILIARY") && !auxiliary.validateCurrent(product, draft).isEmpty()) {
@@ -129,6 +129,7 @@ public class TechnicalDataParticipantVersions {
       if (!issues.isEmpty()) throw conflict(String.join("；", issues));
     }
     var copy = scopedDraft(draft, repository.maxVersionNo(product.getId()) + 1, actorId, now(), materialTypes);
+    if(materialTypes.contains("PRICE")) copy.setPriceItemsJson(codec.pricesJson(prices.submissionContent(product,draft)));
     copy.setReferenceSnapshotJson(codec.referenceSnapshotJson(codec.moduleSnapshots(own)));
     copy.setSourceFactsJson(codec.sourceFactsJson(product.getSourceSnapshotJson(), own, dependencies.capture(all, types)));
     repository.insertVersion(copy);

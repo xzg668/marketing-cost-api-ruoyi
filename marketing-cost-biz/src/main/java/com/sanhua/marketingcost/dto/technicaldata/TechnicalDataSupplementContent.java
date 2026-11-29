@@ -134,7 +134,19 @@ public final class TechnicalDataSupplementContent {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       TechnicalDataPriceReference reference,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      String notes) {}
+      String notes,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String specification,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String name) {
+    public PriceItem(String itemKey,String materialNo,String organizationCode,String unit,String currency,String entryMode,
+        BigDecimal unitPrice,String formula,String referenceMaterialNo,String sourceReference,PriceParameters parameters,
+        TechnicalDataPriceReference reference,String notes) {
+      this(itemKey,materialNo,organizationCode,unit,currency,entryMode,unitPrice,formula,referenceMaterialNo,sourceReference,parameters,reference,notes,null,null);
+    }
+    public String claimKey(String businessUnit) { return TechnicalDataPriceIdentity.claim(materialNo,specification,organizationCode,businessUnit,unit,currency); }
+    public String label() { return materialNo==null || materialNo.isBlank()?specification:materialNo; }
+  }
 
   public record PriceParameters(BigDecimal blankWeight, BigDecimal netWeight,
       String weightUnit, BigDecimal processFee, BigDecimal agentFee, String feeUnit) {}

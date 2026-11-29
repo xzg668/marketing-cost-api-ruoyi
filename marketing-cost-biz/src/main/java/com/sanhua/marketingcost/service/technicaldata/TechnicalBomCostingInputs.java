@@ -19,7 +19,11 @@ public class TechnicalBomCostingInputs {
   }
   public Map<String,TechnicalManufacturingInputs.Input> read(TechnicalDataCostingSources.Source source) {
     var bom=source==null?null:codec.technicalBom(source.version()); if(bom==null) return Map.of();
-    var paths=paths(bom,source.version().getId()); var result=new LinkedHashMap<String,TechnicalManufacturingInputs.Input>();
+    return read(bom,source.version().getId());
+  }
+
+  public Map<String,TechnicalManufacturingInputs.Input> read(TechnicalBomContent bom,Long versionId) {
+    var paths=paths(bom,versionId); var result=new LinkedHashMap<String,TechnicalManufacturingInputs.Input>();
     for(var parent:bom.nodes()) {
       if(!"制造件".equals(parent.input().attribute()) || parent.quantityPerTop().signum() == 0) continue;
       var children=children(bom,parent.input().hierarchy());
@@ -36,22 +40,25 @@ public class TechnicalBomCostingInputs {
       var evidence=new ManufacturingNodeEvidence(parent.input().name(),parent.input().model(),parent.input().quantity(),parent.input().netWeight(),parent.input().netWeightUnit(),
           raw.input().name(),raw.input().specification(),state,mappings);
       var input=new RawMaterial("TECH_BOM:"+parent.input().hierarchy(),parent.input().hierarchy(),null,parent.resolvedMaterialCode(),raw.resolvedMaterialCode(),null,
-          net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+source.version().getId(),gross.movePointLeft(3),null,evidence);
-      String path=paths.get(parent.input().hierarchy()); result.put(path,new TechnicalManufacturingInputs.Input(source.version().getId(),path,input));
+          net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+versionId,gross.movePointLeft(3),null,evidence);
+      String path=paths.get(parent.input().hierarchy()); result.put(path,new TechnicalManufacturingInputs.Input(versionId,path,input));
     }
     return Map.copyOf(result);
   }
   /** Null means this is not a complete technical BOM; an empty list is an actual leaf. */
   public List<BomU9Source> children(TechnicalDataCostingSources.Source source,String parentPath) {
     var bom=source==null?null:codec.technicalBom(source.version()); if(bom==null) return null;
-    var paths=paths(bom,source.version().getId());
+    return children(bom,source.version().getId(),parentPath);
+  }
+  public List<BomU9Source> children(TechnicalBomContent bom,Long versionId,String parentPath) {
+    var paths=paths(bom,versionId);
     var parent=bom.nodes().stream().filter(node->Objects.equals(paths.get(node.input().hierarchy()),parentPath)).findFirst().orElse(null);
     if(parent==null) return List.of();
     return children(bom,parent.input().hierarchy()).stream().map(node->{
       var row=new BomU9Source(); row.setParentMaterialNo(parent.resolvedMaterialCode()); row.setChildMaterialNo(node.resolvedMaterialCode());
       row.setChildMaterialName(node.input().name()); row.setChildMaterialSpec(node.input().specification()); row.setStockUnit(node.purchasingUnit());
       row.setQtyPerParent(node.quantityPerParent()); row.setParentBaseQty(BigDecimal.ONE); row.setPriceOrgCode(node.reference()==null?bom.scope().priceOrgCode():Objects.toString(node.reference().priceOrgCode(),bom.scope().priceOrgCode()));
-      row.setBomVersion("TB-"+source.version().getId()); return row;
+      row.setBomVersion("TB-"+versionId); return row;
     }).toList();
   }
   private static List<TechnicalBomContent.Node> children(TechnicalBomContent bom,String hierarchy) {

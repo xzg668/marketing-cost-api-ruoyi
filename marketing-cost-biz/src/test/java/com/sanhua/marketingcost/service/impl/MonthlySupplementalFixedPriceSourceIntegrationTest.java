@@ -51,6 +51,9 @@ class MonthlySupplementalFixedPriceSourceIntegrationTest {
     jdbc=new JdbcTemplate(ds);assertThat(jdbc.queryForObject("SELECT @@version",String.class)).startsWith(System.getProperty("mpp.mysql.expected-version","8.4"));
     new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/legacy-range-source-schema.sql"),new ClassPathResource("monthly-pricing/legacy-linked-extra-schema.sql"),new ClassPathResource("monthly-pricing/technical-source-schema.sql"),new ClassPathResource("monthly-pricing/pre-v342-schema.sql")).execute(ds);
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")){MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/technical-price.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_technical_source < /tmp/technical-price.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();}
+    // This narrow fixture predates individual price withdrawal; the current monthly mapper
+    // checks the row tombstone even when this test only resolves technical fixed prices.
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);
     for(var mapper:List.of(MonthlySupplementalFixedPriceSourceMapper.class,MonthlyPriceStorageMapper.class,MonthlyPriceLinkMapper.class,QuoteTechDataVersionMapper.class,QuoteTechModuleMapper.class,MaterialMasterRawMapper.class))configuration.addMapper(mapper);
     var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(configuration);var sql=new SqlSessionTemplate(factory.getObject());
@@ -161,6 +164,27 @@ class MonthlySupplementalFixedPriceSourceIntegrationTest {
     var changed=module.resolveCandidates(context(),Set.of(request));assertThat(changed.values()).isEmpty();assertThat(changed.problems().get(request).reason()).isEqualTo(Failure.WAITING);
     jdbc.update("UPDATE lp_oa_technical_flow SET finance_confirmed_fingerprint=? WHERE id=?",json.canonicalHash(workflow.submissionBasis(first.flow())),first.flow());assertThat(module.resolveCandidates(context(),Set.of(request)).problems()).isEmpty();
   }
+  @Test void approvedSpecificationOnlyFixedPricesKeepScopeAndNeverUseOtherSpecification() {
+    var fixture=fixed(2,false);var entries=new ArrayList<PriceItem>();
+    for(int n=0;n<2;n++) {
+      String original=fixture.materials().get(n),spec=original+"-SPEC";var value=new BigDecimal(n==0?"2.75":"4.5");
+      var entry=new PriceItem("SPEC-"+n,"","210","件","CNY","FIXED",value,null,null,null,null,null,null,spec,"包装");entries.add(entry);
+      jdbc.update("UPDATE lp_quote_tech_price_claim SET material_code=? WHERE material_code=?",entry.claimKey("COMMERCIAL"),original);
+      jdbc.update("UPDATE lp_price_fixed_item SET material_code='',spec_model=?,technical_item_key=?,fixed_price=? WHERE material_code=?",spec,entry.itemKey(),value,original);
+    }
+    String body=content.pricesJson(new Prices(entries));reseal(fixture.personal(),body);reseal(fixture.effective(),body);
+    var requests=new LinkedHashSet<MonthlyPriceRequest>();
+    for(var entry:entries)requests.add(new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.parse(MONTH),"COMMERCIAL","",entry.specification(),"件","CNY",TaxBasis.EXCLUDED,null,true),"210",NonCuConditions.empty(),BigDecimal.ONE));
+    var found=source.read(context(),requests);assertThat(found.problems()).isEmpty();
+    for(var request:requests)assertThat(found.values().get(request).selection().fact().price()).isEqualByComparingTo(entries.stream().filter(e->e.specification().equals(request.family().specification())).findFirst().orElseThrow().unitPrice());
+    var first=requests.iterator().next();var wrongUnit=new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.parse(MONTH),"COMMERCIAL","",first.family().specification(),"千克","CNY",TaxBasis.EXCLUDED,null,true),"210",NonCuConditions.empty(),BigDecimal.ONE);
+    assertThat(source.read(context(),Set.of(wrongUnit)).problems().get(wrongUnit).reason()).isEqualTo(Failure.MISSING);
+    jdbc.update("UPDATE lp_quote_tech_product SET effective_version_id=NULL WHERE id=?",fixture.product());
+    assertThat(source.read(context(),Set.of(first)).values()).isEmpty();
+    jdbc.update("UPDATE lp_quote_tech_product SET effective_version_id=? WHERE id=?",fixture.effective(),fixture.product());
+    assertThat(source.read(context(),Set.of(first)).values()).containsKey(first);
+  }
+
   @Test void eachClaimKeepsItsOwnMaterialAndUnitWhenApprovalIsSharedAcrossItems() throws Exception {
     var fixture=fixed(2,false);String first=fixture.materials().get(0),second=fixture.materials().get(1);
     var secondItem=new PriceItem("ITEM:"+second,second,"210","KG","CNY","FIXED",new BigDecimal("7"),null,null,"actual isolated fixture",null,null,null);

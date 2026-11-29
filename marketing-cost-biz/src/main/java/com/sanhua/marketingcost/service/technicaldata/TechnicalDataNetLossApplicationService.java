@@ -83,18 +83,9 @@ public class TechnicalDataNetLossApplicationService {
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的净损失率缺口");
     requireMissing(scope.task(), scope.product());
-    boolean reference = "REFERENCE".equals(request.getEntryMode());
-    NetLoss content;
-    if (reference) {
-      if (request.getPercent() != null) throw invalid("参考费率不能手工修改，请切换直接填写");
-      var selected = requireReference(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint());
-      content = new NetLoss(selected.source().bareMaterialNo(), selected.source().rate(), "REFERENCE",
-          "QUALITY_LOSS_RATE:" + selected.source().configurationId(), selected);
-    } else {
-      if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null) throw invalid("直接填写不能混入参考来源");
-      content = new NetLoss(null, TechnicalDataNetLossRules.ratio(request.getPercent()), "MANUAL", null, null);
-    }
-    var issues = TechnicalDataNetLossRules.validate(content);
+    var prepared=previewInput(scope.task(),scope.product(),request);
+    var content=prepared.content();var issues=prepared.issues();
+    boolean reference="REFERENCE".equals(request.getEntryMode());
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
     draft.setNetLossJson(codec.netLossJson(content)); draft.setUpdatedBy(actor.userId());
@@ -180,4 +171,27 @@ public class TechnicalDataNetLossApplicationService {
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }
+  record Prepared(NetLoss content,List<String> issues) {}
+
+  /** Read and validate the authorized current input without allocating or writing a draft. */
+  Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataNetLossSaveRequest request) {
+    if(request==null || !request.getUnknownFields().isEmpty()
+        || !Set.of("REFERENCE","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("净损失率输入不完整或包含不支持的字段");
+    var scope=new Scope(task,product,null);
+    Long productId=product.getId();
+    boolean reference = "REFERENCE".equals(request.getEntryMode());
+    NetLoss content;
+    if (reference) {
+      if (request.getPercent() != null) throw invalid("参考费率不能手工修改，请切换直接填写");
+      var selected = requireReference(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint());
+      content = new NetLoss(selected.source().bareMaterialNo(), selected.source().rate(), "REFERENCE",
+          "QUALITY_LOSS_RATE:" + selected.source().configurationId(), selected);
+    } else {
+      if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null) throw invalid("直接填写不能混入参考来源");
+      content = new NetLoss(null, TechnicalDataNetLossRules.ratio(request.getPercent()), "MANUAL", null, null);
+    }
+    var issues = TechnicalDataNetLossRules.validate(content);
+    return new Prepared(content,issues);
+  }
+
 }

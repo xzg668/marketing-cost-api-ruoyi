@@ -19,6 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Tag("integration")
 @Transactional
 class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase {
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));

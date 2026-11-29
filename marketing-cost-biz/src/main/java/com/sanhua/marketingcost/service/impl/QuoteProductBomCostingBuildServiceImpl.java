@@ -142,6 +142,32 @@ public class QuoteProductBomCostingBuildServiceImpl
   }
 
   @Override
+  @Transactional(readOnly = true, noRollbackFor = {IllegalArgumentException.class, IllegalStateException.class})
+  public Preview previewInput(com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext context,
+      com.sanhua.marketingcost.service.effectivebom.EffectiveBomPreview bom,
+      Map<String,com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input> manufacturing) {
+    if (bom.variant() == null || bom.variant().buildResult().blocked())
+      throw new QuoteIngestException("当前BOM尚未完成结算检查");
+    var record = new QuoteBomPreparationRecord();
+    record.setOaNo(context.oaNo()); record.setOaFormId(context.oaFormId()); record.setOaFormItemId(context.oaFormItemId());
+    record.setQuoteProductCode(context.productCode()); record.setSourceTopProductCode(context.productCode());
+    record.setProductType(PRODUCT_TYPE_NON_BARE); record.setPriceOrgCode(context.priceOrgCode());
+    record.setMaterialOrganizationCode(context.materialOrganizationCode()); record.setCostPeriodMonth(context.accountingMonth());
+    record.setPreparationStatus(PREPARATION_READY);
+    String build = "PREVIEW:" + bom.response().effectiveVariantHash().substring(0, 48);
+    var nodes = com.sanhua.marketingcost.service.effectivebom.EffectiveBomNodes.project(
+        new com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomPersistenceRequest(null, null, Map.of(), bom.variant()),
+        bom.response().effectiveVariantHash(), build, context.scanAt());
+    var lines = effectiveLines(record, nodes, bom.sourceRows());
+    var plan = applyRules(record, YearMonth.parse(context.accountingMonth()).atDay(1), context.accountingMonth(),
+        lines, build, nodes.stream().filter(node -> node.getMaterialUnit() != null && !node.getMaterialUnit().isBlank())
+            .collect(java.util.stream.Collectors.toMap(QuoteEffectiveBomNode::getNodePath, QuoteEffectiveBomNode::getMaterialUnit)),
+        YearMonth.parse(context.accountingMonth()).atDay(1).atStartOfDay(),
+        java.util.Objects.requireNonNull(manufacturing));
+    return new Preview(plan.rows().rows(), plan.pricingScope(),plan.inputIssues());
+  }
+
+  @Override
   @Transactional(readOnly = true)
   public Preview previewForReprice(com.sanhua.marketingcost.service.reprice.MonthlyRepriceCalculation input,
       String build) {
@@ -222,7 +248,7 @@ public class QuoteProductBomCostingBuildServiceImpl
 
   private List<PreparedLine> effectiveLines(
       QuoteBomPreparationRecord record, List<QuoteEffectiveBomNode> nodes) {
-    return effectiveLines(record, nodes, null);
+    return effectiveLines(record, nodes, (Long) null);
   }
 
   private List<PreparedLine> effectiveLines(QuoteBomPreparationRecord record,
@@ -232,7 +258,9 @@ public class QuoteProductBomCostingBuildServiceImpl
         ? null : statusMapper.selectById(record.getQuoteBomStatusId());
     List<com.sanhua.marketingcost.entity.BomRawHierarchy> frozen =
         snapshotId != null ? monthlyDetails.load(snapshotId)
-            : status == null ? List.of() : monthlyDetails.load(status.getSyncRecordId());
+            : nodes.stream().anyMatch(node->com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(node.getSourceBomType()))
+                ? monthlyDetails.load(nodes.getFirst().getOriginMonthlySnapshotId())
+                : status == null ? List.of() : monthlyDetails.load(status.getSyncRecordId());
     if (!frozen.isEmpty()) {
       for (com.sanhua.marketingcost.entity.BomRawHierarchy row : frozen) {
         if (row.getId() != null) rawById.put(row.getId(), row);
@@ -258,6 +286,20 @@ public class QuoteProductBomCostingBuildServiceImpl
       }
     }
 
+    return effectiveLines(record, nodes, frozen.isEmpty() ? List.copyOf(rawById.values()) : frozen);
+  }
+
+  private List<PreparedLine> effectiveLines(QuoteBomPreparationRecord record, List<QuoteEffectiveBomNode> nodes,
+      List<com.sanhua.marketingcost.entity.BomRawHierarchy> sourceRows) {
+    Map<Long, com.sanhua.marketingcost.entity.BomRawHierarchy> rawById = new HashMap<>();
+    Map<String, com.sanhua.marketingcost.entity.BomRawHierarchy> rawByKey = new HashMap<>();
+    for (var row : sourceRows) {
+      if(row.getId()!=null) rawById.put(row.getId(),row);
+      if(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(row.getSourceType())) {
+        if(rawByKey.putIfAbsent("SOURCE:"+row.getSourceLineKey(),row)!=null)
+          throw new QuoteIngestException("完整技术BOM来源实例重复");
+      }
+    }
     Map<String, QuoteEffectiveBomNode> nodeByKey = new HashMap<>();
     for (QuoteEffectiveBomNode node : nodes) {
       QuoteEffectiveBomNode duplicate = nodeByKey.put(node.getNodeKey(), node);
@@ -277,6 +319,11 @@ public class QuoteProductBomCostingBuildServiceImpl
         .toList()) {
       com.sanhua.marketingcost.entity.BomRawHierarchy raw =
           rawById.get(node.getSourceHierarchyId());
+      if(raw==null && com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(node.getSourceBomType())) {
+        raw=rawByKey.get(node.getNodeKey());
+        if(raw==null || !java.util.Objects.equals(raw.getPath(),node.getSourceNodePath()))
+          throw new QuoteIngestException("完整技术BOM缺少本实例的冻结来源");
+      }
       if (raw != null
           && (!java.util.Objects.equals(
                   trimToNull(raw.getMaterialCode()),
@@ -413,6 +460,12 @@ public class QuoteProductBomCostingBuildServiceImpl
       List<PreparedLine> inputLines,
       String requiredBuildBatchId,
       Map<String, String> frozenUnits, LocalDateTime priceAsOfTime) {
+    return applyRules(record,quoteDate,periodMonth,inputLines,requiredBuildBatchId,frozenUnits,priceAsOfTime,null);
+  }
+
+  private BuildPlan applyRules(QuoteBomPreparationRecord record,LocalDate quoteDate,String periodMonth,
+      List<PreparedLine> inputLines,String requiredBuildBatchId,Map<String,String> frozenUnits,LocalDateTime priceAsOfTime,
+      Map<String,com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input> manufacturing) {
     List<PreparedLine> lines =
         inputLines.stream()
             .filter(line -> trimToNull(line.materialCode()) != null || trimToNull(line.materialSpec()) != null)
@@ -444,7 +497,9 @@ public class QuoteProductBomCostingBuildServiceImpl
     BomByproductSettlementReadResult byproductRead =
         byproductSettlementAdapter.read(
             nodes, quoteDate, organization.priceOrgCode(), settlementScope, "主制造");
-    byproductRead = manufacturingInputs.byproducts(record.getOaFormItemId(), periodMonth, settlementScope, nodes, byproductRead);
+    byproductRead = manufacturing==null
+        ? manufacturingInputs.byproducts(record.getOaFormItemId(), periodMonth, settlementScope, nodes, byproductRead)
+        : manufacturingInputs.previewByproductsFromInputs(periodMonth,settlementScope,nodes,byproductRead,manufacturing);
     var settlementRequest = new BomSettlementBuildRequest(
             record.getOaNo(),
             record.getQuoteProductCode(),
@@ -503,7 +558,7 @@ public class QuoteProductBomCostingBuildServiceImpl
     warnings.addAll(byproductRead.warnings());
     warnings.addAll(built.warnings());
     return new BuildPlan(record, periodMonth, buildBatchId, aggregatedRows,
-        built.subRefs(), built.sourceRefs(), List.copyOf(warnings), pricing.scope());
+        built.subRefs(), built.sourceRefs(), List.copyOf(warnings), pricing.scope(),byproductRead.inputIssues());
   }
 
   private List<BomCostingRow> stampRowsForQuoteItem(
@@ -867,7 +922,7 @@ public class QuoteProductBomCostingBuildServiceImpl
       List<BomSettlementSubRefCandidate> subRefs,
       List<BomSettlementSourceRefCandidate> sourceRefs,
       List<String> warnings,
-      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope) {}
+      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope,List<String> inputIssues) {}
 
   private record SourceRefWriteResult(
       int sourceRefsWritten,

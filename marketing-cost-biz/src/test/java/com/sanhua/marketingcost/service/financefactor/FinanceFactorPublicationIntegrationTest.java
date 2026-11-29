@@ -131,6 +131,13 @@ class FinanceFactorPublicationIntegrationTest {
     script("/tmp/V341__settlement_effective_price.sql");
     script("/tmp/V356__inquiry_price_sources.sql");
     script("/tmp/V394__inquiry_import_void.sql");
+    // FactorUploadBatch includes V398's field; this scoped fixture has no invoice table.
+    try (var connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+        var statement = connection.createStatement()) {
+      statement.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+      statement.execute("ALTER TABLE lp_inquiry_rule ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+      statement.execute("ALTER TABLE lp_scrap_price ADD COLUMN voided TINYINT NOT NULL DEFAULT 0");
+    }
     service = service(sources);
   }
 
@@ -185,6 +192,7 @@ class FinanceFactorPublicationIntegrationTest {
     var form = new com.sanhua.marketingcost.entity.OaForm();
     form.setCopperPrice(new java.math.BigDecimal("120000"));
     form.setZincPrice(new java.math.BigDecimal("99000"));
+    form.setPriceLinkMode("联动");
     var finance =
         com.sanhua.marketingcost.dto.LinkedPriceVariableContext.quote(form)
             .factorSource("FINANCE_QUOTE_BASE")
@@ -456,6 +464,8 @@ class FinanceFactorPublicationIntegrationTest {
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource(resource), "/tmp/monthly-correction.sql");
       script("/tmp/monthly-correction.sql");
     }
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_invoice_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var codec = new MonthlyPriceDocumentCodec(new ObjectMapper());
     var refresh = new FinanceMonthlyPriceRefreshService(jdbc, codec);
     service = service(sources, refresh);

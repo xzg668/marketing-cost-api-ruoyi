@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.enums.QuotePriceScenarioType;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService;
+import com.sanhua.marketingcost.service.PackageMaterialMasterQuery;
 import com.sanhua.marketingcost.service.PricePrepareScenarioContext;
 import com.sanhua.marketingcost.service.pricing.PriceResolveEvidence;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
@@ -36,8 +37,10 @@ public class MakePartMaterialPriceResolveServiceImpl implements MakePartMaterial
         code, "INVALID_INPUT", "materialCode 为空", null);
     Objects.requireNonNull(scenario, "制造件材料取价缺少报价产品上下文");
     String organization = scenario.supplierReviews().priceOrgCode();
-    String materialOrganization = MaterialOrganization.fromPriceOrgCode(organization).getCode();
-    var masters = materials.selectByLatestBatchAndCodes(List.of(code), null, materialOrganization);
+    var materialOrganization = MaterialOrganization.fromPriceOrgCode(organization);
+    var masters = purpose == Purpose.PACKAGE
+        ? PackageMaterialMasterQuery.findExact(materials, code, materialOrganization)
+        : materials.selectByLatestBatchAndCodes(List.of(code), null, materialOrganization.getCode());
     if (masters.size() > 1 || (purpose != Purpose.SCRAP && (masters.isEmpty()
         || masters.getFirst().getUnit() == null || masters.getFirst().getUnit().isBlank())))
       return MakePartMaterialPriceResolveResult.miss(code, "INVALID_INPUT", "原料采购单位或料品组织尚未核实", null);

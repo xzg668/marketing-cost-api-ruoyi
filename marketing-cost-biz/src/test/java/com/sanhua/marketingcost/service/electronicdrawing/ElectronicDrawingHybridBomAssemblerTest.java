@@ -42,6 +42,22 @@ class ElectronicDrawingHybridBomAssemblerTest {
   }
 
   @Test
+  void temporaryPreviewRetainsConfirmedBranchesAndStrictCompositionStillRejectsTheGap() {
+    var request=command(List.of(
+        ed(1L,"1",null,"READY","2",material("P","采购件")),
+        ed(2L,"2",null,"UNCONFIRMED","3",null)));
+    var result=assembler.preview(request);
+    assertThat(result.bom().nodes()).hasSize(2);
+    assertThat(result.bom().nodes().getLast().qtyPerTop()).isEqualByComparingTo("2");
+    assertThat(result.bom().quotationLeafCount()).isOne();
+    assertThat(result.issues()).singleElement().satisfies(issue-> {
+      assertThat(issue.sourceNodeId()).isEqualTo(2L);
+      assertThat(issue.code()).isEqualTo(ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE);
+    });
+    assertThatThrownBy(()->assembler.assemble(request)).isInstanceOf(ElectronicDrawingHybridBomException.class);
+  }
+
+  @Test
   void quoteIdentityCanBeAStructuralRootWhileOnlyRealChildMaterialsArePriced() {
     var root = new MaterialSnapshot("1145100050625", "压力变送器", null, "YCQC15H802",
         "YCQC15H802-MX", null, null, null, null, null);
@@ -515,6 +531,20 @@ class ElectronicDrawingHybridBomAssemblerTest {
     when(port.query(any())).thenReturn(SubBomResult.failure(Status.TIMEOUT, "M", "timeout"));
     assertThatThrownBy(() -> assembler.assemble(input)).isInstanceOfSatisfying(ElectronicDrawingHybridBomException.class,
         error -> assertThat(error.code()).isEqualTo(ElectronicDrawingHybridBomException.U9_QUERY_BLOCKED));
+  }
+
+  @Test
+  void temporaryRawUsesRequestIdentityWithoutInventingAPersistedVersion() {
+    when(port.query(any())).thenReturn(SubBomResult.failure(Status.NOT_FOUND,"M","无正式下级"));
+    var original=raw(1L,"R","0.012");
+    var current=new ManufacturingRawNode(0L,original.itemKey(),original.parentSourceNodeId(),original.parentMaterialCode(),original.material(),original.quantityPerParent());
+    var request=command(List.of(ed(1L,"1",null,"D","4",material("M","制造件"))),List.of(current));
+    var inspected=assembler.preview(request);
+    assertThat(inspected.issues()).isEmpty();
+    assertThat(inspected.bom().nodes()).filteredOn(node->"R".equals(node.materialCode())).singleElement()
+        .satisfies(node->assertThat(node.qtyPerTop()).isEqualByComparingTo("0.048"));
+    assertThatThrownBy(()->assembler.assemble(request)).isInstanceOf(ElectronicDrawingHybridBomException.class)
+        .hasMessageContaining("稳定身份");
   }
 
   private ManufacturingRawNode raw(Long parent, String code, String quantity) {

@@ -36,6 +36,8 @@ public class TechnicalPriceCorrectionService {
   private final TechnicalDataPriceOwnership ownership;
   private final TechnicalDataOaWorkflowRepository workflow;
   private final MakePartMaterialPriceResolveService prices;
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalDataSpecificationPrices specificationPrices;
 
   public TechnicalPriceCorrectionService(
       QuoteTechnicalDataRepository technical,
@@ -64,6 +66,12 @@ public class TechnicalPriceCorrectionService {
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var scenario = PricePrepareScenarioContext.oaLocked(itemId, scope.task().getApplicableOrgCode());
     for (var row : scope.items()) {
+      if(row.materialNo()==null || row.materialNo().isBlank()) {
+        var read=specificationPrices.read(scope.task(),scope.product(),List.of(new TechnicalDataSpecificationPrices.Input(row.specification(),row.unit(),java.math.BigDecimal.ONE)));
+        if(!read.values().isEmpty()) continue;
+        pending.add(new TechnicalPriceCorrection.Item(row.itemKey(),row.specification(),"TECH_PRICE_CORRECTION_REQUIRED",read.problems().values().iterator().next().message()));
+        continue;
+      }
       var price =
           prices.calculateMaterialUnitPrice(
               row.materialNo(),
@@ -189,7 +197,7 @@ public class TechnicalPriceCorrectionService {
             : content.items().stream()
                 .filter(row -> Set.of("MANUAL", "REFERENCE").contains(row.entryMode())).toList();
     for (var row : formulas) {
-      var owner = ownership.find(row.materialNo());
+      var owner = ownership.find(row.claimKey(businessUnit));
       if (owner == null
           || !Objects.equals(owner.productId(), product.getId())
           || !Objects.equals(owner.versionId(), version.getId()))

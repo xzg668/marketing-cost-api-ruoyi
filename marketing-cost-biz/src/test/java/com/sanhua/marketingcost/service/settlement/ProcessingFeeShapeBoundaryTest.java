@@ -69,6 +69,26 @@ class ProcessingFeeShapeBoundaryTest {
     assertThat(result.costingRows()).isEmpty();
   }
 
+  @Test void nestedOutsourcedOccurrencesKeepOwnQuantityWithMultipleMaterialLeaves() {
+    var rows = build(List.of(node("P", null, "四通换向阀阀体", "制造件", "1"),
+        node("203259561", "P", "大滑块部件", "委外加工件", "2"),
+        node("2032595611761", "P/203259561", "大滑块部件", "制造件", "2"),
+        node("V", "P/203259561/2032595611761", "中间虚拟件", "虚拟", "2"),
+        node("203259538", "P/203259561/2032595611761/V", "大滑块", "委外加工件", "4"),
+        node("723250207", "P/203259561/2032595611761/V/203259538", "内壳", "采购件", "4"),
+        node("301300057", "P/203259561/2032595611761/V/203259538", "聚苯硫醚", "采购件", "1.98"),
+        node("203259538", "P/203259561", "另一处大滑块", "委外加工件", "3")));
+
+    assertThat(rows).filteredOn(r -> "OUTSOURCED_PROCESS_FEE".equals(r.getSettlementRowType()))
+        .extracting(BomCostingRow::getPath, BomCostingRow::getQtyPerTop)
+        .containsExactlyInAnyOrder(
+            org.assertj.core.api.Assertions.tuple("/P/203259561/", new BigDecimal("2")),
+            org.assertj.core.api.Assertions.tuple("/P/203259561/2032595611761/V/203259538/", new BigDecimal("4")),
+            org.assertj.core.api.Assertions.tuple("/P/203259561/203259538/", new BigDecimal("3")));
+    assertThat(rows).filteredOn(r -> "DEFAULT_LEAF".equals(r.getSettlementRowType()))
+        .extracting(BomCostingRow::getMaterialCode).containsExactlyInAnyOrder("723250207", "301300057");
+  }
+
   private List<BomCostingRow> build(List<BomSettlementNode> nodes) {return engine.build(request(nodes)).costingRows();}
   private BomSettlementBuildRequest request(List<BomSettlementNode> nodes) {
     var rule = new BomSettlementRule();rule.setId(15L);rule.setRuleCode("SINTERED_BASE_PROCESS_FEE");

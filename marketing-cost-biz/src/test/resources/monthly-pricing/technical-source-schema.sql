@@ -229,6 +229,7 @@ CREATE TABLE `lp_quote_tech_data_version` (
   `submitted_at` datetime DEFAULT NULL COMMENT '提交时间',
   `approved_by` bigint DEFAULT NULL COMMENT '审批人ID',
   `approved_at` datetime DEFAULT NULL COMMENT '审批时间',
+  `technical_bom_json` json DEFAULT NULL COMMENT '完整技术BOM；当前映射器读取字段，旧资料保持NULL',
   `row_version` int NOT NULL DEFAULT '0' COMMENT '草稿乐观锁',
   `created_by` bigint DEFAULT NULL COMMENT '创建人ID',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',

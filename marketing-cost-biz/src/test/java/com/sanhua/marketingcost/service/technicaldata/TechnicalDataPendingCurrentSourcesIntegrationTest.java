@@ -423,7 +423,13 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
     pendingState.initializeLegacy();
     int marked=pendingState.changed(new TechnicalDataPendingState.Change(java.util.Set.of("PRICE","NET_LOSS"),"COMMERCIAL",java.util.Set.of(),java.util.Set.of(itemId)));
     assertThat(pendingState.waiting(100)).as("marked="+marked+" "+jdbc.queryForList("SELECT technical_check_fingerprint,technical_check_json FROM lp_quote_costing_workspace WHERE oa_form_item_id=?",itemId)).isNotEmpty();
-    pendingRefresh.runBatch();
+    // Other integration fixtures can precede this product in the bounded 16-row queue.
+    // Drain until this exact product is refreshed; a retry or failed refresh remains a failure.
+    for(int batch=0;batch<100;batch++) {
+      pendingRefresh.runBatch();
+      if(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND JSON_EXTRACT(technical_check_json,'$.pending.dirty') IS NOT NULL",Integer.class,itemId)==0) return;
+    }
+    assertThat(false).as("The current product was not refreshed: %s",jdbc.queryForList("SELECT technical_check_json FROM lp_quote_costing_workspace WHERE oa_form_item_id=?",itemId)).isTrue();
   }
 
   private Map<String,Object> protectedRows() {

@@ -223,19 +223,26 @@ public final class OriginalRangeWorkbookParser {
           columns.add(new BandColumn(bounds, source(header), excluded, included));
         }
         if (columns.isEmpty()) continue;
-        StringBuilder title = new StringBuilder();
+        StringBuilder titleCells = new StringBuilder();
         for (int r = Math.max(0, row.getRowNum() - 2); r < row.getRowNum(); r++) {
           Row preceding = sheet.getRow(r);
-          if (preceding != null) for (Cell c : preceding) title.append(text(c));
+          if (preceding != null) for (Cell c : preceding) titleCells.append(text(c));
         }
+        String title = titleCells.toString();
+        Block firstBlock = blocks.isEmpty() ? null : blocks.getFirst();
         String factorKey;
-        if (title.toString().contains("黄金")
-            && title.toString().toUpperCase(Locale.ROOT).contains("AU9999")) {
+        if (title.contains("黄金") && title.toUpperCase(Locale.ROOT).contains("AU9999")) {
           factorKey = "AVG|黄金AU9999";
           if (factorUnit != FactorPriceUnit.CNY_G)
             throw new IllegalArgumentException("黄金区间单位必须为元/克");
-        } else if (title.toString().contains("铜价")) {
+        } else if (title.contains("铜价")) {
           factorKey = "AVG|1#CU";
+        } else if (title.isBlank()
+            && firstBlock != null
+            && firstBlock.factorUnit() == factorUnit
+            && blocks.stream().allMatch(block -> block.factorKey().equals(firstBlock.factorKey()))) {
+          // 同页空白续表沿用首块说明。前面出现多个行情因素时，由续表明确自己的因素。
+          factorKey = firstBlock.factorKey();
         } else throw new IllegalArgumentException(sheet.getSheetName() + "：矩阵未明确行情因素身份");
         String supplierLabel = "";
         int last =

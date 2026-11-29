@@ -48,6 +48,8 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
   private com.sanhua.marketingcost.service.pricing.MaterialPriceSourceService publicPriceSources;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private com.sanhua.marketingcost.mapper.BomCostingRowMapper makeSourceRows;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.ArchivedQuoteWeights archivedQuoteWeights;
 
   private static final String STATUS_OK = MakePartPriceCalculator.STATUS_OK;
   private static final String STATUS_MISSING_BOM = "MISSING_BOM";
@@ -553,7 +555,8 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       boolean requireChildNetWeight,
       MakePartGenerationPlan plan) {
     MakePartProcessTypeResult processType = processTypePolicy.resolve(child.getStockUnit());
-    var technical = manufacturingInputs.forParent(parent);
+    var technical = plan.scenarioContext==null || plan.scenarioContext.technicalInput()==null
+        ? manufacturingInputs.forParent(parent):manufacturingInputs.forParent(parent,plan.scenarioContext.technicalInput());
     MakePartWeightResult weight;
     if (technical != null
         && technical.material().rawMaterialNo().equals(child.getChildMaterialNo())) {
@@ -603,7 +606,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
             MakePartMaterialPriceResolveService.Purpose.MATERIAL);
     if (weight == null) {
       var quotedWeight = MakePartProcessTypePolicy.PROCESS_TYPE_BLANK.equals(processType.getItemProcessType())
-          ? com.sanhua.marketingcost.service.MakePartQuotedWeight.read(rawPrice, monthlyCodec) : null;
+          ? com.sanhua.marketingcost.service.MakePartQuotedWeight.read(rawPrice, monthlyCodec, archivedQuoteWeights) : null;
       weight = quotedWeight == null
           ? weightService.resolveWeights(parent.getMaterialCode(), child, processType.getItemProcessType(),
               period, quoteDate, businessUnitType, requireChildNetWeight)
@@ -889,7 +892,8 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     Map<Long, List<BomCostingRowSubRef>> rollupChildrenByRowId = loadSpecialRollupChildren(parents);
     for (BomCostingRow parent : parents) {
       String parentCode = trim(parent.getMaterialCode());
-      List<BomU9Source> children = childrenForParent(parent, quoteDate, rollupChildrenByRowId);
+      List<BomU9Source> children = childrenForParent(parent, quoteDate, rollupChildrenByRowId,
+          scenarioContext==null?null:scenarioContext.technicalInput());
       plan.childrenByParent.put(parent, children == null ? List.of() : children);
       for (BomU9Source child : plan.children(parent)) {
         String childCode = trim(child.getChildMaterialNo());
@@ -910,11 +914,17 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       BomCostingRow parent,
       LocalDate quoteDate,
       Map<Long, List<BomCostingRowSubRef>> rollupChildrenByRowId) {
+    return childrenForParent(parent,quoteDate,rollupChildrenByRowId,null);
+  }
+  private List<BomU9Source> childrenForParent(BomCostingRow parent,LocalDate quoteDate,
+      Map<Long,List<BomCostingRowSubRef>> rollupChildrenByRowId,
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput input) {
     String parentCode = parent == null ? null : trim(parent.getMaterialCode());
     if (parentCode == null) {
       return List.of();
     }
-    var completeChildren = manufacturingInputs.completeBomChildren(parent);
+    var completeChildren = input==null?manufacturingInputs.completeBomChildren(parent)
+        :manufacturingInputs.completeBomChildren(parent,input);
     if (completeChildren != null) return completeChildren;
     // DRAWING: 是图库节点的内部核算身份，不能作为 U9 料号查询。
     List<BomU9Source> u9Children =
@@ -924,9 +934,9 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
                 parentCode, quoteDate, parent.getPriceOrgCode());
     List<BomU9Source> normalizedChildren = u9Children == null ? List.of() : u9Children;
     if (normalizedChildren.isEmpty()) {
-      var input = manufacturingInputs.forParent(parent);
-      if (input != null) {
-        var material = input.material();
+      var materialInput = input==null?manufacturingInputs.forParent(parent):manufacturingInputs.forParent(parent,input);
+      if (materialInput != null) {
+        var material = materialInput.material();
         var child = new BomU9Source();
         child.setParentMaterialNo(parentCode);
         child.setChildMaterialNo(material.rawMaterialNo());

@@ -47,7 +47,11 @@ class MonthlyLegacyLinkedPriceSourceIntegrationTest {
     jdbc=new JdbcTemplate(ds);assertThat(jdbc.queryForObject("SELECT @@version",String.class)).startsWith(System.getProperty("mpp.mysql.expected-version","8.4"));
     new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/legacy-range-source-schema.sql"),new ClassPathResource("monthly-pricing/legacy-linked-extra-schema.sql")).execute(ds);
     jdbc.execute("CREATE TABLE lp_quote_tech_data_version(id BIGINT PRIMARY KEY)");new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/pre-v342-schema.sql")).execute(ds);
-    for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")){MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/legacy-linked.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_legacy_linked < /tmp/legacy-linked.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();}
+    for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql","V369__bom_specification_price_matching.sql")){MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/legacy-linked.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_legacy_linked < /tmp/legacy-linked.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();}
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_invoice_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_scrap_price ADD COLUMN voided TINYINT NOT NULL DEFAULT 0");
     var config=new com.baomidou.mybatisplus.core.MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);
     for(var mapper:List.of(MonthlyOriginalLinkedSourceMapper.class,MonthlyLinkedFormulaInputMapper.class,MonthlyPrivateFactorInputMapper.class,MonthlySupplierInputMapper.class,MonthlyScrapSourceMapper.class,MonthlyPriceStorageMapper.class,MonthlyPriceLinkMapper.class,FactorIdentityMapper.class,FactorMonthlyPriceMapper.class,FactorUploadBatchMapper.class,FactorRowRefMapper.class,MaterialPriceMonthMapper.class,SupplierSupplyRatioMapper.class))config.addMapper(mapper);
     var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);var sql=new SqlSessionTemplate(factory.getObject());
@@ -206,6 +210,38 @@ class MonthlyLegacyLinkedPriceSourceIntegrationTest {
     assertThat(module.resolveCandidates(context("2025-04","210"),Set.of(next)).values().get(next).selection().fact().price()).isEqualByComparingTo(new BigDecimal("99").divide(new BigDecimal("1.13"),6,RoundingMode.HALF_UP));
   }
 
+  @Test void specificationOnlyImportedFormulasKeepIndependentPricesUnitsAndSavedFinancialIdentity() {
+    String month="2024-07",spec=code();publication(month,"210");
+    String batchNo="SPEC-CORRECTION-"+UUID.randomUUID();
+    jdbc.update("INSERT INTO lp_factor_upload_batch(batch_no,import_type,import_purpose,price_month,business_unit_type,file_name,file_sha256,status) VALUES(?,'MONTHLY_LINKED_FACTOR','TECH_PRICE_CORRECTION',?,'COMMERCIAL','specifications.xlsx',?,'SUCCESS')",batchNo,month,"d".repeat(64));
+    long batch=jdbc.queryForObject("SELECT id FROM lp_factor_upload_batch WHERE batch_no=?",Long.class,batchNo);
+    var requests=new LinkedHashSet<MonthlyPriceRequest>();
+    for(int i=1;i<=2;i++) {
+      long id=rule("",month,"210",null,"[Cu]*[blank_weight]+"+i,1);
+      jdbc.update("UPDATE lp_price_linked_item SET spec_model=?,source_kind='TECH_SUPPLEMENTAL',technical_version_id=71,technical_item_key=?,technical_revision=1,technical_publication_status='AVAILABLE',source_upload_batch_id=? WHERE id=?",spec+i,"key"+i,batch,id);
+      requests.add(new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.parse(month),"COMMERCIAL","",spec+i,"件","CNY",TaxBasis.EXCLUDED,null,true),"210",NonCuConditions.empty(),BigDecimal.ONE));
+    }
+    var c=context(month,"210");var found=module.resolveCandidates(c,requests);
+    assertThat(found.problems()).isEmpty();
+    int i=1;
+    for(var request:requests) {
+      var selection=found.values().get(request).selection();
+      assertThat(selection.fact().price()).isEqualByComparingTo(BigDecimal.valueOf(2+i));
+      var root=new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(codec.decode(codec.wrap(selection.fact().evidence().json()),Map.class));
+      assertThat(root.path("source").path("selected").path("materialCode").asText()).isEmpty();
+      assertThat(root.path("source").path("calculation").path("context").path("materialSpecification").asText()).isEqualTo(spec+i++);
+    }
+    var first=requests.iterator().next();
+    var wrong=new MonthlyPriceRequest(new MonthlyPriceFamilyKey(first.family().month(),"COMMERCIAL","",spec+1,"只","CNY",TaxBasis.EXCLUDED,null,true),"210",NonCuConditions.empty(),BigDecimal.ONE);
+    assertThat(module.resolveCandidates(c,Set.of(wrong)).problems().get(wrong).reason()).isEqualTo(Failure.MISSING);
+    var saved=adopt(c,new Candidates(Map.of(first,found.values().get(first)),Map.of()),Set.of(first));
+    jdbc.update("UPDATE lp_price_linked_item SET formula_expr='99' WHERE source_upload_batch_id=?",batch);
+    assertThat(module.resolveCandidates(c,Set.of(first)).values().get(first).selection()).isEqualTo(saved.plan().selections().get(first));
+    var projected=MonthlyScenarioTestSupport.create(calculator.service()).calculateMaterials(saved.plan().selections(),new CustomerMaterialPrices(new BigDecimal("80000"),null,null,null,null,null,"联动"),Map.of());
+    assertThat(projected.values().iterator().next().financialPrice()).isEqualByComparingTo("3");
+    assertThat(projected.values().iterator().next().customerPrice()).isEqualByComparingTo("2.6");
+  }
+
   @Test void technicalLinkedWithoutASuccessfulFinanceImportIsNotAPriceTableCandidate() {
     String month="2025-05",code=code();long row=rule(code,month,"210",null,"27",0);
     jdbc.update("UPDATE lp_price_linked_item SET source_kind='TECH_SUPPLEMENTAL',technical_publication_status='AVAILABLE' WHERE id=?",row);
@@ -230,9 +266,9 @@ class MonthlyLegacyLinkedPriceSourceIntegrationTest {
     var request=request(code,month,"210");var receipt=adopt(context(month,"210"),module.resolveCandidates(context(month,"210"),Set.of(request)),Set.of(request));
     jdbc.update("DELETE FROM lp_price_linked_item WHERE material_code=?",code);
     var projection=MonthlyScenarioTestSupport.create(calculator.service());
-    var pair=projection.calculate(receipt.plan().selections(),new BigDecimal("80000")).values().iterator().next();
+    var pair=projection.calculateMaterials(receipt.plan().selections(),new CustomerMaterialPrices(new BigDecimal("80000"),null,null,null,null,null,"联动"),Map.of()).values().iterator().next();
     assertThat(pair.financialPrice()).isEqualByComparingTo("1.769912");assertThat(pair.customerPrice()).isEqualByComparingTo("1.415929");
-    assertThat(projection.calculate(receipt.plan().selections(),new BigDecimal("100000")).values().iterator().next().customerPrice()).isEqualByComparingTo("1.769912");
+    assertThat(projection.calculateMaterials(receipt.plan().selections(),new CustomerMaterialPrices(new BigDecimal("100000"),null,null,null,null,null,"联动"),Map.of()).values().iterator().next().customerPrice()).isEqualByComparingTo("1.769912");
   }
 
   @Test void singleSupplierLegacyPriceDoesNotDependOnRatio() {

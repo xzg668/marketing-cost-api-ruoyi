@@ -59,7 +59,7 @@ public class TechnicalPriceCostingSources {
     var selected = new LinkedHashMap<String, Selected>();
     for (var reference : references) {
       var value = require(context, reference);
-      var previous = selected.putIfAbsent(reference.material(), value);
+      var previous = selected.putIfAbsent(reference.material()==null || reference.material().isBlank()?reference.priceType()+":"+reference.recordId():reference.material(), value);
       if (previous != null && !previous.price().equals(value.price())) {
         throw error(context, reference.material() + "在本报价中取到了不同补录价格来源，请重新检查价格");
       }
@@ -72,16 +72,24 @@ public class TechnicalPriceCostingSources {
       throw error(context, reference.material() + "的补录价格来源标识不完整");
     }
     long version = Long.parseLong(reference.batchNo().substring(5));
-    var claim = claims.find(reference.material());
-    if (claim == null || !Objects.equals(claim.versionId(), version)) {
-      throw error(context, reference.material() + "的原补录价格已变化，请重新检查价格");
-    }
     String kind = switch (Objects.toString(reference.priceType(), "")) {
       case "FIXED", "固定价" -> "FIXED";
       case "LINKED", "联动价" -> "LINKED";
       default -> throw error(context, reference.material() + "的补录价格类型不明确");
     };
     String table = "FIXED".equals(kind) ? "lp_price_fixed_item" : "lp_price_linked_item";
+    String claimKey=reference.material();
+    if(claimKey==null || claimKey.isBlank()) {
+      var records=jdbc.queryForList("SELECT spec_model,unit FROM "+table+" WHERE id=? AND material_code='' AND technical_version_id=? AND business_unit_type=? AND org_code=?",
+          reference.recordId(),version,context.businessUnitType(),context.priceOrgCode());
+      if(records.size()!=1) throw error(context,"规格补录价格的原始来源已变化");
+      claimKey=com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim("",(String)records.getFirst().get("spec_model"),
+          context.priceOrgCode(),context.businessUnitType(),(String)records.getFirst().get("unit"),"CNY");
+    }
+    var claim = claims.find(claimKey);
+    if (claim == null || !Objects.equals(claim.versionId(), version)) {
+      throw error(context, reference.material() + "的原补录价格已变化，请重新检查价格");
+    }
     Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + """
          WHERE id=? AND material_code=? AND source_kind='TECH_SUPPLEMENTAL'
           AND technical_version_id=? AND technical_publication_status='AVAILABLE'

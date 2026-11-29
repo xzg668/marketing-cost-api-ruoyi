@@ -58,7 +58,7 @@ class MonthlyOdsPriceSourceIntegrationTest {
 
   @Test void latestTinWireApprovalWinsOverTheHistoricalHighestOrderPrice() {
     String material=code();order(material,"S002981",null,"1259.115");order(material,"S002981",null,"937.12");order(material,"S002981",null,"910.85");
-    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source=CASE price WHEN 1259.115 THEN '订单价格审批单-DDJGCG05202603230003' WHEN 937.12 THEN '订单价格审批单-DDJGCG05202610140001' ELSE '订单价格审批单-DDJGCG05202610150009' END WHERE material_code=?",material);
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source=CASE price WHEN 1259.115 THEN '订单价格审批单-DDJGCG05202603230003' WHEN 937.12 THEN '订单价格审批单-DDJGCG05202609140001' ELSE '订单价格审批单-DDJGCG05202609150009' END WHERE material_code=?",material);
     var r=request(material,null);var c=context(null,null);var picked=selected(operation.resolveCandidates(c,Set.of(r)),r);
     assertThat(picked.fact().price()).isEqualByComparingTo("910.85");
     var adopted=operation.adopt(c,plan(r,picked)).plan().selections().get(r);
@@ -67,18 +67,54 @@ class MonthlyOdsPriceSourceIntegrationTest {
 
   @Test void selectedEvidenceRetainsTheNewestApprovalEvenWhenPricesAreIdentical() throws Exception {
     String material=code();order(material,"S1",null,"10");order(material,"S1",null,"10");
-    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source='订单价格审批单-DDJGCG05202610140001' WHERE material_code=?",material);
-    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source='订单价格审批单-DDJGCG05202610150009' WHERE material_code=? ORDER BY id DESC LIMIT 1",material);
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source='订单价格审批单-DDJGCG05202609140001' WHERE material_code=?",material);
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source='订单价格审批单-DDJGCG05202609150009' WHERE material_code=? ORDER BY id DESC LIMIT 1",material);
     var r=request(material,null);var picked=selected(source.orders(context(null,null),Set.of(r)),r);
     var evidence=new ObjectMapper().readTree(picked.fact().evidence().json());
-    assertThat(evidence.at("/source/selected/source").asText()).endsWith("202610150009");
+    assertThat(evidence.at("/source/selected/source").asText()).endsWith("202609150009");
   }
 
   @Test void sameApprovalDateUsesHighestPriceRegardlessOfDocumentSequence() {
     String material=code();order(material,"S1",null,"12");order(material,"S1",null,"10");
-    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source=IF(price=12,'订单价格审批单-DDJGCG05202610150001','订单价格审批单-DDJGCG05202610150999') WHERE material_code=?",material);
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source=IF(price=12,'订单价格审批单-DDJGCG05202609150001','订单价格审批单-DDJGCG05202609150999') WHERE material_code=?",material);
     var r=request(material,null);
     assertThat(selected(source.orders(context(null,null),Set.of(r)),r).fact().price()).isEqualByComparingTo("12");
+  }
+
+  @Test void latestApplicableApprovalAcrossPurchasingSourcesStopsAtAccountingMonth() {
+    String material=code();
+    var r=request(material,"1200");
+    var c=context("1200","PIECES");
+    var fixed=MonthlyFixedPriceSourceIntegrationTest.source;
+    MonthlyFixedPriceSourceIntegrationTest.price(material,"210","S1","80","2026-08-01","2026-12-31");
+    MonthlyFixedPriceSourceIntegrationTest.price(material,"210","S1","189","2026-10-01","2026-12-31");
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='只',spec_model='SPEC',remark=IF(fixed_price=80,'固定价GDJGCG05202608180016','固定价GDJGCG05202610010001') WHERE material_code=?",material);
+    order(material,"S1",null,"84.17");
+    order(material,"S1",null,"999");
+    order(material,"S2",null,"888");
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source=CASE price WHEN 84.17 THEN '订单价格审批单-DDJGCG05202609110001' WHEN 888 THEN '订单价格审批单-DDJGCG05202609300002' ELSE '订单价格审批单-DDJGCG05202610010001' END WHERE material_code=?",material);
+    var fixture=new MonthlyPriceSourcesTest(); fixture.missingSources();
+    var router=new MonthlyPriceSources(fixture.priorities,fixture.household,fixed,fixture.settlement,fixture.linked,
+        fixture.originalLinked,fixture.range,fixture.originalRange,fixture.quantities,fixture.rangeRows,fixture.supplemental,
+        fixture.scrap,source,fixture.invoices,fixture.inquiries,fixture.historical);
+    var winner=selected(router.resolve(c,Set.of(r),MonthlyPriceSourcesTest::missing),r);
+    assertThat(winner.fact().price()).isEqualByComparingTo("84.17");
+    assertThat(winner.fact().evidence().json()).contains("DDJGCG05202609110001","ODS_ORDER");
+    var adopted=operation.adopt(c,plan(r,winner)).plan().selections().get(r);
+    assertThat(operation.lookup(Set.of(r)).values().get(r)).isEqualTo(adopted);
+
+    tier(material,"S1","2026-01-01","2026-12-31","1","100","89");
+    tier(material,"S1","2026-01-01","2026-12-31","100",null,"85");
+    tier(material,"S1","2026-01-01","2026-12-31","1",null,"98");
+    tier(material,"S1","2026-01-01","2026-12-31","1",null,"100");
+    jdbc.update("UPDATE ods_sy_v_mm_material_jt_price_cg05_df SET source=CASE WHEN price IN (85,89) THEN '阶梯价格审批单-JTJGCG05202609300001' WHEN price=98 THEN '阶梯价格审批单-JTJGCG05202608290001' ELSE '阶梯价格审批单-JTJGCG05202610010001' END WHERE material_code=?",material);
+    var newest=selected(router.resolve(c,Set.of(r),MonthlyPriceSourcesTest::missing),r);
+    assertThat(newest.fact().price()).isEqualByComparingTo("85");
+    assertThat(newest.fact().evidence().json()).contains("JTJGCG05202609300001","ODS_TIER").doesNotContain("202610010001","202608290001");
+    assertThat(operation.lookup(Set.of(r)).values().get(r)).isEqualTo(adopted);
+    var small=request(material,"120");
+    var cheaperBand=selected(router.resolve(context("120","PIECES"),Set.of(small),MonthlyPriceSourcesTest::missing),small);
+    assertThat(cheaperBand.fact().price()).isEqualByComparingTo("89");
   }
 
   @Test void mainSupplierContinuesPastFixedToItsOrderPrice() {

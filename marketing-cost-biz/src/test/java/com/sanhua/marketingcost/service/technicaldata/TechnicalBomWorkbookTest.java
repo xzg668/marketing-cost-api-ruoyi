@@ -82,6 +82,28 @@ class TechnicalBomWorkbookTest {
     var bytes = mutate(filled(), book -> book.getSheet("BOM填写").getRow(2).getCell(2).setCellValue("OTHER-MODEL"));
     assertThat(workbook.parse("BOM.xlsx", bytes).issues()).anySatisfy(issue -> assertThat(issue.message()).contains("一次只上传当前产品"));
   }
+  @Test void invalidCellTypesIdentifyTheActualColumnForEveryInputField() throws Exception {
+    for (int column = 0; column < HEADERS.size(); column++) {
+      final int selected = column;
+      var bytes = mutate(filled(), book -> book.getSheet("BOM填写").getRow(1).getCell(selected).setCellFormula("1+1"));
+      assertThat(workbook.parse("BOM.xlsx", bytes).issues()).anySatisfy(issue -> {
+        assertThat(issue.lineNo()).isEqualTo(2);
+        assertThat(issue.field()).isEqualTo(HEADERS.get(selected));
+      });
+    }
+  }
+  @Test void invalidNumericTextIdentifiesQuantityOrWeightWithoutChangingOtherRows() throws Exception {
+    for (int column : new int[]{9, 13}) {
+      var bytes = mutate(filled(), book -> book.getSheet("BOM填写").getRow(1).getCell(column).setCellValue("不是数字"));
+      var result = workbook.parse("BOM.xlsx", bytes);
+      assertThat(result.issues()).anySatisfy(issue -> {
+        assertThat(issue.lineNo()).isEqualTo(2);
+        assertThat(issue.field()).isEqualTo(HEADERS.get(column));
+      });
+      assertThat(result.rows()).hasSize(1);
+      assertThat(result.rows().getFirst().materialCode()).isEqualTo("000456");
+    }
+  }
   @Test void absentWeightStaysAbsentAndZeroWeightIsExplicit() {
     var missing = row(2, "1", "001", "1");
     assertThat(validate(sample, List.of(missing))).isEmpty(); assertThat(missing.netWeight()).isNull();

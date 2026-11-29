@@ -2,19 +2,18 @@ package com.sanhua.marketingcost.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.sanhua.marketingcost.dto.MakePartMaterialPriceResolveResult;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPreparationPrice;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec;
 import java.math.BigDecimal;
-import java.util.LinkedHashSet;
-import java.util.regex.Pattern;
 
-/** Reads only the selected, captured quote. Never chooses another supplier or current source row. */
+/** The selected quote's net weight is an explicit field, independent of the price formula. */
 public record MakePartQuotedWeight(BigDecimal grams, String source) {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   public static MakePartQuotedWeight read(MakePartMaterialPriceResolveResult price,
-      MonthlyPriceDocumentCodec codec) {
+      MonthlyPriceDocumentCodec codec, ArchivedQuoteWeights archives) {
     if (price == null || !"OK".equals(price.getStatus()) || price.getEvidence() == null
         || price.getEvidence().inputSnapshotJson() == null) return null;
     try {
@@ -24,81 +23,64 @@ public record MakePartQuotedWeight(BigDecimal grams, String source) {
       boolean linked = "LINKED".equals(kind) || "LINKED_LEGACY".equals(kind);
       boolean range = "RANGE_FACTOR".equals(kind) || "RANGE_LEGACY_FACTOR".equals(kind);
       if (!linked && !range) return null;
-      var source = fact.path("source");
-      JsonNode selected = source.path("selected");
-      if (selected.isMissingNode()) selected = source.path("selectedRule");
-      if (!captured.request().materialCode().equals(selected.path("materialCode").asText())) return null;
-      JsonNode selectedRule = selected;
-      if (range) {
-        var bandId = source.path("selectedBandId");
-        if (bandId.isMissingNode()) bandId = source.path("calculation").path("resultRefId");
-        for (var band : source.path("bands")) {
-          if (!bandId.isMissingNode() && bandId.asText().equals(band.path("id").asText())) {
-            selected = band; break;
-          }
-        }
+      JsonNode basis = fact.path("source");
+      JsonNode selected = basis.path("selected");
+      if (selected.isMissingNode()) selected = basis.path("selectedRule");
+      String material = captured.request().materialCode();
+      if (!material.equals(selected.path("materialCode").asText())) return null;
+
+      String label = linked ? "SRM联动价表" : "SRM区间价表";
+      JsonNode band = range ? selectedBand(basis) : selected;
+      if (band.isMissingNode()) return null;
+      JsonNode field = band.path("netWeight");
+      BigDecimal grams = decimal(field);
+      if (grams != null) return new MakePartQuotedWeight(grams, label);
+      if (archives == null || (!field.isNull() && !field.isMissingNode())) return null;
+
+      long batch = selected.path("sourceUploadBatchId").asLong();
+      String sheet;
+      int row;
+      if (linked) {
+        sheet = selected.path("sourceSheetName").asText();
+        row = selected.path("sourceRowNumber").asInt();
+      } else {
+        JsonNode original = rangeMainRow(selected, band, material);
+        sheet = original.path("sheet").asText();
+        row = original.path("row").asInt();
       }
-      BigDecimal grams = fromQuote(selected);
-      if (grams == null && range) grams = fromRangeRule(selectedRule, selected);
-      return grams == null ? null : new MakePartQuotedWeight(grams,
-          linked ? "SRM联动价表" : "SRM区间价表");
+      var weight = archives.netWeight(batch, sheet, row, material, selected.path("supplierCode").asText());
+      return weight == null ? null : new MakePartQuotedWeight(weight.grams(), label);
     } catch (java.io.IOException | IllegalArgumentException invalid) {
-      // Older adopted facts may lack weight evidence; retain the existing U9 fallback.
       return null;
     }
   }
 
-  private static BigDecimal fromQuote(JsonNode selected) throws java.io.IOException {
-    // Imported net_weight is stored in grams; the variable registry converts it to kg for pricing.
-    BigDecimal explicit = decimal(selected.path("netWeight"));
-    if (explicit != null) return explicit;
-    String encoded = selected.path("sourceInputSnapshotJson").asText(null);
-    if (encoded == null) return null;
-    var rule = JSON.readTree(encoded).path("rule");
-    return fromCompiled(rule.path("sourceFormula").asText(""), rule.path("compiled").path("sources"), rule.path("sheet").asText(""));
+  private static JsonNode selectedBand(JsonNode basis) {
+    long id = basis.path("selectedBandId").asLong();
+    if (id <= 0) id = basis.path("calculation").path("resultRefId").asLong();
+    if (id > 0) {
+      for (var band : basis.path("bands")) if (band.path("id").asLong() == id) return band;
+    }
+    return MissingNode.getInstance();
   }
 
-  private static BigDecimal fromRangeRule(JsonNode selectedRule, JsonNode band) throws java.io.IOException {
-    String encoded = selectedRule.path("sourceInputSnapshotJson").asText(null);
-    String cell = band.path("sourceCellRef").asText("");
-    String sheet = band.path("sourceSheetName").asText("");
-    if (encoded == null || cell.isBlank()) return null;
-    for (var rule : JSON.readTree(encoded).path("sources")) {
-      for (var originalBand : rule.path("bands")) {
-        var address = originalBand.path("address");
-        if (!cell.equals(address.path("cell").asText())
-            || !sheet.equals(address.path("sheet").asText())) continue;
-        return fromCompiled(originalBand.path("source").path("formula").asText(""),
-            originalBand.path("compiled").path("sources"), sheet);
+  private static JsonNode rangeMainRow(JsonNode selected, JsonNode band, String material) throws java.io.IOException {
+    String snapshot = selected.path("sourceInputSnapshotJson").asText("");
+    String sheet = band.path("sourceSheetName").asText();
+    String cell = band.path("sourceCellRef").asText();
+    if (!snapshot.isBlank() && !sheet.isBlank() && !cell.isBlank()) {
+      var rule = JSON.readTree(snapshot).path("sources").path(0);
+      if (material.equals(rule.path("identity").path("materialCode").asText())) {
+        for (var original : rule.path("bands")) {
+          var address = original.path("address");
+          if (sheet.equals(address.path("sheet").asText()) && cell.equals(address.path("cell").asText())) return rule;
+        }
       }
     }
-    return null;
-  }
-
-  private static BigDecimal fromCompiled(String originalFormula, JsonNode inputs, String formulaSheet) {
-    String formula = originalFormula.replace("$", "");
-    var weights = new LinkedHashSet<BigDecimal>();
-    for (var input : inputs) {
-      BigDecimal value = decimal(input.path("rawValue"));
-      String cell = input.path("address").path("cell").asText("").replace("$", "");
-      String sheet = input.path("address").path("sheet").asText("");
-      String qualified = "(?:" + Pattern.quote(sheet) + "|"
-          + Pattern.quote("'" + sheet.replace("'", "''") + "'") + ")!";
-      String reference = (sheet.isEmpty() ? "" : formulaSheet.isEmpty() || sheet.equalsIgnoreCase(formulaSheet)
-          ? "(?:" + qualified + ")?" : qualified) + Pattern.quote(cell);
-      // A captured worksheet value multiplied into the quote and divided by 1000 is grams.
-      // Reject ambiguous candidates rather than treating a metal-price conversion as a weight.
-      if (value != null && !cell.isEmpty() && Pattern.compile(
-          "(?i)\\*\\s*\\(*\\s*" + reference
-              + "(?![A-Z0-9_])\\s*\\)*\\s*/\\s*1000(?![0-9.])").matcher(formula).find()) {
-        weights.add(value.stripTrailingZeros());
-      }
-    }
-    return weights.size() == 1 ? weights.iterator().next() : null;
+    return MissingNode.getInstance();
   }
 
   private static BigDecimal decimal(JsonNode value) {
-    if (value.isMissingNode() || value.isNull()) return null;
     try {
       var number = new BigDecimal(value.asText().trim());
       return number.signum() < 0 ? null : number;

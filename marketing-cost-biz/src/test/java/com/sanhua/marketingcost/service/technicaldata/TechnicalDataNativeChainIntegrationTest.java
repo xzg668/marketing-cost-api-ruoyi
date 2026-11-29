@@ -43,10 +43,14 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   @Autowired TechnicalDataTaskApplicationService views;
   @Autowired TechnicalDataSubmissionValidationService validation;
   @Autowired TechnicalDataReadPolicy readPolicy;
+  @org.springframework.boot.test.mock.mockito.SpyBean TechnicalDataPriceApplicationService sharedPriceInputs;
   @Autowired com.sanhua.marketingcost.service.platematerial.PlateMaterialMappingService plateMappings;
   @Autowired OaIntegrationProperties properties;
   @MockBean OaWorkflowClient oa;
   @MockBean SysUserService users;
+  // These OA lifecycle fixtures provide profile inputs, not a BOM/CMS source graph.
+  // Keep their original validators real; current-source composition has its own integration suite.
+  @MockBean TechnicalDataPreviewService sourceInspection;
   @Autowired OaPersonDirectoryRepository directory;
 
   @Autowired TechnicalDataReturnService returns;
@@ -115,6 +119,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   }
 
   @BeforeEach void setup() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(sourceInspection);
     properties.getOutbound().setFrontendBaseUrl("http://localhost:5173");
     for (long id:List.of(1L,101L,102L)) {
       jdbc.update("INSERT IGNORE INTO sys_user(user_id,user_name,nick_name,status,del_flag) VALUES(?,?,?,'0','0')",id,"chain-"+id,"技术员"+id);
@@ -385,6 +390,41 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
   }
 
+  @Test void publicSourceChangingWhileAnotherProductIsPreparedCannotFreezeAnEarlierCheck() {
+    var fixture=dispatched(2,false);
+    fixture.taskIds().forEach(id->save(id,DING,"2.50"));
+    var request=request(fixture.formId(),DING);
+    long first=repository.findProducts(fixture.taskIds().getFirst()).getFirst().getId();
+    long secondTask=fixture.taskIds().getLast();
+    var changed=new java.util.concurrent.atomic.AtomicBoolean();
+    doAnswer(call->{
+      call.callRealMethod();
+      if(Objects.equals(call.getArgument(0),secondTask)) changed.set(true);
+      return null;
+    }).when(sharedPriceInputs).prepareSharedReference(anyLong(),any());
+    when(sourceInspection.preview(any(),any(),any())).thenAnswer(call->{
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest input=call.getArgument(1);
+      boolean missing=changed.get() && Objects.equals(input.productId(),first);
+      var modules=java.util.Arrays.stream(TechnicalDataModuleType.values()).map(type->
+          new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Module(type,
+              missing && type==TechnicalDataModuleType.SALARY
+                ?com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.MISSING
+                :com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.AVAILABLE,
+              "CURRENT_SOURCE",missing?"工资来源在准备期间失效":"来源齐全",null,false)).toList();
+      return new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse(null,"current","current","current","current",null,modules,List.of(),
+          com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Readiness.INCOMPLETE,
+          com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Readiness.UNCONFIRMED);
+    });
+    var before=jdbc.queryForList("SELECT * FROM lp_quote_tech_data_version ORDER BY id");
+    clearInvocations(oa);
+    assertThatThrownBy(()->documents.submit(fixture.formId(),request,DING)).isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("工资来源在准备期间失效");
+    assertThat(changed).isTrue();
+    assertThat(jdbc.queryForList("SELECT * FROM lp_quote_tech_data_version ORDER BY id")).isEqualTo(before);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_technical_batch WHERE oa_form_id=? AND operation='I03'",Integer.class,fixture.formId())).isZero();
+    verifyNoInteractions(oa);
+  }
+
   @Test void simultaneousClicksSendOnlyOneOaRequest() throws Exception {
     var fixture=dispatched(1,false);
     save(fixture.taskIds().getFirst(),DING,"2.50");
@@ -524,8 +564,10 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThatThrownBy(()->access.requireCostPublication(f.formId())).hasMessageContaining("尚未全部成功提交");
     long item = repository.findProducts(task).getFirst().getOaFormItemId();
     assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().pendingModules()).containsExactly("PROFILE","NET_LOSS");
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
     save(task,DING,"4.50");
     assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().pendingModules()).hasSize(2);
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
     assertThat(access.quoterNode(f.formId()).workItemId()).startsWith("LOCAL-TECHNICAL:");
     new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.accept(f.formId(),1L));

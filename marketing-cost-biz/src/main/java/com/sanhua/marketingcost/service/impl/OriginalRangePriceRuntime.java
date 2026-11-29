@@ -52,9 +52,15 @@ public final class OriginalRangePriceRuntime {
 
   public static boolean hasBand(java.util.List<PriceRangeItem> rows,OriginalRangeRuleCalculator.Result result) {
     if(result==null || result.sourceBand()==null || result.sourceBand().address()==null)return false;
-    var address=result.sourceBand().address();
-    return rows.stream().anyMatch(row->address.sheet().equals(row.getSourceSheetName())
-        && address.cell().equals(row.getSourceCellRef()));
+    var proof = result.extrapolation();
+    if (proof != null && proof.usesNetDeltaTolerance())
+      return proof.evidence().stream().allMatch(band -> rows.stream().anyMatch(row -> matches(row, band)));
+    return rows.stream().anyMatch(row -> matches(row, result.sourceBand()));
+  }
+
+  private static boolean matches(PriceRangeItem row, OriginalRangeWorkbookParser.Band band) {
+    var address = band.address();
+    return address.sheet().equals(row.getSourceSheetName()) && address.cell().equals(row.getSourceCellRef());
   }
 
   public PriceResolveResult resolve(
@@ -146,24 +152,21 @@ public final class OriginalRangePriceRuntime {
                       != 0
               ? calculator.calculate(rule, context)
               : saved.range();
-      var selected =
-          prepared != null
-              ? prepared.bands().getOrDefault(item.getId(), java.util.List.of()).stream()
-                  .filter(
-                      band ->
-                          result.sourceBand().address().sheet().equals(band.getSourceSheetName())
-                              && result
-                                  .sourceBand()
-                                  .address()
-                                  .cell()
-                                  .equals(band.getSourceCellRef()))
-                  .toList()
-              : bands.selectList(
-                  Wrappers.lambdaQuery(PriceRangeItem.class)
-                      .eq(PriceRangeItem::getFactorRuleId, item.getId())
-                      .apply("row_voided=0")
-                      .eq(PriceRangeItem::getSourceSheetName, result.sourceBand().address().sheet())
-                      .eq(PriceRangeItem::getSourceCellRef, result.sourceBand().address().cell()));
+      boolean toleranceApplied = result.extrapolation() != null && result.extrapolation().usesNetDeltaTolerance();
+      java.util.List<PriceRangeItem> active;
+      if (prepared != null) {
+        active = prepared.bands().getOrDefault(item.getId(), java.util.List.of());
+      } else {
+        var query = Wrappers.lambdaQuery(PriceRangeItem.class)
+            .eq(PriceRangeItem::getFactorRuleId, item.getId())
+            .apply("row_voided=0")
+            .eq(!toleranceApplied, PriceRangeItem::getSourceSheetName, result.sourceBand().address().sheet())
+            .eq(!toleranceApplied, PriceRangeItem::getSourceCellRef, result.sourceBand().address().cell());
+        active = bands.selectList(query);
+      }
+      if (toleranceApplied && !hasBand(active, result))
+        throw new IllegalArgumentException("参与向上推算的原稿档位已失效或缺失");
+      var selected = active.stream().filter(band -> matches(band, result.sourceBand())).toList();
       if (selected.size() != 1) throw new IllegalArgumentException("发布的区间来源行不存在或重复");
       var snapshot =
           new Calculation(
@@ -191,7 +194,8 @@ public final class OriginalRangePriceRuntime {
               + result.sourceBand().address().sheet()
               + "!"
               + result.sourceBand().address().cell()
-              + (result.extrapolation() == null ? "" : "，按已核实档差向上推算")
+              + (toleranceApplied ? "，按未税平均档差向上推算，未税单价保留4位"
+                  : result.extrapolation() == null ? "" : "，按已核实档差向上推算")
               + "，财务来源月="
               + context.months().sourceMonth()
               + "，财务发布="

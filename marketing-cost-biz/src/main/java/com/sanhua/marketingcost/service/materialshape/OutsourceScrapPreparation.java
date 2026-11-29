@@ -25,6 +25,8 @@ public class OutsourceScrapPreparation {
   private final MonthlyPriceDocumentCodec codec;
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ArchivedQuoteWeights archivedQuoteWeights;
   public OutsourceScrapPreparation(QuoteMaterialShapeInputs shapes,MaterialMasterRawMapper masters,
       MakePartScrapMappingService scraps,MonthlyQuotationSessions sessions,MonthlyPriceDocumentCodec codec,
       JdbcTemplate jdbc,ObjectMapper json) {
@@ -152,7 +154,7 @@ public class OutsourceScrapPreparation {
         value.financialPrice(),"委外毛重取本次选定SRM报价",MonthlyPreparationPrice.KIND);
     resolved.setEvidence(new PriceResolveEvidence(value.selection().monthlyPriceId(),null,null,null,null,null,null,null,
         false,null,codec.encode(MonthlyPreparationPrice.read(value))));
-    return MakePartQuotedWeight.read(resolved,codec);
+    return MakePartQuotedWeight.read(resolved,codec, archivedQuoteWeights);
   }
   public Map<String,Object> evidence(BomCostingRow row) {
     if(row.getQuotationShapeEvidence()!=null) return row.getQuotationShapeEvidence();

@@ -96,6 +96,8 @@ class MonthlyPricePersistenceIntegrationTest {
       var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_storage_test < /tmp/mpp-storage.sql");
       assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    // The focused storage fixture retains its migration boundary; current source reads also require row withdrawal state.
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     migrated=true;
   }
   @Test void singleTableMigrationPreservesExistingAmountsAndJson() throws Exception {
@@ -124,6 +126,21 @@ class MonthlyPricePersistenceIntegrationTest {
       assertThat(restored.unitPrice()).isEqualByComparingTo("99999999999999999999.123456789012345678");
       assertThat(restored.evidence()).isEqualTo(fact.evidence());
       assertThat(storage.readByIds("HOUSEHOLD", Set.of(saved.id()))).isEmpty();
+      status.setRollbackOnly();
+    });
+  }
+
+  @Test void adoptedUnitAndMonthStayExactWhenCurrentFinanceSourcesAreChecked() throws Exception {
+    migrate(); storage();
+    transaction.executeWithoutResult(status -> {
+      var saved=price();var key=saved.family();
+      assertThat(storage.readFamilies(List.of(key))).extracting(MonthlyPriceStorage.StoredPrice::id).contains(saved.id());
+      var wrongUnit=new MonthlyPriceFamilyKey(key.month(),key.businessUnitType(),key.materialCode(),null,
+          "KG",key.currency(),key.taxBasis(),null);
+      var wrongMonth=new MonthlyPriceFamilyKey(key.month().plusMonths(1),key.businessUnitType(),key.materialCode(),null,
+          key.unit(),key.currency(),key.taxBasis(),null);
+      assertThat(storage.readFamilies(List.of(wrongUnit,wrongMonth))).isEmpty();
+      assertThat(storage.readByIds(key.businessUnitType(),Set.of(saved.id())).getFirst().family()).isEqualTo(key);
       status.setRollbackOnly();
     });
   }

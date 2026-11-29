@@ -28,6 +28,11 @@ public class TechnicalBomContributions {
 
   public List<BomRawHierarchy> merge(Long itemId, String month, List<BomRawHierarchy> original) {
     var materialItems = inputs.preparationMaterials(itemId, month);
+    return merge(original,materialItems);
+  }
+
+  public List<BomRawHierarchy> merge(List<BomRawHierarchy> original,
+      List<com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.MaterialLine> materialItems) {
     if (materialItems.isEmpty()) return original;
     var roots = original.stream().filter(row -> Integer.valueOf(0).equals(row.getLevel())).toList();
     if (roots.size() != 1) throw new IllegalArgumentException("补录材料缺少唯一的本产品 BOM 根节点");
@@ -72,7 +77,16 @@ public class TechnicalBomContributions {
       }
       var row = new BomRawHierarchy();
       row.setTopProductCode(root.getTopProductCode()); row.setParentCode(root.getMaterialCode());
-      row.setMaterialCode(line.materialNo()); row.setMaterialName(line.name());
+      // A manually entered model is not a U9 material code. Existing real codes keep
+      // their original path; code-less packaging uses the original specification lookup.
+      var identity="PACKAGE".equals(line.moduleType()) && line.manualIdentity()
+          ? packagePricingIdentity(line.materialNo(),line.specification(),line.unit(),master)
+          : new PackagePricingIdentity(line.materialNo(),line.specification(),line.unit(),false);
+      row.setMaterialCode(identity.materialCode()); row.setMaterialName(line.name());
+      row.setMaterialSpec(identity.specification());
+      if ("PACKAGE".equals(line.moduleType()) && master == null) {
+        row.setFrozenPricingUnit(identity.unit());
+      }
       row.setPriceOrgCode(root.getPriceOrgCode()); row.setBusinessUnitType(root.getBusinessUnitType());
       row.setLevel(1); row.setSortSeq(sequence++); row.setQtyPerParent(quantity); row.setQtyPerTop(quantity);
       row.setSourceLineKey("TECH:" + line.itemKey());
@@ -84,6 +98,13 @@ public class TechnicalBomContributions {
       result.add(row);
     }
     return List.copyOf(result);
+  }
+
+  record PackagePricingIdentity(String materialCode,String specification,String unit,boolean specificationOnly) {}
+
+  static PackagePricingIdentity packagePricingIdentity(String model,String specification,String unit,MaterialMasterRaw master) {
+    if(master!=null) return new PackagePricingIdentity(model,specification,master.getUnit(),false);
+    return new PackagePricingIdentity("",specification==null || specification.isBlank()?model:specification,unit,true);
   }
 
   private boolean isSolder(MaterialMasterRaw material) {

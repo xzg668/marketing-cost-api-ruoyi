@@ -70,6 +70,7 @@ class EffectiveTechnicalDataCostingIntegrationTest extends BomMapperTestBase {
             "lp_quote_cost_run_version", "lp_business_change_log",
             "lp_quote_tech_submission", "lp_quote_tech_package_item",
             "lp_quote_tech_aux_item", "lp_quote_tech_salary_item",
+            "lp_quote_tech_shared_module", "lp_quote_tech_price_claim",
             "lp_quote_tech_module", "lp_quote_tech_data_version",
             "lp_quote_tech_product", "lp_quote_tech_task")) {
           statement.execute("TRUNCATE TABLE " + table);

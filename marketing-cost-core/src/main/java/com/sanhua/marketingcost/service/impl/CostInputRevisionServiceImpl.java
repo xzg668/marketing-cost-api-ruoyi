@@ -54,6 +54,13 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
           + " AND n.material_name LIKE '%烧结基座%' AND n.material_name NOT LIKE '%毛坯%'"
           + " AND n.effective_material_shape IN ('MANUFACTURE','PURCHASE') LIMIT 1";
 
+  static final String OUTSOURCE_FEE_SCOPE_SQL =
+      "SELECT 1 FROM lp_quote_costing_workspace w JOIN lp_quote_effective_bom_node n"
+          + " ON n.build_batch_id=w.current_bom_build_batch_id"
+          + " WHERE w.oa_form_item_id=? AND w.period_month=? AND (n.effective_material_shape='OUTSOURCE'"
+          + " OR EXISTS (SELECT 1 FROM lp_bom_raw_hierarchy h WHERE h.id=n.source_hierarchy_id"
+          + " AND h.source_category IN ('委外加工件','委外加工','委外件','委外','OUTSOURCE'))) LIMIT 1";
+
   // Explicit purchase selections present in this product's current BOM need a
   // one-time rebuild under the corrected processing-layer recovery rule. Keep
   // the marker after the old recovery disappears so later retries reuse it.
@@ -232,7 +239,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "supplierSelectionPolicy", "MAIN_SUPPLIER_BEFORE_PRICE_SOURCE_V1");
     append(canonical, "orderPriceVersionPolicy", "SOURCE_APPROVAL_DATE_THEN_HIGHEST_V1");
     append(canonical, "makePartWeightPolicy", "U9_BOM_WEIGHT_SINGLE_OR_CMS_MATCH_V6");
-    append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_GROSS_MINUS_U9_NET_V1");
+    append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
     appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
@@ -251,6 +258,9 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     }
     if (!jdbcTemplate.queryForList(PROCESS_FEE_SHAPE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "processingFeeShapePolicy", "ACTUAL_OUTSOURCE_ONLY_V1");
+    }
+    if (!jdbcTemplate.queryForList(OUTSOURCE_FEE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
+      append(canonical, "outsourceProcessingFeePolicy", "EACH_EFFECTIVE_OUTSOURCE_OCCURRENCE_V1");
     }
     if (!jdbcTemplate.queryForList(PURCHASE_LAYER_SCRAP_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "purchaseLayerScrapPolicy", "SOLE_QUOTATION_PURCHASE_NO_PROCESSING_RECOVERY_V1");

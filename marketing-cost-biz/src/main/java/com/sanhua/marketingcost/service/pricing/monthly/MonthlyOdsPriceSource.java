@@ -35,10 +35,16 @@ public final class MonthlyOdsPriceSource {
       SupplierPriceSelectionService suppliers,MonthlyPriceDocumentCodec codec) {
     this.rows=rows;this.supplierInputs=supplierInputs;this.suppliers=suppliers;this.codec=codec;
   }
-  public Candidates orders(Context context,Set<MonthlyPriceRequest> requests) { return read(context,requests,false); }
-  public Candidates tiers(Context context,Set<MonthlyPriceRequest> requests) { return read(context,requests,true); }
+  public Candidates orders(Context context,Set<MonthlyPriceRequest> requests) { return read(context,requests,false,null); }
+  public Candidates tiers(Context context,Set<MonthlyPriceRequest> requests) { return read(context,requests,true,null); }
 
-  private Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean tier) {
+  Candidates comparablePrices(Context context,Set<MonthlyPriceRequest> requests,boolean tier,
+      Set<MonthlyPriceRequest> available) {
+    return read(context,requests,tier,available);
+  }
+
+  private Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean tier,
+      Set<MonthlyPriceRequest> comparableRequests) {
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();
     var groups=new TreeMap<String,Map<String,List<MonthlyPriceRequest>>>();
     for(var request:requests) {
@@ -65,10 +71,11 @@ public final class MonthlyOdsPriceSource {
         var decisions=new HashMap<String,SupplierPriceDecision>();
         if(!keys.isEmpty())supplierInputs.decisions(keys).forEach(row->decisions.put(row.getScopeKey(),row));
         for(String code:batch)for(var request:group.getValue().get(code))try {
-          var applicable=applicable(request,byCode.getOrDefault(code,List.of()));
+          var applicable=applicable(context,request,byCode.getOrDefault(code,List.of()),comparableRequests!=null);
           if(applicable.isEmpty())continue;
           if(!"CNY".equals(request.family().currency()))throw new IllegalArgumentException("ODS价格不能猜测币种转换");
           if(request.family().taxBasis()!=TaxBasis.EXCLUDED)continue;
+          if(comparableRequests!=null) comparableRequests.add(request);
           var actualRatios=ratios.getOrDefault(code,List.of());
           var decision=decisions.get(SupplierPriceSelectionService.scopeKey(scope(context,request.priceOrgCode(),code,tier)));
           var candidate=tier?tier(context,request,applicable,actualRatios,decision,problems)
@@ -84,12 +91,23 @@ public final class MonthlyOdsPriceSource {
     return new Candidates(values,problems);
   }
 
-  private List<OdsMaterialPriceRow> applicable(MonthlyPriceRequest request,List<OdsMaterialPriceRow> raw) {
+  private List<OdsMaterialPriceRow> applicable(Context context,MonthlyPriceRequest request,
+      List<OdsMaterialPriceRow> raw,boolean comparison) {
     String specified=SupplierSupplyRatioNormalizeUtils.normalizeToNull(request.family().requestedSupplierCode());
     return raw.stream()
+        .filter(row->PurchasePriceApproval.availableBefore(row.getSource(),context.month()))
         .filter(row->request.matchesSpecification(row.getSpec()))
+        .filter(row->!comparison || comparable(context,request,row))
         .filter(row->specified==null || specified.equals(SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode())))
         .sorted(Comparator.comparing(OdsMaterialPriceRow::getId)).toList();
+  }
+
+  private boolean comparable(Context context,MonthlyPriceRequest request,OdsMaterialPriceRow row) {
+    if (PurchasePriceApproval.parse(row.getSource())==null || row.getUnit()==null
+        || !request.family().unit().equals(row.getUnit().strip())) return false;
+    LocalDate asOf=context.priceAsOfTime().toLocalDate();
+    LocalDate from=date(row.getEffDate()),to=date(row.getExpDate());
+    return (from==null || !from.isAfter(asOf)) && (to==null || !to.isBefore(asOf));
   }
 
   private Candidate order(Context context,MonthlyPriceRequest request,List<OdsMaterialPriceRow> raw,

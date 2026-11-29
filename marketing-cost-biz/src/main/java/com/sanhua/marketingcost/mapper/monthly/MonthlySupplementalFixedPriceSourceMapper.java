@@ -50,8 +50,9 @@ public interface MonthlySupplementalFixedPriceSourceMapper {
   List<Ownership> owners(@Param("unit") String unit,@Param("codes") Collection<String> codes);
 
   @Select("""
-    <script>SELECT p.* FROM lp_price_fixed_item p JOIN lp_quote_tech_price_claim c ON c.material_code=p.material_code
-      JOIN lp_quote_tech_module m ON m.id=c.owner_module_id AND m.current_version_id=p.technical_version_id
+    <script>SELECT DISTINCT p.* FROM lp_price_fixed_item p
+      JOIN lp_quote_tech_module m ON m.current_version_id=p.technical_version_id
+      JOIN lp_quote_tech_price_claim c ON c.owner_module_id=m.id
       WHERE p.source_kind='TECH_SUPPLEMENTAL' AND p.business_unit_type=#{unit} AND c.material_code IN
       <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach> ORDER BY p.id DESC</script>
     """)

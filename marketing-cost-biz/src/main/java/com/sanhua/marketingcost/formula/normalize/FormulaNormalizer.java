@@ -95,6 +95,18 @@ public class FormulaNormalizer {
     return cleanup(s);
   }
 
+  /** Technical manual formulas remain text until finance imports them. Inspect only the
+   * existing row-local parameter aliases, without requiring an executable expression. */
+  public java.util.Set<String> rowLocalParameters(String raw) {
+    if (raw == null || raw.isBlank()) return java.util.Set.of();
+    String tagged = tagRowLocalTokens(stripUnitAnnotations(normalizeBrackets(raw)));
+    var tokens = java.util.regex.Pattern.compile("\\[(blank_weight|net_weight|process_fee|agent_fee)\\]",
+        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(tagged);
+    var result = new java.util.LinkedHashSet<String>();
+    while (tokens.find()) result.add(tokens.group(1).toLowerCase(java.util.Locale.ROOT));
+    return java.util.Set.copyOf(result);
+  }
+
   // ============================ 阶段 1 ============================
 
   /**

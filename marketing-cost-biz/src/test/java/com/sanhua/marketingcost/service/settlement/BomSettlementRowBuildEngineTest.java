@@ -388,6 +388,18 @@ class BomSettlementRowBuildEngineTest {
   }
 
   @Test
+  void effectivePurchaseShapeOverridesOldOutsourceProductionCategory() {
+    var purchased = fullNode("A", "P", "P", 1, "/P/A/", 1, "阀体", "采购件",
+        "委外加工件", "12", "普通物料", null, "主制造", LocalDate.of(2026, 1, 1), null);
+    var result = engine.build(request(List.of(
+        node("P", "P", null, 0, "/P/", 0, "组件", null), purchased), List.of()));
+    assertThat(result.costingRows()).singleElement().satisfies(row -> {
+      assertThat(row.getMaterialCode()).isEqualTo("A");
+      assertThat(row.getSettlementRowType()).isEqualTo("DEFAULT_LEAF");
+    });
+  }
+
+  @Test
   @DisplayName("末级采购件未上卷且直接父件是委外加工件时，额外输出父件委外加工费行")
   void defaultLeafWithDirectOutsourcedParentAddsProcessingFee() {
     BomSettlementRowBuildResult result = engine.build(request(List.of(
@@ -437,8 +449,8 @@ class BomSettlementRowBuildEngineTest {
   }
 
   @Test
-  @DisplayName("末级采购件未上卷但委外件不是直接父件时，不额外输出委外加工费行")
-  void defaultLeafOnlyChecksDirectOutsourcedParentForProcessingFee() {
+  @DisplayName("采购叶子隔着制造件时，仍计入上层委外件加工费")
+  void outsourcedAncestorAboveManufacturingIsCharged() {
     BomSettlementRowBuildResult result = engine.build(request(List.of(
         node("P", "P", null, 0, "/P/", 0, "组件", null),
         fullNode(
@@ -451,9 +463,8 @@ class BomSettlementRowBuildEngineTest {
     ), List.of()));
 
     assertThat(result.costingRows()).extracting(BomCostingRow::getMaterialCode)
-        .containsExactly("RAW-1");
-    assertThat(result.costingRows()).noneMatch(row -> "OUTSOURCED_PROCESS_FEE".equals(row.getSettlementRowType()));
-    assertThat(result.stats().extraRowBucketCount()).isZero();
+        .containsExactly("OUT-1", "RAW-1");
+    assertThat(result.stats().extraRowBucketCount()).isEqualTo(1);
   }
 
   @Test

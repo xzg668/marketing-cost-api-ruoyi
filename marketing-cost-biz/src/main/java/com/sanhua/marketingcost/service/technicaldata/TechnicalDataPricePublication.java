@@ -46,7 +46,7 @@ public class TechnicalDataPricePublication {
     if (content==null || content.items()==null) return;
     if(pendingState!=null) pendingState.changed(new TechnicalDataPendingState.Change(java.util.Set.of("PRICE"),task.getBusinessUnitType(),content.items().stream().map(PriceItem::materialNo).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()),java.util.Set.of()));
     for (var item:content.items()) {
-      var owner=ownership.find(item.materialNo());
+      var owner=ownership.find(item.claimKey(task.getBusinessUnitType()));
       if(owner==null || !Objects.equals(owner.productId(),product.getId())) throw new IllegalStateException(item.materialNo()+" 价格办理来源不一致");
       var issues=TechnicalDataPriceRules.validate(item);
       if(!issues.isEmpty()) throw new IllegalStateException(String.join("；",issues));
@@ -61,7 +61,7 @@ public class TechnicalDataPricePublication {
     if(!existing.isEmpty()) return;
     var row=new PriceFixedItem(); row.setSourceKind("TECH_SUPPLEMENTAL"); row.setTechnicalVersionId(version.getId()); row.setTechnicalItemKey(item.itemKey());
     row.setTechnicalPublicationStatus("AVAILABLE"); row.setTechnicalPublicationMessage("技术资料已提交，固定不含税价可用");
-    row.setMaterialCode(item.materialNo()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit()); row.setBusinessUnitType(task.getBusinessUnitType());
+    row.setMaterialCode(item.materialNo()); row.setSpecModel(item.specification()); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit()); row.setBusinessUnitType(task.getBusinessUnitType());
     row.setSourceType("PURCHASE_FIXED"); row.setSourceName("技术补录"); row.setSourceSystem("TECH_SUPPLEMENTAL");
     row.setSourceBatchNo("TECH:"+version.getId()); row.setFixedPrice(item.unitPrice()); row.setTaxIncluded(0);
     row.setEffectiveFrom(LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE).toLocalDate()); row.setEffectiveTo(null);
@@ -72,7 +72,7 @@ public class TechnicalDataPricePublication {
     var existing=linked.selectList(Wrappers.lambdaQuery(PriceLinkedItem.class).eq(PriceLinkedItem::getTechnicalVersionId,version.getId()).eq(PriceLinkedItem::getTechnicalItemKey,item.itemKey()));
     if(!existing.isEmpty() && "AVAILABLE".equals(existing.getFirst().getTechnicalPublicationStatus())) return;
     var row=new PriceLinkedItem(); row.setSourceKind("TECH_SUPPLEMENTAL"); row.setTechnicalVersionId(version.getId()); row.setTechnicalItemKey(item.itemKey());
-    row.setTechnicalPublicationStatus("FAILED"); row.setMaterialCode(item.materialNo()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit());
+    row.setTechnicalPublicationStatus("FAILED"); row.setMaterialCode(item.materialNo()); row.setSpecModel(item.specification()); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit());
     row.setBusinessUnitType(task.getBusinessUnitType()); row.setPricingMonth(product.getAccountingMonth()); row.setSourceName("技术补录");
     row.setFormulaExpr(item.formula()); row.setFormulaExprCn(item.reference().formulaText()); row.setTaxIncluded(item.reference().taxIncluded());
     row.setEffectiveFrom(LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE).toLocalDate()); row.setEffectiveTo(null); row.setDeleted(0);

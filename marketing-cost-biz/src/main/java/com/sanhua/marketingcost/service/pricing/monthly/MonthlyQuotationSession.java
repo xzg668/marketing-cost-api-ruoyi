@@ -14,11 +14,16 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
   private final MonthlyPriceStorage storage;
   private final MonthlyPriceDocumentCodec codec;
   private final BoardTerms boardTerms;
+  private final boolean inspection;
   private final Map<Input, Value> values = new LinkedHashMap<>();
   private final Map<MonthlyPriceRequest, Value> capturedValues = new LinkedHashMap<>();
   private final Map<MonthlyPriceFamilyKey, List<Value>> capturedFamilies = new HashMap<>();
   private final Map<String, MonthlyAdoptionPlan.Use> uses = new LinkedHashMap<>();
   private MonthlyBomPricingScope.Scope bomScope;
+  private final Map<Input,MonthlyMaterialPrices.Problem> inspectedProblems=new LinkedHashMap<>();
+
+  @Override public Read inspected() { return new Read(values,inspectedProblems); }
+
 
   public MonthlyQuotationSession(MonthlyMaterialPrices.Context context, BigDecimal customerCopper,
       MonthlyQuotationPrices prices, MonthlyPriceScenarios scenarios, MonthlyPriceStorage storage,
@@ -44,6 +49,12 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
   public MonthlyQuotationSession(MonthlyMaterialPrices.Context context, CustomerMaterialPrices customerPrices,
       MonthlyQuotationPrices prices, MonthlyPriceScenarios scenarios, MonthlyPriceStorage storage,
       MonthlyPriceDocumentCodec codec, boolean finalTender) {
+    this(context,customerPrices,prices,scenarios,storage,codec,finalTender,false);
+  }
+  public MonthlyQuotationSession(MonthlyMaterialPrices.Context context,CustomerMaterialPrices customerPrices,
+      MonthlyQuotationPrices prices,MonthlyPriceScenarios scenarios,MonthlyPriceStorage storage,
+      MonthlyPriceDocumentCodec codec,boolean finalTender,boolean inspection) {
+    this.inspection=inspection;
     this.context = Objects.requireNonNull(context);
     this.customerPrices = Objects.requireNonNull(customerPrices);
     this.prices = Objects.requireNonNull(prices);
@@ -74,6 +85,21 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
   }
 
   @Override public Read read(Collection<Input> inputs) {
+    if(!inspection) return readInputs(inputs);
+    try { return readInputs(inputs); }
+    catch(RuntimeException failure) {
+      var reason=failure instanceof MonthlyPriceProblem problem?problem.reason():MonthlyAdoptionRetryPolicy.Failure.EVIDENCE_UNAVAILABLE;
+      var problem=new MonthlyMaterialPrices.Problem(reason,"价格来源读取失败，请重试；已确认的其他需求保留");
+      var known=new LinkedHashMap<Input,Value>();var failed=new LinkedHashMap<Input,MonthlyMaterialPrices.Problem>();
+      for(var input:inputs) {
+        if(values.containsKey(input)) known.put(input,values.get(input));
+        else { failed.put(input,problem);inspectedProblems.put(input,problem); }
+      }
+      return new Read(known,failed);
+    }
+  }
+
+  private Read readInputs(Collection<Input> inputs) {
     var missing = new LinkedHashMap<Input, MonthlyQuotationPrices.Item>();
     var issues = new LinkedHashMap<Input, MonthlyMaterialPrices.Problem>();
     for (var input : inputs) if (!values.containsKey(input)) {
@@ -123,6 +149,8 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
     }
     var result = new LinkedHashMap<Input, Value>();
     for (var input : inputs) if (values.containsKey(input)) result.put(input, values.get(input));
+    inspectedProblems.putAll(issues);
+    values.keySet().forEach(inspectedProblems::remove);
     return new Read(result, issues);
   }
 

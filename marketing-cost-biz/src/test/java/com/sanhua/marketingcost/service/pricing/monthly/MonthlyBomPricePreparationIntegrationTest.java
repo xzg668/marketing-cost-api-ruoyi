@@ -65,12 +65,24 @@ class MonthlyBomPricePreparationIntegrationTest {
     jdbc = new JdbcTemplate(ds);
     assertThat(jdbc.queryForObject("SELECT @@version",String.class)).startsWith(System.getProperty("mpp.mysql.expected-version","8.4"));
     jdbc.execute("CREATE TABLE lp_quote_tech_data_version(id BIGINT PRIMARY KEY)");
+    jdbc.execute("""
+        CREATE TABLE lp_material_master_raw (
+          organization_code VARCHAR(64) NOT NULL, material_code VARCHAR(64) NOT NULL,
+          bare_code VARCHAR(64), active_flag TINYINT NOT NULL,
+          PRIMARY KEY (organization_code,material_code)
+        ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """);
     new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/pre-v342-schema.sql")).execute(ds);
     for (String file : List.of("V342__monthly_material_price_storage.sql", "V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")) {
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+file),"/tmp/patch.sql");
       var applied = MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp06_scope_test < /tmp/patch.sql");
       assertThat(applied.getExitCode()).withFailMessage(applied.getStderr()).isZero();
     }
+    // Other source tables required by V399 are outside this fixture.
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/V402__household_inquiry_bare_code_match.sql"),"/tmp/patch.sql");
+    var bareCodeMigration = MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp06_scope_test < /tmp/patch.sql");
+    assertThat(bareCodeMigration.getExitCode()).withFailMessage(bareCodeMigration.getStderr()).isZero();
     var config = new org.apache.ibatis.session.Configuration(); config.setMapUnderscoreToCamelCase(true);
     config.addMapper(MonthlyPriceStorageMapper.class); config.addMapper(MonthlyPriceLinkMapper.class);
     config.addMapper(HouseholdInquiryStorageMapper.class); config.addMapper(com.sanhua.marketingcost.mapper.household.HouseholdInquiryQueryMapper.class);
@@ -80,7 +92,7 @@ class MonthlyBomPricePreparationIntegrationTest {
     mapper = sql.getMapper(MonthlyPriceStorageMapper.class); links = sql.getMapper(MonthlyPriceLinkMapper.class);
     storage = new MonthlyPriceStorage(mapper,codec,links); transactions = new DataSourceTransactionManager(ds);
     var sourceStorage = new HouseholdInquiryStorage(sql.getMapper(HouseholdInquiryStorageMapper.class),codec);
-    household = new HouseholdMonthlyPriceSource(sourceStorage,codec, org.mockito.Mockito.mock(com.sanhua.marketingcost.service.MaterialPricePriorityService.class), org.mockito.Mockito.mock(com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.class));
+    household = new HouseholdMonthlyPriceSource(sourceStorage,codec, org.mockito.Mockito.mock(com.sanhua.marketingcost.service.MaterialPricePriorityService.class), org.mockito.Mockito.mock(com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.class), mapper);
     inquiries = new HouseholdInquiryService(sql.getMapper(com.sanhua.marketingcost.mapper.household.HouseholdInquiryQueryMapper.class),
         sourceStorage,new HouseholdInquiryWorkbookParser(),new HouseholdInquiryFiles(java.nio.file.Files.createTempDirectory("mpp06-household-").toString()),
         codec,transactions,new ObjectMapper());
@@ -141,6 +153,40 @@ class MonthlyBomPricePreparationIntegrationTest {
   static List<Node> pricedLeafTree(MonthlyPriceRequest a) {
     return List.of(new Node("TOP","TOP",null,request("TOP"),BigDecimal.ONE),
         new Node("TOP/A",a.family().materialCode(),"TOP",a,BigDecimal.ONE));
+  }
+
+  @Test void bareCoilAdoptsTheUniqueComponentInquiryAndKeepsItsOwnCostIdentity() throws Exception {
+    var coil = request("108200130");
+    jdbc.update("INSERT INTO lp_material_master_raw VALUES ('COMMERCIAL','1108900000150','108200130',1),"
+        + "('COMMERCIAL','1108900030308','108200130',1)");
+    publish("1108900000150", "21.0596");
+    var module = module(Map.of(), new HashSet<>());
+    var plan = plan(module, pricedLeafTree(coil), coil);
+    assertThat(plan.selections()).containsOnlyKeys(coil);
+    assertThat(household.read(context(), Set.of(coil), false).values()).isEmpty();
+    assertThat(household.read(context(), Set.of(request("108200130", "220"))).values()).isEmpty();
+    var adopted = module.adopt(context(), plan).plan().selections().get(coil);
+    assertThat(adopted.fact().price()).isEqualByComparingTo("21.0596");
+    assertThat(adopted.applicability().matches(request("108200130", "220"))).isFalse();
+    var evidence = new ObjectMapper().readTree(adopted.fact().evidence().json());
+    assertThat(evidence.at("/match/kind").asText()).isEqualTo("BARE_CODE");
+    assertThat(evidence.at("/match/matchedValue").asText()).isEqualTo("1108900000150");
+    assertThat(jdbc.queryForObject("SELECT material_code FROM lp_material_monthly_price WHERE id=?",
+        String.class, adopted.monthlyPriceId())).isEqualTo("108200130");
+    assertThat(module.lookup(Set.of(coil)).values().get(coil).monthlyPriceId()).isEqualTo(adopted.monthlyPriceId());
+    jdbc.update("UPDATE lp_material_master_raw SET active_flag=0 WHERE material_code='1108900000150'");
+    assertThat(module.lookup(Set.of(coil)).missing()).containsExactly(coil);
+    assertThatThrownBy(() -> module.adopt(context(), plan)).isInstanceOfSatisfying(MonthlyPriceProblem.class,
+        problem -> assertThat(problem.reason()).isEqualTo(MonthlyAdoptionRetryPolicy.Failure.REPLAN_REQUIRED));
+    jdbc.update("UPDATE lp_material_master_raw SET active_flag=1 WHERE material_code='1108900000150'");
+    publish("1108900030308", "22.50");
+    assertThat(module.lookup(Set.of(coil)).missing()).containsExactly(coil);
+    assertThat(module.resolveCandidates(context(), Set.of(coil)).problems().get(coil).message())
+        .contains("1108900000150", "1108900030308");
+    assertThat(module.readByIds("COMMERCIAL", Set.of(adopted.monthlyPriceId()))).containsKey(adopted.monthlyPriceId());
+    publish("108200130", "18.00");
+    assertThat(module.resolveCandidates(context(), Set.of(coil)).values().get(coil).selection().fact().price())
+        .isEqualByComparingTo("18.00");
   }
   static MonthlyAdoptionPlan plan(MonthlyMaterialPrices module,List<Node> nodes,MonthlyPriceRequest a) {
     // This is an actual purchased leaf. Its scrap formula dependency is not a child BOM path.

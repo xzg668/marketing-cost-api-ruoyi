@@ -5,6 +5,10 @@ import com.sanhua.marketingcost.dto.PackageSnapshotRequest;
 import com.sanhua.marketingcost.dto.PackageSnapshotResult;
 
 public interface PackageComponentSnapshotService {
+  PackageSnapshotResult previewInput(PackageSnapshotRequest request,
+      com.sanhua.marketingcost.entity.BomRawHierarchy parent,
+      java.util.List<com.sanhua.marketingcost.entity.BomRawHierarchy> children);
+
 
   PackageSnapshotResult ensureSnapshot(PackageSnapshotRequest request);
 

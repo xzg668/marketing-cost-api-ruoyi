@@ -79,6 +79,14 @@ public class BomRawHierarchy {
   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
   private BigDecimal frozenU9ParentBaseQty;
 
+  /** Technical input's explicit purchasing unit, carried with the immutable source rows. */
+  @TableField(exist = false)
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private String frozenPricingUnit;
+
+  public String getFrozenPricingUnit() { return frozenPricingUnit; }
+  public void setFrozenPricingUnit(String value) { frozenPricingUnit = value; }
+
   public BigDecimal getFrozenU9ParentBaseQty() {
     return frozenU9ParentBaseQty;
   }

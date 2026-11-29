@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Import;
     com.sanhua.marketingcost.service.technicaldata.TechnicalBomSavedSourceQuery.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalBomCostingInputs.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalBomPackageInputs.class,
         com.sanhua.marketingcost.service.technicaldata.TechnicalBomModuleCoverage.class,
     com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.class,
     com.sanhua.marketingcost.service.impl.QuoteBatchCostRunServiceImpl.class,
@@ -38,9 +39,9 @@ import org.springframework.context.annotation.Import;
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataMaterialPriceQuery.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingPrices.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingReuseQuery.class,
-    com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataAuxiliarySourceQuery.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataAttachmentStore.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalDataAttachmentLifecycle.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataSolderSourceQuery.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataAuxiliaryUploadParser.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataSalaryUploadParser.class

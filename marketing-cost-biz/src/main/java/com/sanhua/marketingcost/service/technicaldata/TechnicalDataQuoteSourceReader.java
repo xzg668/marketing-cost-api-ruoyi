@@ -108,13 +108,13 @@ public class TechnicalDataQuoteSourceReader {
     return inspect(form, item, month, workspace, mixedPrice ? null : selected, true).source().check();
   }
 
-  /** 进入补录只使用一键核算已固化的检查结果，不再重复访问九个资料源。 */
+  /** 进入补录使用工作台已确认的检查结果，不重复访问九个资料源。 */
   @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
   public Source readChecked(Long itemId, String month) {
     var context = lockContext(itemId, month);
     TechnicalDataSourceCheckResponse check;
     try {
-      check = store.read(context.workspace());
+      check = store.readForEntry(context.workspace());
     } catch (IllegalStateException exception) {
       throw error(TechnicalDataTaskErrorCode.VERSION_CONFLICT,
           exception.getMessage() + "，请重新发起核算");

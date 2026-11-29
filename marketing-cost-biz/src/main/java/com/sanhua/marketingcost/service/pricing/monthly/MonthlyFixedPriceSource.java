@@ -42,7 +42,10 @@ public final class MonthlyFixedPriceSource {
         var scopes=new HashMap<String,SupplierPriceScope>();for(String code:ratioCodes)if(byCode.get(code).size()>1)scopes.put(code,scope(context,organization.getKey(),code));
         var decisions=new HashMap<String,SupplierPriceDecision>();if(!scopes.isEmpty())supplierInputs.decisions(scopes.values().stream().map(SupplierPriceSelectionService::scopeKey).distinct().toList()).forEach(row->decisions.put(row.getScopeKey(),row));
         for(String code:batch)for(var request:organization.getValue().get(code)){
-          var candidates=byCode.getOrDefault(code,List.of()).stream().filter(row->request.matchesSpecification(row.getSpecModel())).toList();
+          var candidates=byCode.getOrDefault(code,List.of()).stream()
+              .filter(row->request.matchesSpecification(row.getSpecModel()))
+              .filter(row->PurchasePriceApproval.availableBefore(row.getRemark(),context.month()))
+              .toList();
           if(currentOnly!=null) {
             String month=context.month().toString();
             String chosenMonth=currentOnly?month:candidates.stream().map(PriceFixedItem::getPricingMonth).filter(Objects::nonNull).filter(m->m.compareTo(month)<=0).max(String::compareTo).orElse(month);
@@ -81,7 +84,8 @@ public final class MonthlyFixedPriceSource {
     for(var row:candidates){
       String supplier=SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode());if(supplier==null)throw new IllegalArgumentException("固定采购价缺少供应商代码");
       var old=result.get(supplier);if(old==null){result.put(supplier,row);continue;}
-      int order=Comparator.comparing(PriceFixedItem::getEffectiveFrom,Comparator.nullsFirst(Comparator.naturalOrder()))
+      int order=PurchasePriceApproval.compareDates(row.getRemark(),old.getRemark());
+      if(order==0) order=Comparator.comparing(PriceFixedItem::getEffectiveFrom,Comparator.nullsFirst(Comparator.naturalOrder()))
           .thenComparing(PriceFixedItem::getEffectiveTo,Comparator.nullsFirst(Comparator.naturalOrder())).compare(row,old);
       if(order>0)result.put(supplier,row);else if(order==0 && row.getFixedPrice().compareTo(old.getFixedPrice())!=0)throw new IllegalArgumentException("同供应商同有效期间存在冲突价格");
     }

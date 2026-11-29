@@ -561,10 +561,12 @@ public class FinancePricePrepareServiceImpl implements FinancePricePrepareServic
         requireSame(componentKey, "副产品废料重", oa.getRecoveredScrapWeightG(), finance.getRecoveredScrapWeightG());
         if (monthlyEvidence.read(sourceItem) != null) {
           validateMonthlyMakePrice(sourceItem, oa.getChildMaterialNo(), oa.getRawInputSnapshotJson(),
-              finance.getRawInputSnapshotJson(), oa.getRawUnitPrice(), finance.getRawUnitPrice());
+              finance.getRawInputSnapshotJson(), oa.getRawUnitPrice(), finance.getRawUnitPrice(),
+              com.sanhua.marketingcost.service.MakePartConsumption.rawQuantity(oa));
           if (!Boolean.TRUE.equals(oa.getNoScrapConfirmed()))
             validateMonthlyMakePrice(sourceItem, oa.getScrapCode(), oa.getScrapInputSnapshotJson(),
-                finance.getScrapInputSnapshotJson(), oa.getScrapUnitPrice(), finance.getScrapUnitPrice());
+                finance.getScrapInputSnapshotJson(), oa.getScrapUnitPrice(), finance.getScrapUnitPrice(),
+                com.sanhua.marketingcost.service.MakePartConsumption.scrapQuantityKg(oa));
         }
       }
       if (monthlyEvidence.read(sourceItem) != null) {
@@ -575,11 +577,12 @@ public class FinancePricePrepareServiceImpl implements FinancePricePrepareServic
   }
 
   private void validateMonthlyMakePrice(PricePrepareItem parent, String code, String source,
-      String finance, BigDecimal p1, BigDecimal p0) {
+      String finance, BigDecimal p1, BigDecimal p0, BigDecimal physicalQuantity) {
     var captured = monthlyCodec.decode(source, MonthlyPreparationPrice.class);
     requireSame(code, "制造基础月价", captured, monthlyCodec.decode(finance, MonthlyPreparationPrice.class));
     requireSame(code, "制造基础料号", code, captured.request().family().materialCode());
-    requireSame(code, "制造基础采用依据", captured.selection(),
+    // Zero consumption is not adopted by the monthly plan; keep validating its saved P0/P1 evidence.
+    if (physicalQuantity.signum() != 0) requireSame(code, "制造基础采用依据", captured.selection(),
         monthlyEvidence.read(parent).plan().selections().get(captured.request()));
     requireAmount(p1, captured.customerPrice().multiply(captured.unitPriceMultiplier()), "制造基础 P1");
     requireAmount(p0, captured.financialPrice().multiply(captured.unitPriceMultiplier()), "制造基础 P0");

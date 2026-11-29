@@ -61,6 +61,23 @@ public class MonthlySnapshotU9BomGateway implements CurrentU9BomGateway {
     return createSnapshot(context, identity, null);
   }
 
+  /** Existing complete cards retain priority. Preview never repairs a legacy card or claims a new one. */
+  @Override
+  @Transactional(readOnly = true)
+  public CurrentU9BomResult preview(QuoteBomReadContext context) {
+    var identity = U9MonthlySnapshotIdentity.from(context);
+    var existing = mapper.selectU9MonthlyByIdentity(identity.identityKey());
+    if (existing != null && STATUS_SUCCESS.equals(existing.getSyncStatus())) {
+      return details.load(existing.getId()).isEmpty()
+          ? CurrentU9BomResult.error("当月U9卡片缺少明细，请在原核算流程核实来源") : restored(existing);
+    }
+    if (existing != null && !STATUS_NOT_FOUND.equals(existing.getSyncStatus())) return restored(existing);
+    var live = liveGateway.readLive(context);
+    if (live == null) return CurrentU9BomResult.error("U9正式查询没有返回结果");
+    return existing != null && live.status() == CurrentU9BomResult.Status.NOT_FOUND
+        ? live.withMonthlySnapshot(existing.getId(), false) : live;
+  }
+
   private CurrentU9BomResult reuseAvailable(
       QuoteBomReadContext context,
       U9MonthlySnapshotIdentity identity,

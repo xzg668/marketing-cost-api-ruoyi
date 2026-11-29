@@ -42,6 +42,18 @@ class TechnicalBomContributionsTest {
     assertThat(tree).hasSize(1);
   }
 
+  @Test void codedPackageWithoutAnArchiveInTheQuoteOrganizationKeepsItsCodeAndSavedUnit() {
+    use(List.of(line("PACKAGE", "board", "250030015", "0.02", "块")));
+    var quote = row("PRODUCT", 0, "/PRODUCT/");
+    quote.setPriceOrgCode("220");
+    var result = service.merge(10L, "2026-09", List.of(quote));
+    var board = result.getLast();
+    assertThat(board.getMaterialCode()).isEqualTo("250030015");
+    assertThat(board.getPriceOrgCode()).isEqualTo("220");
+    assertThat(board.getFrozenPricingUnit()).isEqualTo("块");
+    assertThat(board.getQtyPerTop()).isEqualByComparingTo("0.02");
+  }
+
   @Test void replacesDrawingSolderAndConvertsKgToPurchaseGramsWithoutRoundingSmallQuantities() {
     use(List.of(line("SOLDER","weld-1","WELD","0.00000000001","kg")));
     when(materials.selectByLatestBatchAndCodes(anyList(),isNull(),eq("COMMERCIAL")))
@@ -84,6 +96,28 @@ class TechnicalBomContributionsTest {
         .thenReturn(List.of(master("WELD","kg","181811435")));
     assertThatThrownBy(() -> service.merge(10L,"2026-09",List.of(row("PRODUCT",0,"/PRODUCT/"))))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("分类已变化");
+  }
+
+  @Test void unknownManualModelsCarryDifferentSpecificationsAndExplicitUnitsIntoTheOriginalBom() {
+    use(List.of(new MaterialLine("PACKAGE", "a", "SAME-MODEL", "箱", new BigDecimal("0.01"), "只", 30L, "A", true),
+        new MaterialLine("PACKAGE", "b", "SAME-MODEL", "箱", new BigDecimal("0.02"), "只", 30L, "B", true)));
+    var result = service.merge(10L, "2026-09", List.of(row("PRODUCT", 0, "/PRODUCT/")));
+    assertThat(result.subList(1, 3)).extracting(BomRawHierarchy::getMaterialCode).containsOnly("");
+    assertThat(result.subList(1, 3)).extracting(BomRawHierarchy::getMaterialSpec).containsExactly("A", "B");
+    assertThat(result.subList(1, 3)).extracting(BomRawHierarchy::getFrozenPricingUnit).containsOnly("只");
+    assertThat(result).extracting(BomRawHierarchy::getPath).doesNotHaveDuplicates();
+  }
+
+  @Test void manualRealMaterialRetainsItsCodeAndUnknownModelWithoutSpecificationUsesTheModel() {
+    when(materials.selectByLatestBatchAndCodes(anyList(), isNull(), eq("COMMERCIAL")))
+        .thenReturn(List.of(master("BOX", "pcs", "PACK")));
+    use(List.of(new MaterialLine("PACKAGE", "a", "BOX", "箱", BigDecimal.ONE, "pcs", 30L, null, true),
+        new MaterialLine("PACKAGE", "b", "MODEL", "箱", BigDecimal.ONE, "pcs", 30L, null, true)));
+    var result = service.merge(10L, "2026-09", List.of(row("PRODUCT", 0, "/PRODUCT/")));
+    assertThat(result.get(1).getMaterialCode()).isEqualTo("BOX");
+    assertThat(result.get(1).getFrozenPricingUnit()).isNull();
+    assertThat(result.get(2).getMaterialCode()).isEmpty();
+    assertThat(result.get(2).getMaterialSpec()).isEqualTo("MODEL");
   }
 
   private void use(List<MaterialLine> lines) {

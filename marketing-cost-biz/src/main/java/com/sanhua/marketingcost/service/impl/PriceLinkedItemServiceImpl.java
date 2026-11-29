@@ -617,7 +617,11 @@ public class PriceLinkedItemServiceImpl implements PriceLinkedItemService {
         response.setSkipped(response.getSkipped() + 1);
         continue;
       }
-      String validateError = validateRow(row);
+      boolean specificationOnly=technicalRow!=null && row!=null && !StringUtils.hasText(row.getMaterialCode())
+          && technicalPlan.scope().items().stream().anyMatch(source->source.itemKey().equals(technicalRow.itemKey())
+              && !StringUtils.hasText(source.materialNo()) && StringUtils.hasText(source.specification())
+              && Objects.equals(source.specification(),trim(row.getSpecModel())));
+      String validateError = specificationOnly ? null : validateRow(row);
       if (validateError != null) {
         response
             .getErrors()
@@ -1872,7 +1876,7 @@ public class PriceLinkedItemServiceImpl implements PriceLinkedItemService {
     item.setSupplierCode(trim(row.getSupplierCode()));
     item.setPurchaseClass(row.getPurchaseClass());
     item.setMaterialName(row.getMaterialName());
-    item.setMaterialCode(trim(row.getMaterialCode()));
+    item.setMaterialCode(plan!=null && !StringUtils.hasText(row.getMaterialCode())?"":trim(row.getMaterialCode()));
     item.setSpecModel(trim(row.getSpecModel()));
     item.setUnit(row.getUnit());
     // Plan B T6 收尾：formulaExpr 存规范化结果（[code] 形式），formulaExprCn 统一由

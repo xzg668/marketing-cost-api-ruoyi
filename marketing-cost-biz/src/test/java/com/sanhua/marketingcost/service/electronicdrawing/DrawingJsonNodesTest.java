@@ -90,6 +90,70 @@ class DrawingJsonNodesTest {
   }
 
   @Test
+  void pdfCellsHandleWrappingAndWhitespaceWithoutChangingTheProviderResponse() {
+    String weight = "2345\n40.3\n9";
+    var raw = com.sanhua.marketingcost.integration.drawing.DrawingVerificationFixtures.drawing(
+        "wrapped-weight", "PRODUCT-MX", List.of(
+            List.of("1", "  ASSEM\n BLY  ", "  211A\n 板换组件  ", " 1\u00a0 5\\n 0 ",
+                "  TP2\n Y  ", " B\t ", " C\u3000", weight, " 自制\r\n 待核对 "),
+            List.of(" 1\u3000.\\n01 ", "  PLATE B  ", "板片", "2", "", "", "", " 719. 　 6 ", "")));
+    String original = raw.toString();
+    var payload = new com.sanhua.marketingcost.integration.drawing.DrawingVerificationCodec(new ObjectMapper()).parse(original);
+
+    var nodes = DrawingJsonNodes.forProduct(payload.summary(), "PRODUCT-MX");
+
+    var first = nodes.getFirst();
+    assertThat(first.getReferenceWeight()).isEqualByComparingTo("234540.39");
+    assertThat(first.getQty()).isEqualByComparingTo("150");
+    assertThat(first.getDrawingCode()).isEqualTo("ASSEMBLY");
+    assertThat(first.getSourceName()).isEqualTo("211A 板换组件");
+    assertThat(first.getMaterial()).isEqualTo("TP2 Y");
+    assertThat(first.getImportanceClass()).isEqualTo("B");
+    assertThat(first.getHsfRiskClass()).isEqualTo("C");
+    assertThat(first.getSourceRemark()).isEqualTo("自制 待核对");
+    assertThat(nodes.get(1).getParentSourceSequence()).isEqualTo("G1:R1");
+    assertThat(nodes.get(1).getDrawingCode()).isEqualTo("PLATE B");
+    assertThat(nodes.get(1).getReferenceWeight()).isEqualByComparingTo("719.6");
+    assertThat(nodes).allSatisfy(node -> assertThat(node.getReferenceWeightUnit()).isEqualTo("g"));
+    assertThat(payload.summary().data().get("PRODUCT-MX").params().items().getFirst().weight()).isEqualTo(weight);
+    assertThat(payload.rawJson()).isEqualTo(original);
+  }
+
+  @Test
+  void normalizedNumbersRetainTheExistingValidationAndAllowMissingWeight() {
+    var codec = new com.sanhua.marketingcost.integration.drawing.DrawingVerificationCodec(new ObjectMapper());
+    for (String weight : List.of("12.3\n4.5", "-1\n.5", "0.\n000000001", "1 2g")) {
+      var raw = com.sanhua.marketingcost.integration.drawing.DrawingVerificationFixtures.drawing(
+          "bad-weight", "PRODUCT-MX", List.of(List.of("1", "PART", "部件", "1", "", "", "", weight, "")));
+      assertThatThrownBy(() -> DrawingJsonNodes.forProduct(codec.parse(raw.toString()).summary(), "PRODUCT-MX"))
+          .isInstanceOf(ElectronicDrawingSourceImportException.class).hasMessageContaining("单重");
+    }
+    for (String qty : List.of(" 0\n ", "-\t2", "1.2 3.4", " \u00a0\\n ")) {
+      var raw = com.sanhua.marketingcost.integration.drawing.DrawingVerificationFixtures.drawing(
+          "bad-quantity", "PRODUCT-MX", List.of(List.of("1", "PART", "部件", qty, "", "", "", "2.5", "")));
+      assertThatThrownBy(() -> DrawingJsonNodes.forProduct(codec.parse(raw.toString()).summary(), "PRODUCT-MX"))
+          .isInstanceOf(ElectronicDrawingSourceImportException.class).hasMessageContaining("数量");
+    }
+    var blank = com.sanhua.marketingcost.integration.drawing.DrawingVerificationFixtures.drawing(
+        "blank-weight", "PRODUCT-MX", List.of(List.of("1", "PART", "部件", "1", "", "", "", " \u00a0\\n ", "")));
+    var node = DrawingJsonNodes.forProduct(codec.parse(blank.toString()).summary(), "PRODUCT-MX").getFirst();
+    assertThat(node.getReferenceWeight()).isNull();
+    assertThat(node.getReferenceWeightUnit()).isNull();
+  }
+
+  @Test
+  void formattingChangesAloneDoNotChangeTheDrawingTreeComparedForReuse() {
+    var codec = new com.sanhua.marketingcost.integration.drawing.DrawingVerificationCodec(new ObjectMapper());
+    var before = com.sanhua.marketingcost.integration.drawing.DrawingVerificationFixtures.drawing(
+        "before", "PRODUCT-MX", List.of(List.of("1", "PART-A", "组件 A", "2", "TP2 Y", "B", "C", "12.3", "自制 件")));
+    var after = com.sanhua.marketingcost.integration.drawing.DrawingVerificationFixtures.drawing(
+        "after", "PRODUCT-MX", List.of(List.of("1", "PART-\nA", "组件\nA", " 2 ", "TP2\nY", " B", "C ", "12. 3", "自制\r\n件")));
+    assertThat(DrawingDetailComparison.compare(
+        DrawingJsonNodes.forProduct(codec.parse(before.toString()).summary(), "PRODUCT-MX"),
+        DrawingJsonNodes.forProduct(codec.parse(after.toString()).summary(), "PRODUCT-MX")).unchanged()).isTrue();
+  }
+
+  @Test
   void dottedNumbersRestoreParentsIncludingPdfLineWrappingWithoutChangingRowIdentity() {
     var rows = nodes("1", "1.1", "1.2", "2", "2.1", "2.1.1", "2.1.1\\n.1", "2.1.1\n.2");
     assertThat(rows).extracting(n -> n.getSourceSequence())

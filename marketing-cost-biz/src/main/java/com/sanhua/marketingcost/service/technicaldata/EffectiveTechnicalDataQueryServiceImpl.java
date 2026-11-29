@@ -242,28 +242,42 @@ public class EffectiveTechnicalDataQueryServiceImpl
     return materialItems(costingSources.preparationSources(itemId, month, java.util.Set.of("PACKAGE", "SOLDER")));
   }
 
-  private List<EffectiveTechnicalDataInput.MaterialLine> materialItems(Map<String, TechnicalDataCostingSources.Source> sources) {
+  List<EffectiveTechnicalDataInput.MaterialLine> materialItems(Map<String, TechnicalDataCostingSources.Source> sources) {
     List<EffectiveTechnicalDataInput.MaterialLine> materials = new ArrayList<>();
     var packaging = sources.get("PACKAGE");
     if (packaging != null) {
       var value = contentCodec.packaging(packaging.version());
       var lines = packageItemMapper.selectByVersionId(packaging.version().getId());
-      var issues = TechnicalDataPackageRules.validate(value, lines);
-      if (!issues.isEmpty()) throw new IllegalArgumentException(String.join("；", issues));
-      for (var line : lines) materials.add(new EffectiveTechnicalDataInput.MaterialLine("PACKAGE",
-          "PACKAGE:" + packaging.version().getId() + ":" + line.getId(), line.getComponentMaterialNo(), line.getComponentName(),
-          TechnicalDataPackageRules.perProduct(value, line), line.getOriginalUnit(), packaging.version().getId()));
+      materials.addAll(packageMaterials(value,lines,packaging.version().getId()));
     }
     var solder = sources.get("SOLDER");
     if (solder != null) {
       var value = contentCodec.solder(solder.version());
-      var issues = TechnicalDataSolderRules.validate(value);
-      if (!issues.isEmpty()) throw new IllegalArgumentException(String.join("；", issues));
-      for (var line : value.items()) materials.add(new EffectiveTechnicalDataInput.MaterialLine("SOLDER",
-          "SOLDER:" + solder.version().getId() + ":" + line.itemKey(), line.materialNo(), line.name(),
-          line.quantityPerProduct(), line.unit(), solder.version().getId()));
+      materials.addAll(solderMaterials(value,solder.version().getId()));
     }
     return List.copyOf(materials);
+  }
+
+  List<EffectiveTechnicalDataInput.MaterialLine> packageMaterials(
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Packaging value,
+      List<com.sanhua.marketingcost.entity.QuoteTechPackageItem> lines,Long versionId) {
+    var issues=TechnicalDataPackageRules.validate(value,lines);
+    if(!issues.isEmpty()) throw new IllegalArgumentException(String.join("；",issues));
+    return lines.stream().map(line -> {
+      var evidence = contentCodec.packageEvidence(line);
+      return new EffectiveTechnicalDataInput.MaterialLine("PACKAGE",
+          "PACKAGE:"+versionId+":"+(line.getId()==null?line.getLineNo():line.getId()),line.getComponentMaterialNo(),line.getComponentName(),
+          TechnicalDataPackageRules.perProduct(value,line),line.getOriginalUnit(),versionId,
+          line.getComponentSpec(), evidence != null && "MANUAL".equals(evidence.kind()));
+    }).toList();
+  }
+
+  List<EffectiveTechnicalDataInput.MaterialLine> solderMaterials(
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Solder value,Long versionId) {
+    var issues=TechnicalDataSolderRules.validate(value);
+    if(!issues.isEmpty()) throw new IllegalArgumentException(String.join("；",issues));
+    return value.items().stream().map(line->new EffectiveTechnicalDataInput.MaterialLine("SOLDER",
+        "SOLDER:"+versionId+":"+line.itemKey(),line.materialNo(),line.name(),line.quantityPerProduct(),line.unit(),versionId)).toList();
   }
 
   private List<QuoteTechModule> requireModules(

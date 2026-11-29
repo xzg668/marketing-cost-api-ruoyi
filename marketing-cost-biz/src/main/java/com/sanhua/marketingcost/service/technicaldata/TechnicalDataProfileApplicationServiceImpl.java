@@ -39,6 +39,23 @@ public class TechnicalDataProfileApplicationServiceImpl
   }
 
   @Override
+  public java.util.List<String> validateCurrent(QuoteTechProduct product, QuoteTechDataVersion version) {
+    var issues=new java.util.ArrayList<String>();
+    if(!java.util.Set.of("标准品","非标品").contains(java.util.Objects.toString(version.getProductProperty(),"")))
+      issues.add("产品属性必须为标准品或非标品");
+    TechnicalDataProductFeeRules.validate(contentCodec.productFees(version)).forEach(issue->issues.add(issue.message()));
+    if(!reuse.unchanged(product,version,"PROFILE")) issues.addAll(plateMaterials.validateCurrent(product,version));
+    return java.util.List.copyOf(issues);
+  }
+
+  @Override
+  public Prepared previewInput(QuoteTechProduct product,TechnicalDataProfileUpdateRequest request) {
+    var command=normalize(product.getId(),request);
+    var material=plateMaterials.save(product,request.getPlateMaterial(),request.getExpectedPlateMaterialRevision());
+    return new Prepared(command.productProperty(),command.fees(),material);
+  }
+
+  @Override
   @Transactional(isolation = Isolation.READ_COMMITTED)
   @RefreshPendingInputs(modules={"PROFILE","PACKAGE","AUXILIARY","SOLDER","MANUFACTURING","PRICE","NET_LOSS"},productArgument=0)
   public TechnicalDataProfileResponse save(

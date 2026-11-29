@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
 import com.sanhua.marketingcost.entity.monthly.HouseholdInquiryPriceRow;
+import com.sanhua.marketingcost.enums.MaterialOrganization;
+import com.sanhua.marketingcost.mapper.monthly.MonthlyPriceStorageMapper;
 import com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryModels.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
@@ -8,9 +10,10 @@ import java.math.BigDecimal;
 import java.util.*;
 import org.springframework.stereotype.Component;
 
-/** BOM code selects by code; an absent BOM code selects the exact specification. */
+/** Selects the household inquiry for the BOM identity and records how it was matched. */
 @Component
 public final class HouseholdMonthlyPriceSource {
+  public static final String BARE_CODE = "BARE_CODE";
   public record Source(long versionId,int revisionNo,long importBatchId,String fileKey,String fileSha256,
       String recordFingerprint,String pricingFingerprint,StoredEvidence evidence) {}
   public record Match(String kind,String requestedMaterialCode,String requestedSpecification,String matchedValue,String organization) {}
@@ -29,11 +32,25 @@ public final class HouseholdMonthlyPriceSource {
   private final MonthlyPriceDocumentCodec codec;
   private final com.sanhua.marketingcost.service.MaterialPricePriorityService priorities;
   private final com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader finance;
+  private final MonthlyPriceStorageMapper monthly;
   public HouseholdMonthlyPriceSource(HouseholdInquiryStorage storage,MonthlyPriceDocumentCodec codec,
-      com.sanhua.marketingcost.service.MaterialPricePriorityService priorities,com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader finance){this.storage=storage;this.codec=codec;this.priorities=priorities;this.finance=finance;}
+      com.sanhua.marketingcost.service.MaterialPricePriorityService priorities,com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader finance) {
+    this(storage,codec,priorities,finance,null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public HouseholdMonthlyPriceSource(HouseholdInquiryStorage storage, MonthlyPriceDocumentCodec codec,
+      com.sanhua.marketingcost.service.MaterialPricePriorityService priorities,
+      com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader finance, MonthlyPriceStorageMapper monthly) {
+    this.storage=storage;this.codec=codec;this.priorities=priorities;this.finance=finance;this.monthly=monthly;
+  }
 
   /** An absent source is left for ordinary routing. A matched but invalid source blocks fallback. */
   public Candidates read(Context context,Set<MonthlyPriceRequest> requests){
+    return read(context,requests,true);
+  }
+
+  Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean allowBareMatch){
     for(var request:requests)if(!request.family().businessUnitType().equals(context.businessUnitType()) || !request.family().month().equals(context.month()))
       throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"Household source scope differs from request");
     requests=automatic(context,requests);
@@ -47,17 +64,26 @@ public final class HouseholdMonthlyPriceSource {
     var keys=new TreeSet<String>();terms.values().forEach(values->values.forEach(value->keys.add(com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryKey.of(null,value))));
     var fallback=storage.asOfKeys(context.businessUnitType(),keys,context.month());
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();var facts=new HashMap<Long,PriceFact>();
+    var bareSources = allowBareMatch ? bareSources(context, requests, rows, problems)
+        : Map.<MonthlyPriceRequest, HouseholdInquiryPriceRow>of();
     for(var request:requests){
       var selected=rows.get(request.materialCode());
       if(selected!=null && !request.matchesSpecification(selected.getSpecification()))selected=null;
+      Match match = null;
       if(selected==null) {
-        if(!request.family().specificationOnly())continue;
-        var matches=fallback.stream().filter(value->value.getMaterialCode()==null && terms.getOrDefault(request,Set.of()).contains(value.getSpecification())).toList();
-        if(matches.size()>1) {
-          problems.put(request,new Problem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"家用询价规格匹配到多个来源，请明确匹配："+matches.stream().map(HouseholdInquiryPriceRow::getSpecification).toList()));continue;
+        if(request.family().specificationOnly()) {
+          var matches=fallback.stream().filter(value->value.getMaterialCode()==null && terms.getOrDefault(request,Set.of()).contains(value.getSpecification())).toList();
+          if(matches.size()>1) {
+            problems.put(request,new Problem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"家用询价规格匹配到多个来源，请明确匹配："+matches.stream().map(HouseholdInquiryPriceRow::getSpecification).toList()));continue;
+          }
+          if(matches.isEmpty())continue;
+          selected=matches.getFirst();
+          match = new Match("SPECIFICATION",request.materialCode(),request.family().specification(),selected.getSpecification(),request.priceOrgCode());
+        } else {
+          selected = bareSources.get(request);
+          if (selected == null) continue;
+          match = new Match(BARE_CODE, request.materialCode(), request.family().specification(), selected.getMaterialCode(), request.priceOrgCode());
         }
-        if(matches.isEmpty())continue;
-        selected=matches.getFirst();
       }
       final var row=selected;
       if(!request.matchesSpecification(row.getSpecification()))continue;
@@ -66,12 +92,51 @@ public final class HouseholdMonthlyPriceSource {
         problems.put(request,new Problem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"家用询价来源与请求的币种、税口径或指定供应商条件不匹配；需要明确依据"));continue;
       }
       try{
-        var fact=row.getMaterialCode()==null?capture(row,context,request):facts.computeIfAbsent(row.getId(),ignored->capture(row,context,request));
-        var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(row.getMaterialCode()==null?Set.of(request.priceOrgCode()):Set.of("210","220"),QuantityInterval.all(),ConditionDomain.any()));
+        var fact=match!=null?capture(row,context,request,match):facts.computeIfAbsent(row.getId(),ignored->capture(row,context,request,null));
+        var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(match!=null?Set.of(request.priceOrgCode()):Set.of("210","220"),QuantityInterval.all(),ConditionDomain.any()));
         values.put(request,new Candidate(new Selection(null,coverage,fact),row.getId()));
       }catch(IllegalArgumentException invalid){problems.put(request,new Problem(MonthlyAdoptionRetryPolicy.Failure.EVIDENCE_UNAVAILABLE,"家用来源依据不完整："+invalid.getMessage()));}
     }
     return new Candidates(values,problems);
+  }
+
+  private Map<MonthlyPriceRequest, HouseholdInquiryPriceRow> bareSources(Context context,
+      Set<MonthlyPriceRequest> requests, Map<String, HouseholdInquiryPriceRow> direct,
+      Map<MonthlyPriceRequest, Problem> problems) {
+    if (monthly == null) return Map.of();
+    var groups = new TreeMap<String, List<MonthlyPriceRequest>>();
+    requests.stream().filter(request -> !request.family().specificationOnly()
+        && request.family().requestedSupplierCode() == null && !direct.containsKey(request.materialCode()))
+        .forEach(request -> groups.computeIfAbsent(request.priceOrgCode(), ignored -> new ArrayList<>()).add(request));
+    var winners = new HashMap<MonthlyPriceRequest, MonthlyPriceStorageMapper.HouseholdBareInquiry>();
+    groups.forEach((org, group) -> {
+      var codes = group.stream().map(MonthlyPriceRequest::materialCode).distinct().sorted().toList();
+      var matches = new HashMap<String, List<MonthlyPriceStorageMapper.HouseholdBareInquiry>>();
+      for (int start = 0; start < codes.size(); start += 256) {
+        monthly.householdBareInquiries(context.businessUnitType(), context.month().toString(),
+            MaterialOrganization.fromPriceOrgCode(org).getCode(), codes.subList(start, Math.min(start + 256, codes.size())), false)
+            .forEach(row -> matches.computeIfAbsent(row.bareCode(), ignored -> new ArrayList<>()).add(row));
+      }
+      for (var request : group) {
+        var eligible = matches.getOrDefault(request.materialCode(), List.of()).stream()
+            .filter(row -> request.family().currency().equals(row.currency()) && request.family().taxBasis().name().equals(row.taxBasis()))
+            .toList();
+        if (eligible.size() == 1) winners.put(request, eligible.getFirst());
+        if (eligible.size() > 1) problems.put(request, new Problem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,
+            "裸品 " + request.materialCode() + " 匹配到多条家用询价，请核对组件料号："
+                + eligible.stream().map(MonthlyPriceStorageMapper.HouseholdBareInquiry::materialCode).toList()));
+      }
+    });
+    var componentCodes = winners.values().stream().map(MonthlyPriceStorageMapper.HouseholdBareInquiry::materialCode).distinct().toList();
+    var inquiryRows = new HashMap<Long, HouseholdInquiryPriceRow>();
+    storage.asOfMonth(context.businessUnitType(), componentCodes, context.month()).forEach(row -> inquiryRows.put(row.getId(),row));
+    var resolved = new HashMap<MonthlyPriceRequest, HouseholdInquiryPriceRow>();
+    winners.forEach((request, candidate) -> {
+      var row = inquiryRows.get(candidate.id());
+      if (row == null) problems.put(request, new Problem(MonthlyAdoptionRetryPolicy.Failure.REPLAN_REQUIRED,"组件家用询价已更新，请重新取价"));
+      else resolved.put(request,row);
+    });
+    return resolved;
   }
   /** Scope probes also call this adapter directly; finance designations must apply there too. */
   private Set<MonthlyPriceRequest> automatic(Context context,Set<MonthlyPriceRequest> requests) {
@@ -89,7 +154,7 @@ public final class HouseholdMonthlyPriceSource {
       }
     });return Set.copyOf(result);
   }
-  private PriceFact capture(HouseholdInquiryPriceRow row,Context context,MonthlyPriceRequest request){
+  private PriceFact capture(HouseholdInquiryPriceRow row,Context context,MonthlyPriceRequest request,Match match){
     var evidence=codec.decode(codec.wrap(row.getReferenceJson()),StoredEvidence.class);
     if(!Objects.equals(row.getMaterialCode(),evidence.source().materialCode()) || row.getUnitPrice().compareTo(new BigDecimal(evidence.source().unitPrice()))!=0 || row.getHouseholdRate().compareTo(new BigDecimal(evidence.source().householdRate()))!=0 || !row.getSourceMonth().equals(evidence.sourceMonth()) || !row.getPricingUnit().equals(evidence.priceContext().unit()) || !row.getCurrency().equals(evidence.priceContext().currency()) || !row.getTaxBasis().equals(evidence.priceContext().taxBasis().name()))throw new IllegalArgumentException("保存行与原始P/H及来源口径不一致");
     var source=new Source(row.getId(),row.getRevisionNo(),row.getImportBatchId(),row.getFileKey(),row.getFileSha256(),row.getRecordFingerprint(),row.getPricingFingerprint(),evidence);
@@ -98,7 +163,6 @@ public final class HouseholdMonthlyPriceSource {
         finance.readDefault(new com.sanhua.marketingcost.dto.FinanceFactorImportContext(context.businessUnitType(),"210",context.month().toString(),null,null),request.materialCode().isBlank()?"MONTHLY_HOUSEHOLD":request.materialCode())
             .evidenceForFactors(Set.of(com.sanhua.marketingcost.service.pricing.PriceFactorContext.COPPER,com.sanhua.marketingcost.service.pricing.PriceFactorContext.ZINC));
     var inputs=new HouseholdMetalCalculation.Inputs(original.copperGrams(),original.zincGrams(),financial);
-    var match=row.getMaterialCode()==null?new Match("SPECIFICATION",request.materialCode(),request.family().specification(),row.getSpecification(),request.priceOrgCode()):null;
     var snapshot=new Snapshot(1,"HOUSEHOLD_INQUIRY",row.getId(),source,evidence.priceContext(),"IDENTITY","IDENTITY","IDENTITY",inputs,match);
     return PriceFact.household(row.getUnitPrice(),row.getHouseholdRate(),SourceEvidence.ofJson(codec.unwrap(codec.encode(snapshot))));
   }

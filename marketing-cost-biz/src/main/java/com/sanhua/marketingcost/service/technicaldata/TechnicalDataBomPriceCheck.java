@@ -4,7 +4,6 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceRequirements
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository;
 import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
-import com.sanhua.marketingcost.service.QuoteEffectiveBomCostingService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -14,27 +13,29 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 技术补录阶段沿用正式计价 BOM 和价格检查，仅准备计价对象，不核算、采用月价或发布资料。 */
+/** 检查本人当前BOM的价格需求，只更新原技术模块，不生成正式核算BOM或采用月价。 */
 @Service
 public class TechnicalDataBomPriceCheck {
   private static final Logger log = LoggerFactory.getLogger(TechnicalDataBomPriceCheck.class);
   private static final Set<String> INPUTS = Set.of("MANUFACTURING", "PACKAGE", "SOLDER", "PRICE");
   private final QuoteTechnicalDataRepository repository;
   private final QuoteTechModuleMapper modules;
-  private final QuoteEffectiveBomCostingService bom;
+  private final TechnicalDataPriceEditor editor;
   private final TechnicalDataPriceRequirements requirements;
   private final TechnicalDataPriceApplicationService prices;
   private final TechnicalDataVersionContentCodec content;
   private final TechnicalDataOaRecipientRepository recipients;
+  private final com.fasterxml.jackson.databind.ObjectMapper json;
   private final TransactionTemplate transaction;
 
   public record Result(boolean checked, int missing, int shared, List<String> issues) {}
 
   public TechnicalDataBomPriceCheck(QuoteTechnicalDataRepository repository, QuoteTechModuleMapper modules,
-      QuoteEffectiveBomCostingService bom, TechnicalDataPriceRequirements requirements,
+      TechnicalDataPriceEditor editor, TechnicalDataPriceRequirements requirements,
       TechnicalDataPriceApplicationService prices, TechnicalDataVersionContentCodec content,
-      TechnicalDataOaRecipientRepository recipients, PlatformTransactionManager manager) {
-    this.repository = repository; this.modules = modules; this.bom = bom; this.requirements = requirements;
+      TechnicalDataOaRecipientRepository recipients, PlatformTransactionManager manager, com.fasterxml.jackson.databind.ObjectMapper json) {
+    this.json = json;
+    this.repository = repository; this.modules = modules; this.editor = editor; this.requirements = requirements;
     this.prices = prices; this.content = content; this.recipients = recipients;
     this.transaction = new TransactionTemplate(manager);
   }
@@ -59,8 +60,7 @@ public class TechnicalDataBomPriceCheck {
     try {
       return transaction.execute(status -> {
         var scope = scope(productId, actor);
-        bom.prepareTechnical(scope.task().getOaNo(), scope.product().getOaFormItemId(), scope.product().getAccountingMonth());
-        var checked = requirements.checkComposedBom(scope.task(), scope.product());
+        var checked = editor.get(productId, null, actor).requirements();
         update(scope, checked, actor);
         // 已由同单其他产品填写的价格只保存引用，技术员无需再填一次。
         prices.prepareSharedReference(scope.task().getId(), actor);
@@ -76,9 +76,13 @@ public class TechnicalDataBomPriceCheck {
           || exception instanceof com.sanhua.marketingcost.service.EffectiveTechnicalDataException
           || exception instanceof IllegalArgumentException
           ? exception.getMessage() : "计价物料检查失败，请重试；已填资料保留";
-      var checked = new TechnicalDataPriceRequirementsResponse(List.of(), List.of(message), "FAILED");
-      transaction.executeWithoutResult(status -> update(scope(productId, actor), checked, actor));
-      return new Result(false, 0, 0, checked.issues());
+      return transaction.execute(status -> {
+        var scope = scope(productId, actor);
+        var checked = requirements.checkAfterBomFailure(scope.task(), scope.product(), message);
+        update(scope, checked, actor);
+        return new Result(false, (int) checked.items().stream().filter(row -> row.requiresEntry()).count(),
+            (int) checked.items().stream().filter(row -> "SHARED".equals(row.status())).count(), checked.issues());
+      });
     }
   }
 
@@ -120,8 +124,19 @@ public class TechnicalDataBomPriceCheck {
     String status = failed ? "PENDING" : !required ? "NOT_REQUIRED" : !failed && !assigned && complete(price, checked) ? "READY"
         : price.getCurrentVersionId() == null ? "PENDING" : "EDITING";
     if (modules.refreshBomPrice(price.getId(), price.getRowVersion(), required, status, reason, message,
-        availability, checked.fingerprint(), LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE), user, name) != 1)
+        availability, demandEvidence(checked), LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE), user, name) != 1)
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "价格检查期间资料已变化，请重试");
+  }
+
+  private String demandEvidence(TechnicalDataPriceRequirementsResponse checked) {
+    var demands = checked.items().stream().filter(row -> row.requiresEntry()
+        || Set.of("SHARED", "ASSIGNED").contains(row.status())).toList();
+    try {
+      return json.writeValueAsString(Map.of("kind", "CURRENT_BOM_PRICE_DEMANDS", "items", demands,
+          "issues", checked.issues(), "fingerprint", checked.fingerprint()));
+    } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+      throw new IllegalStateException("价格检查依据无法保存", exception);
+    }
   }
 
   private boolean complete(QuoteTechModule price, TechnicalDataPriceRequirementsResponse checked) {

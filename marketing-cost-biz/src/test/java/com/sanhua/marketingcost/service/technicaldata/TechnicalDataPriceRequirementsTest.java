@@ -46,6 +46,33 @@ class TechnicalDataPriceRequirementsTest {
         .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
   }
 
+  @Test void manualPackageSpecificationsUseRealUnitsAndStayDistinctWithoutMasterCodes() {
+    var specPrices=mock(TechnicalDataSpecificationPrices.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(service,"specificationPrices",specPrices);
+    when(tasks.findModules(2L)).thenReturn(List.of(module("PACKAGE")));
+    var packaging=new Packaging(null,null,null,null,null,null,"MANUAL",null,new BigDecimal("150"),TechnicalDataPackageRules.QUANTITY_BASIS);
+    when(content.packaging(draft)).thenReturn(packaging);
+    var lines=new ArrayList<QuoteTechPackageItem>();
+    for(String spec:List.of("SPEC-A","SPEC-B")) {
+      var line=new QuoteTechPackageItem();line.setComponentMaterialNo("ONE-MODEL");line.setComponentSpec(spec);line.setOriginalUnit("只");line.setQuantity(new BigDecimal("3"));lines.add(line);
+      when(content.packageEvidence(line)).thenReturn(new PackageItemEvidence("MANUAL","ONE-MODEL",null,null,null,null,null,null,null,null));
+    }
+    when(repository.findPackageItems(3L)).thenReturn(lines);
+    when(materials.selectByLatestBatchAndCodes(List.of("ONE-MODEL"),null,"COMMERCIAL")).thenReturn(List.of());
+    var a=new com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Input("","210","只","SPEC-A",null,null,com.sanhua.marketingcost.service.pricing.monthly.NonCuConditions.empty(),TechnicalDataPackageRules.perProduct(packaging,lines.getFirst()),com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Purpose.PACKAGE);
+    var b=new com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Input("","210","只","SPEC-B",null,null,a.conditions(),a.basisQuantity(),a.purpose());
+    when(specPrices.read(eq(task),eq(product),anyList())).thenReturn(new com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Read(
+        Map.of(a,new com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Value(null,null,null,new BigDecimal("3.5"))),
+        Map.of(b,new com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.Problem(com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure.MISSING,"SPEC-B缺价"))));
+    var result=service.checkModuleReferences(task,product);assertThat(result.issues()).isEmpty();
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::materialNo).containsOnly("");
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::specification).containsExactly("SPEC-A","SPEC-B");
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::status).containsExactly("AVAILABLE","MISSING");
+    assertThat(result.items().getFirst().itemKey()).isNotEqualTo(result.items().getLast().itemKey());
+    verifyNoInteractions(prices,preparation);
+    verify(materials).selectByLatestBatchAndCodes(List.of("ONE-MODEL"),null,"COMMERCIAL");
+  }
+
   @Test void unsavedPackageChecksOnlyCurrentRowsAndDistinguishesActualMissingFromAnError() {
     when(prices.calculateMaterialUnitPrice(eq("BOX"),eq("2026-09"),any(),any(),eq("OA"),eq("COMMERCIAL"),any(),
         eq(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.PACKAGE)))
@@ -58,6 +85,70 @@ class TechnicalDataPriceRequirementsTest {
     assertThat(preview.issues()).singleElement().asString().contains("UNKNOWN");
     assertThat(service.previewPackage(task,product,List.of("BOX")).items()).hasSize(1);
     verifyNoInteractions(tasks,preparation);
+  }
+
+  @Test void packageUsesTheOtherArchivesUnitButStillChecksTheQuoteOrganizationPrice() {
+    task.setApplicableOrgCode("220");
+    when(materials.selectByLatestBatchAndCodes(List.of("250030015"), null, "COMMERCIAL"))
+        .thenAnswer(call -> {
+          var board = new MaterialMasterRaw();
+          board.setMaterialCode("250030015");
+          board.setMaterialName("垫板");
+          board.setUnit("块");
+          return List.of(board);
+        });
+    var result = service.previewPackage(task, product, List.of("250030015"));
+    assertThat(result.issues()).isEmpty();
+    assertThat(result.items()).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo("250030015");
+      assertThat(row.organizationCode()).isEqualTo("220");
+      assertThat(row.unit()).isEqualTo("块");
+      assertThat(row.status()).isEqualTo("MISSING");
+    });
+    verify(prices).calculateMaterialUnitPrice(eq("250030015"), eq("2026-09"), any(), any(), eq("OA"),
+        eq("COMMERCIAL"), argThat(scenario -> "220".equals(scenario.supplierReviews().priceOrgCode())),
+        eq(MakePartMaterialPriceResolveService.Purpose.PACKAGE));
+  }
+
+  @Test void failedBomRetainsPurchasedDemandsWithoutFormalPreparation() {
+    var price = module("PRICE");
+    price.setRequirementReasonCode("TECHNICAL_BOM_PRICE_FAILED");
+    price.setRequirementReason("本轮来源查询失败");
+    price.setSourceReference("""
+        {"kind":"CURRENT_BOM_PRICE_DEMANDS","items":[{"materialNo":"PURCHASED","roles":["BOM"]}],"issues":[]}
+        """);
+    when(tasks.findModules(2L)).thenReturn(List.of(price));
+    var result = service.check(task, product);
+    assertThat(result.issues()).containsExactly("本轮来源查询失败");
+    assertThat(result.items()).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo("PURCHASED");
+      assertThat(row.requiresEntry()).isTrue();
+    });
+    verifyNoInteractions(preparation, jdbc);
+  }
+
+  @Test void failedBomRetainsIndependentSolderPricesAndFailureWithoutPreparingABom() {
+    var price = module("PRICE");
+    price.setRequirementReasonCode("TECHNICAL_BOM_PRICE_FAILED");
+    price.setRequirementReason("制造件原料废料关系尚未唯一确认");
+    when(tasks.findModules(2L)).thenReturn(List.of(price, module("SOLDER")));
+    when(content.solder(draft)).thenReturn(solder("KNOWN", "MISSING"));
+    when(prices.calculateMaterialUnitPrice(eq("KNOWN"), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(MakePartMaterialPriceResolveResult.ok("KNOWN", "FIXED", new BigDecimal("351.25"), "已有价格", null));
+
+    var result = service.check(task, product);
+    assertThat(result.issues()).containsExactly("制造件原料废料关系尚未唯一确认");
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::materialNo).containsExactly("KNOWN", "MISSING");
+    assertThat(result.items().getFirst().requiresEntry()).isFalse();
+    assertThat(result.items().getFirst().unitPrice()).isEqualByComparingTo("351.25");
+    assertThat(result.items().getLast().requiresEntry()).isTrue();
+
+    when(content.solder(draft)).thenReturn(solder("KNOWN"));
+    var removed = service.check(task, product);
+    assertThat(removed.items()).extracting(TechnicalDataPriceRequirement::materialNo).containsExactly("KNOWN");
+    assertThat(removed.issues()).isEqualTo(result.issues());
+    assertThat(removed.fingerprint()).isNotEqualTo(result.fingerprint());
+    verifyNoInteractions(preparation, jdbc);
   }
 
   @Test void aggregatesRawScrapSolderAndPackageButNeverAuxiliary() {

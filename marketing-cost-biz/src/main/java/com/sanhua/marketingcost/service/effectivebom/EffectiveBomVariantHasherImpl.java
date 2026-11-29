@@ -99,6 +99,7 @@ public final class EffectiveBomVariantHasherImpl
     putText(value, "materialCode", node.materialCode());
     putText(value, "materialName", node.materialName());
     putText(value, "materialSpec", node.materialSpec());
+    if (normalize(node.materialUnit()) != null) putText(value, "materialUnit", node.materialUnit());
     // 普通节点与顶层组织相同，不改变历史指纹；只有跨组织节点才把组织纳入指纹。
     if (!java.util.Objects.equals(normalize(node.priceOrgCode()), normalize(topPriceOrgCode))) {
       putText(value, "priceOrgCode", node.priceOrgCode());

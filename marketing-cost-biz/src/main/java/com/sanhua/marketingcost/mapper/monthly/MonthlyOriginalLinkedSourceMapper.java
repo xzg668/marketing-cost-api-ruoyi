@@ -8,8 +8,8 @@ import org.apache.ibatis.annotations.*;
 /** Existing linked table, including finance-imported technical corrections. */
 @Mapper
 public interface MonthlyOriginalLinkedSourceMapper {
-  @Select("""
-    <script>SELECT p.* FROM lp_price_linked_item p
+  String AVAILABLE_RULES = """
+    SELECT p.* FROM lp_price_linked_item p
       WHERE p.business_unit_type=#{unit} AND p.org_code=#{org} AND p.deleted=0
       AND p.rule_status IN ('LEGACY','PUBLISHED')
       AND NOT EXISTS (SELECT 1 FROM lp_price_linked_item n WHERE n.business_unit_type=p.business_unit_type
@@ -23,9 +23,17 @@ public interface MonthlyOriginalLinkedSourceMapper {
           AND EXISTS (SELECT 1 FROM lp_factor_upload_batch b WHERE b.id=p.source_upload_batch_id
             AND b.business_unit_type=p.business_unit_type AND b.import_purpose='TECH_PRICE_CORRECTION'
             AND b.status IN ('SUCCESS','PARTIAL'))))
+    """;
+  String ORDER = " ORDER BY p.rule_revision DESC,p.created_at DESC,p.id DESC</script>";
+  @Select("<script>" + AVAILABLE_RULES + """
       AND p.material_code IN <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
-      ORDER BY p.rule_revision DESC,p.created_at DESC,p.id DESC</script>
-    """)
+    """ + ORDER)
   List<PriceLinkedItem> rules(@Param("unit") String unit,@Param("org") String org,@Param("month") String month,
       @Param("requestedMonth") String requestedMonth,@Param("date") LocalDate date,@Param("codes") Collection<String> codes);
+  @Select("<script>" + AVAILABLE_RULES + """
+      AND (p.material_code='' OR p.material_code IS NULL)
+      AND p.spec_model IN <foreach collection="specifications" item="spec" open="(" separator="," close=")">#{spec}</foreach>
+    """ + ORDER)
+  List<PriceLinkedItem> specifications(@Param("unit") String unit,@Param("org") String org,@Param("month") String month,
+      @Param("requestedMonth") String requestedMonth,@Param("date") LocalDate date,@Param("specifications") Collection<String> specifications);
 }

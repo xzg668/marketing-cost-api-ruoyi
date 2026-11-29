@@ -53,6 +53,11 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceSnapshotRequired;
 import org.springframework.util.StringUtils;
 
 @Service
@@ -61,6 +66,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
   private QuoteModelBomProducts modelProducts;
 
   private final QuotePricingPeriod pricingPeriods;
+  private final TransactionTemplate priceTransaction;
 
   private static final int DEFAULT_PAGE = 1;
   private static final int DEFAULT_PAGE_SIZE = 200;
@@ -97,10 +103,12 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
       PricePrepareInputRevisionService inputRevisions,
       QuotePricingPeriod pricingPeriods,
       com.sanhua.marketingcost.service.pricing.SupplierPriceReviewMaterials reviewMaterials,
-      MaterialMasterRawMapper materialMaster) {
+      MaterialMasterRawMapper materialMaster, PlatformTransactionManager transactions) {
     this.reviewMaterials = reviewMaterials;
     this.materialMaster = materialMaster;
     this.pricingPeriods = pricingPeriods;
+    this.priceTransaction = new TransactionTemplate(transactions);
+    this.priceTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     this.inputRevisions = inputRevisions;
     this.technicalCorrections = technicalCorrections;
     this.oaFormMapper = oaFormMapper;
@@ -162,9 +170,16 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
       return previewResponse(scope,
           pricePrepareService.calculate(buildOaGenerateRequest(scope, request, true)), response);
     }
-    QuotePricePrepareWorkbenchResponse persisted = queryResponse(scope);
+    var readiness = pricePrepareReadinessService.check(
+        scope.oaNo(), scope.oaFormItemId(), scope.topProductCode(), scope.periodMonth());
+    if (readiness == null || !"READY".equalsIgnoreCase(readiness.getStatus())) {
+      var response = baseResponse(scope);
+      response.setBatches(loadBatches(scope));
+      return previewResponse(scope,
+          pricePrepareService.calculate(buildOaGenerateRequest(scope, request, true)), response);
+    }
+    QuotePricePrepareWorkbenchResponse persisted = queryResponse(scope, readiness);
     if (hasCompletedScenarioPair(persisted)
-        && (request == null || !request.isRefreshCandidates())
         && inputRevisions.isCurrent(
             scope.oaNo(),
             scope.oaFormItemId(),
@@ -194,13 +209,23 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
   }
 
   @Override
-  @Transactional(
-      rollbackFor = Exception.class,
-      isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
   @RetryOnConcurrency
   @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=true)
   public QuotePricePrepareWorkbenchResponse generate(
       String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request) {
+    boolean ownsTransaction = !TransactionSynchronizationManager.isActualTransactionActive();
+    try {
+      return priceTransaction.execute(status -> generateInTransaction(oaNo, oaFormItemId, request, ownsTransaction, null));
+    } catch (MonthlyPriceSnapshotRequired snapshot) {
+      if (!ownsTransaction) throw snapshot;
+      // Keep the outer quotation fence while reopening the read view. A genuine input
+      // change in the second transaction still follows the normal bounded retry.
+      return priceTransaction.execute(status -> generateInTransaction(oaNo, oaFormItemId, request, true, snapshot));
+    }
+  }
+
+  private QuotePricePrepareWorkbenchResponse generateInTransaction(String oaNo, Long oaFormItemId,
+      QuotePricePrepareGenerateRequest request, boolean ownsTransaction, MonthlyPriceSnapshotRequired snapshot) {
     Scope scope =
         resolveScope(oaNo, oaFormItemId, request == null ? null : request.getPeriodMonth(), true);
     verifyPriceRecognition(scope);
@@ -226,7 +251,9 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     }
     com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest generateRequest =
         buildOaGenerateRequest(scope, request, false);
-    PricePrepareGenerateResult result = pricePrepareService.generate(generateRequest);
+    PricePrepareGenerateResult result = ownsTransaction
+        ? pricePrepareService.generateForWorkbench(generateRequest, snapshot)
+        : pricePrepareService.generate(generateRequest);
     FinancePricePrepareGenerateResult finance = null;
     if (shouldGenerateFinanceComparison(request, result)) {
       finance = financePricePrepareService.generateFromOa(result.getPrepareNo());

@@ -16,7 +16,19 @@ public record PricePrepareScenarioContext(
     String sourcePrepareNo,
     Map<String, BigDecimal> variableOverrides,
     com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext supplierReviews,
-    com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Scope monthlyPrices) {
+    com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Scope monthlyPrices,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput technicalInput) {
+
+  public PricePrepareScenarioContext(QuotePriceScenarioType scenarioType,String scenarioGroupNo,
+      String sourcePrepareNo,Map<String,BigDecimal> variableOverrides,SupplierPriceReviewContext supplierReviews,
+      com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Scope monthlyPrices) {
+    this(scenarioType,scenarioGroupNo,sourcePrepareNo,variableOverrides,supplierReviews,monthlyPrices,null);
+  }
+  public PricePrepareScenarioContext withTechnicalInput(
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput input) {
+    return new PricePrepareScenarioContext(scenarioType,scenarioGroupNo,sourcePrepareNo,variableOverrides,
+        supplierReviews,monthlyPrices,java.util.Objects.requireNonNull(input));
+  }
 
   public PricePrepareScenarioContext(QuotePriceScenarioType scenarioType, String scenarioGroupNo,
       String sourcePrepareNo, Map<String, BigDecimal> variableOverrides, SupplierPriceReviewContext supplierReviews) {
@@ -32,7 +44,7 @@ public record PricePrepareScenarioContext(
 
   public PricePrepareScenarioContext forOrganization(String orgCode) {
     return new PricePrepareScenarioContext(scenarioType, scenarioGroupNo, sourcePrepareNo,
-        variableOverrides, supplierReviews.forOrganization(orgCode), monthlyPrices);
+        variableOverrides, supplierReviews.forOrganization(orgCode), monthlyPrices,technicalInput);
   }
 
   /** 补录价格检查沿用原报价明细的组织范围，不能从登录业务单元推断。 */

@@ -449,8 +449,11 @@ public class JjbProjection {
     });
     values.put("inquirySourceMonth",evidence.path("inquirySourceMonth").asText());
     values.put("pricingMonth",snapshot.pricingMonth());
-    if(evidence.path("householdMatch").isObject()) {
-      values.put("matchKind","型号/规格");values.put("matchedSpecification",evidence.path("householdMatch").path("matchedValue").asText());
+    var match=evidence.path("householdMatch");
+    if("BARE_CODE".equals(match.path("kind").asText())) {
+      values.put("matchKind","裸品码反查组件 " + match.path("matchedValue").asText());
+    } else if(match.isObject()) {
+      values.put("matchKind","型号/规格");values.put("matchedSpecification",match.path("matchedValue").asText());
     } else values.put("matchKind","料号");
     for(String field:List.of("formula","value"))if(!evidence.path("originalW").path(field).isMissingNode() && !evidence.path("originalW").path(field).isNull())
       values.put(field.equals("formula")?"originalWFormula":"originalWValue",evidence.path("originalW").path(field).asText());

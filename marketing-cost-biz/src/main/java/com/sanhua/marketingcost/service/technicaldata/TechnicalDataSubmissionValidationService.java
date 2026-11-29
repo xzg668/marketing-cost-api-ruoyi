@@ -37,6 +37,9 @@ public class TechnicalDataSubmissionValidationService {
   private final TechnicalDataPriceApplicationService prices;
   private final TechnicalDataPlateMaterialProfile plateMaterials;
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalDataPreviewService currentChecks;
+
   public TechnicalDataSubmissionValidationService(QuoteTechnicalDataRepository repository,
       TechnicalDataTaskRepository taskRepository, TechnicalDataVersionContentCodec codec, TechnicalDataDependencies dependencies,
       TechnicalDataManufacturingApplicationService manufacturing, TechnicalDataPackageApplicationService packaging,
@@ -132,6 +135,19 @@ public class TechnicalDataSubmissionValidationService {
           default -> validateSupplement(product, version, module, issues, frozen);
         };
         if (valid) ready++;
+      }
+      if(!frozen && Integer.valueOf(2).equals(product.getContentSchemaVersion())) {
+        var current=currentChecks.preview(product.getOaFormItemId(),
+            new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest(product.getAccountingMonth(),
+                task.getBusinessUnitType(),task.getApplicableOrgCode(),product.getId(),product.getRowVersion(),null,null),actor);
+        for(var checked:current.modules()) {
+          var original=byType.get(checked.type().name());
+          boolean responsible=own.contains(original) || original!=null && actor.canPreviewModule(task,original);
+          if(responsible && !Set.of(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.AVAILABLE,
+              com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.INPUT_COMPLETE,
+              com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.NOT_APPLICABLE).contains(checked.state()))
+            add(issues,product,checked.type().name(),"currentCheck",null,"CURRENT_CHECK_"+checked.state(),checked.message(),anchor(product,checked.type().name()));
+        }
       }
       results.add(new TechnicalDataTaskValidationResponse.ProductValidation(product.getId(), product.getOaFormItemId(),
           product.getMaterialNo(), product.getProductName(), versionId, version == null ? null : version.getVersionNo(),

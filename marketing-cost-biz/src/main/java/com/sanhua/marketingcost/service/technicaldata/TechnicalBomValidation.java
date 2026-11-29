@@ -54,16 +54,29 @@ public class TechnicalBomValidation {
             row.specification(), quantity, master.getUnit(), row.attribute(), row.material(), row.netWeight(), row.netWeightUnit()));
       } catch (IllegalArgumentException error) { issues.add(new TechnicalBomRows.Issue(row.lineNo(), "子件", error.getMessage())); }
     }
-    if (!issues.isEmpty()) return new Result(List.of(), issues);
-    var cumulative = TechnicalBomRows.cumulativeQuantities(normalized);
+    var normalizedByHierarchy = new LinkedHashMap<String, TechnicalBomRows.Row>();
+    normalized.forEach(row -> normalizedByHierarchy.put(row.hierarchy(), row));
+    var confirmed = normalized.stream().filter(row -> {
+      String parent = TechnicalBomRows.parent(row.hierarchy());
+      while (parent != null) {
+        if (!normalizedByHierarchy.containsKey(parent)) {
+          issues.add(new TechnicalBomRows.Issue(row.lineNo(), "层级编号", "上级物料尚未确认，当前分支不能参与结算：" + parent));
+          return false;
+        }
+        parent = TechnicalBomRows.parent(parent);
+      }
+      return true;
+    }).toList();
+    var cumulative = TechnicalBomRows.cumulativeQuantities(confirmed);
     var nodes = new ArrayList<TechnicalBomContent.Node>();
     for (int index = 0; index < rows.size(); index++) {
       var row = rows.get(index); var master = resolved.get(row.hierarchy());
+      if (master == null || !cumulative.containsKey(row.hierarchy())) continue;
       if (Set.of("制造件", "委外加工件").contains(row.attribute()) && !parents.contains(row.hierarchy())
           && cumulative.get(row.hierarchy()).signum() > 0)
         issues.add(new TechnicalBomRows.Issue(row.lineNo(), "层级编号", row.attribute() + "缺少下级材料，请在本BOM中补全实际材料关系"));
       nodes.add(new TechnicalBomContent.Node(row, master.getMaterialCode(), master.getMainCategoryCode(), master.getMainCategoryName(),
-          master.getCostElement(), master.getUnit(), normalized.get(index).quantity(), cumulative.get(row.hierarchy()), reference.get(row.hierarchy())));
+          master.getCostElement(), master.getUnit(), normalizedByHierarchy.get(row.hierarchy()).quantity(), cumulative.get(row.hierarchy()), reference.get(row.hierarchy())));
     }
     return new Result(nodes, issues);
   }

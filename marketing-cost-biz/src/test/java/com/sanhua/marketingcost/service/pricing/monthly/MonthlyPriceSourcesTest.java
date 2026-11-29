@@ -108,6 +108,7 @@ class MonthlyPriceSourcesTest {
   @BeforeEach void missingSources() {
     when(historical.fill(any(),any())).thenAnswer(call->call.getArgument(1));
     when(household.read(any(),anySet())).thenReturn(new Candidates(Map.of(),Map.of()));
+    when(household.read(any(),anySet(),eq(false))).thenReturn(new Candidates(Map.of(),Map.of()));
     when(scrap.read(any(),anySet())).thenReturn(new Candidates(Map.of(),Map.of()));
     when(priorities.readBatch(any(),anyMap(),eq(false))).thenAnswer(call->{
       var scope=call.getArgument(0,MaterialPricePriorityService.Scope.class);Map<String,String> names=call.getArgument(1);

@@ -25,6 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Tag("integration")
 class TechnicalDataDrawingIntegrationTest extends BomMapperTestBase {
+  @MockBean private TechnicalDataPreviewService externalCurrentInspection;
   private static final TechnicalDataActor WANG =
       new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI =
@@ -53,6 +54,7 @@ class TechnicalDataDrawingIntegrationTest extends BomMapperTestBase {
 
   @BeforeEach
   void fixture() throws Exception {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
     String key = "TW08-" + UUID.randomUUID();
     drawingNo = key + "-MX";
     jdbc.update(

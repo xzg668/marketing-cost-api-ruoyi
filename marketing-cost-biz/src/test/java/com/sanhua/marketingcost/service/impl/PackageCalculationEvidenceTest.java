@@ -17,6 +17,29 @@ import org.junit.jupiter.params.provider.ValueSource;
 class PackageCalculationEvidenceTest {
   static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
 
+  @Test void technicalPathsNeedNoInventedRowIdButCannotEscapeTheirFrozenParent() throws Exception {
+    var saved=item("FIXED",false);
+    var tree=(ObjectNode)JSON.readTree(saved.getInputSnapshotJson());
+    saved.setPriceOrgCode(tree.path("priceOrgCode").asText());
+    saved.setBusinessUnitType(tree.path("businessUnitType").asText());
+    saved.setPeriodMonth(tree.path("periodMonth").asText());
+    tree.remove("snapshotId");tree.remove("sourceRawHierarchyId");tree.put("sourcePath","/NEW/PACK@TB_2/");
+    tree.putObject("technicalSource").put("type","TECH_REFERENCE").put("batch","TB:20:hash")
+        .put("lineKey","TB:20:2").put("topProductCode","NEW");
+    for(var child:tree.path("components")) {
+      var row=(ObjectNode)child;row.remove("snapshotDetailId");row.remove("sourceHierarchyId");
+      row.put("sourcePath","/NEW/PACK@TB_2/CHILD@TB_2_1/");
+    }
+    saved.setInputSnapshotJson(tree.toString());
+    var validator=new PackageCalculationEvidence(JSON);
+    assertThat(validator.validatePair(saved,saved,null,null)).isFalse();
+    ((ObjectNode)tree.path("components").get(0)).put("sourcePath","/OTHER/PACK/CHILD/");
+    saved.setInputSnapshotJson(tree.toString());
+    assertThatThrownBy(()->validator.trace(saved)).hasMessageContaining("直接子件");
+    tree.withObject("technicalSource").put("batch","");saved.setInputSnapshotJson(tree.toString());
+    assertThatThrownBy(()->validator.trace(saved)).hasMessageContaining("来源批次");
+  }
+
   @Test
   void historicalEvidenceRetainsItsSavedChildDenominator() throws Exception {
     var legacy = item("FIXED", false);

@@ -40,6 +40,8 @@ class CostingPerformanceIntegrationTest extends OriginalPricingIntegrationTestBa
     }
   }
   @Autowired JdbcTemplate jdbc;
+  @Autowired com.sanhua.marketingcost.service.PricePrepareService monthlyPreparation;
+  @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
   @Autowired BomRawHierarchyMapper rawHierarchy;
   @Autowired QuoteCostingPreparationService preparation;
   @Autowired ProductCostingPipeline pipeline;
@@ -169,7 +171,17 @@ class CostingPerformanceIntegrationTest extends OriginalPricingIntegrationTestBa
       var single=seedQuote("PERF-SINGLE",1);
       var batch=seedQuote("PERF-WHOLE",3);
       var confirmed=seedQuote("PERF-CONFIRMED",1);
+      assertWithdrawalBetweenMonthlyAdoptionAndPublication();
       measure("single-first",() -> requireSuccess(preparation.prepareAndCost(single.oa(),new QuoteCostingPreparationService.Request(single.items().getFirst(),month,false),actor).product()));
+      @SuppressWarnings("unchecked")
+      var firstStatements = (List<Map<String, Object>>) observations.getLast().get("statements");
+      long attemptedBatches = firstStatements.stream()
+          .filter(row -> row.get("sql").toString().startsWith("INSERT INTO lp_price_prepare_batch "))
+          .mapToLong(row -> ((Number) row.get("calls")).longValue()).sum();
+      long savedBatches = jdbc.queryForObject("SELECT COUNT(*) FROM lp_price_prepare_batch WHERE oa_no=?",
+          Long.class, single.oa());
+      assertThat(attemptedBatches).as("First-use monthly prices should write each price batch once")
+          .isPositive().isEqualTo(savedBatches);
       jdbc.update("UPDATE lp_quality_loss_rate SET loss_rate=0.02 WHERE bare_product_code=?",single.products().getFirst()+"-BARE");
       measure("single-recalculate",() -> requireSuccess(preparation.prepareAndCost(single.oa(),new QuoteCostingPreparationService.Request(single.items().getFirst(),month,false),actor).product()));
       pipeline.prepare(new ProductCostingRequest(confirmed.oa(),confirmed.items().getFirst(),month,actor,false));
@@ -181,8 +193,8 @@ class CostingPerformanceIntegrationTest extends OriginalPricingIntegrationTestBa
         assertThat(result.batch()).isNotNull();return result;
       });
       for(long item:batch.items()) {
-        generatePrices(batch,item);
-        measure("whole-product-"+item,() -> requireSuccess(pipeline.execute(new ProductCostingRequest(batch.oa(),item,month,actor,false))));
+        measure("whole-product-"+item,() -> requireSuccess(preparation.prepareQueuedProduct(
+            new ProductCostingRequest(batch.oa(),item,month,actor,false))));
       }
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id IN ("+String.join(",",batch.items().stream().map(Object::toString).toList())+") AND status='SUCCESS'",Integer.class)).isEqualTo(3);
       Path output=Path.of(System.getProperty("cost.performance.output","target/costing-performance.json"));
@@ -206,6 +218,32 @@ class CostingPerformanceIntegrationTest extends OriginalPricingIntegrationTestBa
       });
     } finally { SecurityContextHolder.clearContext();CostingTimingSqlDriver.finish(); }
   }
+  private void assertWithdrawalBetweenMonthlyAdoptionAndPublication() {
+    var quote = seedQuote("PERF-WITHDRAWN", 1);
+    var item = quote.items().getFirst();
+    var product = quote.products().getFirst();
+    pipeline.prepare(new ProductCostingRequest(quote.oa(), item, month, actor, false));
+    var request = new com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest();
+    request.setOaNo(quote.oa());
+    request.setOaFormItemId(item);
+    request.setTopProductCode(product);
+    request.setPeriodMonth(month);
+    request.setBusinessUnitType("COMMERCIAL");
+    request.setSourceType("U9");
+    var transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
+    transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    var snapshot = catchThrowableOfType(
+        () -> transaction.execute(status -> monthlyPreparation.generateForWorkbench(request, null)),
+        com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceSnapshotRequired.class);
+    assertThat(snapshot).isNotNull();
+    assertThat(jdbc.update("UPDATE lp_material_monthly_price SET disabled=1 WHERE material_code=?",
+        product + "-PART")).isOne();
+    assertThatThrownBy(() -> transaction.execute(status -> monthlyPreparation.generateForWorkbench(request, snapshot)))
+        .isInstanceOf(org.springframework.dao.ConcurrencyFailureException.class)
+        .hasMessageContaining("月价采用后计价范围变化");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_price_prepare_batch WHERE oa_no=?", Long.class, quote.oa())).isZero();
+  }
+
   private Object requireSuccess(com.sanhua.marketingcost.dto.quotecosting.ProductCostingResult result) {
     assertThat(result).isNotNull();assertThat(result.getPipelineStatus()).withFailMessage("%s: %s",result.getErrorCode(),result.getMessage()).isEqualTo("SUCCESS");return result;
   }

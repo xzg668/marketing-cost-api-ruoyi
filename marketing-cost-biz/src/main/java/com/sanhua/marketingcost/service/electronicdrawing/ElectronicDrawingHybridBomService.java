@@ -35,6 +35,28 @@ import org.springframework.transaction.annotation.Transactional;
 public class ElectronicDrawingHybridBomService {
   private static final String VERSION_DRAFT = "DRAFT";
 
+  public record Preview(List<QuoteBomSupplementDetail> details,
+      List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues) {}
+
+  /** Explicit temporary inputs; no version update, stage transition or draft detail replacement. */
+  public Preview preview(ElectronicDrawingWorkContext context,
+      List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> currentManufacturing) {
+    var version=validateVersion(context);
+    var sources=sourceNodeRepository.findByVersionId(version.getId());
+    var plan=scope.inspect(context,sources,effectiveDate(version,context));
+    var issues=new java.util.ArrayList<ElectronicDrawingHybridBomAssembler.PreviewIssue>();
+    plan.branches().forEach((id,branch)-> {
+      if(branch.state()==ElectronicDrawingBomScope.State.ERROR || branch.state()==ElectronicDrawingBomScope.State.WAIT_FINANCE)
+        issues.add(new ElectronicDrawingHybridBomAssembler.PreviewIssue(id,branch.source().getSourceSequence(),
+            MAPPING_INCOMPLETE,branch.message()));
+    });
+    // Unconfirmed finance mappings are absent from the reachable plan, not a broken or empty source file.
+    if(plan.nodes().isEmpty()) return new Preview(List.of(),List.copyOf(issues));
+    var built=assembler.preview(command(context,version,plan.nodes(),currentManufacturing));
+    issues.addAll(built.issues());
+    return new Preview(toDetails(version,built.bom().nodes(),null),List.copyOf(issues));
+  }
+
   private final ElectronicDrawingWorkflowContextPort contextPort;
   private final QuoteBomSupplementVersionMapper versionMapper;
   private final QuoteBomSupplementDetailMapper detailMapper;
@@ -101,35 +123,7 @@ public class ElectronicDrawingHybridBomService {
             .filter(branch -> branch.state() == ElectronicDrawingBomScope.State.ERROR)
             .findFirst();
     if (blocked.isPresent()) throw invalid(MAPPING_INCOMPLETE, blocked.get().message());
-    String rootCode = required(context.quoteProductCode(), "报价产品标识");
-    // 成品仅提供报价身份，不是本次逐项取价的材料，不能要求其先进入料品档案。
-    var root =
-        new MaterialSnapshot(
-            rootCode,
-            context.productName(),
-            context.productSpec(),
-            context.productModel(),
-            version.getElectronicDrawingNo(),
-            null,
-            null,
-            null,
-            null,
-            null);
-    List<ElectronicNode> electronicNodes = plan.nodes();
-    HybridBom hybrid =
-        assembler.assemble(
-            new AssembleCommand(
-                version.getOaNo(),
-                version.getOaFormItemId(),
-                root,
-                context.accountingMonth(),
-                context.priceOrgCode(),
-                context.materialOrgCode(),
-                context.businessUnitType(),
-                null,
-                effectiveDate(version, context),
-                electronicNodes,
-                manufacturing.load(context)));
+    HybridBom hybrid = assembler.assemble(command(context,version,plan.nodes(),manufacturing.load(context)));
 
     List<QuoteBomSupplementDetail> existing = details(version.getId());
     if (Objects.equals(version.getCompositionFingerprint(), hybrid.compositionFingerprint())) {
@@ -146,22 +140,46 @@ public class ElectronicDrawingHybridBomService {
       throw invalid(PERSISTENCE_INVALID, "混合 BOM 明细批量写入数量不一致");
     }
     if (versionMapper.updateElectronicDrawingCompositionFingerprint(
-            version.getId(),
-            version.getCompositionFingerprint(),
-            hybrid.compositionFingerprint(),
-            context.materialOrgCode(),
-            now)
-        != 1) {
+            version.getId(), version.getCompositionFingerprint(), hybrid.compositionFingerprint(), context.materialOrgCode(), now) != 1) {
       throw invalid(TASK_VERSION_CONFLICT, "电子图库源版本已变化，请重新合成");
     }
     ElectronicDrawingWorkContext refreshed;
-    try {
-      refreshed = contextPort.touch(context, version.getId(), 0L, "SYSTEM", now);
-    } catch (ElectronicDrawingWorkflowRetryException exception) {
+    try { refreshed = contextPort.touch(context, version.getId(), 0L, "SYSTEM", now); }
+    catch (ElectronicDrawingWorkflowRetryException exception) {
       throw invalid(TASK_VERSION_CONFLICT, "产品任务版本已变化，请重新合成");
     }
     version.setCompositionFingerprint(hybrid.compositionFingerprint());
     return result(refreshed, version, hybrid, false);
+  }
+
+  private AssembleCommand command(ElectronicDrawingWorkContext context,QuoteBomSupplementVersion version,
+      List<ElectronicNode> electronicNodes,List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> raw) {
+    String rootCode = required(context.quoteProductCode(), "报价产品标识");
+    // 成品仅提供报价身份，不是本次逐项取价的材料，不能要求其先进入料品档案。
+    var root =
+        new MaterialSnapshot(
+            rootCode,
+            context.productName(),
+            context.productSpec(),
+            context.productModel(),
+            version.getElectronicDrawingNo(),
+            null,
+            null,
+            null,
+            null,
+            null);
+    return new AssembleCommand(
+                version.getOaNo(),
+                version.getOaFormItemId(),
+                root,
+                context.accountingMonth(),
+                context.priceOrgCode(),
+                context.materialOrgCode(),
+                context.businessUnitType(),
+                null,
+                effectiveDate(version, context),
+                electronicNodes,
+                raw);
   }
 
   private QuoteBomSupplementVersion validateVersion(ElectronicDrawingWorkContext context) {

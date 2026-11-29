@@ -26,12 +26,12 @@ public class TechnicalDataAuxiliaryApplicationService {
   private final TechnicalDataVersionContentCodec codec;
   private final TechnicalDataAuxiliarySourceQuery sources;
   private final TechnicalDataAuxiliaryUploadParser parser;
-  private final TechnicalDataAttachmentStore files;
+  private final TechnicalDataAttachmentLifecycle files;
 
   public TechnicalDataAuxiliaryApplicationService(QuoteTechnicalDataRepository repository,
       TechnicalDataTaskRepository tasks, TechnicalDataSourceSnapshotFactory snapshots,
       TechnicalDataVersionContentCodec codec, TechnicalDataAuxiliarySourceQuery sources,
-      TechnicalDataAuxiliaryUploadParser parser, TechnicalDataAttachmentStore files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse) {
+      TechnicalDataAuxiliaryUploadParser parser, TechnicalDataAttachmentLifecycle files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse) {
     this.reuse = reuse;
     this.readPolicy=readPolicy;
     this.sharedModules = sharedModules;
@@ -77,7 +77,7 @@ public class TechnicalDataAuxiliaryApplicationService {
     ensureEditable(scope(productId, actor, null), actor);
     var parsed = parser.parse(name, bytes);
     if (!parsed.issues().isEmpty()) return parsed;
-    var stored = files.save(productId, name, bytes);
+    var stored = files.stage(productId, actor.userId(), name, bytes);
     return parser.parse(stored.fileName(), stored.bytes());
   }
 
@@ -98,24 +98,8 @@ public class TechnicalDataAuxiliaryApplicationService {
     var scope = scope(productId, actor, request.getExpectedVersion()); ensureEditable(scope, actor);
     sharedModules.requireOwnership(productId, "AUXILIARY");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
-    List<ItemEvidence> origins;
-    if ("REFERENCE".equals(request.getEntryMode())) {
-      if (request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
-      origins = cmsEvidence(sources.require(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint()));
-    } else {
-      if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null) throw invalid("上传方式不能带入参考成品");
-      origins = uploadEvidence(productId, request.getFileSha256());
-    }
-    var inputs = new LinkedHashMap<String, TechnicalDataAuxiliaryItemRequest>();
-    for (var input : request.getItems()) {
-      if (input == null || input.getItemKey() == null || !input.getUnknownFields().isEmpty()
-          || inputs.putIfAbsent(input.getItemKey(), input) != null) throw invalid("辅料行缺少标识、重复或包含不支持的字段");
-      TechnicalDataAuxiliaryRules.amount(input.getAmount());
-    }
-    if (!inputs.keySet().equals(origins.stream().map(ItemEvidence::itemKey).collect(java.util.stream.Collectors.toSet()))) throw invalid("请保留所选来源的完整明细，不能省略或拼接其他来源行");
-    var items = new ArrayList<QuoteTechAuxItem>();
-    for (var origin : origins) items.add(item(origin, inputs.get(origin.itemKey()).getAmount(), items.size() + 1));
-    var issues = TechnicalDataAuxiliaryRules.validate(items, codec);
+    var prepared=previewInput(scope.task(),scope.product(),request);
+    var origins=prepared.origins();var items=prepared.items();var issues=prepared.issues();
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
     repository.deleteAllAuxItemsIfDraft(draft.getId());
@@ -225,4 +209,33 @@ public class TechnicalDataAuxiliaryApplicationService {
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }
+  record Prepared(List<ItemEvidence> origins,List<QuoteTechAuxItem> items,List<String> issues) {}
+
+  /** Read and validate the authorized current input without allocating or writing a draft. */
+  Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataAuxiliarySaveRequest request) {
+    if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>5000
+        || !Set.of("REFERENCE","UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("辅料请求不完整或包含未知字段");
+    var scope=new Scope(task,product,null);
+    Long productId=product.getId();
+    List<ItemEvidence> origins;
+    if ("REFERENCE".equals(request.getEntryMode())) {
+      if (request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
+      origins = cmsEvidence(sources.require(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint()));
+    } else {
+      if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null) throw invalid("上传方式不能带入参考成品");
+      origins = uploadEvidence(productId, request.getFileSha256());
+    }
+    var inputs = new LinkedHashMap<String, TechnicalDataAuxiliaryItemRequest>();
+    for (var input : request.getItems()) {
+      if (input == null || input.getItemKey() == null || !input.getUnknownFields().isEmpty()
+          || inputs.putIfAbsent(input.getItemKey(), input) != null) throw invalid("辅料行缺少标识、重复或包含不支持的字段");
+      TechnicalDataAuxiliaryRules.amount(input.getAmount());
+    }
+    if (!inputs.keySet().equals(origins.stream().map(ItemEvidence::itemKey).collect(java.util.stream.Collectors.toSet()))) throw invalid("请保留所选来源的完整明细，不能省略或拼接其他来源行");
+    var items = new ArrayList<QuoteTechAuxItem>();
+    for (var origin : origins) items.add(item(origin, inputs.get(origin.itemKey()).getAmount(), items.size() + 1));
+    var issues = TechnicalDataAuxiliaryRules.validate(items, codec);
+    return new Prepared(List.copyOf(origins),List.copyOf(items),issues);
+  }
+
 }

@@ -33,6 +33,13 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 /** Independent committed requests against disposable MySQL, including the actual JSON controller. */
 @Tag("integration")
 class TechnicalDataPlateMaterialProfileIntegrationTest extends BomMapperTestBase {
+  // These original profile fixtures isolate their source authority from unrelated nine-module/OA inputs.
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final AtomicLong IDS = new AtomicLong(91_040_000);
   private static final TechnicalDataActor TECH = new TechnicalDataActor(101L, "板换测试技术员",
       Set.of("technical:data:task:list", "technical:data:task:edit"));

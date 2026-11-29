@@ -9,6 +9,12 @@ public interface QuotationPriceSession {
   /** Shared only within one explicit preparation context; never a thread-local or a global cache. */
   final class Scope {
     private QuotationPriceSession session;
+    private boolean inspection;
+    public boolean inspection() { return inspection; }
+    public void enableInspection() {
+      if(session!=null) throw new IllegalStateException("价格读取开始后不能改变检查模式");
+      inspection=true;
+    }
     public QuotationPriceSession get() { return session; }
     public QuotationPriceSession initialize(java.util.function.Supplier<QuotationPriceSession> factory) {
       if (session == null) session = java.util.Objects.requireNonNull(factory.get());
@@ -31,6 +37,10 @@ public interface QuotationPriceSession {
   }
 
   Read read(Collection<Input> inputs);
+
+  /** Actual inputs already read by the original consumers; does not initiate another lookup. */
+  default Read inspected() { throw new UnsupportedOperationException("Price inspection is not available"); }
+
 
   MonthlyMaterialPrices.Context context();
 

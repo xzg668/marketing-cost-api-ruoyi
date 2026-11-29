@@ -100,6 +100,11 @@ public class TechnicalDataPackageSourceCheck {
   /** 调价已有明确月度结构，包装检查直接读取这一份，不再选取原始 U9 BOM。 */
   private TechnicalDataSourceFact checkSavedPackage(QuoteBomReadContext context, Long snapshotId) {
     var rows = monthlyDetails.load(snapshotId);
+    return checkRows(context,rows,"MONTHLY_BOM:"+snapshotId);
+  }
+
+  public TechnicalDataSourceFact checkRows(QuoteBomReadContext context,
+      java.util.List<com.sanhua.marketingcost.entity.BomRawHierarchy> rows,String reference) {
     if (rows.isEmpty()) return fact(context, TechnicalDataAvailability.ERROR, "已选定的月度 BOM 明细为空", null);
     var codes = rows.stream().filter(row -> Objects.equals(row.getPriceOrgCode(), context.priceOrgCode()))
         .map(row -> row.getMaterialCode()).filter(StringUtils::hasText).collect(Collectors.toSet());
@@ -114,7 +119,7 @@ public class TechnicalDataPackageSourceCheck {
     return fact(context, available ? TechnicalDataAvailability.AVAILABLE : TechnicalDataAvailability.MISSING,
         available ? "沿用本次已选定 BOM 中的包装关系"
             : missingMessage(missing.stream().map(TechnicalDataPackageStructure.Node::code).toList()),
-        "MONTHLY_BOM:" + snapshotId);
+        reference);
   }
 
   private String missingMessage(java.util.List<String> codes) {

@@ -108,7 +108,15 @@ class TechnicalBomAdminPreviewIntegrationTest extends TechnicalCompleteBomCostin
     quantities.put(raw,new BigDecimal("-1"));
     assertThat(boms.checkReferenceForQuote(item,month,request,ADMIN).issues()).isNotEmpty();
     quantities.remove(raw);
+    // Trial edits may omit untouched nodes; saving still requires the complete tree.
+    var partial=boms.checkReferenceForQuote(item,month,request,ADMIN);
+    assertThat(partial.issues()).isEmpty();
+    assertThat(partial.rows()).isEqualTo(preview.rows());
+    quantities.put("999.999",BigDecimal.ONE);
     assertThatThrownBy(()->boms.checkReferenceForQuote(item,month,request,ADMIN)).hasMessageContaining("节点不完整");
+    quantities.remove("999.999");
+    request.setExpectedVersion(repository.findProduct(product).orElseThrow().getRowVersion());
+    assertThatThrownBy(()->boms.save(product,request,ADMIN)).hasMessageContaining("节点不完整");
     quantities.put(raw,BigDecimal.ZERO); request.setReferenceFingerprint("changed");
     assertThatThrownBy(()->boms.checkReferenceForQuote(item,month,request,ADMIN)).hasMessageContaining("参考BOM已变化");
     assertThat(snapshot()).isEqualTo(before);

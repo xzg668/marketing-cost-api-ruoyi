@@ -49,6 +49,7 @@ import org.springframework.util.StringUtils;
 
 @Service
 public class PricePrepareServiceImpl implements PricePrepareService {
+  private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(PricePrepareServiceImpl.class);
   private final QuotePricingPeriod pricingPeriods;
 
   static final String DEFAULT_BOM_PURPOSE = "主制造";
@@ -158,13 +159,34 @@ public class PricePrepareServiceImpl implements PricePrepareService {
   }
 
   @Override
+  @Transactional(readOnly=true,noRollbackFor={IllegalArgumentException.class,IllegalStateException.class})
+  public PricePrepareCalculationResult calculateInput(
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput input) {
+    var c=java.util.Objects.requireNonNull(input).context();
+    var request=new PricePrepareGenerateRequest();
+    request.setOaNo(c.oaNo());request.setOaFormItemId(c.oaFormItemId());request.setTopProductCode(c.productCode());
+    request.setTopProductCodes(List.of(c.productCode()));request.setPeriodMonth(c.accountingMonth());
+    request.setBusinessUnitType(c.businessUnitType());request.setPriceAsOfTime(c.scanAt());
+    var normalized=normalize(request,currentTime(),null,true);
+    normalized.scenarioContext().monthlyPrices().enableInspection();
+    var req=new NormalizedGenerateRequest(normalized.oaNo(),normalized.oaFormItemId(),normalized.topProductCode(),
+        normalized.topProductCodes(),normalized.periodMonth(),normalized.priceAsOfTime(),normalized.priceAsOfSource(),
+        normalized.businessUnitType(),normalized.bomPurpose(),normalized.sourceType(),
+        normalized.scenarioContext().withTechnicalInput(input),null);
+    var result=execute(req,false);
+    var session=req.scenarioContext().monthlyPrices().get();
+    if(session!=null) result.setInspectedInputs(session.inspected());
+    return result;
+  }
+
+  @Override
   @Transactional(
       rollbackFor = Exception.class,
       isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
   @RetryOnConcurrency
   @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=true)
   public PricePrepareGenerateResult generate(PricePrepareGenerateRequest request) {
-    return generateNormalized(normalize(request, currentTime()));
+    return generateNormalized(normalize(request, currentTime()), false);
   }
 
   @Override
@@ -180,7 +202,7 @@ public class PricePrepareServiceImpl implements PricePrepareService {
         || !java.util.Objects.equals(request.getBusinessUnitType(), saved.form().getBusinessUnitType())
         || !java.util.Objects.equals(request.getPriceAsOfTime(), input.priceAsOfTime()))
       throw new IllegalArgumentException("调价准备必须使用保存的任务输入");
-    var generated = generateNormalized(normalize(request, currentTime(), new RepriceScope(input, effectiveBuild)));
+    var generated = generateNormalized(normalize(request, currentTime(), new RepriceScope(input, effectiveBuild)), false);
     if (generated.getGapCount() > 0) {
       // The enclosing calculation rolls these temporary gaps back. Preserve actionable details
       // in the returned failure before the worker records it on the durable task.
@@ -227,7 +249,7 @@ public class PricePrepareServiceImpl implements PricePrepareService {
     return new MonthlyQuotationPrices.Demand(session.context(),inputs);
   }
 
-  private PricePrepareGenerateResult generateNormalized(NormalizedGenerateRequest req) {
+  private PricePrepareGenerateResult generateNormalized(NormalizedGenerateRequest req, boolean workbenchCanRenewSnapshot) {
     if (req.scenarioContext().scenarioType()
         == com.sanhua.marketingcost.enums.QuotePriceScenarioType.FINANCE_QUOTE_BASE)
       throw new IllegalArgumentException("财务价格准备必须从已保存的 OA 月价依据投影，不能重复采用月价");
@@ -242,6 +264,7 @@ public class PricePrepareServiceImpl implements PricePrepareService {
     if (rows == null || rows.isEmpty()) return execute(req, true).getSummary();
     var scope = monthlySessions.open(req.oaNo(), req.businessUnitType(), req.periodMonth(),
         req.priceAsOfTime(), req.scenarioContext().forOrganization(rows.getFirst().getPriceOrgCode()));
+    var firstUse = new java.util.concurrent.atomic.AtomicBoolean();
     MonthlyAdoptionPlan adopted;
     try {
       adopted = monthlyAdoption.execute(scope.context(), remaining -> {
@@ -249,7 +272,9 @@ public class PricePrepareServiceImpl implements PricePrepareService {
         var preview = execute(attempt, false);
         if (!STATUS_SUCCESS.equals(preview.getSummary().getStatus())) throw new PreviewNotReady();
         var session = attempt.scenarioContext().monthlyPrices().get();
-        return session == null ? new MonthlyAdoptionPlan(Map.of(), List.of(), Set.of()) : session.plan();
+        var plan = session == null ? new MonthlyAdoptionPlan(Map.of(), List.of(), Set.of()) : session.plan();
+        firstUse.set(plan.selections().values().stream().anyMatch(price -> price.monthlyPriceId() == null));
+        return plan;
       }).plan();
     } catch (PreviewNotReady pending) {
       refreshSettlementScope(req);
@@ -258,13 +283,49 @@ public class PricePrepareServiceImpl implements PricePrepareService {
         throw new org.springframework.dao.ConcurrencyFailureException("价格来源已补齐，需要重新执行整组月价采用");
       return failed;
     }
+    if (workbenchCanRenewSnapshot && firstUse.get()) {
+      var ids = adopted.selections().values().stream().map(MonthlyAdoptionPlan.Selection::monthlyPriceId)
+          .distinct().toList();
+      int visible = monthlyStorage.readByIds(req.businessUnitType(), ids).size();
+      if (visible < ids.size()) {
+        log.info("首次月价采用后切换事务 oaNo={} itemId={} product={} adopted={} visible={}",
+            req.oaNo(), req.oaFormItemId(), req.topProductCode(), ids.size(), visible);
+        throw new MonthlyPriceSnapshotRequired(adopted, scope.context(), req.sourceType());
+      }
+    }
+    return finishMonthlyPrices(req, adopted);
+  }
+
+  @Override
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+  @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=true)
+  public PricePrepareGenerateResult generateForWorkbench(PricePrepareGenerateRequest request,
+      MonthlyPriceSnapshotRequired snapshot) {
+    if (snapshot == null) return generateNormalized(normalize(request, currentTime()), true);
+    var req = normalize(request, snapshot.priceAsOfTime());
+    var adopted = snapshot.planFor(req.businessUnitType(), req.oaNo(), req.oaFormItemId(),
+        req.topProductCode(), req.sourceType(), req.periodMonth());
+    return finishMonthlyPrices(req, adopted);
+  }
+
+  private PricePrepareGenerateResult finishMonthlyPrices(NormalizedGenerateRequest req, MonthlyAdoptionPlan adopted) {
     refreshSettlementScope(req);
     var finalRequest = freshPrices(req);
     var result = execute(finalRequest, true);
     var session = finalRequest.scenarioContext().monthlyPrices().get();
     var finalPlan = session == null ? new MonthlyAdoptionPlan(Map.of(), List.of(), Set.of()) : session.plan();
-    if (!STATUS_SUCCESS.equals(result.getSummary().getStatus()) || !adopted.equals(finalPlan))
+    if (!STATUS_SUCCESS.equals(result.getSummary().getStatus()) || !adopted.equals(finalPlan)) {
+      var requests = new java.util.LinkedHashSet<>(adopted.selections().keySet());
+      requests.addAll(finalPlan.selections().keySet());
+      var changedMaterials = requests.stream().filter(key -> !java.util.Objects.equals(
+          adopted.selections().get(key), finalPlan.selections().get(key)))
+          .map(key -> key.family().materialCode()).distinct().sorted().limit(10).toList();
+      log.warn("月价复核未通过 oaNo={} itemId={} status={} changedMaterials={} usesChanged={} suppressedPathsChanged={} ordinaryScopeChanged={}",
+          req.oaNo(), req.oaFormItemId(), result.getSummary().getStatus(), changedMaterials,
+          !adopted.uses().equals(finalPlan.uses()), !adopted.suppressedPaths().equals(finalPlan.suppressedPaths()),
+          !adopted.ordinaryScopeRequests().equals(finalPlan.ordinaryScopeRequests()));
       throw new org.springframework.dao.ConcurrencyFailureException("月价采用后计价范围变化，请重新准备当前报价");
+    }
     var references = new ArrayList<MonthlyPriceStorage.PreparationReference>();
     for (var item : result.getItems()) if (MonthlyPreparationPrice.KIND.equals(item.getResultRefType())) {
       var evidence = monthlyCodec.decode(item.getInputSnapshotJson(), MonthlyPreparationPrice.class);
@@ -302,7 +363,7 @@ public class PricePrepareServiceImpl implements PricePrepareService {
 
     List<BomCostingRow> bomRows;
     try {
-      bomRows = loadRows(req);
+      bomRows = req.scenarioContext().technicalInput()==null ? loadRows(req) : req.scenarioContext().technicalInput().settlement().rows();
     } catch (org.springframework.dao.DataAccessException databaseFailure) {
       throw databaseFailure;
     } catch (RuntimeException ex) {
@@ -316,7 +377,8 @@ public class PricePrepareServiceImpl implements PricePrepareService {
       return finishExecution(batch, execution);
     }
 
-    var preview = previewSettlementScope(req, bomRows);
+    var preview = req.scenarioContext().technicalInput()==null ? previewSettlementScope(req, bomRows)
+        : req.scenarioContext().technicalInput().settlement();
     if (!persist) bomRows = preview.rows();
 
     List<PricePreparePlanItem> planItems;

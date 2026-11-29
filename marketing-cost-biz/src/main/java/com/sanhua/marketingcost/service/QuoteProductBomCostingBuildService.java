@@ -5,9 +5,16 @@ import com.sanhua.marketingcost.entity.BomCostingRow;
 import java.util.List;
 
 public interface QuoteProductBomCostingBuildService {
+  Preview previewInput(com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext context,
+      com.sanhua.marketingcost.service.effectivebom.EffectiveBomPreview bom,
+      java.util.Map<String,com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input> manufacturing);
   record Preview(List<BomCostingRow> rows,
-      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope) {
+      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope,List<String> inputIssues) {
+    public Preview(List<BomCostingRow> rows,com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope) {
+      this(rows,pricingScope,List.of());
+    }
     public Preview {
+      inputIssues=List.copyOf(inputIssues);
       rows = List.copyOf(rows);
       java.util.Objects.requireNonNull(pricingScope);
     }

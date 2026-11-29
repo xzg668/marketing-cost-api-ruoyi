@@ -18,6 +18,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Tag("integration") @Transactional
 class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegrationTestBase {
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   @Autowired TechnicalDataPriceApplicationService service;
@@ -53,6 +59,28 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     material = "TW15-" + UUID.randomUUID().toString().substring(0,8);
     productId = product(101L, "王工", "2026-09");
     when(requirements.check(any(), any())).thenReturn(check("MISSING", "basis"));
+  }
+
+  @Test void specificationOnlyPricesKeepSeparateClaimsAndPublishActualBlankCodeSpecification() {
+    var admin=new TechnicalDataActor(1L,"管理员",Set.of("*:*:*"));
+    var task=repository.findProduct(productId).orElseThrow().getTaskId();
+    jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?",task);
+    jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?",productId);
+    var a=new TechnicalDataPriceRequirement("spec-a","","包装A","同型号","210","只","CNY",List.of("PACKAGE"),"MISSING",null,"缺价",material+"-A");
+    var b=new TechnicalDataPriceRequirement("spec-b","","包装B","同型号","210","只","CNY",List.of("PACKAGE"),"MISSING",null,"缺价",material+"-B");
+    when(requirements.check(any(),any())).thenReturn(new TechnicalDataPriceRequirementsResponse(List.of(a,b),List.of(),"basis"));
+    var request=input("FIXED",0);var first=request.getItems().getFirst();first.setItemKey("spec-a");first.setUnitPrice(new BigDecimal("2.75"));
+    var other=new TechnicalDataPriceSaveRequest.Item();other.setItemKey("spec-b");other.setEntryMode("FIXED");other.setUnitPrice(new BigDecimal("4.5"));request.setItems(List.of(first,other));
+    var saved=service.save(productId,request,admin);assertThat(saved.issues()).isEmpty();
+    assertThat(saved.content().items()).extracting(row->row.specification()).containsExactly(material+"-A",material+"-B");
+    assertThat(saved.owners()).extracting(TechnicalDataPriceOwner::itemKey).containsExactly("spec-a","spec-b");
+    assertThat(ownership.find(a.claimKey("COMMERCIAL")).productId()).isEqualTo(productId);
+    assertThat(ownership.find(b.claimKey("COMMERCIAL")).productId()).isEqualTo(productId);
+    assertThat(ownership.find("")).isNull();
+    var result=adminDirect.save(task,new TechnicalDataAdminDirectSave.Request(saved.expectedVersion()),admin);assertThat(result.effectiveVersionId()).isNotNull();
+    var rows=jdbc.queryForList("SELECT material_code,spec_model,unit,fixed_price FROM lp_price_fixed_item WHERE technical_version_id=? ORDER BY technical_item_key",result.effectiveVersionId());
+    assertThat(rows).hasSize(2);assertThat(rows).extracting(row->row.get("material_code")).containsOnly("");
+    assertThat(rows).extracting(row->row.get("spec_model")).containsExactly(material+"-A",material+"-B");
   }
 
   @Test void fixedDraftKeepsExactPriceAndDiscardsOtherModes() {
@@ -308,6 +336,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
 
   @Test void approvedManualFormulaWaitsForFinanceAndDoesNotPublishPrice() {
     var request=input("MANUAL",0); request.getItems().getFirst().setFormula("铜价 + 加工费");
+    request.getItems().getFirst().setParameters(new TechnicalDataSupplementContent.PriceParameters(null,null,null,new BigDecimal("2"),null,"元/只"));
     var approved=approve(service.save(productId,request,WANG));
     assertThat(publication.statuses(approved).getFirst().status()).isEqualTo("WAIT_FINANCE");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_price_fixed_item WHERE technical_version_id=?",Integer.class,approved.getId())).isZero();

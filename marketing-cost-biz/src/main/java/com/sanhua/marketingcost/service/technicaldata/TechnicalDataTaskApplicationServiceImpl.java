@@ -96,13 +96,13 @@ public class TechnicalDataTaskApplicationServiceImpl
     requireActor(actor);
     if (!actor.admin() || actor.oaSession()) throw forbidden("只有管理员可以直接补录未分派产品");
     return transactionTemplate.execute(status -> {
-      var source = sourceReader.lockAndRead(itemId, accountingMonth);
+      // 打开填写页复用已确认检查；不在此重新准备 BOM 或逐项取价。
+      var source = sourceReader.readChecked(itemId, accountingMonth);
       if (!actor.canAccessForm(source.product().oaFormId())) throw forbidden("无权访问该报价范围的单据");
       oaWorkflowAccess.requireCosting(source.product().oaFormId());
       var task = repository.lockActiveTask(itemId, accountingMonth).orElse(null);
       if (task != null) {
         if (!actor.canFillUnassigned(task)) throw forbidden("产品已分派或已提交，管理员不能直接补录");
-        requirementRefresh.refresh(task, source.check().modules());
         return assemble(task, actor);
       }
       requireSupplementGap(source);

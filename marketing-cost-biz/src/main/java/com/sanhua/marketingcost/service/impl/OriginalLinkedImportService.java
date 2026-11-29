@@ -358,6 +358,7 @@ public class OriginalLinkedImportService {
         parsed.rules().stream().filter(r -> selectedRows.contains(r.sheet() + "!" + r.row())).toList(),
         parsed.errors().stream().filter(e -> e.row() == null || selectedRows.contains(e.sheet() + "!" + e.row())).toList());
     preview.setNotices(parsed.notices());
+    var weights = com.sanhua.marketingcost.formula.workbook.OriginalQuoteWeightColumns.index(command.getFileBytes());
     for (var issue : parsed.errors())
       error(preview, command, issue.sheet(), issue.row(), issue.materialCode(), issue.message());
     var previous = latest(scope, selectedRows != null);
@@ -377,6 +378,8 @@ public class OriginalLinkedImportService {
       row.setSupplierCode(key.supplierCode());
       row.setSupplierName(key.supplierName());
       row.setSourceFormula(rule.sourceFormula());
+      row.setQuoteWeightBasis(weights.get(rule.sheet(), rule.row(), rule.identity().materialCode(),
+          rule.identity().supplierCode()).basis());
       row.setSystemFormula(rule.compiled().expression());
       row.setTaxIncluded(rule.taxIncluded() ? 1 : 0);
       row.setExcelTaxIncludedPrice(
@@ -498,7 +501,7 @@ public class OriginalLinkedImportService {
       row.setAction(
           replay ? "UNCHANGED" : previous.containsKey(row.getRuleIdentity()) ? "REVISION" : "NEW");
     }
-    return new Prepared(preview, parsed.rules(), previous, inputVersionFingerprint);
+    return new Prepared(preview, parsed.rules(), previous, inputVersionFingerprint, weights);
   }
 
   /** 只合并表达式、动态因素绑定和税价口径相同的重复来源，不能按当前价格相等判定。 */
@@ -608,6 +611,9 @@ public class OriginalLinkedImportService {
       item.setSourceRowNumber(rule.row());
       item.setSourceFormulaCellRef(rule.cell());
       item.setSourceFormulaExpr(rule.sourceFormula());
+      var weights = checked.weights().get(rule.sheet(), rule.row(), key.materialCode(), key.supplierCode());
+      if (weights.blank() != null) item.setBlankWeight(weights.blank().grams());
+      if (weights.net() != null) item.setNetWeight(weights.net().grams());
       item.setSourceInputSnapshotJson(
           com.sanhua.marketingcost.service.pricing.OriginalRuleGroups.withRevision(
               snapshots.write(sourceRows, checked.inputVersionFingerprint()), groupRevision));
@@ -716,5 +722,6 @@ public class OriginalLinkedImportService {
       PriceLinkedType2ImportPreviewResponse preview,
       List<Rule> rules,
       Map<String, PriceLinkedItem> previous,
-      String inputVersionFingerprint) {}
+      String inputVersionFingerprint,
+      com.sanhua.marketingcost.formula.workbook.OriginalQuoteWeightColumns.Index weights) {}
 }

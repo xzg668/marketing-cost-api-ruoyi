@@ -85,10 +85,12 @@ public class TechnicalBomWorkbook {
         for (Cell cell : row) if (cell.getCellType() != CellType.BLANK && !(cell.getCellType() == CellType.STRING && cell.getStringCellValue().isBlank())) { any = true; break; }
         if (!any) continue;
         int line = index + 1;
+        String field = "第16列";
         try {
           if (row.getLastCellNum() > HEADERS.size()) throw new IllegalArgumentException("不能在15列之外增加数据");
           List<String> values = new ArrayList<>();
           for (int col = 0; col < HEADERS.size(); col++) {
+            field = HEADERS.get(col);
             var cell = row.getCell(col);
             if (cell != null && List.of(0, 4, 5).contains(col) && cell.getCellType() != CellType.STRING && cell.getCellType() != CellType.BLANK)
               throw new IllegalArgumentException(HEADERS.get(col) + "须按文本填写，防止层级1.10或料号前导零丢失");
@@ -96,11 +98,17 @@ public class TechnicalBomWorkbook {
           }
           var current = new Product(values.get(0), values.get(1), values.get(2), values.get(3));
           if (product == null) product = current;
-          else for (int col = 0; col < 4; col++) if (!blank(values.get(col)) && !Objects.equals(values.get(col), productColumns(product).get(col)))
+          else for (int col = 0; col < 4; col++) if (!blank(values.get(col)) && !Objects.equals(values.get(col), productColumns(product).get(col))) {
+            field = HEADERS.get(col);
             throw new IllegalArgumentException(HEADERS.get(col) + "与本文件首条明细不一致；一次只上传当前产品");
+          }
+          field = HEADERS.get(9);
+          var quantity = number(values.get(9), field);
+          field = HEADERS.get(13);
+          var netWeight = number(values.get(13), field);
           rows.add(new TechnicalBomRows.Row(line, values.get(4), values.get(5), values.get(6), values.get(7), values.get(8),
-              number(values.get(9), HEADERS.get(9)), values.get(10), values.get(11), values.get(12), number(values.get(13), HEADERS.get(13)), values.get(14)));
-        } catch (IllegalArgumentException error) { issues.add(new Issue(line, null, error.getMessage())); }
+              quantity, values.get(10), values.get(11), values.get(12), netWeight, values.get(14)));
+        } catch (IllegalArgumentException error) { issues.add(new Issue(line, field, error.getMessage())); }
       }
     } catch (IllegalArgumentException error) { throw error; }
     catch (Exception error) { throw new IllegalArgumentException("无法读取BOM Excel，请检查文件格式", error); }

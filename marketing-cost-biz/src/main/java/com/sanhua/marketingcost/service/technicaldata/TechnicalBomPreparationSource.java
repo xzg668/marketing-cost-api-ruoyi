@@ -33,16 +33,16 @@ public class TechnicalBomPreparationSource {
   }
   public static boolean isTechnical(String source) { return "TECH_REFERENCE".equals(source)||"TECH_UPLOAD".equals(source); }
 
-  /** Price preparation can inspect saved draft rows, without publishing the BOM or approving a cost. */
+  /** Only an effective submitted BOM may back a formal costing preparation. */
   public boolean matchesSavedPreparation(QuoteBomPreparationRecord record, List<QuoteEffectiveBomNode> nodes) {
     if (nodes.isEmpty() || nodes.stream().noneMatch(node -> isTechnical(node.getSourceBomType()))) return false;
     var product = repository.findActiveProduct(record.getOaFormItemId(), record.getCostPeriodMonth()).orElse(null);
-    if (product == null) return false;
+    if (product == null || product.getEffectiveVersionId() == null || !TechnicalDataSubmissionState.submitted(product.getProductStatus())) return false;
     var task = repository.findTask(product.getTaskId()).orElseThrow();
     var current = saved.read(contexts.read(task, product).context());
     if (current == null) return false;
     var snapshot = snapshots.selectById(nodes.getFirst().getOriginMonthlySnapshotId());
-    return snapshot != null && isTechnical(snapshot.getBomSource())
+    return snapshot != null && "SUCCESS".equals(snapshot.getSyncStatus()) && isTechnical(snapshot.getBomSource())
         && Objects.equals(snapshot.getSourceOaFormItemId(), record.getOaFormItemId())
         && Objects.equals(snapshot.getCostPeriodMonth(), record.getCostPeriodMonth())
         && Objects.equals(snapshot.getPriceOrgCode(), record.getPriceOrgCode())
@@ -50,6 +50,19 @@ public class TechnicalBomPreparationSource {
         && nodes.stream().allMatch(node -> Objects.equals(node.getOriginMonthlySnapshotId(), snapshot.getId())
             && (isTechnical(node.getSourceBomType()) && Objects.equals(node.getSourceBomBatchId(), snapshot.getBomBatchId())
                 || Set.of("TECH_PACKAGE", "TECH_SOLDER").contains(Objects.toString(node.getSourceBomType(), ""))));
+  }
+
+  public boolean hasPendingBom(Long itemId,String month) {
+    var product=repository.findActiveProduct(itemId,month).orElse(null);
+    if(product==null) return false;
+    var task=repository.findTask(product.getTaskId()).orElseThrow();
+    var current=saved.read(contexts.read(task,product).context());
+    return current!=null && !submitted(product,current);
+  }
+
+  private static boolean submitted(QuoteTechProduct product,TechnicalBomSavedSourceQuery.Saved current) {
+    return TechnicalDataSubmissionState.submitted(product.getProductStatus())
+        && TechnicalDataSubmissionState.submitted(current.module().getModuleStatus()) && product.getEffectiveVersionId()!=null;
   }
 
   @Transactional
@@ -63,16 +76,12 @@ public class TechnicalBomPreparationSource {
     var available=absence.read(context);
     if("U9".equals(available.state())||"GALLERY".equals(available.state())) return null;
     if(!available.allowsEntry()) throw new IllegalStateException(available.message());
-    boolean submitted=TechnicalDataSubmissionState.submitted(product.getProductStatus())
-        &&TechnicalDataSubmissionState.submitted(current.module().getModuleStatus())&&product.getEffectiveVersionId()!=null;
-    Long versionId=current.version().getId();
-    if(submitted) {
-      var owner=shared.find(product.getMaterialNo(),itemId,"DRAWING_BOM");
-      if(owner==null||!Objects.equals(owner.productId(),product.getId())) throw new IllegalStateException("完整BOM的当前办理来源不一致");
-      versionId=approvals.requireSource(context,owner).version().getId();
-    }
+    if (!submitted(product,current)) return null;
+    var owner=shared.find(product.getMaterialNo(),itemId,"DRAWING_BOM");
+    if(owner==null||!Objects.equals(owner.productId(),product.getId())) throw new IllegalStateException("完整BOM的当前办理来源不一致");
+    Long versionId=approvals.requireSource(context,owner).version().getId();
     String batch="TB:"+versionId+":"+current.fingerprint().substring(0,32);
-    String status=submitted?"SUCCESS":"DRAFT";
+    String status="SUCCESS";
     items.selectForCostingWrite(itemId);
     var found=snapshots.selectList(Wrappers.<QuoteBomMonthlySnapshot>lambdaQuery()
         .eq(QuoteBomMonthlySnapshot::getSourceOaFormItemId,itemId).eq(QuoteBomMonthlySnapshot::getCostPeriodMonth,month)

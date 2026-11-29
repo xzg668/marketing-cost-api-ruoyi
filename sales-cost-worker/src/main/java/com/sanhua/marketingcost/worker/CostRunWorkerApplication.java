@@ -110,6 +110,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModuleRepository.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPriceApplicationService.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPriceRequirements.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalDataSpecificationPrices.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPriceReferences.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPriceOwnership.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePublication.class,

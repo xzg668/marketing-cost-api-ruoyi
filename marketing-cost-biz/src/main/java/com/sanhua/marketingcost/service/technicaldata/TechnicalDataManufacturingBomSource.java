@@ -47,35 +47,7 @@ public class TechnicalDataManufacturingBomSource {
       if (drawingReuse.verifiedRevision(context)) return reused;
       throw invalid("图库版本已变化，请核实原材料关系，不能跨来源节点套用");
     }
-    var result = new ArrayList<ManufacturingRawNode>();
-    for (var row : content.items()) {
-      var found =
-          materials.selectByLatestBatchAndCodes(
-              Set.of(row.rawMaterialNo()), null, context.materialOrgCode());
-      if (found.size() != 1 || !Objects.equals(found.getFirst().getUnit(), row.unit()))
-        throw invalid("原材料料品或采购单位已变化，请重新核实");
-      MaterialMasterRaw raw = found.getFirst();
-      var material =
-          new MaterialSnapshot(
-              raw.getMaterialCode(),
-              raw.getMaterialName(),
-              raw.getMaterialSpec(),
-              raw.getMaterialModel(),
-              raw.getDrawingNo(),
-              raw.getShapeAttr(),
-              raw.getMainCategoryCode(),
-              raw.getProductionCategory(),
-              raw.getCostElement(),
-              raw.getUnit());
-      result.add(
-          new ManufacturingRawNode(
-              selected,
-              row.itemKey(),
-              Long.valueOf(row.parentSourceNodeId()),
-              row.parentMaterialNo(),
-              material,
-              row.quantityPerParent()));
-    }
+    var result = new ArrayList<>(preview(context,content,selected));
     var own = result.stream().map(ManufacturingRawNode::parentSourceNodeId).collect(java.util.stream.Collectors.toSet());
     reused.stream().filter(row -> !own.contains(row.parentSourceNodeId())).forEach(result::add);
     return List.copyOf(result);
@@ -102,4 +74,40 @@ public class TechnicalDataManufacturingBomSource {
     return new ElectronicDrawingHybridBomException(
         ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE, message);
   }
+  public List<ManufacturingRawNode> preview(ElectronicDrawingWorkContext context,
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing content,Long versionId) {
+    if(!Objects.equals(content.evidence().drawingSourceVersionId(),context.sourceVersionId()))
+      throw invalid("图库版本已变化，不能跨来源节点套用");
+    var result = new ArrayList<ManufacturingRawNode>();
+    for (var row : content.items()) {
+      var found =
+          materials.selectByLatestBatchAndCodes(
+              Set.of(row.rawMaterialNo()), null, context.materialOrgCode());
+      if (found.size() != 1 || !Objects.equals(found.getFirst().getUnit(), row.unit()))
+        throw invalid("原材料料品或采购单位已变化，请重新核实");
+      MaterialMasterRaw raw = found.getFirst();
+      var material =
+          new MaterialSnapshot(
+              raw.getMaterialCode(),
+              raw.getMaterialName(),
+              raw.getMaterialSpec(),
+              raw.getMaterialModel(),
+              raw.getDrawingNo(),
+              raw.getShapeAttr(),
+              raw.getMainCategoryCode(),
+              raw.getProductionCategory(),
+              raw.getCostElement(),
+              raw.getUnit());
+      result.add(
+          new ManufacturingRawNode(
+              versionId,
+              row.itemKey(),
+              Long.valueOf(row.parentSourceNodeId()),
+              row.parentMaterialNo(),
+              material,
+              row.quantityPerParent()));
+    }
+    return List.copyOf(result);
+  }
+
 }

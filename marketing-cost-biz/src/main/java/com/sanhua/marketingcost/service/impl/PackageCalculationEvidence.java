@@ -27,6 +27,11 @@ final class PackageCalculationEvidence {
   }
 
   String capture(PackageComponentPrice price, List<PackageComponentPriceDetail> details) {
+    return capture(price,details,null);
+  }
+
+  String capture(PackageComponentPrice price,List<PackageComponentPriceDetail> details,
+      com.sanhua.marketingcost.entity.BomRawHierarchy technicalParent) {
     try {
       var snapshot = json.createObjectNode();
       snapshot.put("calculatorVersion", VERSION);
@@ -38,6 +43,14 @@ final class PackageCalculationEvidence {
       if (price.getSourceRawHierarchyId() != null) snapshot.put("sourceRawHierarchyId", price.getSourceRawHierarchyId());
       if (price.getSourcePath() != null) snapshot.put("sourcePath", price.getSourcePath());
       snapshot.put("parentBaseQty", price.getPackageParentBaseQty());
+      if(technicalParent!=null && com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(technicalParent.getSourceType())) {
+        if(!java.util.Objects.equals(technicalParent.getPath(),price.getSourcePath())
+            || !java.util.Objects.equals(technicalParent.getMaterialCode(),price.getPackageMaterialCode()))
+          throw new IllegalArgumentException("完整BOM包装底稿与来源实例不一致");
+        var source=snapshot.putObject("technicalSource");
+        source.put("type",technicalParent.getSourceType());source.put("batch",technicalParent.getBuildBatchId());
+        source.put("lineKey",technicalParent.getSourceLineKey());source.put("topProductCode",technicalParent.getTopProductCode());
+      }
       var components = snapshot.putArray("components");
       for (var detail : details) {
         var row = components.addObject();
@@ -90,6 +103,7 @@ final class PackageCalculationEvidence {
             "priceOrgCode",
             "periodMonth",
             "snapshotId",
+            "technicalSource",
             "sourceRawHierarchyId",
             "sourcePath",
             "parentBaseQty")) same(oa.get(key), fin.get(key), key);
@@ -296,14 +310,15 @@ final class PackageCalculationEvidence {
       if (key.isBlank() || "null".equals(key)) {
         String sourcePath = row.path("sourcePath").asText("");
         String parentPath = snapshot.path("sourcePath").asText("");
-        if (snapshot.path("sourceRawHierarchyId").asLong() <= 0 || row.path("sourceHierarchyId").asLong() <= 0
+        boolean technical=technicalIdentity(snapshot);
+        if ((!technical && (snapshot.path("sourceRawHierarchyId").asLong() <= 0 || row.path("sourceHierarchyId").asLong() <= 0))
             || sourcePath.isBlank() || parentPath.isBlank())
           throw new IllegalStateException("本次包装子件缺少原始结构身份");
         String child = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(sourcePath);
         String parent = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(parentPath);
         if (child.lastIndexOf('/') <= 0 || !child.substring(0, child.lastIndexOf('/')).equals(parent))
           throw new IllegalStateException("本次包装计算行不是原始父节点的直接子件");
-        key = "source:" + row.path("sourceHierarchyId").asLong() + ":" + row.path("sourcePath").asText();
+        key = technical ? "technical:"+sourcePath : "source:" + row.path("sourceHierarchyId").asLong() + ":" + sourcePath;
       }
       if (result.putIfAbsent(key, row) != null)
         throw new IllegalStateException("包装子件身份缺失或重复");
@@ -311,7 +326,19 @@ final class PackageCalculationEvidence {
     return result;
   }
 
+  private boolean technicalIdentity(JsonNode snapshot) {
+    var source=snapshot.path("technicalSource");
+    if(source.isMissingNode()) return false;
+    String top=source.path("topProductCode").asText("");
+    if(!com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(source.path("type").asText())
+        || source.path("batch").asText("").isBlank() || !source.path("lineKey").asText("").startsWith("TB:")
+        || top.isBlank() || !snapshot.path("sourcePath").asText("").startsWith("/"+top+"/"))
+      throw new IllegalStateException("完整技术BOM包装底稿缺少来源批次或实例身份");
+    return true;
+  }
+
   private void validateStructureIdentity(JsonNode snapshot) {
+    if(technicalIdentity(snapshot)) return;
     if (snapshot.path("snapshotId").asLong() > 0) return;
     if (snapshot.path("sourceRawHierarchyId").asLong() <= 0 || snapshot.path("sourcePath").asText("").isBlank())
       throw new IllegalStateException("包装底稿缺少保存结构或本次原始父节点身份");

@@ -97,7 +97,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
                     .class),
             inputRevisions, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(),
             mock(com.sanhua.marketingcost.service.pricing.SupplierPriceReviewMaterials.class),
-            materialMaster);
+            materialMaster, mock(org.springframework.transaction.PlatformTransactionManager.class));
   }
 
   @Test
@@ -142,6 +142,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     service.generate("OA-WORKBENCH", 101L, request);
 
     verify(financePricePrepareService).generateFromOa("PPR-OA-WORKBENCH");
+    org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
   }
 
@@ -153,7 +154,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
         generated("PPR-OA-WORKBENCH", QuotePriceScenarioType.OA_LOCKED.name());
     PricePrepareGenerateResult financeGenerated =
         generated("PPR-FIN-WORKBENCH", QuotePriceScenarioType.FINANCE_QUOTE_BASE.name());
-    when(pricePrepareService.generate(any())).thenReturn(oaGenerated);
+    when(pricePrepareService.generateForWorkbench(any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(oaGenerated);
     when(financePricePrepareService.generateFromOa("PPR-OA-WORKBENCH"))
         .thenReturn(
             new FinancePricePrepareGenerateResult(
@@ -170,7 +171,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
 
     var response = service.generate("OA-WORKBENCH", 101L, request);
 
-    verify(pricePrepareService).generate(any());
+    verify(pricePrepareService).generateForWorkbench(any(), org.mockito.ArgumentMatchers.isNull());
     verify(financePricePrepareService).generateFromOa("PPR-OA-WORKBENCH");
     org.assertj.core.api.Assertions.assertThat(response.getGeneratedResult()).isSameAs(oaGenerated);
     org.assertj.core.api.Assertions.assertThat(response.getFinanceGeneratedResult())
@@ -196,12 +197,15 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     ArgumentCaptor<com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest> captor =
         ArgumentCaptor.forClass(
             com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest.class);
+    verify(pricePrepareQueryService, org.mockito.Mockito.never()).pageItems(any());
+    verify(pricePrepareQueryService, org.mockito.Mockito.never()).pageGaps(any());
     verify(pricePrepareService).calculate(captor.capture());
     org.assertj.core.api.Assertions.assertThat(captor.getValue().getScenarioType())
         .isEqualTo(QuotePriceScenarioType.OA_LOCKED);
     org.assertj.core.api.Assertions.assertThat(response.getReadiness().getStatus())
         .isEqualTo("READY");
     org.assertj.core.api.Assertions.assertThat(response.getReadiness().getPrepareNo()).isNull();
+    org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
     verify(financePricePrepareService, org.mockito.Mockito.never()).generateFromOa(any());
   }
@@ -317,6 +321,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     org.assertj.core.api.Assertions.assertThat(response.getFinanceScenario().getBatch()).isNull();
     org.assertj.core.api.Assertions.assertThat(response.getItems().getRecords()).isEmpty();
     verify(pricePrepareService, org.mockito.Mockito.never()).calculate(any());
+    org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
   }
 
@@ -348,6 +353,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     org.assertj.core.api.Assertions.assertThat(
             response.getFinanceScenario().getBatch().getPrepareNo())
         .isEqualTo("PPR-FIN-WORKBENCH");
+    org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
     verify(pricePrepareService, org.mockito.Mockito.never()).calculate(any());
     verify(financePricePrepareService, org.mockito.Mockito.never()).generateFromOa(any());
@@ -372,6 +378,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     verify(pricePrepareQueryService, org.mockito.Mockito.never()).pageItems(any());
     verify(pricePrepareQueryService, org.mockito.Mockito.never()).pageGaps(any());
     verify(pricePrepareService, org.mockito.Mockito.never()).calculate(any());
+    org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
     when(inputRevisions.isCurrent(any(), any(), any(), any())).thenReturn(false);
     org.assertj.core.api.Assertions.assertThat(service.currentForCosting("OA-WORKBENCH", 101L, CURRENT_MONTH)).isNull();
@@ -449,6 +456,27 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     org.assertj.core.api.Assertions.assertThat(response.getOaScenario().getBatch()).isNull();
     org.assertj.core.api.Assertions.assertThat(response.getFinanceScenario().getBatch()).isNull();
     org.assertj.core.api.Assertions.assertThat(response.getDifferences()).isEmpty();
+  }
+
+  @Test
+  void changedPricesOnFreshSnapshotStillAbortBeforeFinanceProjection() {
+    prepareConfirmedScope();
+    var context = new com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.Context(
+        "COMMERCIAL", "OA-WORKBENCH", 101L, "P", CURRENT_YEAR_MONTH,
+        java.time.LocalDateTime.now(), "test", "210");
+    var plan = new com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan(
+        java.util.Map.of(), List.of(), java.util.Set.of());
+    var snapshot = new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceSnapshotRequired(
+        plan, context, "E_DRAWING");
+    when(pricePrepareService.generateForWorkbench(any(), org.mockito.ArgumentMatchers.isNull())).thenThrow(snapshot);
+    var changed = new org.springframework.dao.ConcurrencyFailureException("月价采用后计价范围变化");
+    org.mockito.Mockito.doThrow(changed).when(pricePrepareService)
+        .generateForWorkbench(any(), org.mockito.ArgumentMatchers.same(snapshot));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.generate("OA-WORKBENCH", 101L, null))
+        .isSameAs(changed);
+    verify(oaFormItemMapper, times(2)).selectForCostingWrite(101L);
+    org.mockito.Mockito.verifyNoInteractions(financePricePrepareService);
   }
 
   @Test

@@ -119,6 +119,28 @@ class CostInputRevisionServiceImplTest {
         .containsEntry(11L, corrected).containsEntry(12L, otherBefore);
   }
 
+  @Test void outsourcedBomUsesNewRevisionForSingleAndBatchRecalculation() {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope("saved", java.util.Set.of(), java.util.Set.of(), true));
+    var affected = item(11L, "P-1");
+    var other = item(12L, "P-2");
+    String before = service.currentRevision(form(), affected, "2026-11");
+    String unchanged = service.currentRevision(form(), other, "2026-11");
+    String sql = "SELECT 1 FROM lp_quote_costing_workspace w JOIN lp_quote_effective_bom_node n"
+        + " ON n.build_batch_id=w.current_bom_build_batch_id"
+        + " WHERE w.oa_form_item_id=? AND w.period_month=? AND (n.effective_material_shape='OUTSOURCE'"
+        + " OR EXISTS (SELECT 1 FROM lp_bom_raw_hierarchy h WHERE h.id=n.source_hierarchy_id"
+        + " AND h.source_category IN ('委外加工件','委外加工','委外件','委外','OUTSOURCE'))) LIMIT 1";
+    when(jdbc.queryForList(sql, 11L, "2026-11")).thenReturn(List.of(Map.of("1", 1)));
+
+    String corrected = service.currentRevision(form(), affected, "2026-11");
+    assertThat(corrected).isNotEqualTo(before);
+    assertThat(service.currentRevisions(form(), List.of(affected, other), "2026-11"))
+        .containsEntry(11L, corrected).containsEntry(12L, unchanged);
+  }
+
   @Test void correctedSinteredFeePolicyInvalidatesOnlyAffectedProductsAndStaysStableAfterRebuild() {
     var jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));

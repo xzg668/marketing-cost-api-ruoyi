@@ -16,9 +16,11 @@ import org.springframework.web.bind.annotation.*;
 public class TechnicalDataManufacturingController {
   private final TechnicalDataManufacturingApplicationService service;
   private final TechnicalDataActorProvider actors;
+  private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck prices;
 
-  public TechnicalDataManufacturingController(TechnicalDataManufacturingApplicationService service, TechnicalDataActorProvider actors) {
-    this.service = service; this.actors = actors;
+  public TechnicalDataManufacturingController(TechnicalDataManufacturingApplicationService service, TechnicalDataActorProvider actors,
+      com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck prices) {
+    this.service = service; this.actors = actors; this.prices = prices;
   }
 
   @GetMapping("/products/{productId}/manufacturing")
@@ -42,7 +44,12 @@ public class TechnicalDataManufacturingController {
   @PutMapping("/products/{productId}/manufacturing")
   @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<TechnicalDataManufacturingResponse> save(@PathVariable Long productId, @RequestBody TechnicalDataManufacturingSaveRequest request) {
-    return execute(() -> service.save(productId, request, actors.current()));
+    return execute(() -> {
+      var actor = actors.current();
+      service.save(productId, request, actor);
+      prices.afterSaved(productId, actor);
+      return service.read(productId, null, actor);
+    });
   }
 
   private <T> CommonResult<T> execute(Supplier<T> action) {

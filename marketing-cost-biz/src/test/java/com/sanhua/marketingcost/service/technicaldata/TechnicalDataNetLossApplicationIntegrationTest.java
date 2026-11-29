@@ -22,6 +22,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Tag("integration")
 @Transactional
 class TechnicalDataNetLossApplicationIntegrationTest extends BomMapperTestBase {
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final String MISSING_RATE_MESSAGE = "未取到净损失率，无法计算成本。请补齐净损失率后重新核算。";
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));

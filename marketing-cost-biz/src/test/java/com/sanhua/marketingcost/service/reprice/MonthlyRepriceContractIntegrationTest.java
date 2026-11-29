@@ -283,6 +283,33 @@ class MonthlyRepriceContractIntegrationTest {
         new TransactionTemplate(new DataSourceTransactionManager(ds)));
   }
 
+  @Test void sameProcessWaiterDoesNotPollMysqlForTheBusinessUnitLock() throws Exception {
+    var borrows = new java.util.concurrent.atomic.AtomicInteger();
+    var data = new org.springframework.jdbc.datasource.DelegatingDataSource(jdbc.getDataSource()) {
+      @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
+        borrows.incrementAndGet();
+        return super.getConnection();
+      }
+    };
+    var gate = new MonthlyQuotationControl(data);
+    var started = new java.util.concurrent.CountDownLatch(1);
+    try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+      var waiter = gate.serialized("COMMERCIAL", () -> {
+        var task = executor.submit(() -> {
+          started.countDown();
+          return gate.serialized("COMMERCIAL", () -> "acquired");
+        });
+        try {
+          assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          assertThatThrownBy(() -> task.get(250, java.util.concurrent.TimeUnit.MILLISECONDS))
+              .isInstanceOf(java.util.concurrent.TimeoutException.class);
+        } catch (InterruptedException ex) { throw new IllegalStateException(ex); }
+        return task;
+      });
+      assertThat(waiter.get(5, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("acquired");
+      assertThat(borrows.get()).isEqualTo(2);
+    }
+  }
   @Test void dispatcherSkipsABusyEarlierBatchAndReturnsToItAfterRelease() throws Exception {
     var older=start(source("COMMERCIAL",6831));
     auth("HOUSEHOLD","ROLE_BU_DIRECTOR");

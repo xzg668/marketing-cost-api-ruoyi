@@ -64,6 +64,42 @@ class MonthlySnapshotU9BomGatewayTest {
   }
 
   @Test
+  void previewReadsFreshSourceWithoutClaimingOrAdoptingIt() {
+    var expected=CurrentU9BomResult.available("U9","V9","B9",4,"9".repeat(64));
+    when(live.readLive(any())).thenReturn(expected);
+    assertThat(gateway.preview(context("PREVIEW",90L,"2026-09"))).isEqualTo(expected);
+    verify(mapper).selectU9MonthlyByIdentity(any());
+    org.mockito.Mockito.verifyNoMoreInteractions(mapper);
+    org.mockito.Mockito.verifyNoInteractions(details);
+  }
+
+  @Test
+  void previewDoesNotRepairAnEmptyLegacyMonthlyCard() {
+    var previous=stored(901L,"SUCCESS");
+    when(mapper.selectU9MonthlyByIdentity(any())).thenReturn(previous);
+    when(details.load(901L)).thenReturn(List.of());
+    assertThat(gateway.preview(context("PREVIEW",90L,"2026-09")).status())
+        .isEqualTo(CurrentU9BomResult.Status.ERROR);
+    verify(mapper).selectU9MonthlyByIdentity(any());
+    verify(details).load(901L);
+    org.mockito.Mockito.verifyNoMoreInteractions(mapper,details);
+    org.mockito.Mockito.verifyNoInteractions(live);
+  }
+
+  @Test
+  void previewCanSeeNewBomWithoutRetiringOldMissingEvidence() {
+    var previous=stored(902L,"NOT_FOUND");
+    when(mapper.selectU9MonthlyByIdentity(any())).thenReturn(previous);
+    when(live.readLive(any())).thenReturn(CurrentU9BomResult.available("U9","V10","B10",5));
+    var result=gateway.preview(context("PREVIEW",91L,"2026-10"));
+    assertThat(result.status()).isEqualTo(CurrentU9BomResult.Status.AVAILABLE);
+    assertThat(result.monthlySnapshotId()).isNull();
+    assertThat(previous.getSyncStatus()).isEqualTo("NOT_FOUND");
+    verify(mapper).selectU9MonthlyByIdentity(any());
+    org.mockito.Mockito.verifyNoMoreInteractions(mapper);
+  }
+
+  @Test
   void existingAvailableSnapshotNeverReadsLiveU9Again() {
     QuoteBomMonthlySnapshot stored = stored(101L, "SUCCESS");
     stored.setBomVersion("V1");

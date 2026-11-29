@@ -54,6 +54,12 @@ class QuoteMonthCloseBrowserSession extends OriginalPricingIntegrationTestBase {
     jdbc.update("UPDATE sys_menu SET component='pages:MonthlyRepricePage',path='/cost/monthly-reprice' WHERE menu_id=40197");
     new ResourceDatabasePopulator(new ClassPathResource("db/V392__quote_month_close.sql")).execute(jdbc.getDataSource());
     new ResourceDatabasePopulator(new ClassPathResource("db/V393__quote_month_close_revocation.sql")).execute(jdbc.getDataSource());
+    jdbc.update("""
+        INSERT IGNORE INTO sys_role_menu(role_id,menu_id)
+        SELECT role_id,40161 FROM sys_role WHERE role_key='bu_staff'
+        """);
+    new ResourceDatabasePopulator(new ClassPathResource("db/V401__quote_month_close_staff_view.sql"))
+        .execute(jdbc.getDataSource());
     jdbc.update("UPDATE oa_form SET accounting_period_month=?,customer='结账验收客户' WHERE oa_no=?",
         fixture.month(), fixture.oaNo());
     var accounts = new LinkedHashMap<String, Map<String, String>>();

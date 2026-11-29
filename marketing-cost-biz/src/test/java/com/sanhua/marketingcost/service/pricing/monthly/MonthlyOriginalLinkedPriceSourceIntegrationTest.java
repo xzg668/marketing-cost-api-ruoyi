@@ -45,6 +45,9 @@ class MonthlyOriginalLinkedPriceSourceIntegrationTest {
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")){
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/scrap-monthly.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_original_linked_test < /tmp/scrap-monthly.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_invoice_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);configuration.addMapper(MonthlyOriginalLinkedSourceMapper.class);for(var mapper:List.of(PriceLinkedItemMapper.class,PriceRangeFactorRuleMapper.class,FinanceEffectivePriceMapper.class,MaterialPriceMonthMapper.class))configuration.addMapper(mapper);for(var mapper:List.of(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class,com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class,com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class,com.sanhua.marketingcost.mapper.FactorRowRefMapper.class))configuration.addMapper(mapper);configuration.addMapper(MonthlySupplierInputMapper.class);configuration.addMapper(MonthlyPriceStorageMapper.class);configuration.addMapper(MonthlyPriceLinkMapper.class);var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(configuration);
     var sql=new SqlSessionTemplate(factory.getObject());codec=new MonthlyPriceDocumentCodec(new ObjectMapper());
     var finance=new com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader(sql.getMapper(com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorRowRefMapper.class));
@@ -104,8 +107,8 @@ class MonthlyOriginalLinkedPriceSourceIntegrationTest {
     assertThat(captured.source().selected().getUnit()).isEqualTo("件");
     long id=operation.adopt(ctx,plan(req,selected)).plan().selections().get(req).monthlyPriceId();
     assertThat(operation.resolveCandidates(ctx,Set.of(req)).values().get(req).selection().monthlyPriceId()).isEqualTo(id);
-    var pair=MonthlyScenarioTestSupport.create(null).calculate(
-        Map.of(req,operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new BigDecimal("120000")).get(id);
+    var pair=MonthlyScenarioTestSupport.create(null).calculateMaterials(
+        Map.of(req,operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new CustomerMaterialPrices(new BigDecimal("120000"),null,null,null,null,null,"联动"),Map.of()).get(id);
     assertThat(pair.financialPrice()).isEqualByComparingTo("105");
     assertThat(pair.customerPrice()).isEqualByComparingTo("125");
     var absent=request(code(),"COMMERCIAL",month,"210",NonCuConditions.empty());
@@ -137,8 +140,8 @@ class MonthlyOriginalLinkedPriceSourceIntegrationTest {
     var saved=operation.adopt(ctx,plan(bound.request(),bound.candidate().selection()));
     long id=saved.plan().selections().get(bound.request()).monthlyPriceId();
     assertThat(reader.read(ctx,List.of(bom)).values().get(bom).candidate().selection().monthlyPriceId()).isEqualTo(id);
-    var pair=MonthlyScenarioTestSupport.create(null).calculate(
-        Map.of(bound.request(),operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new BigDecimal("120000")).get(id);
+    var pair=MonthlyScenarioTestSupport.create(null).calculateMaterials(
+        Map.of(bound.request(),operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new CustomerMaterialPrices(new BigDecimal("120000"),null,null,null,null,null,"联动"),Map.of()).get(id);
     assertThat(pair.customerPrice()).isEqualByComparingTo("125");
     assertThat(jdbc.queryForObject("SELECT material_code FROM lp_material_monthly_price WHERE id=?",String.class,id))
         .as("原BOM保持无料号，月价保留真实来源料号及按规格匹配依据").isEqualTo(material);
@@ -209,7 +212,7 @@ class MonthlyOriginalLinkedPriceSourceIntegrationTest {
     var savedFacts=operation.readByIds("COMMERCIAL",Set.of(id));
     var projection=MonthlyScenarioTestSupport.create(null);
     for(String copper:List.of("80000","100000","120000")) {
-      var pair=projection.calculate(Map.of(request,savedFacts.get(id)),new BigDecimal(copper)).get(id);
+      var pair=projection.calculateMaterials(Map.of(request,savedFacts.get(id)),new CustomerMaterialPrices(new BigDecimal(copper),null,null,null,null,null,"联动"),Map.of()).get(id);
       assertThat(pair.financialPrice()).isEqualByComparingTo("105");
       assertThat(pair.customerPrice()).isEqualByComparingTo(new BigDecimal(copper).divide(new BigDecimal("1000")).add(new BigDecimal("5")));
       assertThat(pair.sourceEvidenceHash()).isEqualTo(chosen.fact().evidence().sha256());
@@ -241,12 +244,12 @@ class MonthlyOriginalLinkedPriceSourceIntegrationTest {
     assertThat(evidence.source().ratios().getFirst().getMaterialCode()).isEqualTo(code);
     assertThat(selection.fact().evidence().json()).doesNotContain("requestedMaterialCode");
     var projection=MonthlyScenarioTestSupport.create(null);
-    var preview=projection.preview(Map.of(request,selection),new BigDecimal("80000"),Map.of(request,context.priceAsOfTime().toLocalDate())).get(request);
+    var preview=projection.previewMaterials(Map.of(request,selection),new CustomerMaterialPrices(new BigDecimal("80000"),null,null,null,null,null,"联动"),Map.of(request,context.priceAsOfTime().toLocalDate())).get(request);
     assertThat(preview.financialPrice()).isEqualByComparingTo("105");
     assertThat(preview.customerPrice()).isEqualByComparingTo("85");
     var saved=operation.adopt(context,plan(request,selection));
     long id=saved.plan().selections().get(request).monthlyPriceId();
-    var restored=projection.calculate(Map.of(request,operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new BigDecimal("80000")).get(id);
+    var restored=projection.calculateMaterials(Map.of(request,operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new CustomerMaterialPrices(new BigDecimal("80000"),null,null,null,null,null,"联动"),Map.of()).get(id);
     assertThat(restored.financialPrice()).isEqualByComparingTo("105");
     assertThat(restored.customerPrice()).isEqualByComparingTo("85");
   }
@@ -340,7 +343,7 @@ class MonthlyOriginalLinkedPriceSourceIntegrationTest {
     assertThat(captured.source().selected().getSupplierCode()).isEmpty();
     long id=operation.adopt(ctx,plan(request,selected)).plan().selections().get(request).monthlyPriceId();
     assertThat(operation.resolveCandidates(ctx,Set.of(request)).values().get(request).selection().monthlyPriceId()).isEqualTo(id);
-    var pair=MonthlyScenarioTestSupport.create(null).calculate(Map.of(request,operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new BigDecimal("120000")).get(id);
+    var pair=MonthlyScenarioTestSupport.create(null).calculateMaterials(Map.of(request,operation.readByIds("COMMERCIAL",Set.of(id)).get(id)),new CustomerMaterialPrices(new BigDecimal("120000"),null,null,null,null,null,"联动"),Map.of()).get(id);
     assertThat(pair.financialPrice()).isEqualByComparingTo("105");
     assertThat(pair.customerPrice()).isEqualByComparingTo("125");
     assertThat(rules.selectById(original.getId()).getSupplierCode()).isEmpty();

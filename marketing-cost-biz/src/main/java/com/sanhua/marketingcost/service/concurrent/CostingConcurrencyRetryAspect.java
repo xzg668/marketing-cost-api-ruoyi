@@ -32,11 +32,11 @@ public class CostingConcurrencyRetryAspect {
         if (attempt == MAX_ATTEMPTS || Thread.currentThread().isInterrupted()) throw conflict;
         long delay = (50L << (attempt - 1)) + ThreadLocalRandom.current().nextLong(26);
         log.info(
-            "核算并发写入已回滚，重试 {}/{}：{}，等待 {}ms",
+            "核算并发写入已回滚，重试 {}/{}：{}，等待 {}ms costingItem={} reason={}",
             attempt + 1,
             MAX_ATTEMPTS,
             operation.getSignature().toShortString(),
-            delay);
+            delay, org.slf4j.MDC.get("costingItem"), conflict.toString());
         try {
           Thread.sleep(delay);
         } catch (InterruptedException interrupted) {

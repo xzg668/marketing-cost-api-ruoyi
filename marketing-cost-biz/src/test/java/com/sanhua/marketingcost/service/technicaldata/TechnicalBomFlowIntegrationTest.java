@@ -101,10 +101,11 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(codec.drawingBom(repository.findVersion(saved.versionId()).orElseThrow())).isNull();
     assertThat(service.file(productId,null,ADMIN).sha256()).isEqualTo(preview.upload().sha256());
     var snapshot=preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT");
-    assertThat(snapshot.getSyncStatus()).isEqualTo("DRAFT"); assertThat(snapshot.getBomSource()).isEqualTo("TECH_UPLOAD");
-    assertThat(details.load(snapshot.getId())).hasSize(4);
-    assertThat(details.load(snapshot.getId()).get(2).getQtyPerTop()).isEqualByComparingTo("0.5");
-    assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT").getId()).isEqualTo(snapshot.getId());
+    assertThat(snapshot).isNull();
+    var privateRows=TechnicalBomPreparationSource.rows(saved.bom(),saved.versionId(),"TB:PREVIEW",saved.bom().checkedAt());
+    assertThat(privateRows).hasSize(4);
+    assertThat(privateRows.get(2).getQtyPerTop()).isEqualByComparingTo("0.5");
+    assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT")).isNull();
     assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
     var frozen=new TransactionTemplate(transactions).execute(status->versions.freezeAdmin(repository.lockProduct(productId).orElseThrow(),saved.rowVersion(),ADMIN));
     assertThat(codec.technicalBom(frozen).nodes()).hasSize(3);
@@ -140,15 +141,17 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(()->service.save(productId,request,ADMIN)).hasMessageContaining("参考BOM已变化");
     assertThat(service.read(productId,null,ADMIN).bom().scope().costingProductCode()).isEqualTo(QuoteProductIdentityUtils.resolveCostingCode(null,model,null));
   }
-  @Test void savedBomCoversOnlyMaterialsAndStableSaveReusesSnapshot() throws Exception {
+  @Test void savedBomCoversOnlyMaterialsAndStableSaveKeepsPrivateInputs() throws Exception {
     var preview=service.preview(productId,"BOM.xlsx",workbook("250",model),ADMIN);
     var first=service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
     var before=preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT");
     var second=service.save(productId,upload(preview.upload().sha256(),first.rowVersion()),ADMIN);
     assertThat(second.bom().checkedAt()).isEqualTo(first.bom().checkedAt());
-    assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT").getId()).isEqualTo(before.getId());
+    assertThat(before).isNull();
+    assertThat(second.bom().inputBasis()).isEqualTo(first.bom().inputBasis());
+    assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT")).isNull();
     var modules=taskRepository.findModules(productId);
-    assertThat(modules.stream().filter(module->TechnicalBomModuleCoverage.TYPES.contains(module.getModuleType())))
+    assertThat(modules.stream().filter(module->Set.of("MANUFACTURING","AUXILIARY","SOLDER").contains(module.getModuleType())))
         .allSatisfy(module->{assertThat(module.getRequiredFlag()).isZero();assertThat(module.getRequirementReasonCode()).isEqualTo("TECH_BOM_MATERIALS_AVAILABLE");});
     assertThat(modules.stream().filter(module->Set.of("PACKAGE","SALARY","NET_LOSS").contains(module.getModuleType())))
         .allSatisfy(module->assertThat(module.getRequirementReasonCode()).isEqualTo("TEST_CHECK"));
@@ -164,34 +167,41 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     });
   }
 
-  @Test void assignedMaterialsKeepTheirOwnerAndFreezeOnlyBomReference() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void assignedMaterialsKeepTheirOwnerAndFreezeOnlyBomReference(boolean packagingInBom) throws Exception {
+    if(packagingInBom) jdbc.update("UPDATE lp_material_master_raw SET main_category_name='包装组件' WHERE material_code=?",make);
+    var materialTypes=new ArrayList<>(List.of("MANUFACTURING","AUXILIARY","SOLDER"));
+    if(packagingInBom) materialTypes.add("PACKAGE");
     // Existing recipients keep their original scopes; no OA send or cancellation is involved.
     jdbc.update("UPDATE lp_quote_tech_task SET task_status='IN_PROGRESS',assignee_user_id=11,assignee_name='BOM技术员' WHERE id=?",taskId);
     jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=11,assignee_name='BOM技术员',oa_edit_allowed=1 WHERE product_id=? AND module_type='DRAWING_BOM'",productId);
     jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',module_status='PENDING',assignee_user_id=12,assignee_name='原材料技术员',oa_edit_allowed=1 WHERE product_id=? AND module_type IN ('MANUFACTURING','AUXILIARY','SOLDER')",productId);
+    if(packagingInBom) jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',module_status='PENDING',assignee_user_id=12,assignee_name='原材料技术员',oa_edit_allowed=1 WHERE product_id=? AND module_type='PACKAGE'",productId);
     var actor=new TechnicalDataActor(11L,"BOM技术员",Set.of("technical:data:task:edit"));
     var preview=service.preview(productId,"BOM.xlsx",workbook("250",model),actor);
     var saved=service.save(productId,upload(preview.upload().sha256(),0),actor);
     var all=taskRepository.findModules(productId);
     var covered=all.stream().filter(TechnicalBomModuleCoverage::covered).toList();
-    assertThat(covered).hasSize(3).allSatisfy(module->{
+    assertThat(covered).hasSize(materialTypes.size()).allSatisfy(module->{
       assertThat(module.getAssigneeUserId()).isEqualTo(12L);assertThat(module.getRequiredFlag()).isOne();
       assertThat(module.getModuleStatus()).isEqualTo("READY");assertThat(coverage.issues(module,all)).isEmpty();
     });
     var person=new com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient(
-        1,taskId,1,12,"原材料技术员","12","ASSIGN",List.of("MANUFACTURING","AUXILIARY","SOLDER"),1,
+        1,taskId,1,12,"原材料技术员","12","ASSIGN",materialTypes,1,
         "TEST-TODO","CONFIRMED","OPEN",null,null,null,null,null,0,0,null,true,null,null,"TEST-INTEGRATION",null);
     var frozen=new TransactionTemplate(transactions).execute(status->versions.freeze(repository.lockProduct(productId).orElseThrow(),person,saved.rowVersion(),12));
     assertThat(codec.technicalBom(frozen)).isNull();assertThat(codec.manufacturing(frozen)).isNull();assertThat(codec.solder(frozen)).isNull();
     assertThat(repository.findAuxItems(frozen.getId())).isEmpty();
-    assertThat(codec.supplementContent(frozen).sources().dependencies()).hasSize(3);
+    assertThat(codec.supplementContent(frozen).sources().dependencies()).hasSize(materialTypes.size());
+    assertThat(repository.findPackageItems(frozen.getId())).isEmpty();
     var next=service.preview(productId,"new.xlsx",workbook("500",model),actor);
     service.save(productId,upload(next.upload().sha256(),repository.findProduct(productId).orElseThrow().getRowVersion()),actor);
     var after=taskRepository.findModules(productId);
     assertThat(after.stream().filter(TechnicalBomModuleCoverage::covered)).allSatisfy(module->{
       assertThat(module.getModuleStatus()).isEqualTo("FROZEN");assertThat(module.getCurrentVersionId()).isEqualTo(frozen.getId());
     });
-    assertThat(dependencies.stale(frozen,after)).hasSize(3);
+    assertThat(dependencies.stale(frozen,after)).hasSize(materialTypes.size());
   }
 
 }

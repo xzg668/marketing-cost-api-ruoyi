@@ -6,6 +6,12 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.HexFormat;
 import java.util.function.Supplier;
+import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import javax.sql.DataSource;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -21,6 +27,9 @@ public class MonthlyQuotationControl {
   }
 
   private record Lease(String unit, String key, Connection connection) {}
+  private static final Logger log = LoggerFactory.getLogger(MonthlyQuotationControl.class);
+  private final Map<String, Semaphore> localGates =
+      Map.of("COMMERCIAL", new Semaphore(1, true), "HOUSEHOLD", new Semaphore(1, true));
   private final DataSource dataSource;
   private final ThreadLocal<Lease> held = new ThreadLocal<>();
 
@@ -56,7 +65,26 @@ public class MonthlyQuotationControl {
       if (!existing.unit().equals(unit)) throw new IllegalStateException("一次报价写入不能跨业务单元");
       return work.get();
     }
-    Lease lease = acquire(unit);
+    long started = System.nanoTime();
+    long deadline = started + TimeUnit.SECONDS.toNanos(30);
+    Semaphore gate = localGates.get(unit);
+    try {
+      if (!gate.tryAcquire(deadline - System.nanoTime(), TimeUnit.NANOSECONDS))
+        throw timeout(unit, started);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new CannotAcquireLockException("报价状态协调已中断", interrupted);
+    }
+    Lease lease;
+    try {
+      lease = acquire(unit, deadline, started);
+    } catch (RuntimeException | Error failure) {
+      gate.release();
+      throw failure;
+    }
+    long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+    if (waited >= 250)
+      log.info("取得报价锁 unit={} costingItem={} waitMs={}", unit, MDC.get("costingItem"), waited);
     held.set(lease);
     boolean deferred = TransactionSynchronizationManager.isSynchronizationActive()
         && TransactionSynchronizationManager.isActualTransactionActive();
@@ -70,8 +98,7 @@ public class MonthlyQuotationControl {
     finally { if (!deferred) release(lease); }
   }
 
-  private Lease acquire(String unit) {
-    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+  private Lease acquire(String unit, long deadline, long started) {
     while (System.nanoTime() < deadline) {
       try {
         Connection connection = dataSource.getConnection();
@@ -98,7 +125,13 @@ public class MonthlyQuotationControl {
         throw new DataAccessResourceFailureException("无法协调业务单元的报价状态", failure);
       }
     }
-    throw new CannotAcquireLockException("当前报价操作尚未结束，请稍后重试");
+    throw timeout(unit, started);
+  }
+
+  private CannotAcquireLockException timeout(String unit, long started) {
+    log.warn("报价锁等待超时 unit={} costingItem={} waitMs={}", unit, MDC.get("costingItem"),
+        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+    return new CannotAcquireLockException("当前报价操作尚未结束，请稍后重试");
   }
 
   private boolean blocked(Connection connection, String unit) {
@@ -140,6 +173,8 @@ public class MonthlyQuotationControl {
       }
     } catch (SQLException failure) {
       throw new DataAccessResourceFailureException("报价控制连接未能正常释放", failure);
+    } finally {
+      localGates.get(lease.unit()).release();
     }
   }
 }

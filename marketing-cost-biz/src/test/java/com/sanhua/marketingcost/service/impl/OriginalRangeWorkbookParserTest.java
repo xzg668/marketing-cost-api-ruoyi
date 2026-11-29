@@ -12,6 +12,55 @@ class OriginalRangeWorkbookParserTest {
   private final OriginalRangeRuleCalculator calculator = new OriginalRangeRuleCalculator();
 
   @Test
+  void continuationWithoutTitleUsesTheSameSheetCopperDeclaration() throws Exception {
+    try (var book = workbook("57001-60000", "60001-63000")) {
+      addContinuation(book, "85001-90000");
+      var result = parsed(book);
+      assertThat(result.errors()).isEmpty();
+      var rule = result.rules().getFirst();
+      assertThat(rule.factorKey()).isEqualTo("AVG|1#CU");
+      assertThat(rule.matrixRow()).isEqualTo(15);
+      assertThat(calculator.select(rule, new BigDecimal("90000")).priceExcludingTax())
+          .isEqualByComparingTo("0.078938");
+    }
+  }
+
+  @Test
+  void continuationOnlyInheritsWhenItsUnitMatchesAndItHasNoOwnDescription() throws Exception {
+    try (var book = workbook("57001-60000")) {
+      addContinuation(book, "85001-90000");
+      var sheet = book.getSheet("矩阵");
+      var header = sheet.getRow(12).getCell(3);
+      header.setCellValue("85元/KG--90元/KG");
+      assertThat(parsed(book).errors().getFirst().message()).contains("矩阵未明确行情因素身份");
+
+      header.setCellValue("85001-90000");
+      var declaration = sheet.createRow(11).createCell(0);
+      declaration.setCellValue("铝价区间表");
+      assertThat(parsed(book).errors().getFirst().message()).contains("矩阵未明确行情因素身份");
+
+      header.setCellValue("500元/克--550元/克");
+      declaration.setCellValue("黄金AU9999区间表");
+      var result = parsed(book);
+      assertThat(result.errors()).isEmpty();
+      assertThat(result.rules().getFirst().factorKey()).isEqualTo("AVG|黄金AU9999");
+    }
+  }
+
+  @Test
+  void aContinuationOnAnotherSheetNeedsItsOwnDeclaration() throws Exception {
+    try (var book = workbook("57001-60000")) {
+      var firstSheet = book.getSheet("矩阵");
+      addContinuation(book, "85001-90000");
+      var followingSheet = book.cloneSheet(book.getSheetIndex(firstSheet));
+      for (int row = 0; row < 4; row++) followingSheet.removeRow(followingSheet.getRow(row));
+      for (int row = 12; row < 15; row++) firstSheet.removeRow(firstSheet.getRow(row));
+      var result = parsed(book);
+      assertThat(result.errors().getFirst().message()).contains("矩阵未明确行情因素身份");
+    }
+  }
+
+  @Test
   void actualTaxFormulaAndUnderlyingPrecisionArePreserved() throws Exception {
     try (var book = workbook("90000-94999", "95000-99999", "100000-104999", "105000-109999")) {
       var row = book.getSheet("矩阵").getRow(3);
@@ -216,6 +265,22 @@ class OriginalRangeWorkbookParserTest {
       book.cloneSheet(book.getSheetIndex("矩阵"));
       assertThat(parsed(book).errors().getFirst().message()).contains("候选数=2");
     }
+  }
+
+  private void addContinuation(XSSFWorkbook book, String bandHeader) {
+    var sheet = book.getSheet("矩阵");
+    sheet.getRow(3).getCell(0).setCellValue("M00");
+    var header = sheet.createRow(12);
+    header.createCell(0).setCellValue("U9代码");
+    header.createCell(1).setCellValue("图号");
+    header.createCell(2).setCellValue("供应商名称");
+    header.createCell(3).setCellValue(bandHeader);
+    sheet.createRow(13).createCell(3).setCellValue("不含税价");
+    var data = sheet.createRow(14);
+    data.createCell(0).setCellValue("M01");
+    data.createCell(1).setCellValue("SPEC");
+    data.createCell(2).setCellValue("测试供应商");
+    data.createCell(3).setCellValue(0.078938);
   }
 
   private OriginalRangeWorkbookParser.ParsedWorkbook parsed(XSSFWorkbook book) throws Exception {

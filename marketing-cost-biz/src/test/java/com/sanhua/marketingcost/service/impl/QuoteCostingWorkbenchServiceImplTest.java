@@ -143,6 +143,27 @@ class QuoteCostingWorkbenchServiceImplTest {
       mock(com.sanhua.marketingcost.service.CostInputRevisionService.class);
 
   @Test
+  void legacyPrivateBomPointerIsPendingWithoutChangingStoredWorkspaceOrHistory() {
+    when(oaFormMapper.selectOne(any())).thenReturn(form());
+    when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L,"FIN-001"));
+    when(quoteBomStatusMapper.selectOne(any())).thenReturn(status(SAMPLE_PERIOD_MONTH));
+    var workspace=workspace("PRIVATE-BUILD","BOM_READY");workspace.setCurrentCostVersionId(88L);
+    when(workspaceService.find(10L,SAMPLE_PERIOD_MONTH)).thenReturn(Optional.of(workspace));
+    when(bomCostingRowMapper.hasUnsubmittedTechnicalBatch("PRIVATE-BUILD")).thenReturn(true);
+    var result=service.getWorkbench("OA-001",10L);
+    assertThat(result.getBomRows()).isEmpty();
+    assertThat(result.getWorkflowStatus().getCurrentBlockedStep()).isEqualTo("QUOTE_BOM");
+    assertThat(result.getCostingWorkspace().getWorkspaceStatus()).isEqualTo("WAIT_TECH_DATA");
+    assertThat(result.getCostingWorkspace().getLastErrorCode()).isEqualTo("TECHNICAL_BOM_NOT_SUBMITTED");
+    assertThat(result.getCostingWorkspace().getCurrentBomBuildBatchId()).isNull();
+    assertThat(result.getCostingWorkspace().getCurrentCostVersionId()).isEqualTo(88L);
+    assertThat(workspace.getWorkspaceStatus()).isEqualTo("BOM_READY");
+    assertThat(workspace.getCurrentBomBuildBatchId()).isEqualTo("PRIVATE-BUILD");
+    verify(workspaceService,never()).update(any(),anyInt());
+    verifyNoInteractions(priceTypeRecognitionService,effectiveBomCostingService,costRunVersionInvalidationService);
+  }
+
+  @Test
   void failedBomPreparationKeepsIdentityAndFailureInsteadOfRecognizingOldRows() {
     when(oaFormMapper.selectOne(any())).thenReturn(form());
     when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L, "FIN-001"));

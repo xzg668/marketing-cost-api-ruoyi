@@ -78,28 +78,9 @@ public class TechnicalDataSolderApplicationService {
     sharedModules.requireOwnership(productId, "SOLDER");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的焊料缺口");
-    boolean reference = "REFERENCE".equals(request.getEntryMode());
-    var source = reference ? sources.require(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint()) : null;
-    if (!reference && (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null)) throw invalid("新增焊料不能带入参考成品来源");
-    var items = new ArrayList<SolderItem>();
-    for (var input : request.getItems()) {
-      if (input == null || !input.getUnknownFields().isEmpty()) throw invalid("焊料行包含不支持的字段，图号和来源不能手工修改");
-      BigDecimal quantity = TechnicalDataSolderRules.quantity(input.getQuantityPerProduct());
-      if (reference) {
-        if (input.getMaterialNo() != null || input.getMaterialFingerprint() != null) throw invalid("参考焊料只能修改用量或删除");
-        var original = source.items().stream().filter(row -> Objects.equals(row.itemKey(), input.getItemKey())).findFirst()
-            .orElseThrow(() -> invalid("焊料来源行不属于所选参考成品"));
-        items.add(new SolderItem(original.itemKey(), original.materialNo(), original.drawingNo(), quantity, "kg",
-            original.sourceReference(), original.name(), original.evidence()));
-      } else {
-        if (input.getItemKey() != null) throw invalid("新增焊料不能带入参考节点");
-        var master = sources.requireMaterial(scope.task(), input.getMaterialNo(), input.getMaterialFingerprint());
-        items.add(new SolderItem("MANUAL:" + master.materialNo(), master.materialNo(), master.drawingNo(), quantity, "kg",
-            "MATERIAL_MASTER:" + master.id(), master.name(), new ItemEvidence(master, null, null)));
-      }
-    }
-    var content = new Solder(items, request.getEntryMode(), source == null ? null : source.evidence());
-    var issues = TechnicalDataSolderRules.validate(content);
+    var prepared=previewInput(scope.task(),scope.product(),request);
+    var content=prepared.content();var issues=prepared.issues();var source=prepared.source();
+    boolean reference="REFERENCE".equals(request.getEntryMode());
     // 草稿允许尚未填写用量；已填写的料号、来源和数量必须有效。
     var invalid = issues.stream().filter(message -> !message.endsWith("请填写用量") && !message.equals("请至少填写一条焊料明细")).toList();
     if (!invalid.isEmpty()) throw invalid(String.join("；", invalid));
@@ -171,4 +152,37 @@ public class TechnicalDataSolderApplicationService {
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }
+  record Prepared(Solder content,Reference source,List<String> issues) {}
+
+  /** Read and validate the authorized current input without allocating or writing a draft. */
+  Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSolderSaveRequest request) {
+    if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>500
+        || !Set.of("REFERENCE","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("焊料输入不完整或包含不支持的字段");
+    var scope=new Scope(task,product,null);
+    Long productId=product.getId();
+    boolean reference = "REFERENCE".equals(request.getEntryMode());
+    var source = reference ? sources.require(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint()) : null;
+    if (!reference && (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null)) throw invalid("新增焊料不能带入参考成品来源");
+    var items = new ArrayList<SolderItem>();
+    for (var input : request.getItems()) {
+      if (input == null || !input.getUnknownFields().isEmpty()) throw invalid("焊料行包含不支持的字段，图号和来源不能手工修改");
+      BigDecimal quantity = TechnicalDataSolderRules.quantity(input.getQuantityPerProduct());
+      if (reference) {
+        if (input.getMaterialNo() != null || input.getMaterialFingerprint() != null) throw invalid("参考焊料只能修改用量或删除");
+        var original = source.items().stream().filter(row -> Objects.equals(row.itemKey(), input.getItemKey())).findFirst()
+            .orElseThrow(() -> invalid("焊料来源行不属于所选参考成品"));
+        items.add(new SolderItem(original.itemKey(), original.materialNo(), original.drawingNo(), quantity, "kg",
+            original.sourceReference(), original.name(), original.evidence()));
+      } else {
+        if (input.getItemKey() != null) throw invalid("新增焊料不能带入参考节点");
+        var master = sources.requireMaterial(scope.task(), input.getMaterialNo(), input.getMaterialFingerprint());
+        items.add(new SolderItem("MANUAL:" + master.materialNo(), master.materialNo(), master.drawingNo(), quantity, "kg",
+            "MATERIAL_MASTER:" + master.id(), master.name(), new ItemEvidence(master, null, null)));
+      }
+    }
+    var content = new Solder(items, request.getEntryMode(), source == null ? null : source.evidence());
+    var issues = TechnicalDataSolderRules.validate(content);
+    return new Prepared(content,source,issues);
+  }
+
 }

@@ -71,6 +71,21 @@ public class FinanceFactorPriceReader {
         null);
   }
 
+  /** 无料号规则保留真实规格，共用原财务发布选择及事务内快照。 */
+  @Transactional(
+      readOnly = true,
+      isolation = Isolation.REPEATABLE_READ,
+      noRollbackFor = MissingPublicationException.class)
+  public com.sanhua.marketingcost.service.pricing.PriceFactorContext readEffectiveForSpecification(
+      FinanceFactorImportContext context, Condition condition, String specification) {
+    var snapshot = effectiveSnapshot(context, condition);
+    return com.sanhua.marketingcost.service.pricing.PriceFactorContext.forSpecification(
+        specification,
+        new com.sanhua.marketingcost.service.pricing.PriceMonthSelection(
+            context.priceMonth(), snapshot.scope().priceMonth()),
+        snapshot);
+  }
+
   /** 默认正常成本：商用通用方案，板换采用已确认的非招标条件。 */
   @Transactional(
       readOnly = true,

@@ -74,6 +74,19 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
     NormalizedRequest req = normalize(request);
     PackageSnapshotResult snapshotResult =
         snapshotService.previewSnapshot(toSnapshotRequest(req));
+    return calculate(req,snapshotResult);
+  }
+
+  @Override
+  @Transactional(readOnly=true)
+  public PackagePriceResult calculateInput(PackagePriceRequest request,
+      com.sanhua.marketingcost.entity.BomRawHierarchy parent,
+      List<com.sanhua.marketingcost.entity.BomRawHierarchy> children) {
+    var req=normalize(request);
+    return calculate(req,snapshotService.previewInput(toSnapshotRequest(req),parent,children));
+  }
+
+  private PackagePriceResult calculate(NormalizedRequest req,PackageSnapshotResult snapshotResult) {
     PackageComponentSnapshot snapshot = snapshotResult.getSnapshot();
     PackageComponentPrice price = transientPrice(req, snapshot);
 

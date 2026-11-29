@@ -31,6 +31,8 @@ public class ElectronicDrawingPreparationSource {
   private final QuoteBomMonthlySnapshotMapper snapshots;
   private final ApprovedElectronicBomRawSnapshotPublisher converter;
   private final DrawingVerificationService verifications;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ElectronicDrawingHybridBomService hybrid;
 
   public ElectronicDrawingPreparationSource(
       ElectronicDrawingWorkflowContextPort contexts,
@@ -157,6 +159,39 @@ public class ElectronicDrawingPreparationSource {
       throw new IllegalStateException("电子图库草稿已变化，请重新检查 BOM");
     }
     return preview(context, snapshot.getBomBatchId());
+  }
+
+  /** Uses the original scoped conversion without allocating a draft monthly snapshot. */
+  public record PreviewRows(List<BomRawHierarchy> rows,
+      List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues,
+      List<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail> details) {
+    public PreviewRows(List<BomRawHierarchy> rows,List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues) {
+      this(rows,issues,List.of());
+    }
+  }
+
+  public PreviewRows previewRows(Long itemId, String month, String businessUnit, String org) {
+    return previewRows(itemId,month,businessUnit,org,null);
+  }
+
+  public PreviewRows previewRows(Long itemId,String month,String businessUnit,String org,
+      List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> manufacturing) {
+    var context = contexts.load(itemId, businessUnit, org, month);
+    if (context.published() && manufacturing!=null) throw new IllegalArgumentException("已发布图库不能带入当前制造件修改");
+    if (manufacturing==null && (context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))) {
+      requireVersion(context, context.published());
+      return new PreviewRows(preview(context, "ED_PREVIEW:" + context.sourceVersionId()),List.of());
+    }
+    if (context.sourceVersionId()!=null) {
+      var partial=hybrid.preview(context,manufacturing==null?List.of():manufacturing);
+      var rows=partial.details().isEmpty()?List.<BomRawHierarchy>of():converter.preview(new PublicationContext(context.sourceVersionId(),context.quoteProductCode(),
+          context.temporaryProductKey(),org,businessUnit,month),"ED_PREVIEW:"+context.sourceVersionId(),partial.details());
+      return new PreviewRows(rows,partial.issues(),partial.details());
+    }
+    var shared = technicalSources.sharedDrawing(itemId, month);
+    if (shared == null) return new PreviewRows(List.of(),List.of());
+    var original = sharedContext(shared, businessUnit, org);
+    return new PreviewRows(preview(original, sharedBatch(shared, original)),List.of());
   }
 
   /** 财务归类完成后接续本单已组好的图库；图号取已确认来源，客户图号允许未填写。 */

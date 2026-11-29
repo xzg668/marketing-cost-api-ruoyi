@@ -22,6 +22,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Tag("integration")
 @Transactional
 class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
@@ -196,6 +202,8 @@ private Recipient recipient() { return new Recipient(1L, taskId, 1, 101L, "王�
   private Long node(String parent, String suffix, int level, String path, String quantity, String total) {
     var row = new BomRawHierarchy(); row.setTopProductCode(key + "-TOP"); row.setParentCode(key + "-" + parent); row.setMaterialCode(key + "-" + suffix);
     row.setLevel(level); row.setPath(path); row.setSortSeq(1); row.setQtyPerParent(new BigDecimal(quantity)); row.setQtyPerTop(new BigDecimal(total));
+    // This fixture contains only standard children, with no alternative relation.
+    row.setChildType("STANDARD");
     row.setPriceOrgCode("210"); row.setBusinessUnitType("COMMERCIAL"); row.setSourceType("U9"); row.setBomPurpose("主制造"); row.setBomVersion("V1");
     row.setEffectiveTo(java.time.LocalDate.of(9999,12,31)); row.setEffectiveFrom(LocalDate.of(2026, 9, 1)); row.setBuildBatchId(key); row.setBuiltAt(LocalDateTime.now()); row.setSourceImportBatchId(key); hierarchy.insert(row); return row.getId();
   }

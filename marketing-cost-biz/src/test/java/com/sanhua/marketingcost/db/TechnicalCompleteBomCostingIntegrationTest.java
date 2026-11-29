@@ -37,7 +37,9 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   @Autowired BomSettlementRuleMapper settlementRules;
   @Autowired QuoteBomPreparationRecordMapper preparations;
   @Autowired TechnicalDataTaskApplicationService tasks;
+  @Autowired TechnicalDataQuoteSourceReader entrySources;
   @Autowired QuoteTechnicalDataRepository repository;
+  @Autowired TechnicalDataTaskRepository taskRepository;
   @Autowired TechnicalDataProfileApplicationService profiles;
   @Autowired TechnicalDataPackageApplicationService packages;
   @Autowired TechnicalBomApplicationService boms;
@@ -47,6 +49,18 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   @Autowired TechnicalDataBomPriceCheck priceCheck;
   @Autowired ProductCostingPipeline pipeline;
   @Autowired QuoteEffectiveBomApplicationService trees;
+  @Autowired TechnicalDataBomPreviewService temporaryBoms;
+  @Autowired TechnicalDataPreviewService currentChecks;
+  @Autowired TechnicalDataSubmissionValidationService currentSubmission;
+  @Autowired TechnicalDataVersionContentCodec versionContent;
+  @Autowired TechnicalDataPricePreviewService temporaryPrices;
+  @Autowired TechnicalDataPriceReferences priceReferences;
+  @Autowired TechnicalDataPriceApplicationService priceEntries;
+  @Autowired TechnicalDataPriceEditor priceEditor;
+  @Autowired com.sanhua.marketingcost.controller.TechnicalDataPriceController priceController;
+  @Autowired PriceLinkedItemMapper linkedPrices;
+  @Autowired com.sanhua.marketingcost.service.financefactor.FinanceFactorPublicationService financeFactors;
+  @Autowired QuoteEffectiveBomCostingService formalBoms;
   static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("*:*:*"));
   String code, sample, material, month, costingCode; boolean missingCode; long item,form,task,product;
 
@@ -56,7 +70,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     code=missing?"N"+UUID.randomUUID().toString().substring(0,4):"TCB-"+UUID.randomUUID().toString().substring(0,8);sample=code+"-REF"; material=code+"-MAT";
     costingCode=missing?"MODEL:"+code.toUpperCase(java.util.Locale.ROOT)+"-MODEL":code;
     month=CostPricingPeriodUtils.currentPricingMonth();var date=YearMonth.parse(month).atDay(1).atTime(12,0);
-    var auth=new UsernamePasswordAuthenticationToken("admin",null,List.of(new SimpleGrantedAuthority("ROLE_admin")));
+    var auth=new UsernamePasswordAuthenticationToken("admin",null,List.of(new SimpleGrantedAuthority("ROLE_admin"),new SimpleGrantedAuthority("*:*:*")));
     auth.setDetails(Map.of("userId",1L,BusinessUnitContext.KEY_BUSINESS_UNIT_TYPE,"COMMERCIAL"));SecurityContextHolder.getContext().setAuthentication(auth);
     jdbc.update("INSERT INTO oa_form(oa_no,business_unit_type,copper_price) VALUES(?,'COMMERCIAL',80000)",code);
     form=jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?",Long.class,code);
@@ -75,9 +89,11 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     prep.setProductType("NON_BARE");prep.setCostPeriodMonth(month);prep.setPriceOrgCode("210");prep.setMaterialOrganizationCode("COMMERCIAL");
     prep.setPreparationStatus("NEED_TECH");prep.setActiveFlag(1);prep.setElectronicWorkflowVersion(0);preparations.insert(prep);
     jdbc.update("INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,workspace_status,gap_count,last_checked_at) VALUES(?,?,?,?,'COMMERCIAL','WAIT_TECH_DATA',1,NOW())",code,item,costingCode,month);
+    entrySources.recheck(item,month);
     var entry=tasks.startAdminEntry(item,month,ADMIN);task=entry.id();product=entry.products().getFirst().id();
-    var profile=new TechnicalDataProfileUpdateRequest();profile.setExpectedVersion(version());profile.setProductProperty("标准品");profile.setHasAdditionalFees(false);profile.setExpectedPlateMaterialRevision(entry.products().getFirst().profile().plateMaterial().revision());
-    profile.setUnitMouldFee("/");profile.setUnitCertificationFee("/");profile.setUnitDepreciationFee("/");profile.setUnitToolingFee("/");profiles.save(product,profile,ADMIN);
+    // The material master already declares a standard product; optional fees do not require a draft.
+    assertThat(entry.products().getFirst().modules()).filteredOn(module -> "PROFILE".equals(module.moduleType()))
+        .singleElement().satisfies(module -> assertThat(module.required()).isFalse());
     var source=packages.references(product,sample,ADMIN).components().getFirst().sources().getFirst();
     var child=source.children().getFirst();var pack=new TechnicalDataPackageSaveRequest();pack.setExpectedVersion(version());pack.setEntryMode("MANUAL");pack.setParentBaseQuantity(BigDecimal.ONE);
     var row=new TechnicalDataPackageItemRequest();row.setSourceParentNodeId(source.evidence().parentNodeId());row.setSourceNodeId(child.sourceNodeId());
@@ -85,6 +101,48 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   }
   int version(){return repository.findProduct(product).orElseThrow().getRowVersion();}
   @AfterEach void clear(){SecurityContextHolder.clearContext();}
+
+  @Test void referenceBomWithPackagingNeedsNoDuplicatePackageInput() {
+    jdbc.update("UPDATE lp_quote_tech_data_version SET packaging_json=NULL WHERE product_id=?",product);
+    jdbc.update("DELETE FROM lp_quote_tech_package_item WHERE version_id IN (SELECT id FROM lp_quote_tech_data_version WHERE product_id=?)",product);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,entry_mode='NONE',module_status='PENDING',current_version_id=NULL,reference_source_type=NULL,last_validation_code=NULL WHERE product_id=? AND module_type='PACKAGE'",product);
+    saveFullReference();
+    var module=taskRepository.findModules(product).stream().filter(m->"PACKAGE".equals(m.getModuleType())).findFirst().orElseThrow();
+    assertThat(module.getRequiredFlag()).isZero();
+    assertThat(module.getAssigneeUserId()).isNull();
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    assertThat(currentSubmission.validate(task,ADMIN.userId(),ADMIN).issues()).isEmpty();
+    var result=submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN);
+    assertThat(result.validation().issues()).isEmpty();
+    var cost=pipeline.execute(new ProductCostingRequest(code,item,month,"bom-includes-package",true));
+    assertThat(cost.getPipelineStatus()).as(cost.getMessage()).isEqualTo("SUCCESS");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",Integer.class,cost.getCostVersionId(),sample+"-ZERO-CHILD")).isZero();
+    assertThat(jdbc.queryForObject("SELECT amount FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",BigDecimal.class,cost.getCostVersionId(),sample+"-ZERO-PACK")).isEqualByComparingTo("3");
+  }
+
+  @ParameterizedTest @ValueSource(booleans={false,true})
+  void removingPackagingFromCurrentBomRestoresPackageValidationAndKeepsIndependentInput(boolean assigned) throws Exception {
+    var draftId=repository.findProduct(product).orElseThrow().getCurrentEditVersionId();
+    var original=repository.findVersion(draftId).orElseThrow().getPackagingJson();
+    if(assigned) jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,assignee_user_id=1,assignee_name='管理员' WHERE product_id=? AND module_type='PACKAGE'",product);
+    saveFullReference();
+    assertThat(TechnicalBomModuleCoverage.covered(taskRepository.findModules(product).stream().filter(m->"PACKAGE".equals(m.getModuleType())).findFirst().orElseThrow())).isEqualTo(assigned);
+    var uploaded=boms.preview(product,"移除包装.xlsx",upload("4"),ADMIN);
+    var request=new TechnicalBomSaveRequest();request.setEntryMode("UPLOAD");request.setFileSha256(uploaded.upload().sha256());request.setExpectedVersion(version());boms.save(product,request,ADMIN);
+    var module=taskRepository.findModules(product).stream().filter(m->"PACKAGE".equals(m.getModuleType())).findFirst().orElseThrow();
+    assertThat(TechnicalBomModuleCoverage.covered(module)).isFalse();
+    assertThat(module.getModuleStatus()).isEqualTo("EDITING");
+    assertThat(repository.findVersion(draftId).orElseThrow().getPackagingJson()).isEqualTo(original);
+    assertThat(module.getRequiredFlag()).isEqualTo(1);
+    if(assigned) assertThat(module.getLastValidationCode()).isNull();
+    else assertThat(packages.get(product,null,ADMIN).editable()).isTrue();
+  }
+
+  private void saveFullReference() {
+    var source=boms.reference(product,sample,ADMIN);assertThat(source.issues()).isEmpty();
+    var request=new TechnicalBomSaveRequest();request.setEntryMode("REFERENCE");request.setExpectedVersion(version());request.setReferenceCode(sample);request.setReferenceFingerprint(source.reference().fingerprint());
+    var quantities=new LinkedHashMap<String,BigDecimal>();source.rows().forEach(row->quantities.put(row.hierarchy(),row.materialCode().equals(sample+"-ZERO-PACK")?BigDecimal.ONE:row.quantity()));request.setQuantities(quantities);boms.save(product,request,ADMIN);
+  }
 
   byte[] upload(String quantity) throws Exception {
     var data=new TechnicalBomRows.Row(2,"1",material,material,"","",new BigDecimal(quantity),"件","采购件","",null,"");
@@ -95,6 +153,152 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
       for(int i=0;i<values.size();i++)row.createCell(i).setCellValue(values.get(i));book.write(out);return out.toByteArray();
     }
   }
+  @Test void privateCompleteBomStaysBlockedInFinanceUntilEffective() throws Exception {
+    var uploaded=boms.preview(product,"未提交.xlsx",upload("4"),ADMIN);
+    var input=new TechnicalBomSaveRequest();input.setEntryMode("UPLOAD");input.setExpectedVersion(version());input.setFileSha256(uploaded.upload().sha256());
+    boms.save(product,input,ADMIN);
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    var tree=trees.getEffectiveBom(code,item);
+    assertThat(tree.state()).isEqualTo("BLOCKED");assertThat(tree.nodes()).isEmpty();
+    assertThat(tree.blockIssues()).anyMatch(issue->"TECHNICAL_BOM_NOT_SUBMITTED".equals(issue.issueCode()));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_bom_costing_row WHERE oa_form_item_id=?",Integer.class,item)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_bom_monthly_snapshot WHERE source_oa_form_item_id=? AND bom_source IN ('TECH_REFERENCE','TECH_UPLOAD')",Integer.class,item)).isZero();
+    assertThat(repository.findProduct(product).orElseThrow().getEffectiveVersionId()).isNull();
+  }
+
+  @Test void priceEditorIncludesCurrentPurchasedMaterialBeforeFormalBomPreparationAndSavesIt() throws Exception {
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
+    // A pre-existing authorized PRICE assignment, as in a partially completed technical task.
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,module_status='PENDING',source_availability='MISSING' WHERE product_id=? AND module_type='PRICE'",product);
+    var uploaded=boms.preview(product,"当前采购件.xlsx",upload("4"),ADMIN);
+    var bom=new TechnicalBomSaveRequest();bom.setEntryMode("UPLOAD");bom.setFileSha256(uploaded.upload().sha256());bom.setExpectedVersion(version());
+    boms.save(product,bom,ADMIN);
+    // A prior transient BOM failure must not survive a later successful price save.
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code='TECHNICAL_BOM_PRICE_FAILED',requirement_reason='先前来源暂不可用' WHERE product_id=? AND module_type='PRICE'",product);
+    // No check-bom/preparation write: the original form must inspect the current saved input itself.
+    var tables=List.of("lp_quote_tech_product","lp_quote_tech_data_version","lp_quote_effective_bom_node","lp_bom_costing_row");
+    var before=new LinkedHashMap<String,List<Map<String,Object>>>();tables.forEach(t->before.put(t,jdbc.queryForList("SELECT * FROM "+t+" ORDER BY id")));
+    var view=priceEditor.get(product,null,ADMIN);
+    assertThat(view.requirements().items()).anySatisfy(row->{assertThat(row.materialNo()).isEqualTo(material);assertThat(row.requiresEntry()).isTrue();});
+    assertThat(priceEditor.get(product,null,ADMIN).requirements().fingerprint()).isEqualTo(view.requirements().fingerprint());
+    tables.forEach(t->assertThat(jdbc.queryForList("SELECT * FROM "+t+" ORDER BY id")).as(t).isEqualTo(before.get(t)));
+    var prices=new TechnicalDataPriceSaveRequest();prices.setExpectedVersion(version());prices.setRequirementsFingerprint("obsolete");
+    prices.setItems(view.requirements().items().stream().filter(TechnicalDataPriceRequirement::requiresEntry).map(row->{
+      var value=new TechnicalDataPriceSaveRequest.Item();value.setItemKey(row.itemKey());value.setEntryMode("FIXED");value.setUnitPrice(new BigDecimal("7.123456789"));return value;
+    }).toList());
+    assertThatThrownBy(()->priceEditor.save(product,prices,ADMIN)).isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("价格需求或来源已变化");
+    prices.setRequirementsFingerprint(view.requirements().fingerprint());assertThat(priceController.save(product,prices).getCode()).isZero();
+    var reopened=priceEditor.get(product,null,ADMIN);
+    assertThat(reopened.content().items()).anySatisfy(row->{assertThat(row.materialNo()).isEqualTo(material);assertThat(row.unitPrice()).isEqualByComparingTo("7.123456789");});
+    var checked=currentChecks.preview(item,new TechnicalDataPreviewRequest(month,null,null,product,version(),null,null),ADMIN);
+    assertThat(checked.priceDemands()).anySatisfy(row->{assertThat(row.input().materialCode()).isEqualTo(material);assertThat(row.status()).isEqualTo("INPUT_COMPLETE");});
+    assertThat(currentSubmission.validate(task,ADMIN.userId(),ADMIN).issues()).isEmpty();
+  }
+
+  @Test void changedBomExcludesObsoleteDraftPricesFromNewSubmissionAndKeepsTheDraft() throws Exception {
+    String retained=sample+"-ZERO-CHILD", obsolete=material;
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code IN (?,?)",retained,obsolete);
+    byte[] original;
+    try(var book=new XSSFWorkbook(new ByteArrayInputStream(upload("1")));var out=new ByteArrayOutputStream()) {
+      var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);var first=sheet.getRow(1);var second=sheet.createRow(2);
+      for(int i=0;i<15;i++) second.createCell(i).setCellValue(first.getCell(i).getStringCellValue());
+      second.getCell(4).setCellValue("2");second.getCell(5).setCellValue(retained);second.getCell(6).setCellValue(retained);
+      book.write(out);original=out.toByteArray();
+    }
+    var initial=boms.preview(product,"A和B.xlsx",original,ADMIN);assertThat(initial.issues()).isEmpty();
+    var bom=new TechnicalBomSaveRequest();bom.setEntryMode("UPLOAD");bom.setFileSha256(initial.upload().sha256());
+    bom.setExpectedVersion(version());boms.save(product,bom,ADMIN);
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    var check=priceEntries.get(product,null,ADMIN).requirements();
+    var prices=new TechnicalDataPriceSaveRequest();prices.setExpectedVersion(version());prices.setRequirementsFingerprint(check.fingerprint());
+    prices.setItems(check.items().stream().filter(TechnicalDataPriceRequirement::requiresEntry).map(d->{
+      var input=new TechnicalDataPriceSaveRequest.Item();input.setItemKey(d.itemKey());input.setEntryMode("FIXED");input.setUnitPrice(new BigDecimal("2"));return input;
+    }).toList());
+    assertThat(prices.getItems()).as("current requirements: %s",check).hasSize(2);assertThat(priceEntries.save(product,prices,ADMIN).issues()).isEmpty();
+    byte[] bytes;
+    try(var book=new XSSFWorkbook(new ByteArrayInputStream(upload("1")));var out=new ByteArrayOutputStream()) {
+      var row=book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(1);row.getCell(5).setCellValue(retained);row.getCell(6).setCellValue(retained);
+      book.write(out);bytes=out.toByteArray();
+    }
+    var selected=boms.preview(product,"仅保留B.xlsx",bytes,ADMIN);assertThat(selected.issues()).isEmpty();
+    var changed=new TechnicalBomSaveRequest();changed.setExpectedVersion(version());changed.setEntryMode("UPLOAD");changed.setFileSha256(selected.upload().sha256());
+    boms.save(product,changed,ADMIN);assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    Long draftId=repository.findProduct(product).orElseThrow().getCurrentEditVersionId();
+    assertThat(versionContent.prices(repository.findVersion(draftId).orElseThrow()).items()).hasSize(2);
+    var result=submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN);
+    assertThat(result.validation().issues()).isEmpty();
+    assertThat(versionContent.prices(repository.findVersion(result.effectiveVersionId()).orElseThrow()).items())
+        .extracting(TechnicalDataSupplementContent.PriceItem::materialNo).containsExactly(retained);
+    assertThat(versionContent.prices(repository.findVersion(draftId).orElseThrow()).items()).hasSize(2);
+  }
+
+  @Test void submissionRechecksNewSalaryGapWithoutChangingTheOriginalModuleAssignment() throws Exception {
+    var uploaded=boms.preview(product,"提交前BOM.xlsx",upload("4"),ADMIN);
+    var request=new TechnicalBomSaveRequest();request.setEntryMode("UPLOAD");request.setFileSha256(uploaded.upload().sha256());request.setExpectedVersion(version());
+    boms.save(product,request,ADMIN);
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    var original=jdbc.queryForMap("SELECT * FROM lp_quote_tech_module WHERE product_id=? AND module_type='SALARY'",product);
+    assertThat(jdbc.queryForObject("SELECT required_flag FROM lp_quote_tech_module WHERE product_id=? AND module_type='SALARY'",Integer.class,product)).isZero();
+    jdbc.update("DELETE FROM cms_cost_source_effective WHERE parent_code=? AND source_type LIKE 'SALARY_%'",costingCode);
+    var checked=currentSubmission.validate(task,ADMIN.userId(),ADMIN);
+    assertThat(checked.valid()).isFalse();
+    assertThat(checked.issues()).anySatisfy(issue->{
+      assertThat(issue.moduleType()).isEqualTo("SALARY");assertThat(issue.code()).isEqualTo("CURRENT_CHECK_MISSING");
+    });
+    assertThat(jdbc.queryForMap("SELECT * FROM lp_quote_tech_module WHERE product_id=? AND module_type='SALARY'",product)).isEqualTo(original);
+    assertThat(repository.findProduct(product).orElseThrow().getEffectiveVersionId()).isNull();
+  }
+
+  @Test void currentBomFindsAllNineModulesWithoutCreatingDraftsOrCosts() throws Exception {
+    jdbc.update("DELETE FROM cms_cost_source_effective WHERE parent_code=?",costingCode);
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
+    var uploaded=boms.preview(product,"当前BOM.xlsx",upload("4"),ADMIN);
+    var request=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,uploaded.rows(),null,null,null,null,null,null,null));
+    var tables=List.of("lp_quote_tech_product","lp_quote_tech_module","lp_quote_tech_data_version",
+        "lp_quote_bom_monthly_snapshot","lp_quote_bom_monthly_snapshot_detail","lp_quote_effective_bom_node",
+        "lp_quote_costing_workspace","lp_bom_costing_row","lp_price_prepare_batch","lp_price_prepare_item",
+        "lp_material_monthly_price","lp_quote_cost_run_version");
+    var before=new LinkedHashMap<String,List<Map<String,Object>>>();tables.forEach(t->before.put(t,jdbc.queryForList("SELECT * FROM "+t+" ORDER BY id")));
+    var result=currentChecks.preview(item,request,ADMIN);
+    assertThat(result.modules()).hasSize(9);
+    assertThat(module(result,"SALARY").state()).isEqualTo(TechnicalDataPreviewResponse.State.MISSING);
+    assertThat(module(result,"PRICE").state()).isEqualTo(TechnicalDataPreviewResponse.State.MISSING);
+    assertThat(module(result,"PACKAGE").state()).isEqualTo(TechnicalDataPreviewResponse.State.INPUT_COMPLETE);
+    assertThat(module(result,"MANUFACTURING").state()).isEqualTo(TechnicalDataPreviewResponse.State.AVAILABLE);
+    assertThat(module(result,"AUXILIARY").state()).isEqualTo(TechnicalDataPreviewResponse.State.AVAILABLE);
+    assertThat(module(result,"SOLDER").state()).isEqualTo(TechnicalDataPreviewResponse.State.AVAILABLE);
+    assertThat(result.priceDemands()).anyMatch(d->material.equals(d.input().materialCode()) && d.requiresEntry());
+    assertThat(currentChecks.preview(item,request,ADMIN).checkRevision()).isEqualTo(result.checkRevision());
+    tables.forEach(t->assertThat(jdbc.queryForList("SELECT * FROM "+t+" ORDER BY id")).as(t).isEqualTo(before.get(t)));
+  }
+
+  @Test void switchingCurrentBomRetainsIndependentChecksAndDropsObsoletePriceInputs() throws Exception {
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
+    var uploaded=boms.preview(product,"切换A.xlsx",upload("4"),ADMIN);
+    var firstRequest=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,uploaded.rows(),null,null,null,null,null,null,null));
+    var first=currentChecks.preview(item,firstRequest,ADMIN);
+    var missing=first.priceDemands().stream().filter(d->material.equals(d.input().materialCode())).findFirst().orElseThrow();
+    var entry=new TechnicalDataPriceSaveRequest.Item();entry.setItemKey(missing.entryKey());entry.setEntryMode("FIXED");entry.setUnitPrice(new BigDecimal("7"));
+    var price=new TechnicalDataPriceSaveRequest();price.setItems(List.of(entry));
+    String alternative=sample+"-ZERO-CHILD";
+    var row=new TechnicalBomRows.Row(2,"1",alternative,alternative,"","",BigDecimal.ONE,"件","采购件","",null,"");
+    var secondRequest=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,List.of(row),null,null,null,null,null,null,price));
+    var second=currentChecks.preview(item,secondRequest,ADMIN);
+    assertThat(second.priceDemands()).noneMatch(d->material.equals(d.input().materialCode()));
+    assertThat(second.priceDemands()).anyMatch(d->alternative.equals(d.input().materialCode()) && "AVAILABLE".equals(d.status()));
+    for(String type:List.of("SALARY","NET_LOSS","PROFILE")) assertThat(module(second,type).checkRevision()).as(type)
+        .isEqualTo(module(first,type).checkRevision());
+    assertThat(module(second,"PRICE").checkRevision()).isNotEqualTo(module(first,"PRICE").checkRevision());
+    assertThat(second.technicalReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.READY);
+  }
+
+  private TechnicalDataPreviewResponse.Module module(TechnicalDataPreviewResponse response,String type) {
+    return response.modules().stream().filter(m->type.equals(m.type().name())).findFirst().orElseThrow();
+  }
+
   @Test void uploadedQuantityIsPublishedCostedAndReusedWithoutIndependentMaterialFees() throws Exception {
     var preview=boms.preview(product,"成本BOM.xlsx",upload("4"),ADMIN);assertThat(preview.issues()).isEmpty();
     var request=new TechnicalBomSaveRequest();request.setEntryMode("UPLOAD");request.setFileSha256(preview.upload().sha256());request.setExpectedVersion(version());
@@ -110,6 +314,202 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     var again=pipeline.execute(new ProductCostingRequest(code,item,month,"complete-bom-upload-repeat",false));
     assertThat(again.getCostVersionId()).isEqualTo(result.getCostVersionId());
   }
+
+  // Freezing changes version/line primary keys only; retain every business path component.
+  private static String packagePath(String path) {
+    return path.replaceAll("@TECH_PACKAGE_[0-9]+_[0-9]+", "@TECH_PACKAGE_VERSION_LINE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings={"UPLOAD","REFERENCE"})
+  void temporarySettlementMatchesTheSavedFormalPathWithoutAnyPreviewWrites(String mode) throws Exception {
+    TechnicalBomSaveRequest request=new TechnicalBomSaveRequest();request.setEntryMode(mode);request.setExpectedVersion(version());
+    List<TechnicalBomRows.Row> rows=null;
+    if("UPLOAD".equals(mode)) {
+      var uploaded=boms.preview(product,"临时结算.xlsx",upload("4"),ADMIN);
+      assertThat(uploaded.issues()).isEmpty();rows=uploaded.rows();request.setFileSha256(uploaded.upload().sha256());
+    } else {
+      var referenced=boms.reference(product,sample,ADMIN);assertThat(referenced.issues()).isEmpty();
+      request.setReferenceCode(sample);request.setReferenceFingerprint(referenced.reference().fingerprint());
+      var quantities=new LinkedHashMap<String,BigDecimal>();
+      referenced.rows().forEach(row->quantities.put(row.hierarchy(),material.equals(row.materialCode())?new BigDecimal("4"):row.quantity()));
+      request.setQuantities(quantities);
+    }
+    var input=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,rows,null,null,null,null,null,null,null,"REFERENCE".equals(mode)?request:null));
+    var protectedTables=List.of("lp_quote_tech_product","lp_quote_tech_module","lp_quote_tech_data_version",
+        "lp_quote_bom_monthly_snapshot","lp_quote_bom_monthly_snapshot_detail","lp_quote_effective_bom_node",
+        "lp_quote_costing_workspace","lp_bom_costing_row","lp_bom_costing_row_source_ref","lp_bom_costing_row_sub_ref",
+        "lp_price_prepare_batch","lp_price_prepare_item","lp_material_monthly_price","lp_quote_cost_run_version");
+    var before=new LinkedHashMap<String,List<Map<String,Object>>>();
+    protectedTables.forEach(table->before.put(table,jdbc.queryForList("SELECT * FROM "+table+" ORDER BY id")));
+    var first=temporaryBoms.preview(item,input,ADMIN);
+    assertThat(first.issues()).isEmpty();assertThat(first.state()).isEqualTo(TechnicalDataPreviewResponse.State.AVAILABLE);
+    assertThat(temporaryBoms.preview(item,input,ADMIN).sourceRevision()).isEqualTo(first.sourceRevision());
+    protectedTables.forEach(table->assertThat(jdbc.queryForList("SELECT * FROM "+table+" ORDER BY id")).as(table).isEqualTo(before.get(table)));
+    var expected=first.settlementRows().stream().map(row->String.join("|",row.getMaterialCode(),row.getQtyPerTop().stripTrailingZeros().toPlainString(),
+        Objects.toString(row.getUnit(),""),row.getSettlementRowType(),packagePath(row.getPath()))).sorted().toList();
+    assertThat(first.settlementRows()).anySatisfy(row->{assertThat(row.getMaterialCode()).isEqualTo(material);assertThat(row.getQtyPerTop()).isEqualByComparingTo("4");});
+    boms.save(product,request,ADMIN);
+    var formalBefore = new LinkedHashMap<String,List<Map<String,Object>>>();
+    protectedTables.stream().filter(table -> !table.startsWith("lp_quote_tech_")).forEach(table ->
+        formalBefore.put(table, jdbc.queryForList("SELECT * FROM " + table + " ORDER BY id")));
+    assertThat(priceCheck.check(product, ADMIN).issues()).isEmpty();
+    formalBefore.forEach((table, values) -> assertThat(jdbc.queryForList("SELECT * FROM " + table + " ORDER BY id")).as(table).isEqualTo(values));
+    var published = submit.save(task, new TechnicalDataAdminDirectSave.Request(version()), ADMIN);
+    assertThat(published.validation().issues()).isEmpty();
+    assertThat(published.effectiveVersionId()).isNotNull();
+    var built=formalBoms.prepareCurrent(code,item);
+    var actual=jdbc.queryForList("SELECT material_code,qty_per_top,unit,settlement_row_type,path FROM lp_bom_costing_row WHERE oa_form_item_id=? AND build_batch_id=?",item,built.buildBatchId()).stream()
+        .map(row->String.join("|",row.get("material_code").toString(),((BigDecimal)row.get("qty_per_top")).stripTrailingZeros().toPlainString(),
+            Objects.toString(row.get("unit"),""),row.get("settlement_row_type").toString(),packagePath(row.get("path").toString()))).sorted().toList();
+    assertThat(actual).isEqualTo(expected);
+  }
+  @ParameterizedTest
+  @ValueSource(booleans={true,false})
+  void temporaryPriceUsesActualRequirementsWithoutPreparingOrAdopting(boolean hasPrice) throws Exception {
+    if(!hasPrice) jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
+    var uploaded=boms.preview(product,"临时价格.xlsx",upload("4"),ADMIN);
+    var input=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,uploaded.rows(),null,null,null,null,null,null,null));
+    var tables=List.of("lp_quote_tech_product","lp_quote_tech_module","lp_quote_tech_data_version",
+        "lp_quote_bom_monthly_snapshot","lp_quote_bom_monthly_snapshot_detail","lp_quote_effective_bom_node",
+        "lp_bom_costing_row","lp_price_prepare_batch","lp_price_prepare_item","lp_price_prepare_gap",
+        "lp_material_monthly_price","lp_quote_cost_run_version","lp_package_component_snapshot",
+        "lp_package_component_price","lp_make_part_price_calc_row");
+    var before=new LinkedHashMap<String,List<Map<String,Object>>>();
+    tables.forEach(table->before.put(table,jdbc.queryForList("SELECT * FROM "+table+" ORDER BY id")));
+    var checked=temporaryPrices.preview(item,input,ADMIN);
+    assertThat(checked.issues()).isEmpty();
+    assertThat(checked.demands()).filteredOn(row->(sample+"-ZERO-CHILD").equals(row.input().materialCode())).singleElement().satisfies(row->{
+      assertThat(row.status()).isEqualTo("AVAILABLE");
+      assertThat(row.unitPrice()).isEqualByComparingTo("3");
+      assertThat(row.input().basisQuantity()).isEqualByComparingTo("1");
+    });
+    assertThat(checked.demands()).filteredOn(row->material.equals(row.input().materialCode())).singleElement().satisfies(row->{
+      assertThat(row.status()).isEqualTo(hasPrice?"AVAILABLE":"MISSING");
+      assertThat(row.requiresEntry()).isEqualTo(!hasPrice);
+      if(hasPrice) assertThat(row.unitPrice()).isEqualByComparingTo("2");
+      else assertThat(row.unitPrice()).isNull();
+    });
+    assertThat(checked.technicalReadiness()).isEqualTo(hasPrice?TechnicalDataPreviewResponse.Readiness.READY:TechnicalDataPreviewResponse.Readiness.INCOMPLETE);
+    assertThat(temporaryPrices.preview(item,input,ADMIN).sourceRevision()).isEqualTo(checked.sourceRevision());
+    var source=boms.reference(product,sample,ADMIN);
+    var reference=new TechnicalBomSaveRequest();reference.setEntryMode("REFERENCE");reference.setExpectedVersion(version());
+    reference.setReferenceCode(sample);reference.setReferenceFingerprint(source.reference().fingerprint());
+    var quantities=new LinkedHashMap<String,BigDecimal>();
+    source.rows().forEach(row->quantities.put(row.hierarchy(),(sample+"-ZERO-PACK").equals(row.materialCode())?BigDecimal.ONE:row.quantity()));
+    reference.setQuantities(quantities);
+    var withPackage=temporaryPrices.preview(item,new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,null,null,null,null,null,null,null,null,reference)),ADMIN);
+    assertThat(withPackage.demands()).anySatisfy(row->{
+      assertThat(row.input().materialCode()).isEqualTo(sample+"-ZERO-CHILD");
+      assertThat(row.status()).isEqualTo("AVAILABLE");assertThat(row.unitPrice()).isEqualByComparingTo("3");
+    });
+    tables.forEach(table->assertThat(jdbc.queryForList("SELECT * FROM "+table+" ORDER BY id")).as(table).isEqualTo(before.get(table)));
+  }
+
+  @ParameterizedTest @ValueSource(strings={"MANUAL","REFERENCE"})
+  void temporaryPriceFormulaParametersAreCheckedWithoutPublishing(String mode) throws Exception {
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,module_status='PENDING',source_availability='MISSING' WHERE product_id=? AND module_type='PRICE'",product);
+    var uploaded=boms.preview(product,"临时价格参数.xlsx",upload("4"),ADMIN);
+    var initial=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,uploaded.rows(),null,null,null,null,null,null,null));
+    var missing=temporaryPrices.preview(item,initial,ADMIN).demands().stream().filter(row->material.equals(row.input().materialCode())).findFirst().orElseThrow();
+    var price=new TechnicalDataPriceSaveRequest();price.setExpectedVersion(version());
+    var entry=new TechnicalDataPriceSaveRequest.Item();entry.setItemKey(missing.entryKey());entry.setEntryMode(mode);entry.setFormula("[process_fee]");price.setItems(List.of(entry));
+    if("REFERENCE".equals(mode)) {
+      var original=new PriceLinkedItem();original.setMaterialCode(material+"-REF-FORMULA");original.setBusinessUnitType("COMMERCIAL");
+      original.setPricingMonth(month);original.setFormulaExpr("[process_fee]");original.setProcessFee(new BigDecimal("99"));
+      original.setEffectiveFrom(YearMonth.parse(month).atDay(1));original.setTaxIncluded(0);original.setUnit("件");original.setOrgCode("210");
+      original.setRuleStatus("ACTIVE");original.setDeleted(0);linkedPrices.insert(original);
+      var reference=priceReferences.search(repository.findTask(task).orElseThrow(),"CODE",original.getMaterialCode()).getFirst();
+      entry.setReferenceId(reference.id());entry.setReferenceFingerprint(reference.fingerprint());
+    }
+    var input=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,uploaded.rows(),null,null,null,null,null,null,price));
+    var incomplete=temporaryPrices.preview(item,input,ADMIN);
+    assertThat(incomplete.technicalReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.INCOMPLETE);
+    assertThat(incomplete.demands()).anySatisfy(row->assertThat(row.inputIssues()).anyMatch(issue->issue.contains("加工费")));
+    entry.setParameters(new TechnicalDataSupplementContent.PriceParameters(null,null,null,new BigDecimal("2"),null,"元/件"));
+    var complete=temporaryPrices.preview(item,input,ADMIN);
+    assertThat(complete.technicalReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.READY);
+    assertThat(complete.financialReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.UNCONFIRMED);
+    assertThat(complete.demands()).filteredOn(row->material.equals(row.input().materialCode())).singleElement()
+        .satisfies(row->{assertThat(row.status()).isEqualTo("INPUT_COMPLETE");assertThat(row.unitPrice()).isNull();});
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_price_linked_item WHERE material_code=?",Integer.class,material)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?",Integer.class,material)).isZero();
+  }
+
+  @Test void temporaryPriceKeepsAlreadyAdoptedMonthlyFactAndSavedCostWhenOriginalPriceChanges() throws Exception {
+    var uploaded=boms.preview(product,"月价优先.xlsx",upload("4"),ADMIN);
+    var save=new TechnicalBomSaveRequest();save.setEntryMode("UPLOAD");save.setFileSha256(uploaded.upload().sha256());save.setExpectedVersion(version());
+    boms.save(product,save,ADMIN);
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    assertThat(submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN).validation().issues()).isEmpty();
+    var cost=pipeline.execute(new ProductCostingRequest(code,item,month,"temporary-monthly-priority",true));
+    assertThat(cost.getPipelineStatus()).as(cost.getMessage()).isEqualTo("SUCCESS");
+    jdbc.update("UPDATE lp_price_fixed_item SET fixed_price=9 WHERE material_code=?",material);
+    var before=jdbc.queryForList("SELECT * FROM lp_material_monthly_price ORDER BY id");
+    var input=new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,null);
+    var checked=temporaryPrices.preview(item,input,ADMIN);
+    assertThat(checked.demands()).filteredOn(row->material.equals(row.input().materialCode())).singleElement().satisfies(row->{
+      assertThat(row.status()).isEqualTo("AVAILABLE");assertThat(row.unitPrice()).isEqualByComparingTo("2");assertThat(row.monthlyPriceId()).isPositive();
+    });
+    assertThat(jdbc.queryForList("SELECT * FROM lp_material_monthly_price ORDER BY id")).isEqualTo(before);
+    assertThat(jdbc.queryForObject("SELECT SUM(amount) FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",BigDecimal.class,cost.getCostVersionId(),material)).isEqualByComparingTo("8");
+  }
+
+  @ParameterizedTest @ValueSource(strings={"FIXED","MANUAL","REFERENCE"})
+  void temporaryPriceSeparatesCompleteDraftAndEffectiveFixedOrLinkedInput(String mode) throws Exception {
+    if("REFERENCE".equals(mode)) try(var file=getClass().getResourceAsStream("/finance-factor/commercial-original.xlsx")) {
+      var bytes=java.util.Objects.requireNonNull(file).readAllBytes();
+      var context=new com.sanhua.marketingcost.dto.FinanceFactorImportContext("COMMERCIAL","210",month,null,"CU_90000");
+      var preview=financeFactors.preview(bytes,"审批参数.xlsx",context);
+      financeFactors.publish(bytes,"审批参数.xlsx",context,preview.previewFingerprint(),"temporary-price-test");
+    }
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
+    var uploaded=boms.preview(product,"审批价格.xlsx",upload("4"),ADMIN);
+    var save=new TechnicalBomSaveRequest();save.setEntryMode("UPLOAD");save.setFileSha256(uploaded.upload().sha256());save.setExpectedVersion(version());
+    boms.save(product,save,ADMIN);assertThat(priceCheck.check(product,ADMIN).missing()).isEqualTo(1);
+    var check=priceEntries.get(product,null,ADMIN).requirements();
+    var price=new TechnicalDataPriceSaveRequest();price.setExpectedVersion(version());price.setRequirementsFingerprint(check.fingerprint());
+    var entry=new TechnicalDataPriceSaveRequest.Item();entry.setItemKey(check.items().stream().filter(row->material.equals(row.materialNo())).findFirst().orElseThrow().itemKey());
+    entry.setEntryMode(mode);price.setItems(List.of(entry));
+    if("FIXED".equals(mode)) entry.setUnitPrice(new BigDecimal("2"));
+    else {
+      entry.setFormula("[process_fee]");entry.setParameters(new TechnicalDataSupplementContent.PriceParameters(null,null,null,new BigDecimal("2"),null,"元/件"));
+      if("REFERENCE".equals(mode)) {
+        var original=new PriceLinkedItem();original.setMaterialCode(material+"-REF");original.setBusinessUnitType("COMMERCIAL");
+        original.setPricingMonth(month);original.setFormulaExpr("[process_fee]");original.setProcessFee(new BigDecimal("99"));
+        original.setEffectiveFrom(YearMonth.parse(month).atDay(1));original.setTaxIncluded(0);original.setUnit("件");original.setOrgCode("210");
+        original.setRuleStatus("ACTIVE");original.setDeleted(0);linkedPrices.insert(original);
+        var ref=priceReferences.search(repository.findTask(task).orElseThrow(),"CODE",original.getMaterialCode()).getFirst();
+        entry.setReferenceId(ref.id());entry.setReferenceFingerprint(ref.fingerprint());
+      }
+    }
+    assertThat(priceEntries.save(product,price,ADMIN).issues()).isEmpty();
+    var pending=temporaryPrices.preview(item,new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,null),ADMIN);
+    assertThat(pending.demands()).filteredOn(row->material.equals(row.input().materialCode())).singleElement().satisfies(row->{
+      assertThat(row.status()).isEqualTo("INPUT_COMPLETE");assertThat(row.unitPrice()).isNull();
+    });
+    assertThat(pending.technicalReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.READY);
+    assertThat(pending.financialReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.UNCONFIRMED);
+    var editing=temporaryPrices.preview(item,new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,null,null,null,null,null,null,null,price)),ADMIN);
+    assertThat(editing.technicalReadiness()).as("当前已保存价格草稿仍可继续填写").isEqualTo(TechnicalDataPreviewResponse.Readiness.READY);
+    assertThat(editing.demands()).filteredOn(row->material.equals(row.input().materialCode())).singleElement()
+        .satisfies(row->assertThat(row.status()).isEqualTo("INPUT_COMPLETE"));
+    assertThat(submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN).validation().issues()).isEmpty();
+    var effective=temporaryPrices.preview(item,new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,null),ADMIN);
+    assertThat(effective.demands()).filteredOn(row->material.equals(row.input().materialCode())).singleElement().satisfies(row->{
+      assertThat(row.status()).as(row.message()).isEqualTo("FIXED".equals(mode)?"AVAILABLE":"WAIT_FINANCE_IMPORT");
+      if("FIXED".equals(mode)) assertThat(row.unitPrice()).isEqualByComparingTo("2");else assertThat(row.unitPrice()).isNull();
+    });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?",Integer.class,material)).isZero();
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {55, 250})
   void multiRowWorkbookPreservesEveryOccurrenceAndReportsCostingStageTimings(int rows) throws Exception {
@@ -332,6 +732,10 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
       for(int col=0;col<values.size();col++)row.createCell(col).setCellValue(values.get(col));book.write(out);bytes=out.toByteArray();
     }
     var preview=boms.preview(product,"制造BOM.xlsx",bytes,ADMIN);assertThat(preview.issues()).isEmpty();
+    var temporary=temporaryPrices.preview(item,new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,preview.rows(),null,null,null,null,null,null,null)),ADMIN);
+    assertThat(temporary.demands()).anySatisfy(row->{assertThat(row.input().materialCode()).isEqualTo(raw);assertThat(row.unitPrice()).isEqualByComparingTo("50");});
+    assertThat(temporary.demands()).anySatisfy(row->{assertThat(row.input().materialCode()).isEqualTo(scrap);assertThat(row.unitPrice()).isEqualByComparingTo("10");});
     var request=new TechnicalBomSaveRequest();request.setEntryMode("UPLOAD");request.setFileSha256(preview.upload().sha256());request.setExpectedVersion(version());
     boms.save(product,request,ADMIN);assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
     var submitted=submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN);assertThat(submitted.validation().issues()).isEmpty();
@@ -377,6 +781,11 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
       book.write(out);bytes=out.toByteArray();
     }
     var preview=boms.preview(product,"含辅料焊料BOM.xlsx",bytes,ADMIN);assertThat(preview.issues()).isEmpty();
+    var temporary=temporaryPrices.preview(item,new TechnicalDataPreviewRequest(month,"COMMERCIAL","210",product,version(),null,
+        new TechnicalDataPreviewRequest.Inputs(null,preview.rows(),null,null,null,null,null,null,null)),ADMIN);
+    for(String child:List.of(auxiliary,solder)) assertThat(temporary.demands()).anySatisfy(row->{
+      assertThat(row.input().materialCode()).isEqualTo(child);assertThat(row.unitPrice()).isEqualByComparingTo(child.equals(solder)?"10":"5");
+    });
     var request=new TechnicalBomSaveRequest();request.setEntryMode("UPLOAD");request.setFileSha256(preview.upload().sha256());request.setExpectedVersion(version());
     boms.save(product,request,ADMIN);assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
     assertThat(submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN).validation().issues()).isEmpty();

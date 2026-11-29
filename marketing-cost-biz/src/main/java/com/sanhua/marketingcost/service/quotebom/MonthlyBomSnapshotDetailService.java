@@ -130,6 +130,17 @@ public class MonthlyBomSnapshotDetailService {
 
   /** Called within the same transaction that claims/completes the monthly header. */
   public void captureU9(Long snapshotId, QuoteBomReadContext context, String buildBatchId) {
+    save(snapshotId, readU9(context, buildBatchId, null));
+  }
+
+  /** Same acquisition and expansion as first capture, with no snapshot allocation or detail write. */
+  public List<BomRawHierarchy> readU9(QuoteBomReadContext context, String buildBatchId, Long subtreeRootId) {
+    if (subtreeRootId != null) {
+      var subtree = BareProductBomSubtree.readVerifiedRoot(hierarchyMapper, context.productCode(),
+          context.priceOrgCode(), context.bomEffectiveDate(), buildBatchId, subtreeRootId);
+      if (subtree.size() < 2) throw new SourceUnavailableException("本次核实的裸品下级结构已变化，请重查");
+      return expanded(context, subtree);
+    }
     if (buildBatchId == null || buildBatchId.isBlank()) {
       throw new SourceUnavailableException("月度BOM没有来源批次");
     }
@@ -153,23 +164,23 @@ public class MonthlyBomSnapshotDetailService {
     if (pruned.isEmpty()) {
       throw new SourceUnavailableException("月度BOM来源层级已不存在，批次=" + buildBatchId);
     }
-    expandAndSave(snapshotId, context, pruned);
+    return expanded(context, pruned);
   }
 
   void captureBareBody(Long snapshotId, QuoteBomReadContext context, String batch, Long rootId) {
-    var rows = BareProductBomSubtree.readVerifiedRoot(hierarchyMapper, context.productCode(),
-        context.priceOrgCode(), context.bomEffectiveDate(), batch, rootId);
-    if (rows.size() < 2) throw new SourceUnavailableException("本次核实的裸品下级结构已变化，请重查");
-    expandAndSave(snapshotId, context, rows);
+    save(snapshotId, readU9(context, batch, rootId));
   }
 
-  private void expandAndSave(Long snapshotId, QuoteBomReadContext context, List<BomRawHierarchy> pruned) {
+  private List<BomRawHierarchy> expanded(QuoteBomReadContext context, List<BomRawHierarchy> pruned) {
     var expanded = expansionService.expand(pruned, context.productCode(), context.bomEffectiveDate(),
         DEFAULT_BOM_PURPOSE, "U9", context.organization());
     if (expanded.hasGaps()) {
       throw new IllegalStateException("本月首次报价的跨组织BOM展开失败：" + expanded.gaps());
     }
-    save(snapshotId, expanded.rows());
+    var rows = detached(expanded.rows());
+    alternativeMetadata.complete(rows);
+    if (quantityBasis != null) quantityBasis.capture(rows);
+    return rows;
   }
 
   @Transactional(rollbackFor = Exception.class)

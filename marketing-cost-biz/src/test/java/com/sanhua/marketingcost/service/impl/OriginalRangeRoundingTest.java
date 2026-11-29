@@ -3,15 +3,131 @@ package com.sanhua.marketingcost.service.impl;
 import static org.assertj.core.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.service.pricing.FactorPriceScope;
+import com.sanhua.marketingcost.service.pricing.FactorPriceSnapshot;
 import com.sanhua.marketingcost.service.pricing.OriginalRuleSignature;
+import com.sanhua.marketingcost.service.pricing.PriceFactorContext;
+import com.sanhua.marketingcost.service.pricing.PriceMonthSelection;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
 class OriginalRangeRoundingTest {
   private final OriginalRangeWorkbookParser parser = new OriginalRangeWorkbookParser();
   private final OriginalRangeRuleCalculator calculator = new OriginalRangeRuleCalculator();
+
+  @Test
+  void quotationUsesTheHighestContinuousPricesWhenItsCopperBandIsMissing() throws Exception {
+    try (var book = workbook(false, false)) {
+      constantBands(book, false, "0.0300", "0.0308", "0.0318", "0.0337", "0.0347", "0.0366");
+      book.getSheet("矩阵").getRow(3).getCell(3).setBlank();
+      var rule = parse(book);
+      var calculation = calculator.calculate(rule, quotedCopper(rule, "112000"));
+      assertThat(calculation.priceExcludingTax()).isEqualTo(new BigDecimal("0.0381"));
+      assertThat(calculation.extrapolation().evidence()).containsExactlyElementsOf(rule.bands().subList(1, 6));
+      var existing = calculator.calculate(rule, quotedCopper(rule, "107000"));
+      assertThat(existing.priceExcludingTax()).isEqualByComparingTo("0.0308");
+      assertThat(existing.extrapolation()).isNull();
+      assertThatThrownBy(() -> calculator.calculate(rule, quotedCopper(rule, "112000").financialOnly()))
+          .hasMessageContaining("缺少行情档位");
+    }
+  }
+
+  @Test
+  void quotationCanDeriveAnUnenteredBandButCannotOverrideAnEnteredPriceOrCrossAnError() throws Exception {
+    try (var book = workbook(false, false)) {
+      constantBands(book, false, "0.0300", "0.0310", "0.0325", "0.0335", "0.0350", "0.050123");
+      var data = book.getSheet("矩阵").getRow(3);
+      var entered = calculator.calculate(parse(book), quotedCopper(parse(book), "111000"));
+      assertThat(entered.priceExcludingTax()).isEqualByComparingTo("0.050123");
+      assertThat(entered.extrapolation()).isNull();
+      data.getCell(13).setBlank();
+      var blank = parse(book);
+      assertThat(calculator.calculate(blank, quotedCopper(blank, "111000")).priceExcludingTax())
+          .isEqualTo(new BigDecimal("0.0363"));
+      data.getCell(13).setCellErrorValue(org.apache.poi.ss.usermodel.FormulaError.DIV0.getCode());
+      var broken = parse(book);
+      assertThatThrownBy(() -> calculator.calculate(broken, quotedCopper(broken, "111000")))
+          .hasMessageContaining("价格不可用");
+      assertThatThrownBy(() -> calculator.calculate(broken, quotedCopper(broken, "112000")))
+          .hasMessageContaining("缺少行情档位");
+    }
+  }
+
+  @Test
+  void smallNetBandDifferencesUseTheAverageAndRoundOnlyTheExtrapolatedPrice() throws Exception {
+    try (var book = workbook(false, false)) {
+      var sheet = book.getSheet("矩阵");
+      var header = sheet.getRow(1);
+      var data = sheet.getRow(3);
+      var grossPrices = new double[] {.0363, .0372, .0382, .0391, .0400, .0409, .0419};
+      for (int i = 0; i < grossPrices.length; i++) {
+        int column = 3 + 2 * i;
+        if (i == 6) {
+          header.createCell(column);
+          sheet.getRow(2).createCell(column).setCellValue("不含税元/米");
+          sheet.getRow(2).createCell(column + 1).setCellValue("含13%税价");
+          data.createCell(column);
+          data.createCell(column + 1);
+        }
+        header.getCell(column).setCellValue((55001 + 5000 * i) + "-" + (60000 + 5000 * i));
+        number(data.getCell(column + 1), grossPrices[i]);
+        data.getCell(column).setCellFormula(col(column + 1) + "4/1.13");
+      }
+      var rule = parse(book);
+      var atLimit = calculator.select(rule, new BigDecimal("90000"));
+      assertThat(atLimit.priceExcludingTax()).isEqualByComparingTo(rule.bands().getLast().price());
+      var extrapolated = calculator.select(rule, new BigDecimal("120000"));
+      assertThat(extrapolated.priceExcludingTax()).isEqualTo(new BigDecimal("0.0420"));
+      assertThat(extrapolated.selectedBounds().low()).isEqualByComparingTo("115001");
+      assertThat(extrapolated.sourceBand()).isEqualTo(rule.bands().getLast());
+      assertThatThrownBy(() -> calculator.select(rule, new BigDecimal("95000.5")))
+          .hasMessageContaining("缺档");
+      assertThatThrownBy(() -> calculator.select(rule, new BigDecimal("55000")))
+          .hasMessageContaining("缺少行情档位");
+    }
+  }
+
+  @Test
+  void netIncrementToleranceIncludesTheLimitAndRejectsLargerDifferences() throws Exception {
+    try (var book = workbook(false, false)) {
+      var rule = constantBands(book, false, "0.0300", "0.0308", "0.0317", "0.0325");
+      assertThat(calculator.select(rule, new BigDecimal("111000")).priceExcludingTax())
+          .isEqualTo(new BigDecimal("0.0342"));
+    }
+    try (var book = workbook(false, false)) {
+      var rule = constantBands(book, false, "0.0300", "0.0308", "0.03170001", "0.03250001");
+      assertThat(calculator.extrapolation(rule)).isNull();
+    }
+  }
+
+  @Test
+  void toleranceAndFinalRoundingUseNetPriceEvenWhenTheOriginalPriceIncludesTax() throws Exception {
+    try (var book = workbook(false, false)) {
+      var rule = constantBands(book, true, "0.0363", "0.037212", "0.038236", "0.039148");
+      var result = calculator.select(rule, new BigDecimal("110000"));
+      assertThat(result.priceExcludingTax()).isEqualTo(new BigDecimal("0.0355"));
+      assertThat(result.sourcePrice()).isEqualByComparingTo("0.040115");
+    }
+  }
+
+  @Test
+  void toleranceDoesNotBridgeAnUnavailableBandOrOverrideAConflictingSourceNote() throws Exception {
+    try (var book = workbook(false, false)) {
+      var rule = constantBands(book, false, "0.0300", "0.0308", "0.0317", "0.0325", "0.0334");
+      assertThat(calculator.extrapolation(rule)).isNotNull();
+      var sheet = book.getSheet("矩阵");
+      var data = sheet.getRow(3);
+      data.createCell(16).setCellValue("铜价每上涨1000元/吨，端子不含税价格上涨0.002元/米");
+      assertThat(calculator.extrapolation(parse(book))).isNull();
+      data.getCell(16).setBlank();
+      data.getCell(3).setBlank();
+      assertThat(calculator.extrapolation(parse(book))).isNull();
+    }
+  }
 
   @Test
   void explicitGrossIncrementIsAppliedBeforeTaxAndFinalRounding() throws Exception {
@@ -61,10 +177,10 @@ class OriginalRangeRoundingTest {
   }
 
   @Test
-  void roundedConstantsWithoutTheirFormulaAreNotGuessed() throws Exception {
+  void roundedConstantsOutsideNetToleranceAreNotGuessed() throws Exception {
     try (var book = workbook(false, false)) {
       var data = book.getSheet("矩阵").getRow(3);
-      for (int i = 0; i < 6; i++) number(data.getCell(3 + 2*i), .2929 + .0018*i - .0001*(i/2));
+      for (int i = 0; i < 6; i++) number(data.getCell(3 + 2*i), .2929 + .0018*i - .0002*(i/2));
       assertThat(calculator.extrapolation(parse(book))).isNull();
     }
   }
@@ -171,6 +287,36 @@ class OriginalRangeRoundingTest {
     var parsed = parser.parse(bytes.toByteArray(), "区间原稿.xlsx", "COMMERCIAL");
     assertThat(parsed.errors()).isEmpty();
     return parsed.rules().getFirst();
+  }
+
+  private PriceFactorContext quotedCopper(OriginalRangeWorkbookParser.Rule rule, String copper) {
+    var scope = new FactorPriceScope("COMMERCIAL", "210", "2026-11", "STANDARD", FactorPriceScope.Condition.GENERAL);
+    var value = new FactorPriceSnapshot.FactorValue(1L, 1L, "铜", "Cu", new BigDecimal("112000"),
+        "CNY/TON", true, List.of());
+    var factors = new FactorPriceSnapshot(scope, 1L, 1, null, null, null,
+        Map.of(rule.factorKey(), value), List.of("STANDARD"), null, null, null);
+    return new PriceFactorContext(rule.identity().materialCode(), new PriceMonthSelection("2026-11", "2026-11"),
+        factors, new BigDecimal(copper));
+  }
+
+  private OriginalRangeWorkbookParser.Rule constantBands(XSSFWorkbook book, boolean included,
+      String... prices) throws Exception {
+    book.getSheet("ImportData").getRow(1).getCell(7).setCellValue(included);
+    var sheet = book.getSheet("矩阵");
+    var data = sheet.getRow(3);
+    for (int i = 0; i < 6; i++) {
+      int column = 3 + 2 * i;
+      if (i >= prices.length) {
+        var header = sheet.getRow(1);
+        var tax = sheet.getRow(2);
+        header.removeCell(header.getCell(column));
+        tax.removeCell(tax.getCell(column));
+        tax.removeCell(tax.getCell(column + 1));
+        data.removeCell(data.getCell(column));
+        data.removeCell(data.getCell(column + 1));
+      } else number(data.getCell(column + (included ? 1 : 0)), Double.parseDouble(prices[i]));
+    }
+    return parse(book);
   }
 
   private XSSFWorkbook workbook(boolean badLow, boolean note) {

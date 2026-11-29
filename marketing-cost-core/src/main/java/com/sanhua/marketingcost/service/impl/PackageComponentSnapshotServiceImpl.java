@@ -145,6 +145,26 @@ public class PackageComponentSnapshotServiceImpl implements PackageComponentSnap
   }
 
   @Override
+  @Transactional(readOnly=true)
+  public PackageSnapshotResult previewInput(PackageSnapshotRequest request,BomRawHierarchy parent,
+      List<BomRawHierarchy> children) {
+    var req=normalize(request);
+    if(parent==null) return missingPreview(req,"当前BOM没有可确认的包装父件");
+    if(!java.util.Objects.equals(req.packageMaterialCode,parent.getMaterialCode())
+        || !java.util.Objects.equals(req.priceOrgCode,parent.getPriceOrgCode())
+        || !java.util.Objects.equals(req.topProductCode,parent.getTopProductCode()))
+      throw new IllegalArgumentException("当前包装结构与报价、物料或组织不一致");
+    if(children.isEmpty()) return missingPreview(req,"当前包装父件缺少已确认的直接子件");
+    for(var child:children) if(!java.util.Objects.equals(parent.getTopProductCode(),child.getTopProductCode())
+        || !java.util.Objects.equals(parent.getLevel()+1,child.getLevel())
+        || !java.util.Objects.equals(parent.getMaterialCode(),child.getParentCode())
+        || child.getPath()==null || !child.getPath().startsWith(parent.getPath()))
+      throw new IllegalArgumentException("当前包装子件不属于所选父节点");
+    var snapshot=buildNormalSnapshot(req,parent);
+    return PackageSnapshotResult.of(snapshot,buildDetails(snapshot,children),false);
+  }
+
+  @Override
   public PackageSnapshotDetailResult getSnapshotDetail(Long snapshotId) {
     PackageSnapshotDetailResult result = new PackageSnapshotDetailResult();
     if (snapshotId == null) {

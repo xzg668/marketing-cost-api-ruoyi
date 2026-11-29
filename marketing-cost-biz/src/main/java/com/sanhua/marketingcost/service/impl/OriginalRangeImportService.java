@@ -260,6 +260,7 @@ public class OriginalRangeImportService {
         parsed.errors().stream().filter(e -> e.row() == null || selectedRows.contains(e.sheet() + "!" + e.row())).toList());
     }
     List<OriginalRangeWorkbookParser.RowError> errors = new ArrayList<>(parsed.errors());
+    var weights = com.sanhua.marketingcost.formula.workbook.OriginalQuoteWeightColumns.index(command.bytes());
     List<PreviewRow> rows = new ArrayList<>();
     Map<String, PriceFactorContext> financial = new TreeMap<>();
     for (String org :
@@ -325,7 +326,8 @@ public class OriginalRangeImportService {
               result,
               calculator.extrapolation(rule),
               previous.containsKey(key) ? "REVISION" : "NEW",
-              issue));
+              issue,
+              weights.get(rule.sheet(), rule.row(), rule.identity().materialCode(), rule.identity().supplierCode()).basis()));
     }
     Map<String, Object> financeVersions = new TreeMap<>();
     financial.forEach(
@@ -357,11 +359,12 @@ public class OriginalRangeImportService {
                             row.result(),
                             row.extrapolation(),
                             replay ? "UNCHANGED" : row.action(),
-                            row.error()))
+                            row.error(),
+                            row.quoteWeightBasis()))
                 .toList(),
             List.copyOf(errors),
             Collections.unmodifiableMap(financial), parsed.notices());
-    return new Prepared(preview, sources, previous, financial, inputFingerprint,voidedBands);
+    return new Prepared(preview, sources, previous, financial, inputFingerprint, voidedBands, weights);
   }
 
   private OriginalRangeWorkbookParser.ParsedWorkbook prepareSupplement(
@@ -513,6 +516,7 @@ public class OriginalRangeImportService {
       item.setCreatedAt(now);
       item.setUpdatedAt(now);
       rules.insert(item);
+      var weights = prepared.weights().get(rule.sheet(), rule.row(), key.materialCode(), key.supplierCode());
       for (var band : rule.bands()) {
         var row = new PriceRangeItem();
         row.setBusinessUnitType(key.businessUnitType());
@@ -523,6 +527,8 @@ public class OriginalRangeImportService {
         row.setSupplierCode(key.supplierCode());
         row.setSupplierName(key.supplierName());
         row.setUnit(key.unit());
+        if (weights.blank() != null) row.setBlankWeight(weights.blank().grams());
+        if (weights.net() != null) row.setNetWeight(weights.net().grams());
         row.setRangeBasis("FACTOR");
         row.setFactorRuleId(item.getId());
         row.setFactorCode(rule.factorKey());
@@ -655,7 +661,8 @@ public class OriginalRangeImportService {
       OriginalRangeRuleCalculator.Result result,
       OriginalRangeRuleCalculator.Extrapolation extrapolation,
       String action,
-      String error) {}
+      String error,
+      String quoteWeightBasis) {}
 
   public record Publication(
       List<Long> batchIds,
@@ -683,5 +690,6 @@ public class OriginalRangeImportService {
       Map<String, List<Rule>> sources,
       Map<String, PriceRangeFactorRule> previous,
       Map<String, PriceFactorContext> financial,
-      String inputFingerprint,List<Long> voidedBands) {}
+      String inputFingerprint, List<Long> voidedBands,
+      com.sanhua.marketingcost.formula.workbook.OriginalQuoteWeightColumns.Index weights) {}
 }

@@ -2,8 +2,14 @@ package com.sanhua.marketingcost.service.costing;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.security.QuoteVisibilityContext.Scope;
+import com.sanhua.marketingcost.security.QuoteVisibilityFilter;
+import com.sanhua.marketingcost.security.QuoteVisibilityPolicy;
 import com.sanhua.marketingcost.service.QuoteMonthCloseLocks;
 import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl;
 import java.time.Duration;
@@ -24,6 +30,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -46,7 +54,7 @@ class QuoteMonthCloseIntegrationTest {
     control = new MonthlyQuotationControl(database);
     jdbc.execute("""
         CREATE TABLE oa_form(id BIGINT PRIMARY KEY,oa_no VARCHAR(128) COLLATE utf8mb4_unicode_ci,customer VARCHAR(255),
-          deleted INT,business_unit_type VARCHAR(32),accounting_period_month CHAR(7))
+          deleted INT,business_unit_type VARCHAR(32),accounting_period_month CHAR(7),process_code VARCHAR(64))
         """);
     jdbc.execute("""
         CREATE TABLE oa_form_item(id BIGINT PRIMARY KEY,oa_form_id BIGINT,seq INT,material_no VARCHAR(128),
@@ -60,6 +68,10 @@ class QuoteMonthCloseIntegrationTest {
           pricing_month CHAR(7),reprice_no VARCHAR(64),status VARCHAR(24))
         """);
     jdbc.execute("CREATE TABLE lp_quote_costing_workspace(oa_form_item_id BIGINT,period_month CHAR(7))");
+    jdbc.execute("""
+        CREATE TABLE lp_material_master_raw(active_flag INT, organization_code VARCHAR(32),
+          material_code VARCHAR(128), material_name VARCHAR(255))
+        """);
     jdbc.execute("CREATE TABLE lp_cost_run_task(business_unit_type VARCHAR(32),scene VARCHAR(24),pricing_month CHAR(7),status VARCHAR(24))");
     jdbc.execute("""
         CREATE TABLE sys_menu(menu_id BIGINT PRIMARY KEY, menu_name VARCHAR(64), parent_id BIGINT,
@@ -71,7 +83,10 @@ class QuoteMonthCloseIntegrationTest {
     jdbc.execute("CREATE TABLE sys_role(role_id BIGINT PRIMARY KEY,role_key VARCHAR(64),status CHAR(1),del_flag CHAR(1))");
     jdbc.execute("CREATE TABLE sys_role_menu(role_id BIGINT,menu_id BIGINT,PRIMARY KEY(role_id,menu_id))");
     jdbc.update("INSERT INTO sys_menu(menu_id,parent_id,order_num,path,component) VALUES(40197,40161,3,'/cost/monthly-reprice','pages:MonthlyRepricePage')");
-    jdbc.update("INSERT INTO sys_role VALUES(1,'admin','0','0'),(2,'bu_director','0','0')");
+    jdbc.update("""
+        INSERT INTO sys_role VALUES(1,'admin','0','0'),(2,'bu_director','0','0'),
+          (3,'bu_staff','0','0'),(4,'technician','0','0'),(5,'BU_STAFF','1','0')
+        """);
     new ResourceDatabasePopulator(new ClassPathResource("db/V392__quote_month_close.sql")).execute(database);
     new ResourceDatabasePopulator(new ClassPathResource("db/V393__quote_month_close_revocation.sql")).execute(database);
   }
@@ -90,7 +105,7 @@ class QuoteMonthCloseIntegrationTest {
     ACTIVE.set("2026-11");
     login("COMMERCIAL");
     jdbc.update("""
-        INSERT INTO oa_form VALUES
+        INSERT INTO oa_form(id,oa_no,customer,deleted,business_unit_type,accounting_period_month) VALUES
           (1,'008','客户A',0,'COMMERCIAL','2026-10'),
           (2,'009','客户B',0,'COMMERCIAL','2026-11'),
           (3,'010','客户C',0,'HOUSEHOLD','2026-11'),
@@ -179,6 +194,51 @@ class QuoteMonthCloseIntegrationTest {
     assertThat(jdbc.queryForObject("""
         SELECT cost_version_id FROM lp_quote_month_close_item WHERE close_id=? AND oa_form_item_id=11
         """, Long.class, first.id())).isEqualTo(102L);
+  }
+
+  @Test
+  void grantsOnlyTheListMenuToActiveQuoteStaffAndCanBeReapplied() {
+    var migration = new ResourceDatabasePopulator(new ClassPathResource("db/V401__quote_month_close_staff_view.sql"));
+    migration.execute(database);
+    migration.execute(database);
+    assertThat(jdbc.queryForList("SELECT menu_id FROM sys_role_menu WHERE role_id=3", Long.class))
+        .containsExactly(40592L);
+    assertThat(jdbc.queryForList("SELECT menu_id FROM sys_role_menu WHERE role_id IN (4,5)", Long.class))
+        .isEmpty();
+    assertThat(jdbc.queryForList("""
+        SELECT role_id FROM sys_role_menu WHERE menu_id=40593 ORDER BY role_id
+        """, Long.class)).containsExactly(1L, 2L);
+  }
+
+  @Test
+  void quotesFollowTheAccountScopeBeforeAndAfterClosing() throws Exception {
+    jdbc.update("UPDATE oa_form SET process_code='FI-SC-020' WHERE id=2");
+    var service = service("ENABLED");
+    assertScopedView(service, Scope.COMMERCIAL, 102L, 105L);
+    assertScopedView(service, Scope.PLATE, 106L);
+    assertScopedView(service, Scope.NONE);
+
+    service.confirm("2026-11", "director");
+    assertThat(service.view(null, true).rows()).hasSize(3);
+    assertScopedView(service, Scope.COMMERCIAL, 102L, 105L);
+    assertScopedView(service, Scope.PLATE, 106L);
+    assertScopedView(service, Scope.NONE);
+  }
+
+  private void assertScopedView(QuoteMonthCloseService service, Scope scope, Long... versions) throws Exception {
+    var policy = mock(QuoteVisibilityPolicy.class);
+    when(policy.resolve(any())).thenReturn(scope);
+    String url = "/api/v1/quote-month-close";
+    var request = new MockHttpServletRequest("GET", url);
+    request.setServletPath(url);
+    var result = new AtomicReference<QuoteMonthCloseService.View>();
+    new QuoteVisibilityFilter(policy).doFilter(request, new MockHttpServletResponse(),
+        (req, response) -> result.set(service.view(null, false)));
+    assertThat(result.get().rows()).extracting(QuoteMonthCloseService.Row::versionId).containsExactly(versions);
+    assertThat(result.get().readyCount()).isEqualTo(versions.length);
+    assertThat(result.get().orderCount()).isEqualTo(versions.length == 0 ? 0 : 1);
+    assertThat(result.get().canConfirm()).isFalse();
+    assertThat(result.get().canRevoke()).isFalse();
   }
 
   @Test

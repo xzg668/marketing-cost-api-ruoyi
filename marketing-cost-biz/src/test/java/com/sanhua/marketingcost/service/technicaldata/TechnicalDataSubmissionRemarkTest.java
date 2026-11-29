@@ -21,6 +21,54 @@ class TechnicalDataSubmissionRemarkTest {
   private final TechnicalDataVersionContentCodec codec = new TechnicalDataVersionContentCodec(json);
   private final TechnicalDataSubmissionRemark remarks = new TechnicalDataSubmissionRemark(json);
 
+  @ParameterizedTest @ValueSource(strings={"REFERENCE","UPLOAD"})
+  void completeBomUsesFrozenReferenceOrUploadRowsWithoutLegacyDrawingContent(String mode) throws Exception {
+    var submission=fixture();submission.setModuleTypesJson("[\"DRAWING_BOM\"]");var root=tree(submission);
+    var supplements=(ObjectNode)root.path("supplements");supplements.remove("drawingBom");
+    var bom=supplements.putObject("technicalBom").put("entryMode",mode);
+    bom.putObject("reference").put("productCode","已核算成品008");bom.putObject("upload").put("fileName","实际BOM.xlsx");
+    var node=bom.putArray("nodes").addObject().put("resolvedMaterialCode","C001");
+    node.putObject("input").put("hierarchy","1.1").put("quantity","3.123456789").put("unit","只");
+    submission.setContentSnapshotJson(root.toString());
+    String source="REFERENCE".equals(mode)?"参考成品已核算成品008":"上传实际BOM.xlsx";
+    assertThat(remarks.generate("新成品",submission)).contains("BOM补录[",source,"1.1 C001×3.123456789只/母件").doesNotContain("图库","null");
+    assertThat(remarks.generateBrief("新成品",submission)).contains(source,"1项明细");
+    bom.withArray("nodes").removeAll();submission.setContentSnapshotJson(root.toString());
+    assertThatThrownBy(()->remarks.generate("新成品",submission)).hasMessageContaining("完整BOM没有实际明细");
+  }
+
+  @Test void coveredModulesUseFrozenBomEvidenceWithoutRequiringDuplicateInputs() throws Exception {
+    var submission=fixture();submission.setModuleTypesJson("[\"MANUFACTURING\",\"AUXILIARY\",\"SOLDER\"]");var root=tree(submission);
+    ((ObjectNode)root.path("supplements")).remove(List.of("manufacturing","solder"));
+    for(var module:root.at("/details/modules")) if(TechnicalBomModuleCoverage.TYPES.contains(module.path("moduleType").asText()))
+      ((ObjectNode)module).put("referenceSourceType",TechnicalBomModuleCoverage.SOURCE).put("referenceFingerprint","frozen-bom")
+          .put("referenceSnapshotJson","{\"productId\":1,\"bomFingerprint\":\"frozen-bom\"}");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("P1",submission)).contains("制造件原材料[随完整BOM提供]","辅料[随完整BOM提供]","焊料[随完整BOM提供]");
+    assertThat(remarks.generateBrief("P1",submission)).contains("随完整BOM提供");
+  }
+
+  @Test void specificationPricesRetainIdentityInFullAndBriefOaRemarks() throws Exception {
+    var submission=fixture();submission.setModuleTypesJson("[\"PRICE\"]");var root=tree(submission);
+    for(var row:root.at("/supplements/prices/items")) ((ObjectNode)row).put("specification","BOX-"+row.path("materialNo").asText()).put("materialNo","");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("P1",submission)).contains("规格BOX-R001","规格BOX-C001");
+    assertThat(remarks.generateBrief("P1",submission)).contains("规格BOX-R001");
+  }
+
+  @Test void sharedSpecificationPriceMatchesFrozenOwnerByEntryIdentity() throws Exception {
+    var submission=sharedPriceFixture(false);var root=tree(submission);
+    for(var module:root.at("/details/modules")) if("PRICE".equals(module.path("moduleType").asText())) {
+      var reference=(ObjectNode)json.readTree(module.path("referenceSnapshotJson").asText());
+      for(var item:reference.at("/requirements/items")) ((ObjectNode)item).put("materialNo","").put("specification","BOX-A").put("itemKey","SPEC-A");
+      for(var owner:reference.path("owners")) ((ObjectNode)owner).put("materialNo","").put("itemKey","SPEC-A");
+      ((ObjectNode)module).put("referenceSnapshotJson",reference.toString());
+    }
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("P1",submission)).contains("引用已有补录价格：规格BOX-A");
+    assertThat(remarks.generateBrief("P1",submission)).contains("引用1项已有价格");
+  }
+
   @Test void rendersHighPrecisionV2FeeTextInFullAndBriefSubmission() throws Exception {
     var submission = fixture();
     submission.setModuleTypesJson("[\"PROFILE\"]");

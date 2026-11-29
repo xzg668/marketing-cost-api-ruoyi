@@ -50,7 +50,19 @@ public class ElectronicDrawingHybridBomAssembler {
   }
 
   public HybridBom assemble(AssembleCommand command) {
-    ValidCommand valid = validate(command);
+    return assemble(command, false).bom();
+  }
+
+  public record PreviewIssue(Long sourceNodeId,String sourceSequence,String code,String message) {}
+  public record Preview(HybridBom bom,List<PreviewIssue> issues) {
+    public Preview { issues=List.copyOf(issues); }
+  }
+
+  /** Complete branches use the same recursion; an unresolved branch remains an explicit dependency. */
+  public Preview preview(AssembleCommand command) { return assemble(command,true); }
+
+  private Preview assemble(AssembleCommand command,boolean partial) {
+    ValidCommand valid = validate(command,partial);
     EdTree electronicTree = validateElectronicTree(valid.electronicNodes());
     List<Node> output = new ArrayList<>();
     MaterialSnapshot root = valid.rootMaterial();
@@ -68,16 +80,28 @@ public class ElectronicDrawingHybridBomAssembler {
     ComposeStats stats = new ComposeStats();
     Set<String> rootAncestors = new LinkedHashSet<>();
     rootAncestors.add(normalizeCode(root.materialCode()));
+    var issues=new ArrayList<PreviewIssue>();
     for (ElectronicNode child : electronicTree.roots()) {
-      composeElectronic(valid, electronicTree, child, rootKey, rootPath, ONE,
-          rootAncestors, output, stats);
+      int start=output.size();
+      int u9Leaves=stats.u9PurchaseLeaves;
+      int drawingLeaves=stats.electronicPurchaseLeaves;
+      try {
+        composeElectronic(valid, electronicTree, child, rootKey, rootPath, ONE,
+            new LinkedHashSet<>(rootAncestors), output, stats);
+      } catch(ElectronicDrawingHybridBomException error) {
+        if(!partial) throw error;
+        output.subList(start,output.size()).clear();
+        stats.u9PurchaseLeaves=u9Leaves;
+        stats.electronicPurchaseLeaves=drawingLeaves;
+        issues.add(new PreviewIssue(child.sourceNodeId(),child.sourceSequence(),error.code(),error.getMessage()));
+      }
     }
     validateFinalTree(output, valid.materialOrganizationCode());
     String fingerprint = fingerprint(output);
-    return new HybridBom(
+    return new Preview(new HybridBom(
         List.copyOf(output), fingerprint, stats.u9PurchaseLeaves,
         stats.electronicPurchaseLeaves,
-        stats.u9QueryCount);
+        stats.u9QueryCount),issues);
   }
 
   private void composeElectronic(
@@ -300,7 +324,7 @@ public class ElectronicDrawingHybridBomAssembler {
     }
   }
 
-  private ValidCommand validate(AssembleCommand command) {
+  private ValidCommand validate(AssembleCommand command,boolean temporary) {
     if (command == null || command.oaFormItemId() == null || command.oaFormItemId() <= 0) {
       throw invalid(COMMAND_INVALID, "报价产品行不能为空");
     }
@@ -323,7 +347,7 @@ public class ElectronicDrawingHybridBomAssembler {
     }
     Map<Long, ManufacturingRawNode> rawByParent = new LinkedHashMap<>();
     for (var raw : command.manufacturingRawNodes()) {
-      if (raw == null || raw.technicalVersionId() == null || raw.technicalVersionId() <= 0
+      if (raw == null || raw.technicalVersionId() == null || (raw.technicalVersionId() < 0 || !temporary && raw.technicalVersionId() == 0)
           || text(raw.itemKey()) == null || raw.itemKey().contains("/") || raw.parentSourceNodeId() == null
           || rawByParent.putIfAbsent(raw.parentSourceNodeId(), raw) != null) {
         throw invalid(COMMAND_INVALID, "补录原材料缺少稳定身份或同一制造件存在多条原料");

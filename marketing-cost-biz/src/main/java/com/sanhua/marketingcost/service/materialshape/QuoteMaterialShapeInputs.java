@@ -94,17 +94,17 @@ public class QuoteMaterialShapeInputs implements com.sanhua.marketingcost.servic
     ReadTransaction(QuoteMaterialShapeInputs owner) {this.owner=owner;}
     @Override public void afterCompletion(int status) {snapshots.clear();installed=null;orderInstalled=null;sourceChoiceInstalled=null;}
   }
-  /** Mutable classifications are reused only in one read-only transaction, never across refreshes or saves. */
-  private ReadTransaction readonlyReads() {
+  /** Schema checks share the current transaction. Mutable values are cached only by readonlySnapshot. */
+  private ReadTransaction transactionReads() {
     if(!TransactionSynchronizationManager.isActualTransactionActive()
-        || !TransactionSynchronizationManager.isCurrentTransactionReadOnly()
         || !TransactionSynchronizationManager.isSynchronizationActive()) return null;
     for(var sync:TransactionSynchronizationManager.getSynchronizations())
       if(sync instanceof ReadTransaction reads && reads.owner==this) return reads;
     var reads=new ReadTransaction(this);TransactionSynchronizationManager.registerSynchronization(reads);return reads;
   }
   private ReadSnapshot readonlySnapshot(String unit,String month,Long itemId) {
-    var reads=readonlyReads();if(reads==null) return null;
+    if (!TransactionSynchronizationManager.isCurrentTransactionReadOnly()) return null;
+    var reads=transactionReads();if(reads==null) return null;
     var key=new ReadKey(unit,month,itemId);
     if(reads.snapshots.containsKey(key)) return reads.snapshots.get(key);
     if(reads.snapshots.size()>=64) return null;
@@ -148,7 +148,7 @@ public class QuoteMaterialShapeInputs implements com.sanhua.marketingcost.servic
 
   /** Old schemas may still serve unchanged quotations; installation is verified before release. */
   public boolean installed() {
-    var reads=readonlyReads();if(reads!=null && reads.installed!=null) return reads.installed;
+    var reads=transactionReads();if(reads!=null && reads.installed!=null) return reads.installed;
     boolean installed=Objects.equals(4,jdbc.queryForObject("""
         SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
         AND table_name IN ('lp_material_price_source_row','lp_material_price_attribute','lp_quote_material_shape_selection','lp_quote_outsource_scrap_basis')
@@ -157,13 +157,13 @@ public class QuoteMaterialShapeInputs implements com.sanhua.marketingcost.servic
     return installed;
   }
   public boolean orderInstalled() {
-    var reads=readonlyReads();if(reads!=null && reads.orderInstalled!=null) return reads.orderInstalled;
+    var reads=transactionReads();if(reads!=null && reads.orderInstalled!=null) return reads.orderInstalled;
     boolean installed=Boolean.TRUE.equals(jdbc.queryForObject("SELECT COUNT(*)=1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='lp_quote_order_material_shape'",Boolean.class));
     if(reads!=null) reads.orderInstalled=installed;
     return installed;
   }
   public boolean sourceChoiceInstalled() {
-    var reads=readonlyReads();if(reads!=null && reads.sourceChoiceInstalled!=null) return reads.sourceChoiceInstalled;
+    var reads=transactionReads();if(reads!=null && reads.sourceChoiceInstalled!=null) return reads.sourceChoiceInstalled;
     boolean installed=Boolean.TRUE.equals(jdbc.queryForObject("""
         SELECT COUNT(*)=1 FROM information_schema.columns WHERE table_schema=DATABASE()
           AND table_name='lp_quote_order_material_shape' AND column_name='selected_source_type'

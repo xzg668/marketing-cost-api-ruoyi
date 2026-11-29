@@ -35,6 +35,24 @@ public class TechnicalDataSourceCheckStore {
     }
   }
 
+  /** 与待办列表使用同一份后台更新结果；仍校验原核算检查的版本和范围。 */
+  public TechnicalDataSourceCheckResponse readForEntry(QuoteCostingWorkspace workspace) {
+    var original = read(workspace);
+    try {
+      var pending = json.readTree(workspace.getTechnicalCheckJson()).path("pending").path("check");
+      if (pending.isMissingNode() || pending.isNull()) return original;
+      var current = json.treeToValue(pending, TechnicalDataSourceCheckResponse.class);
+      if (!Objects.equals(current.oaFormItemId(), original.oaFormItemId())
+          || !Objects.equals(current.accountingMonth(), original.accountingMonth())
+          || current.modules() == null || current.fingerprint() == null) {
+        throw new IllegalStateException("工作台保存的资料检查范围或内容不一致");
+      }
+      return TechnicalDataSalarySupplement.apply(current);
+    } catch (JsonProcessingException exception) {
+      throw new IllegalStateException("工作台保存的资料检查结果无法读取", exception);
+    }
+  }
+
   public TechnicalDataSourceCheckResponse read(QuoteCostingWorkspace workspace) {
     if (workspace == null || workspace.getTechnicalCheckJson() == null) {
       throw new IllegalStateException("未找到一键核算保存的资料检查结果");

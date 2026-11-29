@@ -73,6 +73,30 @@ class FinanceFactorVariableQueryTest {
   }
 
   @Test
+  void specificationOnlyRuleKeepsIdentityAndOriginalCustomerFactorPolicy() {
+    var baseline = reader.readEffective(
+        new FinanceFactorImportContext("COMMERCIAL", "210", "2026-11", null, null),
+        FactorPriceScope.Condition.GENERAL, "MAT-1");
+    when(reader.readEffectiveForSpecification(any(), any(), eq("包装规格-A")))
+        .thenReturn(PriceFactorContext.forSpecification("包装规格-A", baseline.months(), baseline.financial()));
+    clearInvocations(reader);
+    context.getLinkedItem().setMaterialCode("");
+    context.getLinkedItem().setSpecModel("包装规格-A");
+    var form = new OaForm();
+    form.setCopperPrice(new BigDecimal("100000"));
+    form.setPriceLinkMode("联动");
+    context.oaForm(form).override("Cu", new BigDecimal("100"), "OA_LOCKED");
+    var copper = Map.<String, Object>of("factorCode", "Cu", "priceSource", "平均价");
+    assertThat(query.query(copper, context).orElseThrow().price()).isEqualByComparingTo("100");
+    assertThat(context.getPriceFactors().materialCode()).isEmpty();
+    assertThat(context.getPriceFactors().materialSpecification()).isEqualTo("包装规格-A");
+    assertThat(context.getPriceFactors().customerMaterialPrices().priceLinkMode()).isEqualTo("联动");
+    context.priceContextType(VariableContext.PriceContextType.MONTHLY_REPRICE);
+    assertThat(query.query(copper, context).orElseThrow().price()).isEqualByComparingTo("90.1234567890123456");
+    verify(reader, never()).readEffective(any(), any(), any());
+  }
+
+  @Test
   void canonicalCopperAliasesUsePublishedScopeAndExactUnitConversion() {
     for (String alias : List.of("Cu", "cu", "1#Cu")) {
       var value =

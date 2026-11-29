@@ -302,6 +302,18 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       boolean generated,
       String buildBatchId,
       QuoteCostingWorkspace workspace) {
+    // Old private checks may have left a preparation pointer. Project it as pending;
+    // keep the stored workspace and every historical cost intact.
+    if (rows.isEmpty() && workspace != null && StringUtils.hasText(workspace.getCurrentBomBuildBatchId())
+        && bomCostingRowMapper.hasUnsubmittedTechnicalBatch(workspace.getCurrentBomBuildBatchId())) {
+      var pending = new QuoteCostingWorkspace();
+      org.springframework.beans.BeanUtils.copyProperties(workspace,pending);
+      pending.setWorkspaceStatus("WAIT_TECH_DATA");pending.setCurrentStep("QUOTE_BOM");
+      pending.setCurrentBomBuildBatchId(null);pending.setCurrentPrepareNo(null);pending.setGapCount(1);
+      pending.setLastErrorStep("QUOTE_BOM");pending.setLastErrorCode("TECHNICAL_BOM_NOT_SUBMITTED");
+      pending.setLastErrorMessage("完整BOM尚未提交生效，请完成技术补录后核算");
+      workspace=pending;
+    }
     QuotePriceTypeRecognitionSummaryResponse latestPriceTypeRecognition =
         automaticPriceTypeSummary(form, item, productCode, periodMonth, rows, workspace);
     QuotePricePrepareSummaryResponse latestPricePrepare =

@@ -308,6 +308,12 @@ public final class PriceLinkedType2ImportPreviewResponse {
 
   public static final class RowPreview {
 
+    private String quoteWeightBasis;
+
+    public String getQuoteWeightBasis() { return quoteWeightBasis; }
+
+    public void setQuoteWeightBasis(String value) { quoteWeightBasis = value; }
+
     private String action;
     private String ruleIdentity;
     private String orgCode;

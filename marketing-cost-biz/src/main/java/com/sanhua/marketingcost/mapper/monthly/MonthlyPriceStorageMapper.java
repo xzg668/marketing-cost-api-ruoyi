@@ -47,6 +47,40 @@ public interface MonthlyPriceStorageMapper {
       """)
   Long currentHouseholdSource(@Param("unit") String unit,@Param("month") String month,@Param("matchKey") String matchKey);
 
+  record HouseholdBareInquiry(String bareCode, String materialCode, long id, String currency, String taxBasis) {}
+
+  @Select("""
+      <script>
+      SELECT m.bare_code, h.material_code, h.id, b.currency, b.tax_basis
+      FROM lp_material_master_raw m
+      JOIN lp_household_inquiry_price h ON h.business_unit_type=#{unit}
+        AND h.match_key=CONCAT('C:',m.material_code)
+      JOIN lp_household_inquiry_import_batch b ON b.id=h.import_batch_id
+      WHERE m.organization_code=#{org} AND m.active_flag=1 AND m.material_code&lt;&gt;m.bare_code
+        AND m.bare_code IN
+        <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+        AND b.status='PUBLISHED' AND h.row_voided=0 AND b.source_month&lt;=#{month}
+        AND NOT EXISTS (
+          SELECT 1 FROM lp_household_inquiry_price newer
+          JOIN lp_household_inquiry_import_batch nb ON nb.id=newer.import_batch_id
+          WHERE newer.business_unit_type=h.business_unit_type AND newer.match_key=h.match_key
+            AND nb.status IN ('PUBLISHED','VOIDED') AND nb.source_month&lt;=#{month}
+            AND (nb.source_month&gt;b.source_month OR (nb.source_month=b.source_month AND newer.revision_no&gt;h.revision_no))
+        )
+      ORDER BY m.bare_code,h.material_code
+      <if test="lock">FOR SHARE</if>
+      </script>
+      """)
+  List<HouseholdBareInquiry> householdBareInquiries(@Param("unit") String unit, @Param("month") String month,
+      @Param("org") String org, @Param("codes") Collection<String> codes, @Param("lock") boolean lock);
+
+  @Select("""
+      SELECT material_code FROM lp_material_master_raw FORCE INDEX (idx_raw_org_bare_active)
+      WHERE organization_code=#{org} AND bare_code=#{bare} AND active_flag=1
+      ORDER BY material_code FOR SHARE
+      """)
+  List<String> lockHouseholdBareComponents(@Param("org") String org, @Param("bare") String bare);
+
   @Select("""
       SELECT id FROM lp_settlement_price
       WHERE business_unit_type=#{unit} AND id=#{id} AND voided_at IS NULL FOR SHARE

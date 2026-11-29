@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPackageResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPackageSaveRequest;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActorProvider;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPackageApplicationService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPackageSourceQuery.MaterialOption;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskException;
 import java.util.function.Supplier;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -62,6 +63,13 @@ public class TechnicalDataPackageController {
       @PathVariable Long productId,
       @RequestParam String keyword) {
     return execute(() -> applicationService.children(productId, keyword, actorProvider.current()));
+  }
+
+  @PreAuthorize(EDIT_PERMISSION)
+  @GetMapping("/materials")
+  public CommonResult<java.util.List<MaterialOption>> materials(
+      @PathVariable Long productId, @RequestParam String keyword) {
+    return execute(() -> applicationService.materials(productId, keyword, actorProvider.current()));
   }
 
   @PreAuthorize(EDIT_PERMISSION)

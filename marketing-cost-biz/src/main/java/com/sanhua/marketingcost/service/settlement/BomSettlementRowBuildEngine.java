@@ -165,9 +165,7 @@ public class BomSettlementRowBuildEngine {
         continue;
       }
 
-      // An explicitly outsourced assembly has its own processing price even when
-      // its direct children are manufactured parts. Retain all child processing;
-      // the shared emitted-path guard prevents a later purchased child adding it twice.
+      // An explicitly priced outsource keeps its fee even under special packaging rules.
       if (isOutsourcedNode(node) && shapePricePaths.contains(
           com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(node.path()))) {
         appendProcessFeeRow(request, node, null, extraRows, sourceRefs, emittedProcessFeePaths);
@@ -221,7 +219,8 @@ public class BomSettlementRowBuildEngine {
       }
 
       if (isOutsourcedNode(node)) {
-        // 委外节点本身是结构节点，默认继续下钻；加工费是否输出由下层末级采购件的结算结果决定。
+        // 本层工序按自身整机用量计一次；下层委外、材料与此工序分别计价。
+        appendProcessFeeRow(request, node, null, extraRows, sourceRefs, emittedProcessFeePaths);
         continue;
       }
 
@@ -247,8 +246,6 @@ public class BomSettlementRowBuildEngine {
         BomCostingRow row = toCostingRow(request, node, null, ROW_TYPE_DEFAULT_LEAF, false);
         normalRows.add(row);
         addSourceRefCandidate(node, row.getPath(), sourceRefs);
-        appendDirectParentOutsourcedFee(
-            request, node, parent, extraRows, sourceRefs, emittedProcessFeePaths);
       }
     }
 
@@ -257,13 +254,10 @@ public class BomSettlementRowBuildEngine {
     materializeRollupBuckets(
         request,
         rollupBuckets,
-        nodeByPath,
         stoppedPaths,
         costingRows,
-        extraRows,
         subRefs,
         sourceRefs,
-        emittedProcessFeePaths,
         warnings);
     List<BomCostingRow> byproductAnchorRows = new ArrayList<>(costingRows);
     byproductAnchorRows.addAll(normalRows);
@@ -411,13 +405,10 @@ public class BomSettlementRowBuildEngine {
   private static void materializeRollupBuckets(
       BomSettlementBuildRequest request,
       Map<String, RollupBucket> rollupBuckets,
-      Map<String, BomSettlementNode> nodeByPath,
       Set<String> stoppedPaths,
       List<BomCostingRow> costingRows,
-      List<BomCostingRow> extraRows,
       List<BomSettlementSubRefCandidate> subRefs,
       List<BomSettlementSourceRefCandidate> sourceRefs,
-      Set<String> emittedProcessFeePaths,
       List<String> warnings) {
     for (RollupBucket bucket : rollupBuckets.values()) {
       if (stoppedPaths.contains(bucket.parent.path())
@@ -438,8 +429,6 @@ public class BomSettlementRowBuildEngine {
         subRefs.add(new BomSettlementSubRefCandidate(
             parentRow.getPath(), toSubRef(child, bucket.rule)));
       }
-      appendRollupParentOutsourcedFee(
-          request, bucket.parent, nodeByPath, extraRows, sourceRefs, emittedProcessFeePaths);
     }
   }
 
@@ -493,36 +482,6 @@ public class BomSettlementRowBuildEngine {
     row.setMaterialName(firstText(node.materialName(), node.materialCode()) + "-委外加工费");
     row.setShapeAttr(SHAPE_OUTSOURCED);
     return row;
-  }
-
-  private static void appendDirectParentOutsourcedFee(
-      BomSettlementBuildRequest request,
-      BomSettlementNode leaf,
-      BomSettlementNode parent,
-      List<BomCostingRow> extraRows,
-      List<BomSettlementSourceRefCandidate> sourceRefs,
-      Set<String> emittedProcessFeePaths) {
-    if (!isTerminalPurchasedNode(leaf) || parent == null || !isOutsourcedNode(parent)) {
-      return;
-    }
-    appendProcessFeeRow(request, parent, null, extraRows, sourceRefs, emittedProcessFeePaths);
-  }
-
-  private static void appendRollupParentOutsourcedFee(
-      BomSettlementBuildRequest request,
-      BomSettlementNode rollupParent,
-      Map<String, BomSettlementNode> nodeByPath,
-      List<BomCostingRow> extraRows,
-      List<BomSettlementSourceRefCandidate> sourceRefs,
-      Set<String> emittedProcessFeePaths) {
-    if (rollupParent == null || nodeByPath == null) {
-      return;
-    }
-    BomSettlementNode parent = nodeByPath.get(parentPathOf(rollupParent.path()));
-    if (parent == null || !isOutsourcedNode(parent)) {
-      return;
-    }
-    appendProcessFeeRow(request, parent, null, extraRows, sourceRefs, emittedProcessFeePaths);
   }
 
   private static void appendProcessFeeRow(
@@ -1011,8 +970,9 @@ public class BomSettlementRowBuildEngine {
   }
 
   private static boolean isOutsourcedNode(BomSettlementNode node) {
-    return matchesShape(node.shapeAttr(), QuoteMaterialShape.OUTSOURCE)
-        || matchesShape(node.productionCategory(), QuoteMaterialShape.OUTSOURCE);
+    QuoteMaterialShape effective = parseShape(node.shapeAttr());
+    return effective == null ? matchesShape(node.productionCategory(), QuoteMaterialShape.OUTSOURCE)
+        : effective == QuoteMaterialShape.OUTSOURCE;
   }
 
   private static boolean isVirtualShape(BomSettlementNode node) {
@@ -1080,13 +1040,17 @@ public class BomSettlementRowBuildEngine {
   }
 
   private static boolean matchesShape(String value, QuoteMaterialShape expected) {
-    if (!StringUtils.hasText(value) || expected == null) {
-      return false;
+    return parseShape(value) == expected;
+  }
+
+  private static QuoteMaterialShape parseShape(String value) {
+    if (!StringUtils.hasText(value)) {
+      return null;
     }
     try {
-      return QuoteMaterialShape.fromU9(value) == expected;
+      return QuoteMaterialShape.fromU9(value);
     } catch (IllegalArgumentException ignored) {
-      return false;
+      return null;
     }
   }
 

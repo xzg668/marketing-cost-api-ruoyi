@@ -9,13 +9,14 @@ import java.util.*;
 /** Select the latest effective/expiry period per supplier, retaining all of its quantity bands. */
 final class OdsTierPriceVersions {
   private record Period(LocalDate from,LocalDate to) {}
+  private record Version(Period period, PurchasePriceApproval approval) {}
   private static final Comparator<Period> VERSION=Comparator.comparing(Period::from).thenComparing(Period::to);
   private OdsTierPriceVersions() {}
 
   /** Caller provides one applicable company/material/specification/unit from the latest dt. */
   static Map<String, List<OdsMaterialPriceRow>> latestPerSupplier(Collection<OdsMaterialPriceRow> rows, LocalDate pricingDate) {
     var periods = new IdentityHashMap<OdsMaterialPriceRow, Period>();
-    var latestPeriods = new HashMap<String, Period>();
+    var latestVersions = new HashMap<String, Version>();
     var selected = new TreeMap<String, List<OdsMaterialPriceRow>>();
     for (var row : rows) {
       if (row.getSupplierCode() == null || row.getSupplierCode().isBlank())
@@ -34,16 +35,23 @@ final class OdsTierPriceVersions {
         row->periods.get(row).from(),row->periods.get(row).to());
     for(var row:preferred) {
       String supplier=row.getSupplierCode().strip();
-      var period=periods.get(row);
-      var previous = latestPeriods.get(supplier);
-      if (previous == null || VERSION.compare(period,previous)>0) {
-        latestPeriods.put(supplier, period);
-        selected.put(supplier, new ArrayList<>(List.of(row)));
-      } else if (period.equals(previous)) selected.get(supplier).add(row);
+      var version = new Version(periods.get(row),PurchasePriceApproval.parse(row.getSource()));
+      var previous = latestVersions.get(supplier);
+      int comparison = previous==null ? 1 : compare(version,previous);
+      if (comparison>0) {
+        latestVersions.put(supplier,version);
+        selected.put(supplier,new ArrayList<>(List.of(row)));
+      } else if (version.equals(previous)) selected.get(supplier).add(row);
     }
     var result = new TreeMap<String, List<OdsMaterialPriceRow>>();
     selected.forEach((supplier, tiers) -> result.put(supplier, List.copyOf(tiers)));
     return Collections.unmodifiableMap(result);
+  }
+
+  private static int compare(Version first,Version second) {
+    int approval = Comparator.nullsFirst(Comparator.comparing(PurchasePriceApproval::documentDate))
+        .compare(first.approval(),second.approval());
+    return approval==0 ? VERSION.compare(first.period(),second.period()) : approval;
   }
 
   private static LocalDate effectiveDate(OdsMaterialPriceRow row) {

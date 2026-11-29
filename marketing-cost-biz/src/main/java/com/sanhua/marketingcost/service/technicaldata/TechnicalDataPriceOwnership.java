@@ -31,15 +31,15 @@ public class TechnicalDataPriceOwnership {
   public void requireExisting(long moduleId, String businessUnit,
       List<com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem> items) {
     for (var item : items.stream().sorted(java.util.Comparator.comparing(
-        com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem::materialNo)).toList()) {
-      var owners = jdbc.queryForList("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE", Long.class, item.materialNo());
-      var owner = find(item.materialNo());
+        item -> item.claimKey(businessUnit))).toList()) {
+      var owners = jdbc.queryForList("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE", Long.class, item.claimKey(businessUnit));
+      var owner = find(item.claimKey(businessUnit));
       if (owners.size() != 1 || owners.getFirst() != moduleId || owner == null
           || !Objects.equals(owner.organizationCode(), item.organizationCode())
           || !Objects.equals(owner.businessUnit(), businessUnit) || !Objects.equals(owner.unit(), item.unit())
           || !Objects.equals(owner.currency(), item.currency())) {
         throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.SHARED_MODULE_CONFLICT,
-            item.materialNo() + " 的原补价归属或适用范围已变化，请核实后保存");
+            item.label() + " 的原补价归属或适用范围已变化，请核实后保存");
       }
     }
   }
@@ -48,26 +48,26 @@ public class TechnicalDataPriceOwnership {
   public void require(long moduleId, String businessUnit, List<TechnicalDataPriceRequirement> requirements) {
     // 所有入口按料号排序加锁，两个产品含多项相同料号时保持同一锁序。
     for (var item : requirements.stream().filter(TechnicalDataPriceRequirement::requiresEntry)
-        .sorted(java.util.Comparator.comparing(TechnicalDataPriceRequirement::materialNo)).toList()) {
+        .sorted(java.util.Comparator.comparing(item -> item.claimKey(businessUnit))).toList()) {
       jdbc.update("""
           INSERT INTO lp_quote_tech_price_claim(material_code,owner_module_id,organization_code,business_unit_type,price_unit,currency)
           VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE owner_module_id=lp_quote_tech_price_claim.owner_module_id
-          """, item.materialNo(), moduleId, item.organizationCode(), businessUnit, item.unit(), item.currency());
-      long current = jdbc.queryForObject("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE", Long.class, item.materialNo());
-      var owner = find(item.materialNo());
+          """, item.claimKey(businessUnit), moduleId, item.organizationCode(), businessUnit, item.unit(), item.currency());
+      long current = jdbc.queryForObject("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE", Long.class, item.claimKey(businessUnit));
+      var owner = find(item.claimKey(businessUnit));
       if (current != moduleId) {
         if ((!"CANCELLED".equals(owner.taskStatus()) || TechnicalDataSubmissionState.submitted(owner.moduleStatus()))
             && !unassignedEmpty(owner.moduleId())) {
           throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.SHARED_MODULE_CONFLICT,
-              item.materialNo() + " 已由" + Objects.toString(owner.assigneeName(), "原技术员") + "办理，请查看原任务 " + owner.taskId() + "，不能重复补价");
+              item.label() + " 已由" + Objects.toString(owner.assigneeName(), "原技术员") + "办理，请查看原任务 " + owner.taskId() + "，不能重复补价");
         }
         jdbc.update("""
             UPDATE lp_quote_tech_price_claim SET owner_module_id=?,organization_code=?,business_unit_type=?,price_unit=?,currency=?
             WHERE material_code=? AND owner_module_id=?
-            """, moduleId,item.organizationCode(),businessUnit,item.unit(),item.currency(),item.materialNo(),current);
+            """, moduleId,item.organizationCode(),businessUnit,item.unit(),item.currency(),item.claimKey(businessUnit),current);
       } else if (!Objects.equals(owner.organizationCode(), item.organizationCode()) || !Objects.equals(owner.businessUnit(), businessUnit)
           || !Objects.equals(owner.unit(), item.unit()) || !Objects.equals(owner.currency(), item.currency())) {
-        throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, item.materialNo() + " 的适用组织或单位已变化，请核实原补录资料");
+        throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, item.label() + " 的适用组织或单位已变化，请核实原补录资料");
       }
     }
   }

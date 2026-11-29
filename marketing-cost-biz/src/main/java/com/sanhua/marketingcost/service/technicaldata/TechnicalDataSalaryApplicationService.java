@@ -25,13 +25,13 @@ public class TechnicalDataSalaryApplicationService {
   private final TechnicalDataVersionContentCodec codec;
   private final TechnicalDataSalarySourceQuery sources;
   private final TechnicalDataSalaryUploadParser parser;
-  private final TechnicalDataAttachmentStore files;
+  private final TechnicalDataAttachmentLifecycle files;
   private final TechnicalDataSalaryPdfStore pdfFiles;
 
   public TechnicalDataSalaryApplicationService(QuoteTechnicalDataRepository repository,
       TechnicalDataTaskRepository tasks, TechnicalDataSourceSnapshotFactory snapshots,
       TechnicalDataVersionContentCodec codec, TechnicalDataSalarySourceQuery sources,
-      TechnicalDataSalaryUploadParser parser, TechnicalDataAttachmentStore files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse,
+      TechnicalDataSalaryUploadParser parser, TechnicalDataAttachmentLifecycle files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse,
       TechnicalDataSalaryPdfStore pdfFiles) {
     this.pdfFiles = pdfFiles;
     this.reuse = reuse;
@@ -76,7 +76,7 @@ public class TechnicalDataSalaryApplicationService {
     if (!editable(scope(productId, actor, null), actor)) throw forbidden("当前工资模块未分派给本人、无需补录或已送审");
     var parsed = parser.parse(name, bytes);
     if (!parsed.issues().isEmpty()) return parsed;
-    var stored = files.save(productId, name, bytes);
+    var stored = files.stage(productId, actor.userId(), name, bytes);
     return parser.parse(stored.fileName(), stored.bytes());
   }
 
@@ -123,12 +123,8 @@ public class TechnicalDataSalaryApplicationService {
     if (!editable(scope, actor)) throw forbidden("当前工资模块未分派给本人、无需补录或已送审");
     sharedModules.requireOwnership(productId, "SALARY");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
-    var source = sources.requireReference(scope.task(), scope.product(), request.getReferenceMaterialNo(),
-        request.getReferenceFingerprint(), request.getEntryMode());
-    if ("REFERENCE".equals(request.getEntryMode()) && request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
-    var items = "UPLOAD".equals(request.getEntryMode())
-        ? uploadItems(productId, request.getFileSha256(), source) : referenceItems(source);
-    var issues = TechnicalDataSalaryRules.validate(items, codec);
+    var prepared=previewInput(scope.task(),scope.product(),request);
+    var source=prepared.source();var items=prepared.items();var issues=prepared.issues();
     if (!issues.isEmpty()) throw invalid(String.join("；", issues));
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
@@ -239,4 +235,21 @@ public class TechnicalDataSalaryApplicationService {
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }
+  record Prepared(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryCmsSource source,List<QuoteTechSalaryItem> items,List<String> issues) {}
+
+  /** Read and validate the authorized current input without allocating or writing a draft. */
+  Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSalarySaveRequest request) {
+    if(request==null || !request.getUnknownFields().isEmpty()
+        || !Set.of("REFERENCE","UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("工资请求不完整或包含不支持的字段");
+    var scope=new Scope(task,product,null);
+    Long productId=product.getId();
+    var source = sources.requireReference(scope.task(), scope.product(), request.getReferenceMaterialNo(),
+        request.getReferenceFingerprint(), request.getEntryMode());
+    if ("REFERENCE".equals(request.getEntryMode()) && request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
+    var items = "UPLOAD".equals(request.getEntryMode())
+        ? uploadItems(productId, request.getFileSha256(), source) : referenceItems(source);
+    var issues = TechnicalDataSalaryRules.validate(items, codec);
+    return new Prepared(source,List.copyOf(items),issues);
+  }
+
 }

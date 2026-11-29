@@ -16,6 +16,10 @@ import org.springframework.stereotype.Component;
 public final class OriginalRangeRuleCalculator {
   private static final BigDecimal VAT = new BigDecimal("1.13");
   private static final BigDecimal FLOAT_TOLERANCE = new BigDecimal("0.000000000001");
+  private static final BigDecimal NET_DELTA_TOLERANCE = new BigDecimal("0.0001");
+  private static final BigDecimal QUOTATION_NET_DELTA_TOLERANCE = new BigDecimal("0.001");
+  private static final String NET_DELTA_TOLERANCE_BASIS = "CONTIGUOUS_NET_PRICE_DELTA_TOLERANCE";
+  private static final String QUOTATION_NET_DELTA_BASIS = "QUOTATION_CONTIGUOUS_NET_PRICE_DELTA_TOLERANCE";
 
   public Result calculate(Rule rule, PriceFactorContext context) {
     var key = rule.identity();
@@ -24,20 +28,26 @@ public final class OriginalRangeRuleCalculator {
         || !key.businessUnitType().equals(scope.businessUnitType())
         || !key.orgCode().equals(scope.priceOrgCode()))
       throw new IllegalArgumentException("区间规则与财务因素的料号/业务单元/组织不一致");
-    return select(rule, context.requiredPrice(rule.factorKey(), rule.factorUnit(), true));
+    return select(rule, context.requiredPrice(rule.factorKey(), rule.factorUnit(), true),
+        !"FINANCE_FACTOR".equals(context.inputSource(rule.factorKey())));
   }
 
   public Result select(Rule rule, BigDecimal factorValue) {
+    return select(rule, factorValue, false);
+  }
+
+  private Result select(Rule rule, BigDecimal factorValue, boolean quotationInput) {
     if (factorValue == null) throw new IllegalArgumentException("区间行情因素缺失");
     List<Band> hits = rule.bands().stream().filter(b -> b.bounds().contains(factorValue)).toList();
     if (hits.size() > 1) throw problem(rule, "命中重叠档：" + factorValue);
-    if (hits.size() == 1) {
-      Band band = hits.getFirst();
-      if (band.problem() != null || band.price() == null)
-        throw problem(rule, "选中档价格不可用：" + band.address() + "，" + band.problem());
-      return result(rule, factorValue, band.price(), band.bounds(), band, null);
-    }
-    Extrapolation proof = extrapolation(rule);
+    Band band = hits.isEmpty() ? null : hits.getFirst();
+    if (band != null && usable(band)) return result(rule, factorValue, band.price(), band.bounds(), band, null);
+    if (band != null && (!quotationInput || !unentered(band))) throw unavailable(rule, band);
+
+    Extrapolation proof = band == null ? extrapolation(rule) : null;
+    if (quotationInput && (proof == null || factorValue.compareTo(proof.anchor().bounds().high()) < 0))
+      proof = quotationExtrapolation(rule, factorValue);
+    if (proof == null && band != null) throw unavailable(rule, band);
     if (proof == null || factorValue.compareTo(proof.anchor().bounds().high()) < 0)
       throw problem(rule, "缺少行情档位且无可靠向上推算依据：" + factorValue);
     BigDecimal steps =
@@ -66,7 +76,7 @@ public final class OriginalRangeRuleCalculator {
   public Extrapolation extrapolation(Rule rule) {
     var bands = rule.bands().stream().sorted(Comparator.comparing(b -> b.bounds().low())).toList();
     if (bands.size() < 4) return null;
-    // 要求整段连续有效档位具有相同边界步长和单价档差；不对舍入后交替档差作线性猜测。
+    // 先使用原公式、稳定档差和供应商说明核实续算。
     int start = 0;
     for (int i = 0; i < bands.size(); i++)
       if (bands.get(i).price() == null || bands.get(i).problem() != null) start = i + 1;
@@ -86,7 +96,50 @@ public final class OriginalRangeRuleCalculator {
               rule, evidence.subList(offset, evidence.size()), "SOURCE_NOTE_AND_STABLE_HIGH_BANDS");
       if (tail != null && sourceConfirms(rule, tail)) return tail;
     }
-    return null;
+    return start == 0 ? tolerantNetDeltas(rule, evidence, NET_DELTA_TOLERANCE, NET_DELTA_TOLERANCE_BASIS) : null;
+  }
+
+  private Extrapolation quotationExtrapolation(Rule rule, BigDecimal factorValue) {
+    var pricedSide = rule.bands().stream().filter(band -> band.bounds().low().compareTo(factorValue) <= 0)
+        .sorted(Comparator.comparing(band -> band.bounds().low())).toList();
+    int end = pricedSide.size();
+    while (end > 0 && unentered(pricedSide.get(end - 1))) end--;
+    if (end < 4) return null;
+    var anchor = pricedSide.get(end - 1);
+    if (!usable(anchor) || OriginalRangeRoundingProof.hasRounding(anchor)) return null;
+    var last = anchor.bounds();
+    var step = last.low().subtract(pricedSide.get(end - 2).bounds().low());
+    if (!adjacentBounds(last, step)) return null;
+    var width = last.high().subtract(last.low());
+    int start = end - 1;
+    while (start > 0) {
+      var previous = pricedSide.get(start - 1);
+      var bounds = previous.bounds();
+      if (!usable(previous)
+          || pricedSide.get(start).bounds().low().subtract(bounds.low()).compareTo(step) != 0
+          || bounds.high().subtract(bounds.low()).compareTo(width) != 0
+          || bounds.lowerInclusive() != last.lowerInclusive()
+          || bounds.upperInclusive() != last.upperInclusive()) break;
+      start--;
+    }
+    if (end - start < 4) return null;
+    return tolerantNetDeltas(rule, pricedSide.subList(start, end), QUOTATION_NET_DELTA_TOLERANCE,
+        QUOTATION_NET_DELTA_BASIS);
+  }
+
+  private boolean usable(Band band) {
+    return band.price() != null && band.problem() == null;
+  }
+
+  private boolean unentered(Band band) {
+    if (band.price() != null || band.compiled() != null) return false;
+    var source = band.source();
+    return source == null || "BLANK".equals(source.cellType())
+        || "STRING".equals(source.cellType()) && (source.rawValue() == null || source.rawValue().isBlank());
+  }
+
+  private IllegalArgumentException unavailable(Rule rule, Band band) {
+    return problem(rule, "选中档价格不可用：" + band.address() + "，" + band.problem());
   }
 
   private boolean sourceConfirms(Rule rule, Extrapolation proof) {
@@ -119,35 +172,72 @@ public final class OriginalRangeRuleCalculator {
 
   private Extrapolation stableBands(
       Rule rule, List<Band> evidence, List<BigDecimal> values, String basis, Rounding rounding) {
-    Band first = evidence.getFirst(), last = evidence.getLast();
-    BigDecimal step = evidence.get(1).bounds().low().subtract(first.bounds().low());
-    if (step.signum() <= 0) return null;
-    BigDecimal delta =
-        values.getLast()
-            .subtract(values.getFirst())
-            .divide(BigDecimal.valueOf(evidence.size() - 1L), MathContext.DECIMAL128);
+    BigDecimal step = consistentFactorStep(evidence);
+    if (step == null) return null;
+    BigDecimal delta = averageDelta(values.getFirst(), values.getLast(), evidence.size());
     if (delta.signum() < 0) return null;
-    BigDecimal width = first.bounds().high().subtract(first.bounds().low());
-    for (int i = 0; i < evidence.size(); i++) {
-      Band band = evidence.get(i);
-      var bounds = band.bounds();
-      BigDecimal n = BigDecimal.valueOf(i);
-      if (bounds.low().compareTo(first.bounds().low().add(step.multiply(n))) != 0
+    for (int i = 1; i < values.size(); i++) {
+      var expected = values.getFirst().add(delta.multiply(BigDecimal.valueOf(i)));
+      if (values.get(i).subtract(expected).abs().compareTo(FLOAT_TOLERANCE) > 0) return null;
+    }
+    return proof(rule, evidence, step, delta, basis, rounding);
+  }
+
+  private Extrapolation tolerantNetDeltas(Rule rule, List<Band> evidence, BigDecimal netTolerance, String basis) {
+    BigDecimal step = consistentFactorStep(evidence);
+    if (step == null || !adjacentBounds(evidence.getFirst().bounds(), step)) return null;
+    var firstDelta = evidence.get(1).price().subtract(evidence.getFirst().price());
+    var smallest = firstDelta;
+    var largest = firstDelta;
+    for (int i = 2; i < evidence.size(); i++) {
+      var delta = evidence.get(i).price().subtract(evidence.get(i - 1).price());
+      smallest = smallest.min(delta);
+      largest = largest.max(delta);
+    }
+    // 含税原价按同一税率放大容差，避免转换精度影响边界判断。
+    var tolerance = rule.taxIncluded() ? netTolerance.multiply(VAT) : netTolerance;
+    if (smallest.signum() < 0 || largest.subtract(smallest).compareTo(tolerance) > 0) return null;
+    var delta = averageDelta(evidence.getFirst().price(), evidence.getLast().price(), evidence.size());
+    var candidate = proof(rule, evidence, step, delta, basis, null);
+    return OriginalRangeRoundingProof.contradictingNote(rule, candidate) ? null : candidate;
+  }
+
+  private boolean adjacentBounds(Bounds bounds, BigDecimal step) {
+    var gap = step.subtract(bounds.high().subtract(bounds.low()));
+    if (gap.signum() == 0) return bounds.lowerInclusive() != bounds.upperInclusive();
+    // 供应商原稿也使用整数闭区间，例如 85,001–90,000 后接 90,001–95,000。
+    return gap.compareTo(BigDecimal.ONE) == 0 && bounds.lowerInclusive() && bounds.upperInclusive()
+        && bounds.low().stripTrailingZeros().scale() <= 0
+        && bounds.high().stripTrailingZeros().scale() <= 0;
+  }
+
+  private BigDecimal consistentFactorStep(List<Band> evidence) {
+    var first = evidence.getFirst().bounds();
+    var step = evidence.get(1).bounds().low().subtract(first.low());
+    if (step.signum() <= 0) return null;
+    var width = first.high().subtract(first.low());
+    for (int i = 1; i < evidence.size(); i++) {
+      var bounds = evidence.get(i).bounds();
+      if (bounds.low().compareTo(first.low().add(step.multiply(BigDecimal.valueOf(i)))) != 0
           || bounds.high().subtract(bounds.low()).compareTo(width) != 0
-          || bounds.lowerInclusive() != first.bounds().lowerInclusive()
-          || bounds.upperInclusive() != first.bounds().upperInclusive()
-          || values.get(i)
-                  .subtract(values.getFirst().add(delta.multiply(n)))
-                  .abs()
-                  .compareTo(FLOAT_TOLERANCE)
-              > 0) return null;
+          || bounds.lowerInclusive() != first.lowerInclusive()
+          || bounds.upperInclusive() != first.upperInclusive()) return null;
     }
     if (width.compareTo(step) > 0
         || width.compareTo(step) == 0
-            && first.bounds().lowerInclusive()
-            && first.bounds().upperInclusive()) return null;
+            && first.lowerInclusive()
+            && first.upperInclusive()) return null;
+    return step;
+  }
+
+  private BigDecimal averageDelta(BigDecimal first, BigDecimal last, int count) {
+    return last.subtract(first).divide(BigDecimal.valueOf(count - 1L), MathContext.DECIMAL128);
+  }
+
+  private Extrapolation proof(Rule rule, List<Band> evidence, BigDecimal step, BigDecimal delta,
+      String basis, Rounding rounding) {
     return new Extrapolation(
-        last,
+        evidence.getLast(),
         step,
         delta,
         rule.taxIncluded(),
@@ -165,13 +255,12 @@ public final class OriginalRangeRuleCalculator {
       Band band,
       Extrapolation proof) {
     if (price.signum() < 0) throw problem(rule, "推算单价不能为负数");
-    return new Result(
-        factor,
-        price,
-        rule.taxIncluded() ? price.divide(VAT, MathContext.DECIMAL128) : price,
-        bounds,
-        band,
-        proof);
+    var netPrice = rule.taxIncluded() ? price.divide(VAT, MathContext.DECIMAL128) : price;
+    if (proof != null && proof.usesNetDeltaTolerance()) {
+      netPrice = netPrice.setScale(4, RoundingMode.HALF_UP);
+      price = rule.taxIncluded() ? netPrice.multiply(VAT) : netPrice;
+    }
+    return new Result(factor, price, netPrice, bounds, band, proof);
   }
 
   private IllegalArgumentException problem(Rule rule, String message) {
@@ -196,7 +285,11 @@ public final class OriginalRangeRuleCalculator {
       List<Band> evidence,
       String basis,
       List<OriginalRangeWorkbookParser.CellSource> supportingSources,
-      Rounding rounding) {}
+      Rounding rounding) {
+    public boolean usesNetDeltaTolerance() {
+      return NET_DELTA_TOLERANCE_BASIS.equals(basis) || QUOTATION_NET_DELTA_BASIS.equals(basis);
+    }
+  }
 
   /** 末档原公式的舍入位置；旧证据没有此字段时仍按其已保存的线性档差读取。 */
   public record Rounding(BigDecimal anchorBeforeRounding, int scale) {}

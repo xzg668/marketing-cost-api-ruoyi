@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
 import com.sanhua.marketingcost.entity.monthly.MonthlyMaterialPriceRow;
+import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.monthly.MonthlyPriceStorageMapper;
 import com.sanhua.marketingcost.mapper.monthly.MonthlyPriceLinkMapper;
 import com.sanhua.marketingcost.service.pricing.QuotationPreviewReads;
@@ -125,10 +126,20 @@ public class MonthlyPriceStorage {
           var original=source.path("source").path("evidence").path("source");
           String material=original.path("materialCode").isTextual()?original.path("materialCode").asText():null;
           String matchKey=com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryKey.of(material,original.path("specification").asText(null));
-          for(String key:new TreeSet<>(List.of("C:"+family.materialCode(),matchKey)))mapper.lockHouseholdCurrent(family.businessUnitType(),key);
           String exactKey="C:"+family.materialCode();
+          var keys=new TreeSet<>(List.of(exactKey,matchKey));
+          boolean bare=isBareMatch(source);
+          String organization=bare?MaterialOrganization.fromPriceOrgCode(entry.getKey().priceOrgCode()).getCode():null;
+          if(bare) mapper.lockHouseholdBareComponents(organization,family.materialCode())
+              .forEach(code -> keys.add("C:"+code));
+          for(String key:keys)mapper.lockHouseholdCurrent(family.businessUnitType(),key);
           Long latest=mapper.currentHouseholdSource(family.businessUnitType(),family.month().toString(),exactKey);
-          if(latest==null && !exactKey.equals(matchKey))
+          if(latest==null && bare) {
+            var rows=mapper.householdBareInquiries(family.businessUnitType(),family.month().toString(),organization,
+                List.of(family.materialCode()),true);
+            if(entry.getKey().priceOrgCode().equals(source.path("match").path("organization").asText()))
+              latest=uniqueBareSource(family,rows);
+          } else if(latest==null && !exactKey.equals(matchKey))
             latest=mapper.currentHouseholdSource(family.businessUnitType(),family.month().toString(),matchKey);
           if(!Objects.equals(latest,source.path("householdSourceId").asLong()))
             throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.REPLAN_REQUIRED,"适用家用询价在采用前已更新，请重新取价");
@@ -218,8 +229,7 @@ public class MonthlyPriceStorage {
         && revision!=source.path("invoiceRevision").asLong(0))
       throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.REPLAN_REQUIRED,"发票来源在采用前已更新，请重新取价");
     String hash=MonthlyPriceDocumentCodec.sha256(key.canonical());
-    for(var existing:mapper.lockFamily(hash)) {
-      var saved=read(existing);
+    for(var saved:currentBareMatches(mapper.lockFamily(hash).stream().map(this::read).toList(), true)) {
       if(!saved.family().equals(key))throw new IllegalStateException("Monthly identity hash conflict");
       if(!Objects.equals(applicability.specialPolicyRevision(),saved.applicability().specialPolicyRevision()))continue;
       for(var left:applicability.fragments())for(var right:saved.applicability().fragments()) {
@@ -287,10 +297,49 @@ public class MonthlyPriceStorage {
       for(int i=0;i<unique.size();i+=256) {
         var chunk=List.copyOf(unique.subList(i,Math.min(i+256,unique.size())));
         result.addAll(QuotationPreviewReads.read(this,List.of("families",unit,chunk),
-            ()->mapper.pricesByFamilies(unit,chunk).stream().map(this::read).toList()));
+            ()->currentBareMatches(mapper.pricesByFamilies(unit,chunk).stream().map(this::read).toList(), false)));
       }
     });
     return List.copyOf(result);
+  }
+
+  private record BareInquiryScope(String unit, String month, String organization) {}
+
+  private List<StoredPrice> currentBareMatches(List<StoredPrice> prices, boolean lock) {
+    var barePrices=new LinkedHashMap<BareInquiryScope,List<StoredPrice>>();
+    var current=new ArrayList<StoredPrice>();
+    for(var price:prices) {
+      if(price.pricingType()!=PricingType.HOUSEHOLD_INQUIRY) {
+        current.add(price);
+        continue;
+      }
+      var evidence=codec.decode(codec.wrap(price.evidence().json()),JsonNode.class);
+      if(!isBareMatch(evidence)) {
+        current.add(price);
+        continue;
+      }
+      var family=price.family();
+      var organization=MaterialOrganization.fromPriceOrgCode(evidence.path("match").path("organization").asText());
+      var scope=new BareInquiryScope(family.businessUnitType(),family.month().toString(),organization.getCode());
+      barePrices.computeIfAbsent(scope, ignored -> new ArrayList<>()).add(price);
+    }
+    barePrices.forEach((scope, group) -> {
+      var codes=group.stream().map(price -> price.family().materialCode()).distinct().sorted().toList();
+      var matches=mapper.householdBareInquiries(scope.unit(),scope.month(),scope.organization(),codes,lock);
+      for(var price:group) if(Objects.equals(price.householdSourceId(),uniqueBareSource(price.family(),matches)))
+        current.add(price);
+    });
+    return current;
+  }
+
+  private static boolean isBareMatch(JsonNode evidence) {
+    return HouseholdMonthlyPriceSource.BARE_CODE.equals(evidence.path("match").path("kind").asText());
+  }
+
+  private static Long uniqueBareSource(MonthlyPriceFamilyKey family, List<MonthlyPriceStorageMapper.HouseholdBareInquiry> rows) {
+    var matches=rows.stream().filter(row -> family.materialCode().equals(row.bareCode())
+        && family.currency().equals(row.currency()) && family.taxBasis().name().equals(row.taxBasis())).toList();
+    return matches.size()==1?matches.getFirst().id():null;
   }
   public List<StoredPrice> previousSupplemental(String unit,YearMonth month,Collection<String> codes) {
     requireBusinessUnit(unit);

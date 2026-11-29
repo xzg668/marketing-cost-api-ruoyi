@@ -111,14 +111,12 @@ public class FinanceFactorVariableQuery {
                 ? Condition.TENDER
                 : Condition.NON_TENDER)
             : Condition.GENERAL;
-    var context =
-        finance
-            .readEffective(
-                new FinanceFactorImportContext(
-                    business, item.getOrgCode(), request.getPricingMonth(), null, null),
-                condition,
-                item.getMaterialCode())
-            .financialOnly();
+    var scope = new FinanceFactorImportContext(
+        business, item.getOrgCode(), request.getPricingMonth(), null, null);
+    var context = (StringUtils.hasText(item.getMaterialCode())
+        ? finance.readEffective(scope, condition, item.getMaterialCode())
+        : finance.readEffectiveForSpecification(scope, condition, item.getSpecModel()))
+        .financialOnly();
     var form = request.getOaForm();
     if ("220".equals(item.getOrgCode())) {
       context =
@@ -134,7 +132,7 @@ public class FinanceFactorVariableQuery {
           : com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form);
       BigDecimal copper = request.getOverrides().get("Cu");
       if (copper != null) customer = new com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices(
-          copper.multiply(new BigDecimal("1000")), customer.zinc(), customer.silver(), customer.tin(), customer.sus304(), customer.sus316());
+          copper.multiply(new BigDecimal("1000")), customer.zinc(), customer.silver(), customer.tin(), customer.sus304(), customer.sus316(), customer.priceLinkMode());
       context = context.withCustomerMaterials(customer);
     }
     request.setPriceFactors(context);

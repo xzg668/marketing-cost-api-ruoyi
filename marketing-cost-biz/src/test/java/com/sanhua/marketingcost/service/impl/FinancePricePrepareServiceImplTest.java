@@ -147,6 +147,42 @@ class FinancePricePrepareServiceImplTest {
     verify(makePartRowMapper).selectById(20L);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void zeroScrapNeedsNoAdoptionButConsumedScrapStillDoes(boolean consumed) {
+    var fixture=new MonthlyPreparationFinanceProjectionTest();
+    var source=fixture.make();
+    var captured=fixture.evidence.read(source);
+    var make=new MakePartCalculationEvidence(fixture.json);
+    var rows=make.rows(source);
+    if(!consumed) rows.getFirst().setNetWeightG(rows.getFirst().getGrossWeightG());
+    var calculated=new com.sanhua.marketingcost.service.MakePartPriceCalculator().calculate(rows);
+    source.setUnitPrice(calculated.getFirst().getParentTotalCostPrice());
+    source.setAmount(source.getQuantity().multiply(source.getUnitPrice()));
+    source.setInputSnapshotJson(make.withRows(source.getInputSnapshotJson(),calculated));
+    var rawInputs=new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPreparationInputs(
+        1,captured.rootPath(),captured.prices().stream().filter(p->p.request().family().materialCode().equals("RAW")).toList(),
+        captured.uses().stream().filter(u->u.request().family().materialCode().equals("RAW")).toList(),captured.suppressedPaths());
+    source.setInputSnapshotJson(fixture.evidence.attach(source,rawInputs));
+    var batch=sourceBatch();batch.setScenarioGroupNo("GROUP-1");
+    when(batchMapper.selectOne(any())).thenReturn(batch);
+    when(itemMapper.selectList(any())).thenReturn(List.of(source));
+    when(batchMapper.insert(any(PricePrepareBatch.class))).thenReturn(1);
+    when(itemMapper.insert(any(PricePrepareItem.class))).thenReturn(1);
+    if(consumed) {
+      assertThatThrownBy(()->service.generateFromOa(batch.getPrepareNo())).isInstanceOf(IllegalArgumentException.class);
+      verify(batchMapper,never()).insert(any(PricePrepareBatch.class));
+    } else {
+      var result=service.generateFromOa(batch.getPrepareNo());
+      assertThat(result.prepareResult().getStatus()).isEqualTo("SUCCESS");
+      var saved=org.mockito.ArgumentCaptor.forClass(PricePrepareItem.class);
+      verify(itemMapper).insert(saved.capture());
+      assertThat(saved.getValue().getAmount()).isEqualByComparingTo("100");
+      assertThat(fixture.evidence.read(saved.getValue()).prices()).hasSize(1);
+      assertThat(source.getAmount()).isEqualByComparingTo("120");
+    }
+  }
+
   @Test
   void rejectsWholeQuoteBatchAtFcq05Stage() {
     PricePrepareBatch source = sourceBatch();

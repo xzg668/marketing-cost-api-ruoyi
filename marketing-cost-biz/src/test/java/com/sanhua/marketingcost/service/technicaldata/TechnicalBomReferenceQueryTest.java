@@ -76,6 +76,22 @@ class TechnicalBomReferenceQueryTest {
     when(materials.selectByLatestBatchAndCodes(List.of("TOP"), null, "COMMERCIAL")).thenReturn(List.of(master, master));
     assertThatThrownBy(() -> service.read(context, "TOP")).hasMessageContaining("唯一有效档案");
   }
+  @Test void missingNumericU9IdStillUsesTheExactOriginalBusinessLineBase() {
+    com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+        new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(),""),BomU9Source.class);
+    var root=line(1,0,"TOP","TOP","/TOP/","1",null);
+    var pack=line(2,1,"TOP","PACK","/TOP/PACK@20/","1",null);
+    var raw=hierarchy.selectById(2L);raw.setSourceType("U9");raw.setParentCode("TOP");raw.setSortSeq(20);
+    raw.setBomPurpose("主制造");raw.setEffectiveFrom(LocalDate.of(2026,10,8));raw.setEffectiveTo(LocalDate.of(9999,12,31));
+    var ods=new BomU9Source();ods.setParentBaseQty(new BigDecimal("100"));
+    when(u9.selectList(any())).thenReturn(List.of(ods));source(List.of(root,pack));
+    var result=service.read(context,"TOP");
+    assertThat(result.rows().getFirst().quantity()).isEqualByComparingTo("0.01");
+    assertThat(result.sourceLines().get("1").parentBaseQuantity()).isEqualByComparingTo("100");
+    assertThat(result.sourceLines().get("1").u9RowId()).isNull();
+    assertThat(raw.getSourceU9RowId()).isNull();
+  }
+
   @Test void baseIsAppliedOnlyToOriginalQuantityAndMustBePositive() {
     assertThat(TechnicalBomReferenceQuery.relative(new BigDecimal("2"), new BigDecimal("100"))).isEqualByComparingTo("0.02");
     assertThat(TechnicalBomReferenceQuery.relative(new BigDecimal("0.02"), null)).isEqualByComparingTo("0.02");

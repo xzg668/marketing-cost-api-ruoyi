@@ -80,6 +80,7 @@ class PendingSupplementPublicImportIntegrationTest extends OriginalPricingIntegr
   @AfterEach void clearActor() { SecurityContextHolder.clearContext(); }
 
   protected void additionalSources() {}
+  protected void prepareAdditionalFinanceInputs() {}
 
   @ParameterizedTest
   @CsvSource({"0,true", "0.02,true", "0,false"})
@@ -108,6 +109,7 @@ class PendingSupplementPublicImportIntegrationTest extends OriginalPricingIntegr
     assertThat(protectedRows()).isEqualTo(beforeRead);
     assertThat(protectedRows(false)).isEqualTo(before);
     if (!importByBareCode) {
+      prepareAdditionalFinanceInputs();
       var cost = pipeline.execute(new ProductCostingRequest(oaNo,itemId,month,"import-gap-costing-test",true));
       assertThat(cost.getPipelineStatus()).as(cost.getMessage()).isEqualTo("SUCCESS");
       assertThat(cost.getTotalCost()).isPositive();

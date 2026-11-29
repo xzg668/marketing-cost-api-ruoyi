@@ -171,6 +171,10 @@ public class ApprovedElectronicBomRawSnapshotPublisher {
     return hierarchy(product, BATCH_PREFIX + product.supplementVersionId(), details, "APPROVED");
   }
 
+  public List<BomRawHierarchy> preview(PublicationContext product,String batchId,List<QuoteBomSupplementDetail> details) {
+    return hierarchy(product,batchId,details,"DRAFT");
+  }
+
   private List<BomRawHierarchy> hierarchy(PublicationContext product, String batchId,
       List<QuoteBomSupplementDetail> details, String status) {
     if (details == null || details.isEmpty()) throw new IllegalStateException("电子图库版本没有已组树明细");

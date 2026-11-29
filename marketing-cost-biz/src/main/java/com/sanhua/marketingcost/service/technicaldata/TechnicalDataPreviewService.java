@@ -1,0 +1,185 @@
+package com.sanhua.marketingcost.service.technicaldata;
+
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Module;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Readiness;
+import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import java.util.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Nine-module coordination only; field, source and price rules remain in their original modules. */
+@Service
+@lombok.RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
+public class TechnicalDataPreviewService {
+  public static final String RULE_REVISION = "TECHNICAL_PREVIEW_V2";
+  private final TechnicalDataPreviewContext contexts;
+  private final TechnicalDataPublicSourceCheck sources;
+  private final TechnicalDataSharedModuleQuery shared;
+  private final OaMessageCodec json;
+  private final TechnicalDataInputPreviewService inputs;
+  private final TechnicalDataSavedInputPreviewService saved;
+  private final TechnicalDataBomPreviewService boms;
+  private final TechnicalDataPricePreviewService prices;
+
+  @Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  public TechnicalDataPreviewResponse preview(Long itemId,TechnicalDataPreviewRequest request,TechnicalDataActor actor) {
+    var scope=contexts.read(itemId,request,actor);
+    TechnicalDataPreviewInputCheck.validate(request.inputs(),scope.target().product());
+    var context=scope.target().context();
+    var facts=new EnumMap<TechnicalDataModuleType,TechnicalDataSourceFact>(TechnicalDataModuleType.class);
+    // Each source has its own failure boundary: a failed dependency cannot erase other confirmed gaps.
+    for(var type:TechnicalDataModuleType.values()) {
+      if(type==TechnicalDataModuleType.PRICE) continue;
+      try { sources.previewDataSources(context,Set.of(type)).forEach(fact->facts.put(fact.moduleType(),fact)); }
+      catch(RuntimeException error) {
+        log.warn("technical source inspection failed: item={} module={}",itemId,type,error);
+        facts.put(type,new TechnicalDataSourceFact(type,TechnicalDataAvailability.ERROR,"SOURCE_QUERY_FAILED",
+            "当前资料来源读取失败，请重新核实",null,context.scanAt()));
+      }
+    }
+    var current=inputs.inspect(scope,request,actor);
+    var plain=new TechnicalDataPreviewRequest(request.accountingMonth(),request.businessUnitType(),request.priceOrgCode(),
+        request.productId(),request.expectedProductVersion(),null,request.inputs());
+    TechnicalDataBomPreviewService.Result bom=null;
+    TechnicalDataPricePreviewService.Result price=null;
+    Module bomFailure=null,priceFailure=null;
+    try { bom=boms.preview(scope,plain,actor,current); }
+    catch(RuntimeException error) {
+      rethrowForbidden(error);
+      log.warn("technical BOM inspection failed: item={}",itemId,error);
+      bomFailure=failure(TechnicalDataModuleType.DRAWING_BOM,error,scope);
+    }
+    if(bom!=null) {
+      currentBomFacts(facts,bom,context);
+      try { price=prices.preview(scope,plain,actor,bom); }
+      catch(RuntimeException error) {
+        rethrowForbidden(error);
+        log.warn("technical price inspection failed: item={}",itemId,error);
+        priceFailure=failure(TechnicalDataModuleType.PRICE,error,scope);
+      }
+    }
+    var product=new TechnicalDataProductSource(context.oaFormId(),context.oaNo(),itemId,null,null,context.productCode(),
+        context.productName(),context.productModel(),context.productSpec(),null,null,null,null,null,
+        context.businessUnitType(),context.priceOrgCode(),context.materialOrganizationCode());
+    var sharedFacts=shared.describe(product,context.accountingMonth(),List.copyOf(facts.values()));
+    var requirements=TechnicalDataSharedModuleQuery.applySharedSources(
+        new TechnicalDataModuleRequirementEvaluator().evaluate(List.copyOf(facts.values())),sharedFacts);
+    var modules=new EnumMap<TechnicalDataModuleType,Module>(TechnicalDataModuleType.class);
+    requirements.forEach(row->{
+      var type=TechnicalDataModuleType.valueOf(row.moduleType());
+      State state="SOURCE_NOT_CHECKED".equals(row.reasonCode())?State.NOT_CHECKED:switch(row.availability()) {
+        case AVAILABLE->State.AVAILABLE;case MISSING->State.MISSING;case UNCONFIRMED->State.WAITING;case ERROR->State.ERROR;
+      };
+      modules.put(type,new Module(type,state,row.reasonCode(),row.reason(),row.sourceReference(),scope.editable().contains(type)));
+    });
+    var supplied=request.inputs()==null?Set.<TechnicalDataModuleType>of():request.inputs().supplied();
+    var needed=new HashSet<TechnicalDataModuleType>();
+    modules.forEach((type,module)-> {
+      if(module.state()!=State.AVAILABLE && module.state()!=State.ERROR && !module.reasonCode().startsWith("SHARED_MODULE_")
+          && !supplied.contains(type)) needed.add(type);
+    });
+    var savedModules=saved.inspect(scope,actor,needed);
+    for(var module:savedModules) modules.put(module.type(),module);
+    for(var module:current.modules()) {
+      var previous=modules.get(module.type());
+      if(previous.state()==State.ERROR || previous.reasonCode().startsWith("SHARED_MODULE_")) continue;
+      // A fresh public source takes priority; retained inapplicable inputs remain client data only.
+      if(previous.state()!=State.AVAILABLE || module.type()==TechnicalDataModuleType.PROFILE) modules.put(module.type(),module);
+    }
+    if(bomFailure!=null) modules.put(bomFailure.type(),bomFailure);
+    else if(bom!=null) {
+      var original=modules.get(TechnicalDataModuleType.DRAWING_BOM);
+      var state=bom.state()==State.AVAILABLE ? supplied.contains(TechnicalDataModuleType.DRAWING_BOM)?State.INPUT_COMPLETE:State.AVAILABLE
+          :bom.state()==State.ERROR?State.ERROR:original.state()==State.MISSING?State.MISSING:State.WAITING;
+      modules.put(TechnicalDataModuleType.DRAWING_BOM,new Module(TechnicalDataModuleType.DRAWING_BOM,state,
+          state==State.INPUT_COMPLETE?"CURRENT_INPUT_COMPLETE":state==State.AVAILABLE?"BOM_AVAILABLE":"BOM_NOT_READY",
+          state==State.INPUT_COMPLETE?"本轮BOM已核实，尚未保存或提交":state==State.AVAILABLE?"当前BOM已核实":
+              bom.issues().stream().map(TechnicalDataBomPreviewService.Issue::message).distinct().collect(java.util.stream.Collectors.joining("；")),
+          bom.sourceRevision(),scope.editable().contains(TechnicalDataModuleType.DRAWING_BOM)));
+    }
+    if(priceFailure!=null) modules.put(TechnicalDataModuleType.PRICE,priceFailure);
+    else if(price!=null) {
+      State state=price.technicalReadiness()==Readiness.INCOMPLETE?State.MISSING:
+          price.technicalReadiness()==Readiness.READY?price.financialReadiness()==Readiness.READY?State.AVAILABLE:State.INPUT_COMPLETE:
+          price.demands().stream().anyMatch(d->"ERROR".equals(d.status()))?State.ERROR:State.WAITING;
+      boolean ratioOnly=price.technicalReadiness()==Readiness.READY && !price.demands().isEmpty()
+          && price.demands().stream().allMatch(d->Set.of("AVAILABLE","WAIT_FINANCE_RATIO").contains(d.status()));
+      if(ratioOnly) state=State.AVAILABLE;
+      String message=state==State.MISSING?"实际用价物料仍有价格资料待填写":state==State.AVAILABLE?"实际用价物料已有适用价格":
+          state==State.INPUT_COMPLETE?"技术价格资料已齐，财务取价条件单独确认":
+          price.issues().isEmpty()?"价格来源尚未核实，请处理当前等待原因":String.join("；",price.issues());
+      modules.put(TechnicalDataModuleType.PRICE,new Module(TechnicalDataModuleType.PRICE,state,"PRICE_"+state,ratioOnly && price.financialReadiness()!=Readiness.READY?"已有报价，仅待财务确认供应商比率，无需技术补价":message,
+          price.sourceRevision(),scope.editable().contains(TechnicalDataModuleType.PRICE)));
+    }
+    // Current input values never masquerade as public-source changes (e.g. editing a manual loss rate).
+    var sourceBasis=Arrays.asList(scope.identity(),scope.modules(),facts.values().stream().map(f->Arrays.asList(
+        f.moduleType(),f.availability(),f.reasonCode(),f.sourceReference())).toList(),sharedFacts,
+        current.modules().stream().filter(m->m.sourceReference()!=null).map(m->List.of(m.type(),m.sourceReference())).toList(),
+        savedModules,bom==null?null:bom.sourceRevision(),price==null?null:price.sourceRevision());
+    String sourceRevision=json.dataFingerprint(sourceBasis);
+    if(request.expectedSourceRevision()!=null && !request.expectedSourceRevision().equals(sourceRevision))
+      throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT,"当前资料或检查依据已变化，请重新检查");
+    String inputRevision=json.dataFingerprint(Arrays.asList(scope.identity(),request.inputs()));
+    var revised=new ArrayList<Module>();
+    var identity=scope.identity();
+    Object stableIdentity=Arrays.asList(identity.quoteItemId(),identity.month(),identity.businessUnit(),identity.priceOrgCode(),
+        identity.materialOrgCode(),identity.productCode(),identity.productId(),identity.actorId());
+    for(var module:modules.values()) {
+      String inputHash=json.dataFingerprint(Arrays.asList(stableIdentity,module.type(),inputFor(request.inputs(),module.type())));
+      var fact=facts.get(module.type());
+      String sourceHash=json.dataFingerprint(Arrays.asList(stableIdentity,module.type(),
+          fact==null?null:Arrays.asList(fact.availability(),fact.reasonCode(),fact.sourceReference()),module.sourceReference(),
+          scope.modules().stream().filter(row->row.type().equals(module.type().name())).toList()));
+      revised.add(new Module(module.type(),module.state(),module.reasonCode(),module.message(),module.sourceReference(),module.editable(),
+          inputHash,sourceHash,json.dataFingerprint(List.of(inputHash,sourceHash,RULE_REVISION))));
+    }
+    Readiness technical=readiness(revised);
+    Readiness financial=technical==Readiness.READY && price!=null && price.financialReadiness()==Readiness.READY
+        && revised.stream().noneMatch(m->m.state()==State.INPUT_COMPLETE)?Readiness.READY:Readiness.UNCONFIRMED;
+    return new TechnicalDataPreviewResponse(identity,inputRevision,sourceRevision,RULE_REVISION,
+        json.dataFingerprint(List.of(inputRevision,sourceRevision,RULE_REVISION)),context.scanAt(),revised,sharedFacts,
+        technical,financial,bom,price==null?List.of():price.demands());
+  }
+
+  private void currentBomFacts(Map<TechnicalDataModuleType,TechnicalDataSourceFact> facts,
+      TechnicalDataBomPreviewService.Result bom,com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext context) {
+    if(bom.calculation()==null) return;
+    bom.calculation().materialSources().forEach(fact->facts.put(fact.moduleType(),fact));
+    if(bom.calculation().completeBom()!=null) {
+      for(var type:List.of(TechnicalDataModuleType.MANUFACTURING,TechnicalDataModuleType.AUXILIARY,TechnicalDataModuleType.SOLDER))
+        facts.put(type,new TechnicalDataSourceFact(type,bom.state()==State.AVAILABLE?TechnicalDataAvailability.AVAILABLE:TechnicalDataAvailability.UNCONFIRMED,
+            "CURRENT_BOM_MATERIALS",bom.state()==State.AVAILABLE?"已有（来自本轮BOM），无需重复填写":"当前BOM尚未完整，先核实材料关系",
+            bom.sourceRevision(),context.scanAt()));
+    }
+  }
+  public static Readiness readiness(List<Module> modules) {
+    if(modules.stream().anyMatch(m->m.state()==State.MISSING)) return Readiness.INCOMPLETE;
+    return modules.size()==TechnicalDataModuleType.values().length && modules.stream().allMatch(m->
+        Set.of(State.AVAILABLE,State.INPUT_COMPLETE,State.NOT_APPLICABLE).contains(m.state()))?Readiness.READY:Readiness.UNCONFIRMED;
+  }
+  private Module failure(TechnicalDataModuleType type,RuntimeException error,TechnicalDataPreviewContext.Context scope) {
+    boolean invalid=error instanceof IllegalArgumentException || error instanceof TechnicalDataTaskException e
+        && e.code()==TechnicalDataTaskErrorCode.INVALID_REQUEST;
+    return new Module(type,invalid?State.MISSING:State.ERROR,invalid?"CURRENT_INPUT_MISSING":"SOURCE_CHECK_FAILED",
+        invalid?Objects.toString(error.getMessage(),"当前输入不完整"):"本模块检查失败，请重试；其他已确认结果仍保留",null,scope.editable().contains(type));
+  }
+  private void rethrowForbidden(RuntimeException error) {
+    if(error instanceof TechnicalDataTaskException e && e.code()==TechnicalDataTaskErrorCode.FORBIDDEN) throw e;
+  }
+  private Object inputFor(TechnicalDataPreviewRequest.Inputs input,TechnicalDataModuleType type) {
+    if(input==null) return null;
+    Object value=switch(type) {
+      case PROFILE->input.profile();case DRAWING_BOM->Arrays.asList(input.bom(),input.bomReference());
+      case MANUFACTURING->input.manufacturing();case PACKAGE->input.packaging();case AUXILIARY->input.auxiliary();
+      case SOLDER->input.solder();case SALARY->input.salary();case NET_LOSS->input.netLoss();case PRICE->input.prices();
+    };
+    if(value==null) return null;
+    var tree=json.read(json.write(value));
+    if(tree instanceof com.fasterxml.jackson.databind.node.ObjectNode object) object.remove("expectedVersion");
+    return tree;
+  }
+}

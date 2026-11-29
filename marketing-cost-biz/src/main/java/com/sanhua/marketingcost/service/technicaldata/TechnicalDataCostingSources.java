@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.entity.OaFormItem;
+
 import com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts;
 import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
@@ -165,8 +167,31 @@ public class TechnicalDataCostingSources {
   public Map<String, Source> preparationSources(Long itemId, String month, Set<String> requiredTypes) {
     var context = context(itemId, month);
     var item = items.selectById(itemId);
+    return preparationSources(context,item,requiredTypes,publicSources.checkDataSources(context),false);
+  }
+
+  /** Preview retains independent confirmed modules and records unavailable dependencies without creating U9 cards. */
+  @Transactional(readOnly=true)
+  public Selection previewPreparationSources(Long itemId,String month,Set<String> requiredTypes) {
+    var context=context(itemId,month);
+    var item=items.selectById(itemId);
+    var facts=publicSources.previewDataSources(context);
+    var selected=new LinkedHashMap<String,Source>();var issues=new ArrayList<Issue>();
+    for(var fact:facts) {
+      if(!requiredTypes.contains(fact.moduleType().name())) continue;
+      try { selected.putAll(preparationSources(context,item,requiredTypes,List.of(fact),true)); }
+      catch(RuntimeException error) {
+        issues.add(new Issue(fact.moduleType().name(),error instanceof EffectiveTechnicalDataException e?e.errorCode():"TECH_PREVIEW_SOURCE_FAILED",error.getMessage()));
+      }
+    }
+    return new Selection(context,selected,facts,issues);
+  }
+
+  private Map<String,Source> preparationSources(QuoteBomReadContext context,OaFormItem item,
+      Set<String> requiredTypes,List<TechnicalDataSourceFact> facts,boolean preview) {
+    Long itemId=context.oaFormItemId();String month=context.accountingMonth();
     Map<String, Source> selected = new LinkedHashMap<>();
-    for (var fact : publicSources.checkDataSources(context)) {
+    for (var fact : facts) {
       String type = fact.moduleType().name();
       if (!requiredTypes.contains(type)
           || fact.availability() == TechnicalDataAvailability.AVAILABLE) continue;
@@ -179,7 +204,7 @@ public class TechnicalDataCostingSources {
       }
       var owner = shared.find(materialForSharedSources(item, context), itemId, type);
       if (owner == null) continue;
-      if ("BARE_PACKAGE_MISSING".equals(fact.reasonCode())) {
+      if (!preview && "BARE_PACKAGE_MISSING".equals(fact.reasonCode())) {
         try {
           selected.put(type, requireSource(context, owner, null, true));
         } catch (EffectiveTechnicalDataException pending) {

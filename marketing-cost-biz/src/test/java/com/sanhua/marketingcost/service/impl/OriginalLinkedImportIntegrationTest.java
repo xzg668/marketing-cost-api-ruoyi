@@ -38,7 +38,7 @@ import org.testcontainers.utility.MountableFile;
 @Tag("integration")
 class OriginalLinkedImportIntegrationTest {
   private static final MySQLContainer<?> MYSQL =
-      new MySQLContainer<>("mysql:8.4").withCommand("--max-allowed-packet=64M")
+      new MySQLContainer<>(System.getProperty("mpp.mysql.image", "mysql:8.4")).withCommand("--max-allowed-packet=64M")
           .withDatabaseName("original_rules")
           .withUsername("root")
           .withPassword("test-only-password");
@@ -120,6 +120,10 @@ class OriginalLinkedImportIntegrationTest {
               "/tmp/" + name);
       assertThat(result.getExitCode()).as(result.getStderr()).isZero();
     }
+    new org.springframework.jdbc.core.JdbcTemplate(transactions.getDataSource()).execute(
+        "ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+    new org.springframework.jdbc.core.JdbcTemplate(transactions.getDataSource()).execute(
+        "ALTER TABLE lp_inquiry_rule ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     finance = new FinanceFactorPriceReader(batches, prices, identities, sources);
     publications =
         new FinanceFactorPublicationService(
@@ -430,7 +434,7 @@ class OriginalLinkedImportIntegrationTest {
   }
 
   @Test
-  void quoteAndMonthlyEntriesUseCurrentFinancialFactorsAndOnlyCustomerCopperChanges()
+  void quoteAndMonthlyEntriesUseFinancialBaseAndEmptyModeCustomerCopperBand()
       throws Exception {
     var command = command(workbook("因素!E2+因素!E3", "因素!E2/1.13"));
     service.confirm(confirmed(command, service.preview(command)));
@@ -453,6 +457,7 @@ class OriginalLinkedImportIntegrationTest {
             mock(PriceLinkedCalcItemMapper.class), items, mock(OaFormMapper.class), json, previews);
     var oa = new com.sanhua.marketingcost.entity.OaForm();
     oa.setCopperPrice(new java.math.BigDecimal("100000"));
+    oa.setPriceLinkMode(null);
     oa.setZincPrice(new java.math.BigDecimal("999999"));
     var p0 = new com.sanhua.marketingcost.entity.PriceLinkedCalcItem();
     p0.setPricingMonth("2026-11");
@@ -467,9 +472,19 @@ class OriginalLinkedImportIntegrationTest {
     calc.calculateQuoteItemForEnsure(p1, item, oa, null);
     assertThat(p0.getCalcStatus()).isEqualTo("OK");
     assertThat(p1.getCalcStatus()).isEqualTo("OK");
-    assertThat(p0.getPartUnitPrice()).isEqualByComparingTo("111.636291");
-    assertThat(p1.getPartUnitPrice()).isEqualByComparingTo("121.636291");
-    assertThat(p1.getPartUnitPrice().subtract(p0.getPartUnitPrice())).isEqualByComparingTo("10");
+    // Empty sales mode uses the customer's Cu band for every referenced factor.
+    // Independently read the published fixture's Zn cells, not the tested calculator.
+    try (var stream = getClass().getResourceAsStream("/finance-factor/commercial-original.xlsx");
+        var source = new XSSFWorkbook(stream)) {
+      var zinc = source.getSheetAt(0).getRow(3);
+      var financial = new java.math.BigDecimal("90").add(java.math.BigDecimal.valueOf(zinc.getCell(6).getNumericCellValue()))
+          .setScale(6, java.math.RoundingMode.HALF_UP);
+      var customer = new java.math.BigDecimal("100").add(java.math.BigDecimal.valueOf(zinc.getCell(8).getNumericCellValue()))
+          .setScale(6, java.math.RoundingMode.HALF_UP);
+      assertThat(p0.getPartUnitPrice()).isEqualByComparingTo(financial);
+      assertThat(p1.getPartUnitPrice()).isEqualByComparingTo(customer);
+      assertThat(p1.getPartUnitPrice().subtract(p0.getPartUnitPrice())).isEqualByComparingTo(customer.subtract(financial));
+    }
     assertThat(p0.getInputSnapshotJson()).contains("2026-11", "2026-10", "CU_90000");
     assertThat(p0.getCalcFingerprint()).hasSize(64).isNotEqualTo(p1.getCalcFingerprint());
     var repository = mock(com.sanhua.marketingcost.service.PriceLinkedImportBasisRepository.class);

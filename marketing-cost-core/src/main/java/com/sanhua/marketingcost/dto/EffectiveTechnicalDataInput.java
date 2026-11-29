@@ -92,7 +92,16 @@ public record EffectiveTechnicalDataInput(
 
   /** 待进入正常 BOM/部品计价的数量，不在资料读取阶段复制参考单价或预算金额。 */
   public record MaterialLine(String moduleType, String itemKey, String materialNo, String name,
-      BigDecimal quantityPerProduct, String unit, Long versionId) {}
+      BigDecimal quantityPerProduct, String unit, Long versionId,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String specification,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+      boolean manualIdentity) {
+    public MaterialLine(String moduleType, String itemKey, String materialNo, String name,
+        BigDecimal quantityPerProduct, String unit, Long versionId) {
+      this(moduleType, itemKey, materialNo, name, quantityPerProduct, unit, versionId, null, false);
+    }
+  }
 
   /** 最终有效 PROFILE 的四项可空单件金额；编码版本保留历史零值含义。 */
   public record ProductFees(

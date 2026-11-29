@@ -72,6 +72,23 @@ public class TechnicalDataOaRecipientRepository {
         """, codec.write(scope), revision == null ? null : codec.write(revision), person.id());
   }
 
+  /** A source resolved during this open round can add manufacturing to the original person's todo. */
+  public void discoveredManufacturingScope(long taskId, long userId) {
+    var rows = jdbc.query("SELECT * FROM lp_quote_tech_oa_recipient WHERE task_id=? AND assignee_user_id=? AND active_flag=1 FOR UPDATE",
+        this::recipient, taskId, userId);
+    if (rows.size() != 1 || !"OPEN".equals(rows.getFirst().todoStatus())
+        || rows.getFirst().latestSubmissionId() != null || rows.getFirst().revisionModules() != null)
+      throw conflict("本人补录待办已提交或变化，不能追加制造件资料");
+    var person = rows.getFirst();
+    var scope = new ArrayList<>(person.modules());
+    if (scope.contains("MANUFACTURING")) return;
+    scope.add("MANUFACTURING");
+    if (jdbc.update("""
+        UPDATE lp_quote_tech_oa_recipient SET module_types_json=?,row_version=row_version+1,updated_at=NOW(3)
+        WHERE id=? AND active_flag=1 AND todo_status='OPEN' AND latest_submission_id IS NULL
+        """, codec.write(scope), person.id()) != 1) throw conflict("本人补录待办已变化，请刷新后重试");
+  }
+
   public Recipient findById(long id) {
     return first(jdbc.query("SELECT * FROM lp_quote_tech_oa_recipient WHERE id=?", this::recipient, id));
   }

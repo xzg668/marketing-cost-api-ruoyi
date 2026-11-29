@@ -28,7 +28,7 @@ public final class TechnicalDataPackageRules {
         || !Objects.equals(packaging.referenceMaterialNo(), packaging.source().topProductCode())
         || !Objects.equals(packaging.parentMaterialNo(), packaging.source().parentMaterialNo()))) issues.add("请选择明确的包装来源");
     if (items == null || items.isEmpty()) issues.add("请至少填写一条包装子件");
-    var keys = new HashSet<String>();
+    var keys = new HashSet<List<String>>();
     if (items != null) for (var item : items) {
       String prefix = "第 " + item.getLineNo() + " 行";
       if (item.getComponentMaterialNo() == null || item.getComponentMaterialNo().isBlank()) issues.add(prefix + "缺少料号或型号");
@@ -38,7 +38,10 @@ public final class TechnicalDataPackageRules {
       if (item.getStandardQuantity() == null || item.getQuantity().compareTo(item.getStandardQuantity()) != 0
           || !Objects.equals(item.getOriginalUnit(), item.getStandardUnit())
           || item.getConversionFactor() == null || item.getConversionFactor().compareTo(BigDecimal.ONE) != 0) issues.add(prefix + "请保存子件原始用量，不得提前折算");
-      if (!keys.add(Objects.toString(item.getSourceReferenceId(), "MANUAL:" + item.getComponentMaterialNo()))) issues.add(prefix + "重复选择同一子件来源");
+      var identity = item.getSourceReferenceId() != null ? List.of("SOURCE", item.getSourceReferenceId())
+          : List.of("MANUAL", Objects.toString(item.getComponentMaterialNo(), ""),
+              Objects.toString(item.getComponentSpec(), ""), Objects.toString(item.getOriginalUnit(), ""));
+      if (!keys.add(identity)) issues.add(prefix + "重复选择同一子件来源");
     }
     return List.copyOf(issues);
   }

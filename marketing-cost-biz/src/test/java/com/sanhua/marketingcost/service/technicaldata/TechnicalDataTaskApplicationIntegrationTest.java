@@ -27,6 +27,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 @Tag("integration")
+@org.springframework.test.context.TestPropertySource(properties = "monthly.reprice.go-live-months.COMMERCIAL=2026-11")
 @DisplayName("TW-01 批量分派的产品隔离与并发唯一性（真实 MySQL）")
 class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegrationTestBase {
   private static final AtomicLong IDS = new AtomicLong(8_100_000);
@@ -34,7 +35,7 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
   @Autowired private TechnicalDataTaskApplicationService service;
   @Autowired private TechnicalDataProfileApplicationService profiles;
   @Autowired private JdbcTemplate jdbc;
-  @Autowired private TechnicalDataQuoteSourceReader sources;
+  @org.springframework.boot.test.mock.mockito.SpyBean private TechnicalDataQuoteSourceReader sources;
   @Autowired private com.sanhua.marketingcost.mapper.QuoteTechModuleMapper modules;
   @Autowired private com.sanhua.marketingcost.mapper.QuoteTechTaskMapper taskMapper;
   @Autowired private TechnicalDataRequirementRefreshService refresh;
@@ -129,8 +130,24 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",Integer.class,item)).isZero();
   }
 
+  @Test void openingAdminEntryUsesSavedChecksEvenWhenPublicRecheckIsUnavailable() {
+    var ids = products(1);
+    sources.recheck(ids.getFirst(), "2026-09");
+    org.mockito.Mockito.doThrow(new IllegalStateException("public sources unavailable"))
+        .when(sources).lockAndRead(ids.getFirst(), "2026-09");
+    clearInvocations(oa);
+    var started = service.startAdminEntry(ids.getFirst(), "2026-09", ADMIN);
+    assertThat(started.taskStatus()).isEqualTo("UNASSIGNED");
+    assertThat(started.products()).hasSize(1);
+    assertThat(service.startAdminEntry(ids.getFirst(), "2026-09", ADMIN).id()).isEqualTo(started.id());
+    verifyNoInteractions(oa);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id=?", Integer.class,
+        started.products().getFirst().id())).isZero();
+  }
+
   @Test void adminStartsUnassignedProductWithoutOaAndCannotEnterAssignedProducts() {
     var ids = products(1);
+    sources.recheck(ids.getFirst(), "2026-09");
     var tech = new TechnicalDataActor(101L, "技术员", Set.of("technical:data:task:edit"));
     assertThatThrownBy(() -> service.startAdminEntry(ids.getFirst(), "2026-09", tech)).hasMessageContaining("只有管理员");
     clearInvocations(oa);
@@ -164,11 +181,13 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     String material = jdbc.queryForObject("SELECT material_no FROM oa_form_item WHERE id=?", String.class, ids.getFirst());
     jdbc.update("UPDATE oa_form_item SET material_no=? WHERE id=?", material, ids.getLast());
     jdbc.update("UPDATE lp_quote_costing_workspace SET product_code=? WHERE oa_form_item_id=?", material, ids.getLast());
+    sources.recheck(ids.getFirst(), "2026-09");
     var original = service.startAdminEntry(ids.getFirst(), "2026-09", ADMIN).products().getFirst();
     var input = new TechnicalDataProfileUpdateRequest();
     input.setExpectedVersion(original.rowVersion()); input.setProductProperty("标准品");
     input.setExpectedPlateMaterialRevision(original.profile().plateMaterial().revision());
     var saved = profiles.save(original.id(), input, ADMIN);
+    sources.recheck(ids.getLast(), "2026-09");
     var consumer = service.startAdminEntry(ids.getLast(), "2026-09", ADMIN).products().getFirst();
     assertThat(consumer.modules()).filteredOn(row -> "PROFILE".equals(row.moduleType())).singleElement().satisfies(row -> {
       assertThat(row.required()).isFalse();
@@ -178,7 +197,13 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     });
     assertThat(consumer.modules()).filteredOn(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataModuleResponse::required)
         .extracting(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataModuleResponse::moduleType)
-        .contains("AUXILIARY", "SOLDER");
+        .contains("DRAWING_BOM", "SALARY");
+    // Complete-BOM entry now carries auxiliaries and solder; they await that BOM.
+    assertThat(consumer.modules()).filteredOn(row -> Set.of("AUXILIARY", "SOLDER").contains(row.moduleType()))
+        .hasSize(2).allSatisfy(row -> {
+          assertThat(row.required()).isFalse();
+          assertThat(row.requirementReasonCode()).isEqualTo("TECH_BOM_WAITING");
+        });
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id=?", Integer.class, consumer.id())).isZero();
     assertThat(jdbc.queryForObject("SELECT version_status FROM lp_quote_tech_data_version WHERE id=?", String.class, saved.versionId())).isEqualTo("DRAFT");
     verifyNoInteractions(oa);
@@ -202,6 +227,14 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("未知字段");
     when(u9.read(org.mockito.ArgumentMatchers.any())).thenReturn(
         com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult.available("U9","V1","B1",2));
+    // U9 alone does not imply an effective salary. Supply the actual public source
+    // required by the current rule before asserting that this product has no gaps.
+    jdbc.update("""
+        INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+          source_table,source_row_ids,amount_yuan,business_unit_type)
+        SELECT 2026,'SALARY_DIRECT',material_no,'2026-01','0301','直接人工工资',
+          'cms_workshop_labor_raw','1',1,'COMMERCIAL' FROM oa_form_item WHERE id=?
+        """, ids.getFirst());
     assertThatThrownBy(() -> service.publish(request(ids, 101L), ADMIN)).hasMessageContaining("无需分派");
     jdbc.update("UPDATE lp_quote_costing_workspace SET gap_count=1,last_checked_at=NULL WHERE oa_form_item_id=?", ids.getFirst());
     assertThatThrownBy(() -> service.publish(request(ids, 101L), ADMIN)).hasMessageContaining("尚未执行");

@@ -26,13 +26,13 @@ public class TechnicalBomApplicationService {
   private final TechnicalBomReferenceQuery references;
   private final TechnicalBomValidation validation;
   private final TechnicalBomWorkbook workbooks;
-  private final TechnicalDataAttachmentStore files;
+  private final TechnicalDataAttachmentLifecycle files;
   private final OaMessageCodec json;
   public TechnicalBomApplicationService(QuoteTechnicalDataRepository repository, TechnicalDataTaskRepository tasks,
       TechnicalDataReadPolicy reads, TechnicalDataSharedModules shared, TechnicalDataVersionContentCodec content,
       TechnicalDataSourceSnapshotFactory snapshots, TechnicalBomContextQuery contexts, TechnicalBomAbsenceQuery absence,
       TechnicalBomReferenceQuery references, TechnicalBomValidation validation, TechnicalBomWorkbook workbooks,
-      TechnicalDataAttachmentStore files, OaMessageCodec json, TechnicalBomModuleCoverage coverage) {
+      TechnicalDataAttachmentLifecycle files, OaMessageCodec json, TechnicalBomModuleCoverage coverage) {
     this.coverage = coverage;
     this.repository=repository; this.tasks=tasks; this.reads=reads; this.shared=shared; this.content=content;
     this.snapshots=snapshots; this.contexts=contexts; this.absence=absence; this.references=references;
@@ -140,7 +140,7 @@ public class TechnicalBomApplicationService {
     var target=contexts.read(scope.task(),scope.product()); requireAbsent(target.context());
     var parsed=checkedUpload(target,fileName,bytes);
     TechnicalBomContent.Upload upload=null;
-    if(parsed.issues().isEmpty()) { var stored=files.save(productId,fileName,bytes); upload=new TechnicalBomContent.Upload(stored.fileName(),stored.sha256(),stored.bytes().length,TechnicalBomWorkbook.ENTRY); }
+    if(parsed.issues().isEmpty()) { var stored=files.stage(productId,actor.userId(),fileName,bytes); upload=new TechnicalBomContent.Upload(stored.fileName(),stored.sha256(),stored.bytes().length,TechnicalBomWorkbook.ENTRY); }
     return new Preview(parsed.product(),parsed.rows(),null,upload,parsed.issues());
   }
   private Preview checkedUpload(TechnicalBomContextQuery.Target target, String fileName, byte[] bytes) {
@@ -198,9 +198,11 @@ public class TechnicalBomApplicationService {
     return new TechnicalBomContent(1,request.getEntryMode(),new TechnicalBomContent.Scope(c.oaFormItemId(),c.oaNo(),c.accountingMonth(),c.businessUnitType(),
         c.priceOrgCode(),c.materialOrganizationCode(),c.productCode()),product,checked.nodes(),reference,upload,missing.evidence(),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),request.getReplacements());
   }
-  private record ReferenceInput(List<TechnicalBomRows.Row> rows, TechnicalBomContent.Reference reference,
+  record ReferenceInput(List<TechnicalBomRows.Row> rows, TechnicalBomContent.Reference reference,
       Map<String,TechnicalBomContent.ReferenceLine> lines) {}
-  private ReferenceInput referenceInput(TechnicalBomContextQuery.Target target, TechnicalBomSaveRequest request, boolean preview) {
+  ReferenceInput referenceInput(TechnicalBomContextQuery.Target target, TechnicalBomSaveRequest request, boolean preview) {
+    if (request == null || !"REFERENCE".equals(request.getEntryMode()) || !request.getUnknownFields().isEmpty())
+      throw invalid("参考BOM请求不完整或含不支持的字段");
     if (request.getFileSha256()!=null) throw invalid("参考BOM不能带上传文件");
     var source=references.read(target.context(),request.getReferenceCode());
     if (!Objects.equals(source.evidence().fingerprint(),request.getReferenceFingerprint()))

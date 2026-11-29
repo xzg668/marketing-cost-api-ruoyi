@@ -35,7 +35,7 @@ class PackageComponentPricePrepareStrategyImplTest {
   @BeforeEach
   void setUp() {
     packageComponentPriceService = mock(PackageComponentPriceService.class);
-    strategy = new PackageComponentPricePrepareStrategyImpl(packageComponentPriceService);
+    strategy = new PackageComponentPricePrepareStrategyImpl(packageComponentPriceService, mock(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPackageInputs.class));
   }
 
   @Test

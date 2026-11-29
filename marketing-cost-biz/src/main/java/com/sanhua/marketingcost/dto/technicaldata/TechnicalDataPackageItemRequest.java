@@ -9,6 +9,7 @@ public class TechnicalDataPackageItemRequest {
   private Long sourceParentNodeId;
   private Long sourceNodeId;
   private String sourceFingerprint;
+  private String componentMaterialNo;
   private String componentModel;
   private String componentName;
   private String componentSpec;
@@ -23,6 +24,8 @@ public class TechnicalDataPackageItemRequest {
   public void setSourceNodeId(Long value) { sourceNodeId = value; }
   public String getSourceFingerprint() { return sourceFingerprint; }
   public void setSourceFingerprint(String value) { sourceFingerprint = value; }
+  public String getComponentMaterialNo() { return componentMaterialNo; }
+  public void setComponentMaterialNo(String value) { componentMaterialNo = value; }
   public String getComponentModel() { return componentModel; }
   public void setComponentModel(String value) { componentModel = value; }
   public String getComponentName() { return componentName; }

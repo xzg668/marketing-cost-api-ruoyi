@@ -251,6 +251,34 @@ class ElectronicDrawingHybridBomServiceTest {
     verify(detailMapper, never()).deleteElectronicDrawingHybridDraft(any());
   }
 
+  @Test void allUnmatchedPreviewWaitsForFinanceWithoutInvokingTheStrictAssembler() {
+    source = source(ElectronicDrawingSourceNode.MATCH_UNMATCHED, null);
+    when(versionMapper.selectById(501L)).thenReturn(version);
+    when(sourceNodeRepository.findByVersionId(501L)).thenReturn(List.of(source));
+    var result=service.preview(context,List.of());
+    assertThat(result.details()).isEmpty();
+    assertThat(result.issues()).singleElement().satisfies(issue -> {
+      assertThat(issue.sourceNodeId()).isEqualTo(source.getId());
+      assertThat(issue.code()).isEqualTo(ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE);
+      assertThat(issue.message()).contains("财务");
+    });
+    verifyNoInteractions(assembler,detailMapper);
+  }
+
+  @Test void partialPreviewRetainsKnownDetailsAndTheUnconfirmedFinanceBranch() {
+    var waiting=source(ElectronicDrawingSourceNode.MATCH_UNMATCHED,null);
+    waiting.setId(702L);waiting.setSourceSequence("2");waiting.setSourceRowNo(3);
+    when(versionMapper.selectById(501L)).thenReturn(version);
+    when(sourceNodeRepository.findByVersionId(501L)).thenReturn(List.of(source,waiting));
+    when(materialMapper.selectByLatestBatchAndCodes(anyCollection(),eq(null),eq("COMMERCIAL")))
+        .thenReturn(List.of(material("P","采购件")));
+    when(assembler.preview(any())).thenReturn(new ElectronicDrawingHybridBomAssembler.Preview(hybrid,List.of()));
+    var result=service.preview(context,List.of());
+    assertThat(result.details()).hasSameSizeAs(hybrid.nodes());
+    assertThat(result.issues()).singleElement().satisfies(issue -> assertThat(issue.sourceNodeId()).isEqualTo(702L));
+    verifyNoInteractions(detailMapper);
+  }
+
   @Test
   void incompleteMaterialMappingStopsBeforeMaterialOrU9Read() {
     source = source(ElectronicDrawingSourceNode.MATCH_UNMATCHED, null);

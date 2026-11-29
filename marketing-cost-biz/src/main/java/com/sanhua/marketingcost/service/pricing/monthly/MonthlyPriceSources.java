@@ -1,6 +1,10 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.enums.MaterialPriceSourceType;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext;
+import java.time.LocalDate;
 import com.sanhua.marketingcost.service.MaterialPricePriorityService;
 import com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceType;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
@@ -13,6 +17,9 @@ import org.springframework.stereotype.Component;
 /** Read-only routing: household, existing per-material price order, then supplemental fixed. */
 @Component
 public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver {
+  private static final ObjectMapper APPROVAL_EVIDENCE = new ObjectMapper();
+  private record ApprovedCandidate(PurchasePriceApproval approval,String supplier,String specification,
+      String unit,boolean current) {}
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs materialShapes;
   @org.springframework.beans.factory.annotation.Autowired
@@ -56,11 +63,11 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     var special=specialPolicies==null?Map.<MonthlyPriceRequest,com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy>of():specialPolicies.read(requests,false);
     if(!special.isEmpty())return resolveSpecial(context,requests,dependencies,special,false);
     var orders=orders(context,requests);
-    var local=resolveOrganization(context,requests,dependencies,orders);
+    var local=resolveOrganization(context,requests,dependencies,orders,true);
     var coded=withOtherOrganization(context,requests,local,alternatives->{
       var alternativeOrders=new LinkedHashMap<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>>();
       for(var request:requests)alternativeOrders.put(otherOrganization(context,request),orders.get(request));
-      return resolveOrganization(context,alternatives,dependencies,alternativeOrders);
+      return resolveOrganization(context,alternatives,dependencies,alternativeOrders,false);
     });
     var blockedTaxGroups=requests.stream()
         .filter(request -> coded.values().containsKey(request)
@@ -87,7 +94,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
   /** Finish every source in the requested organization before relaxing that one condition. */
   private Candidates resolveOrganization(Context context,Set<MonthlyPriceRequest> requests,
       Function<Set<MonthlyPriceRequest>,Candidates> dependencies,
-      Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders) {
+      Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders, boolean allowBareMatch) {
     var chosen=new LinkedHashMap<String,Set<MonthlyPriceRequest>>();
     var ordinary=new LinkedHashSet<MonthlyPriceRequest>();
     for(var request:requests) {
@@ -96,10 +103,12 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       else chosen.computeIfAbsent(source,ignored->new LinkedHashSet<>()).add(request);
     }
     if(!chosen.isEmpty()) {
-      var unchanged=resolveOrganization(context,ordinary,dependencies,orders);
+      var unchanged=resolveOrganization(context,ordinary,dependencies,orders,allowBareMatch);
       var selected=new LinkedHashMap<>(unchanged.values());var failures=new LinkedHashMap<>(unchanged.problems());
       for(var group:chosen.entrySet()) {
-        var found=MaterialShapePriceScope.read(group.getKey(),group.getValue(),batch->readChosenSource(context,group.getKey(),batch,dependencies));
+        var found=MaterialShapePriceScope.read(group.getKey(),group.getValue(),batch ->
+            !allowBareMatch && "HOUSEHOLD_INQUIRY".equals(group.getKey()) ? household.read(context,batch,false)
+                : readChosenSource(context,group.getKey(),batch,dependencies));
         selected.putAll(found.values());
         for(var request:group.getValue()) if(!found.values().containsKey(request)) {
           var problem=found.problems().get(request);
@@ -112,7 +121,8 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();
     var pending=new LinkedHashSet<>(requests);
     var automatic=new LinkedHashSet<MonthlyPriceRequest>();pending.stream().filter(request->orders.get(request).size()>1).forEach(automatic::add);
-    if(!automatic.isEmpty())accept(MaterialShapePriceScope.read("HOUSEHOLD_INQUIRY",automatic,b -> household.read(context,b)),pending,values,problems);
+    if(!automatic.isEmpty())accept(MaterialShapePriceScope.read("HOUSEHOLD_INQUIRY",automatic,
+        batch -> allowBareMatch ? household.read(context,batch) : household.read(context,batch,false)),pending,values,problems);
     // Existing scrap rules retain priority; a genuinely missing scrap price may use inquiry.
     automatic.retainAll(pending);
     if (!automatic.isEmpty()) {
@@ -147,6 +157,10 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
           case RANGE -> MaterialShapePriceScope.read("RANGE",group.getValue(),b -> range(context,b));
         };
         requireComplete(group.getValue(),found);
+        if(group.getKey()==MaterialPriceSourceType.FIXED) {
+          var comparable=group.getValue().stream().filter(request->orders.get(request).size()>1).toList();
+          found=latestPurchaseApproval(context,found,comparable,true);
+        }
         accept(found,pending,values,problems);
         // A finance designation is exclusive: missing that type cannot activate a different type.
         for(var request:group.getValue())if(orders.get(request).size()==1 && pending.remove(request))
@@ -155,7 +169,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     }
     if(!pending.isEmpty()) {
       var found=MaterialShapePriceScope.read("TIER",Set.copyOf(pending),b -> ods.tiers(context,b));requireComplete(pending,found);
-      accept(found,pending,values,problems);
+      accept(latestPurchaseApproval(context,found,pending,false),pending,values,problems);
     }
     if(!pending.isEmpty()) {
       var found=MaterialShapePriceScope.read("INVOICE",Set.copyOf(pending),b -> invoices.read(context,b));requireComplete(pending,found);
@@ -180,6 +194,103 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
           new Problem(Failure.MISSING,"未取得可用价格，请核对各价格来源")));
     }
     return new Candidates(values,problems);
+  }
+
+  /** Keep the supplier chosen at the existing priority step; only compare versions of that supplier. */
+  private Candidates latestPurchaseApproval(Context context,Candidates base,Collection<MonthlyPriceRequest> requests,
+      boolean includeTier) {
+    if(!"COMMERCIAL".equals(context.businessUnitType()) || base.values().isEmpty()) return base;
+    var probes=new LinkedHashMap<MonthlyPriceRequest,MonthlyPriceRequest>();
+    var approvals=new HashMap<MonthlyPriceRequest,ApprovedCandidate>();
+    LocalDate asOf=context.priceAsOfTime().toLocalDate();
+    for(var request:requests) {
+      var candidate=base.values().get(request);
+      if(candidate==null) continue;
+      var approval=approved(candidate,asOf);
+      if(approval==null || !request.family().unit().equals(approval.unit())
+          || request.family().specification()!=null && !request.family().specification().equals(approval.specification())) continue;
+      var key=request.family();
+      var scoped=new MonthlyPriceFamilyKey(key.month(),key.businessUnitType(),key.materialCode(),
+          approval.specification(),key.unit(),key.currency(),key.taxBasis(),approval.supplier(),approval.specification()!=null);
+      probes.put(request,new MonthlyPriceRequest(scoped,request.priceOrgCode(),request.conditions(),
+          request.priceBasisQuantity(),request.annualUsagePieces()));
+      approvals.put(request,approval);
+    }
+    if(probes.isEmpty()) return base;
+    var reviews=new SupplierPriceReviewContext(context.oaFormItemId()).forOrganization(context.consumerOrg());
+    var comparison=new Context(context.businessUnitType(),context.oaNo(),context.oaFormItemId(),context.productCode(),
+        context.month(),context.priceAsOfTime(),context.actor(),context.consumerOrg(),reviews,context.annualUsage());
+    var values=new LinkedHashMap<>(base.values());
+    var tierAvailable=new HashSet<MonthlyPriceRequest>();
+    var tiers=includeTier ? compareApproval(comparison,"TIER",true,probes,values,approvals,tierAvailable) : Map.<MonthlyPriceRequest,Candidate>of();
+    compareApproval(comparison,"ORDER",false,probes,values,approvals,new HashSet<>());
+    probes.forEach((request,probe)->{
+      if(tierAvailable.contains(probe) && values.get(request)!=tiers.get(probe)) {
+        values.computeIfPresent(request,(key,chosen)->forAnnualUsage(chosen,key));
+      }
+    });
+    return new Candidates(values,base.problems());
+  }
+
+  private Map<MonthlyPriceRequest,Candidate> compareApproval(Context context,String type,boolean tier,
+      Map<MonthlyPriceRequest,MonthlyPriceRequest> probes,Map<MonthlyPriceRequest,Candidate> values,
+      Map<MonthlyPriceRequest,ApprovedCandidate> approvals,Set<MonthlyPriceRequest> available) {
+    var found=MaterialShapePriceScope.read(type,new LinkedHashSet<>(probes.values()),
+        batch->ods.comparablePrices(context,batch,tier,available)).values();
+    probes.forEach((request,probe)->{
+      var challenger=found.get(probe);
+      if(challenger==null) return;
+      var offered=approved(challenger,context.priceAsOfTime().toLocalDate());
+      var current=approvals.get(request);
+      if(offered!=null && offered.current() && offered.supplier().equals(current.supplier())
+          && Objects.equals(offered.specification(),current.specification()) && offered.unit().equals(current.unit())
+          && (!current.current() || offered.approval().documentDate().isAfter(current.approval().documentDate()))) {
+        values.put(request,challenger);
+        approvals.put(request,offered);
+      }
+    });
+    return found;
+  }
+
+  private static Candidate forAnnualUsage(Candidate candidate,MonthlyPriceRequest request) {
+    var chosen=candidate.selection();
+    var annual=request.annualUsagePieces();
+    var domain=annual==null ? new AnnualUsageDomain(null,true)
+        : AnnualUsageDomain.known(new QuantityInterval(annual,true,annual,true));
+    var fragments=chosen.applicability().fragments().stream().filter(fragment->fragment.matches(request))
+        .map(fragment->new MonthlyPriceCoverage(fragment.organizations(),fragment.quantities(),fragment.conditions(),domain)).toList();
+    return new Candidate(new MonthlyAdoptionPlan.Selection(chosen.monthlyPriceId(),
+        new MonthlyPriceApplicability(fragments),chosen.fact()),candidate.householdSourceId());
+  }
+
+  private static ApprovedCandidate approved(Candidate candidate,LocalDate asOf) {
+    try {
+      JsonNode evidence=APPROVAL_EVIDENCE.readTree(candidate.selection().fact().evidence().json());
+      JsonNode row=evidence.path("source").path("selected");
+      boolean fixed="PURCHASE_FIXED".equals(evidence.path("sourceKind").asText());
+      var approval=PurchasePriceApproval.parse(row.path(fixed?"remark":"source").asText(null));
+      String supplier=row.path("supplierCode").asText("").strip();
+      if(approval==null || supplier.isEmpty()) return null;
+      String specification=row.path(fixed?"specModel":"spec").asText("").strip();
+      String unit=row.path("unit").asText("").strip();
+      String from=row.path(fixed?"effectiveFrom":"effDate").asText("");
+      String to=row.path(fixed?"effectiveTo":"expDate").asText("");
+      // Date-valued fixed-price evidence can be encoded as an ISO string or a JSON array.
+      if(fixed) {
+        from=dateText(row.path("effectiveFrom"));
+        to=dateText(row.path("effectiveTo"));
+      }
+      boolean current=(from.isBlank() || !LocalDate.parse(from).isAfter(asOf))
+          && (to.isBlank() || !LocalDate.parse(to).isBefore(asOf));
+      return new ApprovedCandidate(approval,supplier,specification.isEmpty()?null:specification,unit,current);
+    } catch(java.io.IOException | java.time.format.DateTimeParseException invalid) {
+      return null;
+    }
+  }
+
+  private static String dateText(JsonNode value) {
+    if(value.isArray() && value.size()==3) return LocalDate.of(value.get(0).asInt(),value.get(1).asInt(),value.get(2).asInt()).toString();
+    return value.asText("");
   }
 
   private Candidates readChosenSource(Context context,String source,Set<MonthlyPriceRequest> batch,

@@ -118,4 +118,11 @@ class OdsOrderPriceVersionsTest {
     for (var input : List.of(List.of(undated, dated), List.of(dated, undated)))
       assertThat(OdsOrderPriceVersions.latestPerSupplier(input).get("S1")).isEqualTo(dated);
   }
+  @Test void approvalCutoffUsesTheAccountingMonthAcrossYearBoundary() {
+    var january=java.time.YearMonth.of(2026,1);
+    assertThat(PurchasePriceApproval.availableBefore("固定价GDJGCG05202512319999",january)).isTrue();
+    assertThat(PurchasePriceApproval.availableBefore("订单价格审批单-DDJGCG05202601010001",january)).isFalse();
+    assertThat(PurchasePriceApproval.availableBefore("阶梯价格审批单-JTJGCG05202602010001",january)).isFalse();
+    assertThat(PurchasePriceApproval.availableBefore("固定价GDJGCG05202502300001",january)).isFalse();
+  }
 }

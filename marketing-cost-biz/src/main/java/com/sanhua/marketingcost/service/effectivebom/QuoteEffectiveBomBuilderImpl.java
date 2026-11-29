@@ -362,7 +362,8 @@ public final class QuoteEffectiveBomBuilderImpl
         trimToNull(row.getSourceType()),
         trimToNull(row.getBuildBatchId()),
         row.getId(),
-        path);
+        path,
+        trimToNull(row.getFrozenPricingUnit()));
   }
 
   private static Structure indexStructure(List<BomRawHierarchy> nodes) {

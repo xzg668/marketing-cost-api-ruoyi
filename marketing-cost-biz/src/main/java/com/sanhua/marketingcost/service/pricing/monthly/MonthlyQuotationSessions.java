@@ -73,7 +73,7 @@ public final class MonthlyQuotationSessions implements QuotationPriceSessions {
           request.priceAsOfTime(), actor, scopedReviews.priceOrgCode(), scopedReviews,
           annualUsage);
       return new MonthlyQuotationSession(context, CustomerMaterialPrices.fromQuotation(form),
-          prices, scenarios, storage, codec, Boolean.TRUE.equals(form.getBoardTender()));
+          prices, scenarios, storage, codec, Boolean.TRUE.equals(form.getBoardTender()),request.scope().inspection());
     });
     var scope = session.context();
     if (!scope.oaNo().equals(request.oaNo()) || !scope.businessUnitType().equals(request.businessUnit())

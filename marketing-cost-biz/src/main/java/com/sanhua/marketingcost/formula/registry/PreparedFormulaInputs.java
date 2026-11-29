@@ -386,7 +386,8 @@ public final class PreparedFormulaInputs {
     if (caller != null && !caller.isBlank() && !caller.equals(rule.getBusinessUnitType()))
       throw new IllegalArgumentException("规则与当前业务单元不一致");
     var factors = financial.factors();
-    if (factors != null && (!rule.getMaterialCode().equals(factors.materialCode())
+    if (factors != null && (!Objects.toString(rule.getMaterialCode(), "").equals(factors.materialCode())
+        || (factors.materialCode().isBlank() && !Objects.equals(rule.getSpecModel(), factors.materialSpecification()))
         || !rule.getBusinessUnitType().equals(factors.financial().scope().businessUnitType())
         || !rule.getOrgCode().equals(factors.financial().scope().priceOrgCode())
         || !month.equals(factors.months().requestedMonth())))

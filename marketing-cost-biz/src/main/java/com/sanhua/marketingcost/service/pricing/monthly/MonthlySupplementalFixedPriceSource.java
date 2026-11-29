@@ -54,7 +54,7 @@ public final class MonthlySupplementalFixedPriceSource {
       throw new MonthlyPriceProblem(Failure.INVALID_INPUT,"Technical source scope differs from request");
     Long currentForm=rows.currentForm(context.oaFormItemId(),context.oaNo(),context.businessUnitType());
     if(currentForm==null)throw new MonthlyPriceProblem(Failure.INVALID_INPUT,"Monthly technical source requires its actual quote item/form scope");
-    var byCode=new TreeMap<String,List<MonthlyPriceRequest>>();requests.forEach(request->byCode.computeIfAbsent(request.materialCode(),ignored->new ArrayList<>()).add(request));
+    var byCode=new TreeMap<String,List<MonthlyPriceRequest>>();requests.forEach(request->byCode.computeIfAbsent(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim(request.materialCode(),request.family().specification(),request.priceOrgCode(),context.businessUnitType(),request.family().unit(),request.family().currency()),ignored->new ArrayList<>()).add(request));
     var capturedProducts=new HashMap<Long,ProductCapture>();var capturedFlows=new HashMap<Long,Flow>();
     var capturedBasis=new HashMap<Long,String>();var approvalCache=new HashMap<ApprovalKey,Approved>();
     for(var batch:batches(byCode.keySet())) {
@@ -69,9 +69,9 @@ public final class MonthlySupplementalFixedPriceSource {
         rows.submissions(ids).forEach(value->bases.get(value.flowId()).add(value.basis()));
         bases.forEach((id,basis)->capturedBasis.put(id,basis.toString()));
       }
-      var fixed=new HashMap<String,List<PriceFixedItem>>();
+      var fixed=new HashMap<Long,List<PriceFixedItem>>();
       if(!owners.isEmpty()) {
-        rows.fixed(context.businessUnitType(),owners.keySet()).forEach(row->fixed.computeIfAbsent(row.getMaterialCode(),ignored->new ArrayList<>()).add(row));
+        rows.fixed(context.businessUnitType(),owners.keySet()).forEach(row->fixed.computeIfAbsent(row.getTechnicalVersionId(),ignored->new ArrayList<>()).add(row));
       }
       var masterByOrganization=new HashMap<String,Map<String,List<MaterialMasterRaw>>>();
       var organizations=new TreeSet<String>();batch.forEach(code->byCode.get(code).forEach(request->organizations.add(request.priceOrgCode())));
@@ -112,7 +112,7 @@ public final class MonthlySupplementalFixedPriceSource {
         if(approved.error()!=null){
           problems.put(request,approved.error());continue;
         }
-        var fixedRows=fixed.getOrDefault(code,List.of()).stream().filter(row->request.matchesSpecification(row.getSpecModel())).filter(row->Objects.equals(row.getTechnicalVersionId(),owner.sourceVersionId()) && "AVAILABLE".equals(row.getTechnicalPublicationStatus())).toList();
+        var fixedRows=fixed.getOrDefault(owner.sourceVersionId(),List.of()).stream().filter(row->request.matchesBomMaterialCode(row.getMaterialCode()) && request.matchesSpecification(row.getSpecModel())).filter(row->Objects.equals(row.getTechnicalVersionId(),owner.sourceVersionId()) && "AVAILABLE".equals(row.getTechnicalPublicationStatus())).toList();
         if(fixedRows.size()>1)throw new IllegalArgumentException("同一最终补录料号存在多个已可用固定价");
         if(fixedRows.isEmpty()){problems.put(request,new Problem(Failure.MISSING,"没有最终有效补录固定价；联动价从财务导入的联动价格表读取"));continue;}
         var row=fixedRows.getFirst();String itemKey=row.getTechnicalItemKey();
@@ -120,7 +120,7 @@ public final class MonthlySupplementalFixedPriceSource {
         if(declaration==null || effectiveItem==null || !content.sameSourceEvidence(declaration,effectiveItem))
           throw new IllegalArgumentException("实际价格项未一致归入最终生效版本");
         if(!TechnicalDataPriceRules.validate(declaration).isEmpty() || !"FIXED".equals(declaration.entryMode())
-            || !code.equals(declaration.materialNo()) || !owner.claimOrganization().equals(declaration.organizationCode())
+            || !code.equals(declaration.claimKey(context.businessUnitType())) || !owner.claimOrganization().equals(declaration.organizationCode())
             || !owner.unit().equals(declaration.unit()) || !owner.currency().equals(declaration.currency()))
           throw new IllegalArgumentException("补录声明内容、身份或固定价类型无效");
         if(!request.priceOrgCode().equals(row.getOrgCode()) || !owner.unit().equals(row.getUnit())
@@ -130,9 +130,9 @@ public final class MonthlySupplementalFixedPriceSource {
         if(request.family().requestedSupplierCode()!=null && !request.family().requestedSupplierCode().equals(row.getSupplierCode()))
           throw new IllegalArgumentException("补录来源没有声明本次指定供应商");
         var masterRows=masterByOrganization.get(request.priceOrgCode()).getOrDefault(code,List.of());
-        if(masterRows.size()!=1)
+        if(!request.family().specificationOnly() && masterRows.size()!=1)
           throw new IllegalArgumentException("补录料品来源资料不唯一");
-        var snapshot=new Snapshot(1,"TECH_FIXED",new FixedSource(row,declaration,approved.approval(owner),masterRows.getFirst()),row.getUnit(),"CNY",TaxBasis.EXCLUDED);
+        var snapshot=new Snapshot(1,"TECH_FIXED",new FixedSource(row,declaration,approved.approval(owner),request.family().specificationOnly()?null:masterRows.getFirst()),row.getUnit(),"CNY",TaxBasis.EXCLUDED);
         var fact=PriceFact.normal(row.getFixedPrice(),SourceEvidence.ofJson(documents.unwrap(documents.encode(snapshot))),Set.of());
         var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),QuantityInterval.all(),ConditionDomain.any()));
         values.put(request,new Candidate(new Selection(null,coverage,fact),null));

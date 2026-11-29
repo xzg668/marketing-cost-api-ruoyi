@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPackageReferenceR
 import com.sanhua.marketingcost.dto.quotebom.QuoteBomSourceLineDto;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
+import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
@@ -12,7 +13,9 @@ import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
 import com.sanhua.marketingcost.mapper.BomU9SourceMapper;
 import com.sanhua.marketingcost.bom.U9BomBaseQuantity;
 import com.sanhua.marketingcost.mapper.TechnicalDataPackageReferenceMapper;
+import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.FormalBomReadService;
+import com.sanhua.marketingcost.service.PackageMaterialMasterQuery;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -24,10 +27,12 @@ import java.util.Objects;
 import org.springframework.stereotype.Service;
 import java.util.stream.Collectors;
 
-/** 搜索与保存都读取正式有效 BOM；不复制其他技术草稿，不修改参考 BOM。 */
+/** 整套参考读取正式有效 BOM，自行录入取料品档案。 */
 @Service
 public class TechnicalDataPackageSourceQuery {
+  private static final int MATERIAL_SEARCH_LIMIT = 50;
   private final TechnicalDataPackageReferenceMapper search;
+  private final MaterialMasterRawMapper materials;
   private final FormalBomReadService formalBom;
   private final BomRawHierarchyMapper hierarchy;
   private final OaMessageCodec json;
@@ -35,10 +40,40 @@ public class TechnicalDataPackageSourceQuery {
 
   public TechnicalDataPackageSourceQuery(TechnicalDataPackageReferenceMapper search,
       FormalBomReadService formalBom, BomRawHierarchyMapper hierarchy, OaMessageCodec json,
-      BomU9SourceMapper u9Sources) {
+      BomU9SourceMapper u9Sources, MaterialMasterRawMapper materials) {
     this.search = search; this.formalBom = formalBom; this.hierarchy = hierarchy; this.json = json;
     this.u9Sources = u9Sources;
+    this.materials = materials;
   }
+
+  public List<MaterialOption> materials(QuoteTechTask task, String keyword) {
+    String query = keyword(keyword);
+    var organization = MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode());
+    var matches = PackageMaterialMasterQuery.findExact(materials, query, organization);
+    if (matches.isEmpty()) {
+      matches = materials.selectOptionsByLatestBatchKeyword(query, null, organization.getCode(), MATERIAL_SEARCH_LIMIT + 1);
+      if (matches.isEmpty()) {
+        var fallback = PackageMaterialMasterQuery.otherOrganization(organization);
+        matches = materials.selectOptionsByLatestBatchKeyword(query, null, fallback.getCode(), MATERIAL_SEARCH_LIMIT + 1);
+      }
+      if (matches.size() > MATERIAL_SEARCH_LIMIT) {
+        throw new IllegalArgumentException("料品档案匹配结果较多，请输入完整子件料号");
+      }
+    }
+    return matches.stream().map(row -> new MaterialOption(row.getMaterialCode(), row.getMaterialName(),
+        first(row.getMaterialModel(), row.getDrawingNo()), row.getMaterialSpec(), row.getUnit())).toList();
+  }
+
+  MaterialMasterRaw requireMaterial(QuoteTechTask task, String materialNo) {
+    var organization = MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode());
+    var matches = PackageMaterialMasterQuery.findExact(materials, materialNo, organization);
+    if (matches.size() != 1) {
+      throw new IllegalArgumentException("未找到唯一有效的包装子件料号 " + materialNo + "，请重新查询料品档案");
+    }
+    return matches.getFirst();
+  }
+
+  public record MaterialOption(String materialNo, String name, String model, String specification, String unit) {}
 
   public TechnicalDataPackageReferenceResponse references(QuoteTechTask task, QuoteTechProduct product, String keyword) {
     var selected = new ArrayList<Source>();

@@ -19,6 +19,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 class MixedTechnicalPriceGapIntegrationTest extends PendingSupplementPublicImportIntegrationTest {
   @Autowired TechnicalDataPriceApplicationService technicalPrices;
 
+  @Override protected void prepareAdditionalFinanceInputs() {
+    // The inherited full-cost assertion runs only after the independent pending-page checks.
+    // This fixture deliberately adds two suppliers, so finance must provide their actual ratios.
+    for(int index=1;index<=2;index++) jdbc.update("""
+        INSERT INTO lp_supplier_supply_ratio(business_unit_type,material_code,material_name,spec_model,
+          supplier_code,supplier_name,supply_ratio,is_active,deleted,source_batch_no)
+        VALUES('COMMERCIAL',?,?,'TEST',?,?,0.5,1,0,?)
+        """,oaNo+"-RATIO",oaNo+"-RATIO",oaNo+"-S"+index,oaNo+"-S"+index,oaNo);
+  }
+
   @Override protected void additionalSources() {
     String ratio=oaNo+"-RATIO", structure=oaNo+"-MAKE";
     addSibling(ratio,"采购件",5);

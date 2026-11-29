@@ -14,6 +14,20 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface QuoteTechModuleMapper extends BaseMapper<QuoteTechModule> {
 
+  /** Explicitly saving a newly confirmed manufacturing gap keeps the current product owner. */
+  @Update("""
+      UPDATE lp_quote_tech_module SET required_flag=1,module_status='PENDING',
+        source_availability='MISSING',requirement_reason_code='MANUFACTURING_RAW_MISSING',
+        requirement_reason='当前图库制造件缺原材料关系',source_reference=#{fingerprint},source_checked_at=#{now},
+        assignee_user_id=#{userId},assignee_name=#{name},row_version=row_version+1,updated_at=#{now}
+      WHERE id=#{id} AND row_version=#{version} AND required_flag=0 AND current_version_id IS NULL
+        AND module_type='MANUFACTURING' AND module_status IN ('NOT_REQUIRED','PENDING')
+        AND (assignee_user_id IS NULL OR assignee_user_id=#{userId}) AND COALESCE(oa_edit_allowed,1)=1
+      """)
+  int openDiscoveredManufacturing(@Param("id") Long id, @Param("version") int version,
+      @Param("userId") Long userId, @Param("name") String name,
+      @Param("fingerprint") String fingerprint, @Param("now") LocalDateTime now);
+
   @Update("""
       UPDATE lp_quote_tech_module SET entry_mode='REFERENCE',module_status='READY',
         current_version_id=#{module.currentVersionId},reference_source_type=#{module.referenceSourceType},

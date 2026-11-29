@@ -110,7 +110,7 @@ public class TechnicalBomReferenceQuery {
         throw new IllegalArgumentException("参考BOM原始行已变化：" + line.materialCode());
       var source = line.sourceU9BomId() == null ? null : u9.selectById(line.sourceU9BomId());
       if (line.sourceU9BomId() != null && source == null) throw new IllegalArgumentException("参考BOM原始用量行已不存在：" + line.materialCode());
-      BigDecimal original = line.qtyPerParent(), base = null;
+      BigDecimal original = line.qtyPerParent(), base = com.sanhua.marketingcost.bom.U9BomBaseQuantity.read(u9, raw);
       if (source != null) {
         if (!Objects.equals(source.getPriceOrgCode(), raw.getPriceOrgCode())
             || !Objects.equals(source.getParentMaterialNo(), parent.materialCode())

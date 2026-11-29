@@ -16,6 +16,9 @@ import lombok.Setter;
 @Getter
 @Setter
 public class PricePrepareCalculationResult {
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  private com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Read inspectedInputs;
+
 
   private java.util.List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierPriceReviews = java.util.List.of();
   private PricePrepareGenerateResult summary;

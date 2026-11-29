@@ -118,6 +118,19 @@ public record TechnicalDataActor(
     return salaryAdmin || (unassigned ? owner == null : Objects.equals(owner, userId));
   }
 
+  /** A newly discovered input keeps this product's original owner and OA authorization.
+   * This projection does not assign a module or change a submitted scope. */
+  public boolean canPreviewModule(QuoteTechTask task,QuoteTechModule module) {
+    if(canEditModule(task,module)) return true;
+    if(task==null || module==null || !Integer.valueOf(0).equals(module.getRequiredFlag())
+        || !Set.of("NOT_REQUIRED","PENDING").contains(module.getModuleStatus())
+        || TechnicalDataSubmissionState.submitted(task.getTaskStatus())) return false;
+    var discovered=new QuoteTechModule();
+    org.springframework.beans.BeanUtils.copyProperties(module,discovered);
+    discovered.setRequiredFlag(1);discovered.setModuleStatus("PENDING");
+    return canEditModule(task,discovered);
+  }
+
   public List<String> assignedModules(QuoteTechTask task, Collection<QuoteTechModule> modules) {
     if (userId == null) return List.of();
     if (canFillUnassigned(task) || admin() && !oaSession()) return modules.stream().filter(module -> canEditModule(task, module))

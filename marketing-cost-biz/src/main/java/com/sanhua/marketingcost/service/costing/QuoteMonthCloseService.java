@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.costing;
 import static com.sanhua.marketingcost.service.QuoteMonthCloseLocks.COMMERCIAL;
 
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.security.QuoteVisibilityContext;
 import com.sanhua.marketingcost.service.QuoteMonthCloseLocks;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl;
@@ -71,7 +72,7 @@ public class QuoteMonthCloseService {
     Close close = findClose(month);
     List<Row> rows = close != null
         ? lockedRows(close.id())
-        : month.equals(active) ? candidates(month) : List.of();
+        : month.equals(active) ? candidates(month, QuoteVisibilityContext.formCondition("f")) : List.of();
     long orders = rows.stream().map(Row::oaNo).distinct().count();
     boolean canChange = operatorCanChange && locks.permitsChanges() && month.equals(active);
     return new View(month, active, canChange && close == null && !rows.isEmpty(),
@@ -103,7 +104,7 @@ public class QuoteMonthCloseService {
       Close existing = findClose(month);
       if (existing != null) return existing;
       if (hasActiveCosting(month)) throw new IllegalStateException("本月还有正在处理的报价核算，请完成后再结账");
-      List<Row> rows = candidates(month);
+      List<Row> rows = candidates(month, "1=1");
       if (rows.isEmpty()) throw new IllegalStateException("当月尚无可结账的正式报价成本");
 
       jdbc.update("INSERT INTO lp_quote_month_close(period_month, closed_by, closed_at) VALUES(?,?,?)",
@@ -166,7 +167,7 @@ public class QuoteMonthCloseService {
     return result.isEmpty() ? null : result.getFirst();
   }
 
-  private List<Row> candidates(String month) {
+  private List<Row> candidates(String month, String visibilityCondition) {
     return jdbc.query("""
         WITH ranked AS (
           SELECT v.id AS version_id, v.oa_form_item_id, v.oa_no, v.version_no,
@@ -183,18 +184,26 @@ public class QuoteMonthCloseService {
         JOIN ranked v ON v.oa_form_item_id=i.id AND v.position=1
           AND CAST(v.oa_no AS BINARY)=CAST(f.oa_no AS BINARY)
         WHERE f.deleted=0 AND f.business_unit_type='COMMERCIAL' AND i.business_unit_type='COMMERCIAL'
+          AND (%2$s)
         ORDER BY f.oa_no, i.seq, i.id
-        """.formatted(COMPLETED_AT), ROW, month);
+        """.formatted(COMPLETED_AT, visibilityCondition), ROW, month);
   }
 
   private List<Row> lockedRows(long closeId) {
+    String visibility = QuoteVisibilityContext.restricted() ? """
+        AND EXISTS (
+          SELECT 1 FROM oa_form f WHERE f.deleted=0 AND f.business_unit_type='COMMERCIAL'
+            AND CAST(f.oa_no AS BINARY)=CAST(i.oa_no AS BINARY) AND (%s)
+        )
+        """.formatted(QuoteVisibilityContext.formCondition("f")) : "";
     return jdbc.query("""
         SELECT i.oa_form_item_id AS item_id, i.oa_no, i.customer, i.line_no, i.product_code,
           i.product_name, i.model, i.spec, v.id AS version_id, v.version_no,
-          COALESCE(v.final_quote_amount, v.total_cost) AS amount, %s AS completed_at
+          COALESCE(v.final_quote_amount, v.total_cost) AS amount, %1$s AS completed_at
         FROM lp_quote_month_close_item i JOIN lp_quote_cost_run_version v ON v.id=i.cost_version_id
-        WHERE i.close_id=? ORDER BY i.oa_no, i.line_no, i.oa_form_item_id
-        """.formatted(COMPLETED_AT), ROW, closeId);
+        WHERE i.close_id=? %2$s
+        ORDER BY i.oa_no, i.line_no, i.oa_form_item_id
+        """.formatted(COMPLETED_AT, visibility), ROW, closeId);
   }
 
   private boolean hasActiveCosting(String month) {

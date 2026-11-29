@@ -85,6 +85,13 @@ public class TechnicalDataPackageApplicationService {
     return sources.children(scope.task(), scope.product(), keyword);
   }
 
+  @Transactional(readOnly = true)
+  public List<TechnicalDataPackageSourceQuery.MaterialOption> materials(Long productId, String keyword, TechnicalDataActor actor) {
+    var scope = scope(productId, actor, null);
+    if (!actor.canEditModule(scope.task(), scope.module())) throw forbidden("无权编辑此产品包装");
+    return sources.materials(scope.task(), keyword);
+  }
+
   @Transactional
   @com.sanhua.marketingcost.service.technicaldata.RefreshPendingInputs(modules={"PACKAGE","PRICE"},productArgument=0)
   public TechnicalDataPackageResponse save(Long productId, TechnicalDataPackageSaveRequest request, TechnicalDataActor actor) {
@@ -97,22 +104,9 @@ public class TechnicalDataPackageApplicationService {
     sharedModules.requireOwnership(productId, "PACKAGE");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的包装缺口");
-    BigDecimal parentBaseQuantity = TechnicalDataPackageRules.quantity(request.getParentBaseQuantity(), "母件底数", true);
-    boolean reference = "REFERENCE".equals(request.getEntryMode());
-    var referenceBinding = reference ? referenceBinding(scope, request) : null;
-    if (!reference && (request.getReferenceParentNodeId() != null || request.getReferenceFingerprint() != null)) throw invalid("自行录入不能带入参考页的母件来源");
-    var evidence = referenceBinding == null ? null : referenceBinding.source().evidence();
-    var packaging = new Packaging(evidence == null ? null : evidence.topProductCode(), evidence == null ? null : evidence.parentMaterialNo(),
-        evidence == null ? null : evidence.parentQuantity(), null, null,
-        evidence == null ? null : "U9:" + evidence.parentNodeId(), request.getEntryMode(), evidence, parentBaseQuantity,
-        TechnicalDataPackageRules.QUANTITY_BASIS);
-    var sourceCache = new HashMap<Long, Source>();
-    var items = new ArrayList<QuoteTechPackageItem>();
-    for (var input : request.getItems()) {
-      if (input == null || !input.getUnknownFields().isEmpty()) throw invalid("包装子件包含未知字段");
-      items.add(item(scope, input, referenceBinding, sourceCache, items.size() + 1));
-    }
-    var issues = TechnicalDataPackageRules.validate(packaging, items);
+    var prepared=previewInput(scope.task(),scope.product(),request);
+    var packaging=prepared.content();var items=prepared.items();var issues=prepared.issues();
+    var evidence=packaging.source();
     // 草稿可缺母件底数或尚未选子件；已填写的行必须真实完整，提交另做完整性校验。
     if (issues.stream().anyMatch(message -> message.startsWith("第 "))) throw invalid(String.join("；", issues));
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
@@ -164,7 +158,28 @@ public class TechnicalDataPackageApplicationService {
     var item = new QuoteTechPackageItem(); item.setLineNo(line); item.setSortSeq(line);
     item.setQuantity(TechnicalDataPackageRules.quantity(input.getQuantity(), "第 " + line + " 行子件用量", false));
     PackageItemEvidence evidence;
-    if (input.getSourceNodeId() != null) {
+    if (input.getComponentMaterialNo() != null) {
+      if (reference != null || input.getSourceNodeId() != null || input.getSourceParentNodeId() != null
+          || input.getSourceFingerprint() != null) {
+        throw invalid("料品档案子件只能用于自行录入");
+      }
+      String materialNo = text(input.getComponentMaterialNo(), 64, "包装子件料号", true);
+      var material = sources.requireMaterial(scope.task(), materialNo);
+      String unit = text(material.getUnit(), 32, "料品档案单位", true);
+      if (input.getUnit() != null && !unit.equals(input.getUnit().trim())) {
+        throw conflict("包装子件单位已变化，请重新选择");
+      }
+      String model = material.getMaterialModel();
+      if (model == null || model.isBlank()) model = material.getDrawingNo();
+      item.setComponentMaterialNo(material.getMaterialCode());
+      item.setComponentName(text(material.getMaterialName(), 255, "料品档案名称", true));
+      item.setComponentSpec(text(material.getMaterialSpec(), 255, "料品档案规格", false));
+      item.setOriginalUnit(unit);
+      item.setSourceReferenceId("MATERIAL:" + material.getMaterialCode());
+      item.setSourceReferenceVersion(material.getImportBatchId());
+      evidence = new PackageItemEvidence("MATERIAL_MASTER", model, null, null, null,
+          material.getImportBatchId(), null, null, null, unit);
+    } else if (input.getSourceNodeId() != null) {
       Long parentId = input.getSourceParentNodeId();
       Source source;
       Child child;
@@ -218,6 +233,11 @@ public class TechnicalDataPackageApplicationService {
           if (!source.evidence().fingerprint().equals(evidence.sourceFingerprint())
               || source.children().stream().noneMatch(child -> Objects.equals(child.sourceNodeId(), evidence.sourceNodeId())
                   && Objects.equals(child.materialNo(), item.getComponentMaterialNo()) && Objects.equals(child.unit(), item.getOriginalUnit()))) issues.add("包装子件来源已变化，请重新查询");
+        } else if ("MATERIAL_MASTER".equals(evidence.kind())) {
+          var material = sources.requireMaterial(task, item.getComponentMaterialNo());
+          if (!Objects.equals(item.getOriginalUnit(), text(material.getUnit(), 32, "料品档案单位", true))) {
+            issues.add("包装子件单位已变化，请重新选择");
+          }
         } else if (!"MANUAL".equals(evidence.kind()) || !Objects.equals(evidence.model(), item.getComponentMaterialNo())) issues.add("新增包装料号必须与填写的型号一致");
       }
     } catch (RuntimeException exception) { issues.add(exception.getMessage() == null ? "包装来源检查失败，请重新查询" : exception.getMessage()); }
@@ -261,4 +281,31 @@ public class TechnicalDataPackageApplicationService {
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }
+  record Prepared(Packaging content,List<QuoteTechPackageItem> items,List<String> issues) {}
+
+  /** Read and validate the authorized current input without allocating or writing a draft. */
+  Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataPackageSaveRequest request) {
+    if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>500
+        || !Set.of("REFERENCE","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("包装请求不完整或包含未知字段");
+    var scope=new Scope(task,product,null);
+    Long productId=product.getId();
+    BigDecimal parentBaseQuantity = TechnicalDataPackageRules.quantity(request.getParentBaseQuantity(), "母件底数", true);
+    boolean reference = "REFERENCE".equals(request.getEntryMode());
+    var referenceBinding = reference ? referenceBinding(scope, request) : null;
+    if (!reference && (request.getReferenceParentNodeId() != null || request.getReferenceFingerprint() != null)) throw invalid("自行录入不能带入参考页的母件来源");
+    var evidence = referenceBinding == null ? null : referenceBinding.source().evidence();
+    var packaging = new Packaging(evidence == null ? null : evidence.topProductCode(), evidence == null ? null : evidence.parentMaterialNo(),
+        evidence == null ? null : evidence.parentQuantity(), null, null,
+        evidence == null ? null : "U9:" + evidence.parentNodeId(), request.getEntryMode(), evidence, parentBaseQuantity,
+        TechnicalDataPackageRules.QUANTITY_BASIS);
+    var sourceCache = new HashMap<Long, Source>();
+    var items = new ArrayList<QuoteTechPackageItem>();
+    for (var input : request.getItems()) {
+      if (input == null || !input.getUnknownFields().isEmpty()) throw invalid("包装子件包含未知字段");
+      items.add(item(scope, input, referenceBinding, sourceCache, items.size() + 1));
+    }
+    var issues = TechnicalDataPackageRules.validate(packaging, items);
+    return new Prepared(packaging,List.copyOf(items),issues);
+  }
+
 }

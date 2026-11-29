@@ -104,6 +104,8 @@ class MonthlyMaterialPriceServiceIntegrationTest {
     }
     jdbc.execute("CREATE TABLE lp_material_price_type(id BIGINT PRIMARY KEY,business_unit_type VARCHAR(32),period CHAR(7),price_org_code VARCHAR(32),material_code VARCHAR(64),material_name VARCHAR(128),material_spec VARCHAR(128),material_model VARCHAR(128),price_type VARCHAR(32))");
     new ResourceDatabasePopulator(new ClassPathResource("db/V387__material_special_price_policy.sql")).execute(ds);
+    // Current monthly lookups also require the V399 withdrawal flag in this isolated schema.
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var config = new org.apache.ibatis.session.Configuration();
     config.setMapUnderscoreToCamelCase(true);
     config.addMapper(MonthlyPriceStorageMapper.class);

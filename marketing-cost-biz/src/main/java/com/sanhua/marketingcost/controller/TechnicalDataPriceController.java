@@ -30,11 +30,14 @@ public class TechnicalDataPriceController {
 
   private final TechnicalDataPriceApplicationService applicationService;
   private final TechnicalDataActorProvider actorProvider;
+  private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataPriceEditor editor;
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck bomCheck;
 
   public TechnicalDataPriceController(
       TechnicalDataPriceApplicationService applicationService,
-      TechnicalDataActorProvider actorProvider, com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck bomCheck) {
+      TechnicalDataActorProvider actorProvider, com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck bomCheck,
+      com.sanhua.marketingcost.service.technicaldata.TechnicalDataPriceEditor editor) {
+    this.editor = editor;
     this.bomCheck = bomCheck;
     this.applicationService = applicationService;
     this.actorProvider = actorProvider;
@@ -50,7 +53,7 @@ public class TechnicalDataPriceController {
   @GetMapping
   public CommonResult<TechnicalDataPriceResponse> get(@PathVariable Long productId,
       @RequestParam(required = false) Long versionId) {
-    return execute(() -> applicationService.get(productId, versionId, actorProvider.current()));
+    return execute(() -> editor.get(productId, versionId, actorProvider.current()));
   }
 
   @PreAuthorize(READ_PERMISSION)
@@ -68,13 +71,22 @@ public class TechnicalDataPriceController {
   public CommonResult<TechnicalDataPriceResponse> save(
       @PathVariable Long productId,
       @RequestBody TechnicalDataPriceSaveRequest request) {
-    return execute(() -> applicationService.save(productId, request, actorProvider.current()));
+    return execute(() -> {
+      var actor=actorProvider.current();
+      editor.save(productId,request,actor);
+      bomCheck.afterSaved(productId,actor);
+      return editor.get(productId,null,actor);
+    });
   }
 
   @PreAuthorize(READ_PERMISSION)
   @org.springframework.web.bind.annotation.PostMapping("/recheck")
   public CommonResult<TechnicalDataPriceResponse> recheck(@PathVariable Long productId) {
-    return execute(() -> applicationService.recheckPublication(productId, actorProvider.current()));
+    return execute(() -> {
+      var actor=actorProvider.current();
+      applicationService.recheckPublication(productId,actor);
+      return editor.get(productId,null,actor);
+    });
   }
 
   private static <T> CommonResult<T> execute(Supplier<T> supplier) {

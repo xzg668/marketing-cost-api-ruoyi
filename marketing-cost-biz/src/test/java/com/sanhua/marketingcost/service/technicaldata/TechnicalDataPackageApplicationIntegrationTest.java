@@ -22,6 +22,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Tag("integration")
 @Transactional
 class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPreviewService externalCurrentInspection;
+  @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
+  }
+
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
@@ -33,6 +39,7 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
   @Autowired private TechnicalDataParticipantVersions versions;
   @Autowired private TechnicalDataSubmissionSummary summaries;
   @Autowired private TechnicalDataVersionContentCodec codec;
+  @Autowired private EffectiveTechnicalDataQueryServiceImpl effectiveInputs;
   @Autowired private BomRawHierarchyMapper hierarchy;
   @Autowired private MaterialMasterRawMapper materials;
   @Autowired private JdbcTemplate jdbc;
@@ -83,6 +90,55 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> service.save(productId, reference(components.getFirst().sources().get(1), "2"), WANG)).hasMessageContaining("失效");
     var foreign = hierarchy.selectById(parent1); foreign.setPriceOrgCode("220"); hierarchy.updateById(foreign);
     assertThatThrownBy(() -> service.save(productId, reference(components.getFirst().sources().get(0), "1"), WANG)).hasMessageContaining("不属于本次组织");
+  }
+
+  @Test void selfEnteredPackagingFindsAndSavesAnActiveMaterialWithoutAnyBom() {
+    material("BOARD", "垫板", "包装材料", "块");
+    var code = key + "-BOARD";
+    var master = materials.selectByLatestBatchAndCodes(List.of(code), null, "COMMERCIAL").getFirst();
+    materials.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.<MaterialMasterRaw>lambdaUpdate()
+        .eq(MaterialMasterRaw::getId, master.getId())
+        .set(MaterialMasterRaw::getMaterialModel, null)
+        .set(MaterialMasterRaw::getDrawingNo, "FDF2A-027901"));
+    assertThat(service.children(productId, code, WANG)).isEmpty();
+    assertThat(service.materials(productId, " " + code + " ", WANG)).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo(code);
+      assertThat(row.name()).isEqualTo("垫板");
+      assertThat(row.model()).isEqualTo("FDF2A-027901");
+      assertThat(row.unit()).isEqualTo("块");
+    });
+    assertThatThrownBy(() -> service.materials(productId, code, LI)).hasMessageContaining("无权编辑");
+    var input = manual("前端传入型号", "150");
+    var item = input.getItems().getFirst();
+    item.setComponentMaterialNo(code);
+    item.setQuantity(new BigDecimal("3"));
+    item.setUnit("块");
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.packaging().source()).isNull();
+    assertThat(saved.issues()).isEmpty();
+    var reopened = service.get(productId, null, WANG).items().getFirst();
+    assertThat(reopened.componentMaterialNo()).isEqualTo(code);
+    assertThat(reopened.componentModel()).isEqualTo("FDF2A-027901");
+    assertThat(reopened.componentName()).isEqualTo("垫板");
+    assertThat(reopened.quantityPerProduct()).isEqualByComparingTo("0.02");
+    assertThat(reopened.evidence().kind()).isEqualTo("MATERIAL_MASTER");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.draftVersionId()).orElseThrow())).isEmpty();
+
+    materials.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.<MaterialMasterRaw>lambdaUpdate()
+        .eq(MaterialMasterRaw::getId, master.getId())
+        .set(MaterialMasterRaw::getOrganizationCode, "PLATE"));
+    assertThat(service.materials(productId, code, WANG)).singleElement()
+        .satisfies(row -> assertThat(row.name()).isEqualTo("垫板"));
+    input.setExpectedVersion(saved.expectedVersion());
+    assertThat(service.save(productId, input, WANG).items().getFirst().componentMaterialNo()).isEqualTo(code);
+    material("BOARD", "本组织垫板", "包装材料", "块");
+    assertThat(service.materials(productId, code, WANG)).singleElement()
+        .satisfies(row -> assertThat(row.name()).isEqualTo("本组织垫板"));
+    materials.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.<MaterialMasterRaw>lambdaUpdate()
+        .eq(MaterialMasterRaw::getMaterialCode, code)
+        .set(MaterialMasterRaw::getActiveFlag, 0));
+    assertThat(service.materials(productId, code, WANG)).isEmpty();
   }
 
   @Test void samePackageOwnBomGroupsDespiteDifferentFinishedProductVersions() {
@@ -224,6 +280,26 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(complete.issues()).isEmpty();
     assertThat(complete.items().getFirst().quantityPerProduct()).isEqualByComparingTo("0.33333333");
     assertThat(repository.findPackageItems(complete.draftVersionId()).getFirst().getQuantity()).isEqualByComparingTo("2");
+  }
+
+  @Test void manualSpecificationsKeepSeparateRowsAndTheirActualPriceIdentityAfterReopen() {
+    var first = manual(key + "-BOX", "150");
+    first.getItems().getFirst().setComponentSpec("100x200");
+    var second = manual(key + "-BOX", "150").getItems().getFirst();
+    second.setComponentSpec("200x300"); second.setQuantity(new BigDecimal("3"));
+    first.setItems(List.of(first.getItems().getFirst(), second));
+    var saved = service.save(productId, first, WANG);
+    assertThat(saved.issues()).isEmpty();
+    assertThat(service.get(productId, null, WANG).items()).extracting(TechnicalDataPackageResponse.Item::componentSpec)
+        .containsExactly("100x200", "200x300");
+    var inputs = effectiveInputs.packageMaterials(saved.packaging(), repository.findPackageItems(saved.draftVersionId()), saved.draftVersionId());
+    assertThat(inputs).extracting(com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.MaterialLine::specification)
+        .containsExactly("100x200", "200x300");
+    assertThat(inputs).allSatisfy(row -> { assertThat(row.manualIdentity()).isTrue(); assertThat(row.unit()).isEqualTo("张"); });
+    assertThat(inputs.get(1).quantityPerProduct()).isEqualByComparingTo("0.02");
+    second.setComponentSpec("100x200");first.setExpectedVersion(saved.expectedVersion());
+    assertThatThrownBy(() -> service.save(productId, first, WANG)).hasMessageContaining("重复选择同一子件来源");
+    assertThat(service.get(productId, null, WANG).items()).hasSize(2);
   }
 
   @Test void returnedPackageKeepsItsQuantitiesWhenBomRebuildReusesTheOldNodeIds() {

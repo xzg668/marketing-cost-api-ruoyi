@@ -31,8 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Tag("integration")
 @Transactional
 class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost.db.OriginalPricingIntegrationTestBase {
-  private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
-  private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
+  private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:list", "technical:data:task:edit"));
+  private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:list", "technical:data:task:edit"));
   private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
   @Autowired private TechnicalDataManufacturingApplicationService service;
   @Autowired private QuoteTechnicalDataPersistenceService persistence;
@@ -56,6 +56,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Autowired private com.sanhua.marketingcost.service.MakePartPricePrepareStrategy monthlyManufacturing;
   @Autowired private com.sanhua.marketingcost.mapper.BomCostingRowMapper costingRows;
   @MockBean private ElectronicDrawingU9SubBomPort u9;
+  @MockBean private TechnicalDataPreviewService externalCurrentInspection;
   @Autowired private TechnicalDataActorProvider actors;
   private Long taskId, productId, itemId, sourceId;
   private String key;
@@ -66,9 +67,31 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Autowired private TechnicalDataManufacturingSourceQuery manufacturingSourceQuery;
 
+  private <T> T httpBoundary(java.util.function.Supplier<T> call) {
+    boolean active = org.springframework.test.context.transaction.TestTransaction.isActive();
+    if (active) {
+      org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+      org.springframework.test.context.transaction.TestTransaction.end();
+    }
+    try { return call.get(); }
+    finally { if (active) org.springframework.test.context.transaction.TestTransaction.start(); }
+  }
+
+  private TechnicalDataManufacturingResponse saveAndCheck(Long id, TechnicalDataManufacturingSaveRequest input, TechnicalDataActor actor) {
+    return httpBoundary(() -> {
+      service.save(id, input, actor);
+      bomPriceCheck.afterSaved(id, actor);
+      return service.read(id, null, actor);
+    });
+  }
+
+  private TechnicalDataBomPriceCheck.Result checkCommitted(Long id, TechnicalDataActor actor) {
+    return httpBoundary(() -> bomPriceCheck.check(id, actor));
+  }
+
   @Test void approvedCompleteTreeKeepsSavedTechnicalInputsWhenCurrentU9CannotBeRead() {
     confirmC();
-    service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     var context = contexts.load(itemId, "COMMERCIAL", "210", "2026-09");
     var source = drawingVersions.selectById(context.sourceVersionId());
     assertThat(source.getCompositionFingerprint()).isNotBlank();
@@ -89,21 +112,21 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Test void savingCompleteManufacturingChecksOrdinaryPurchasedBomChildrenBeforeApproval() {
     confirmC();
     jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?", key + "-C");
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(saved.bomComposed()).isTrue();
     var result = priceEntry.get(productId, null, WANG);
     assertThat(result.requirements().issues()).isEmpty();
     assertThat(result.requirements().items()).filteredOn(row -> row.requiresEntry())
         .extracting(row -> row.materialNo()).contains(key + "-C").doesNotContain(key, key + "-A", key + "-B");
-    assertThat(jdbc.queryForObject("SELECT current_bom_build_batch_id FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND period_month='2026-09'", String.class, itemId)).isNotBlank();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND period_month='2026-09' AND current_bom_build_batch_id IS NOT NULL", Integer.class, itemId)).isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code LIKE ?", Long.class, key + "%")).isZero();
     assertThat(repository.findProduct(productId).orElseThrow().getEffectiveVersionId()).isNull();
-    assertThatThrownBy(() -> bomPriceCheck.check(productId, LI)).hasMessageContaining("本人正在补录");
+    assertThatThrownBy(() -> checkCommitted(productId, LI)).hasMessageContaining("本人正在补录");
   }
 
   @Test void composedBomWithPublicPricesNeedsNoPriceEntryAndDoesNotAdoptMonthlyPrices() {
     confirmC(); fixedPrice(key + "-RAW", "kg");
-    service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     var price = moduleMapper.selectByTaskId(taskId).stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
     assertThat(price.getRequirementReasonCode()).isEqualTo("TECHNICAL_BOM_PRICE_CHECKED");
     assertThat(price.getSourceAvailability()).isEqualTo("AVAILABLE");
@@ -114,13 +137,13 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void siblingBomAutomaticallyReferencesSavedPriceWithoutRepeatedEntry() throws Exception {
     confirmC();
-    service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
     String raw = key + "-RAW";
     createSibling(); fixedPrice(key + "-A", "只");
     var input = request(service.read(productId, null, WANG), true);
     input.getItems().forEach(row -> row.setRawMaterialNo(raw));
-    service.save(productId, input, WANG);
+    saveAndCheck(productId, input, WANG);
     var checked = priceEntry.get(productId, null, WANG);
     assertThat(checked.requirements().issues()).isEmpty();
     assertThat(checked.requirements().items()).anySatisfy(row -> {
@@ -136,32 +159,62 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Test void failedBomPriceCheckKeepsManufacturingDraftAndPreventsSubmission() {
     confirmC();
     jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", key + "-RAW");
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(saved.saved().items()).hasSize(2);
     var price = moduleMapper.selectByTaskId(taskId).stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
-    assertThat(price.getSourceAvailability()).isEqualTo("ERROR");
+    assertThat(price.getSourceAvailability()).isEqualTo("MISSING");
+    assertThat(price.getRequiredFlag()).isOne();
+    assertThat(price.getAssigneeUserId()).isEqualTo(WANG.userId());
+    assertThat(price.getRequirementReasonCode()).isEqualTo("TECHNICAL_BOM_PRICE_FAILED");
     assertThat(price.getRequirementReason()).contains("废料关系");
+    var known = priceEntry.get(productId, null, WANG);
+    assertThat(known.editable()).isTrue();
+    assertThat(known.requirements().items()).filteredOn(row -> row.requiresEntry())
+        .extracting(row -> row.materialNo()).contains(key + "-RAW");
+    assertThat(known.requirements().issues()).anyMatch(message -> message.contains("废料关系"));
     assertThat(validation.validate(taskId, 101L, WANG).issues()).anySatisfy(issue ->
         assertThat(issue.code()).isEqualTo("BOM_PRICE_CHECK_REQUIRED"));
   }
 
+  @Test void failedPostSavePriceCheckCannotRollBackTheCommittedDraft() {
+    confirmC();
+    jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", key + "-RAW");
+    var input = request(service.read(productId, null, WANG), true);
+    // An enclosing test transaction hides rollback-only failures until after assertions.
+    // Exercise the same commit boundaries as the actual HTTP save.
+    org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+    org.springframework.test.context.transaction.TestTransaction.end();
+    var saved = saveAndCheck(productId, input, WANG);
+    assertThat(saved.saved().items()).hasSize(2);
+    assertThat(repository.findProduct(productId).orElseThrow().getEffectiveVersionId()).isNull();
+    assertThat(service.read(productId, null, WANG).saved()).isEqualTo(saved.saved());
+    var price = moduleMapper.selectByTaskId(taskId).stream()
+        .filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
+    assertThat(price.getSourceAvailability()).isEqualTo("MISSING");
+    assertThat(price.getRequiredFlag()).isOne();
+    assertThat(price.getRequirementReasonCode()).isEqualTo("TECHNICAL_BOM_PRICE_FAILED");
+    assertThat(price.getRequirementReason()).contains("废料关系");
+    assertThat(priceEntry.get(productId, null, WANG).requirements().items())
+        .filteredOn(row -> row.requiresEntry()).extracting(row -> row.materialNo()).contains(key + "-RAW");
+  }
+
   @Test void oaLinkRetriesFailedCheckWithTheOriginalSavedPriceIntact() {
     confirmC();
-    service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
     var before = codec.prices(repository.findVersion(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).orElseThrow());
     jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='PENDING',source_availability='ERROR',requirement_reason_code='TECHNICAL_BOM_PRICE_FAILED',requirement_reason='计价检查失败' WHERE product_id=? AND module_type='PRICE'", productId);
     sqlSession.clearCache();
     var actor = actors.current();
     assertThat(actor.userId()).isEqualTo(101L); assertThat(actor.scopedFormId()).isNotNull();
-    var retry = bomPriceCheck.check(productId, actor);
+    var retry = checkCommitted(productId, actor);
     assertThat(retry.issues()).isEmpty();
     var price = priceEntry.get(productId, null, actor);
     assertThat(price.moduleStatus()).isEqualTo("READY");
     assertThat(price.content()).isEqualTo(before);
     assertThat(price.issues()).isEmpty();
     var otherForm = new TechnicalDataActor(101L, "王工", actor.authorities(), actor.scopedFormId() + 10000);
-    assertThatThrownBy(() -> bomPriceCheck.check(productId, otherForm)).hasMessageContaining("本人正在补录");
+    assertThatThrownBy(() -> checkCommitted(productId, otherForm)).hasMessageContaining("本人正在补录");
   }
 
   private void fixedPrice(String material, String unit) {
@@ -173,7 +226,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     String raw = key + "-RAW";
     jdbc.update("UPDATE lp_material_master_raw SET material_name='不锈钢板带' WHERE material_code=?", raw);
     jdbc.update("INSERT INTO lp_bom_settlement_rule(rule_code,rule_name,rule_category,settlement_action,settlement_row_type,sub_ref_type,match_condition_json,mark_subtree_cost_required,priority,enabled,business_unit_type,deleted) VALUES(?,'test raw rollup','SPECIAL_PURCHASE_ROLLUP','ROLLUP_TO_PARENT','SPECIAL_ROLLUP_PARENT','SPECIAL_ROLLUP_CHILD',JSON_OBJECT('nodeConditions',JSON_ARRAY(JSON_OBJECT('field','material_code','op','EQ','value',?)), 'parentConditions',JSON_ARRAY(JSON_OBJECT('field','material_code','op','LIKE','value','-B'))),1,1,1,'COMMERCIAL',0)", key, raw);
-    confirmC(); service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    confirmC(); saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
     long original = productId;
     var ids = new java.util.ArrayList<Long>(); ids.add(original);
@@ -182,13 +235,13 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       createSibling(); fixedPrice(key + "-A", "只");
       var input = request(service.read(productId, null, WANG), true);
       input.getItems().forEach(row -> row.setRawMaterialNo(raw));
-      service.save(productId, input, WANG); ids.add(productId);
+      saveAndCheck(productId, input, WANG); ids.add(productId);
     }
     for (long id : ids) jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='PENDING',source_availability='ERROR',requirement_reason_code='TECHNICAL_BOM_PRICE_FAILED',requirement_reason='检查失败' WHERE product_id=? AND module_type='PRICE'", id);
     sqlSession.clearCache();
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_bom_costing_row WHERE oa_no=? AND settlement_row_type='SPECIAL_ROLLUP_PARENT'", Long.class, repository.findTask(taskId).orElseThrow().getOaNo())).isGreaterThanOrEqualTo(3);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_bom_costing_row WHERE oa_no=? AND settlement_row_type='SPECIAL_ROLLUP_PARENT'", Long.class, repository.findTask(taskId).orElseThrow().getOaNo())).isZero();
     for (long id : ids) {
-      var checked = bomPriceCheck.check(id, actors.current());
+      var checked = checkCommitted(id, actors.current());
       assertThat(checked.issues()).as("product=" + id).isEmpty();
       var price = priceEntry.get(id, null, actors.current());
       assertThat(price.moduleStatus()).isEqualTo("READY"); assertThat(price.issues()).isEmpty();
@@ -221,7 +274,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   }
 
   @Test void returnedManufacturingRebuildsBomFromLatestSavedDataAndResubmitsOnlyTheNewInputs() {
-    confirmC(); service.save(productId, request(service.read(productId, null, WANG), true), WANG); completePrice(WANG);
+    confirmC(); saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG); completePrice(WANG);
     var person = new Recipient(1L, taskId, 1, 101L, "王工", "wang", "FILL", List.of("DRAWING_BOM", "MANUFACTURING", "PRICE"), 1L,
         "todo", "CONFIRMED", "OPEN", null, "工程部", "leader", "王总", null, 0, 0, null, true, null, null, "T-TEST", null);
     var first = versions.freeze(repository.lockProduct(productId).orElseThrow(), person, repository.findProduct(productId).orElseThrow().getRowVersion(), 101L);
@@ -231,14 +284,14 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     jdbc.update("INSERT INTO lp_make_part_no_scrap_confirmation(business_unit_type,material_no,effective_from_month,confirm_reason) VALUES('COMMERCIAL',?,'2026-09','test no scrap')", nextRaw);
     var input = request(service.read(productId, null, WANG), true);
     input.getItems().forEach(row -> { row.setRawMaterialNo(nextRaw); row.setGrossWeightKg(new BigDecimal("0.020")); });
-    var saved = service.save(productId, input, WANG);
+    var saved = saveAndCheck(productId, input, WANG);
     assertThat(saved.issues()).isEmpty();
-    assertThat(bomPriceCheck.check(productId, actors.current()).issues()).isEmpty();
+    assertThat(checkCommitted(productId, actors.current()).issues()).isEmpty();
     assertThat(jdbc.queryForList("SELECT material_code,qty_per_parent FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=? AND node_source_type='TECH_RAW'", sourceId)).hasSize(2).allSatisfy(row -> {
       assertThat(row.get("material_code")).isEqualTo(nextRaw);
       assertThat((BigDecimal) row.get("qty_per_parent")).isEqualByComparingTo("0.020");
     });
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_bom_costing_row WHERE oa_form_item_id=? AND material_code=?", Long.class, itemId, nextRaw)).isPositive();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_bom_costing_row WHERE oa_form_item_id=? AND material_code=?", Long.class, itemId, nextRaw)).isZero();
     var next = versions.freeze(repository.lockProduct(productId).orElseThrow(), person, repository.findProduct(productId).orElseThrow().getRowVersion(), 101L);
     assertThat(codec.manufacturing(next).items()).allSatisfy(row -> {
       assertThat(row.rawMaterialNo()).isEqualTo(nextRaw); assertThat(row.grossWeightKg()).isEqualByComparingTo("0.020");
@@ -248,13 +301,65 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id=? AND version_status='DRAFT'", Long.class, productId)).isEqualTo(1);
   }
 
+  @Test void financeDiscoveryAddsManufacturingToTheOriginalOpenRoundOnlyOnExplicitSave() {
+    discoveredManufacturingFixture();
+    confirmC();
+    var before = jdbc.queryForList("SELECT * FROM lp_quote_tech_module WHERE product_id=? ORDER BY id", productId);
+    var recipientBefore = oaRecipients.current(taskId).getFirst();
+    var read = service.read(productId, null, WANG);
+    assertThat(read.editable()).isTrue();
+    assertThat(jdbc.queryForList("SELECT * FROM lp_quote_tech_module WHERE product_id=? ORDER BY id", productId)).isEqualTo(before);
+    assertThat(oaRecipients.current(taskId).getFirst()).isEqualTo(recipientBefore);
+    var saved = saveAndCheck(productId, request(read, true), WANG);
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.bomComposed()).isTrue();
+    assertThat(oaRecipients.current(taskId)).singleElement().satisfies(person -> {
+      assertThat(person.id()).isEqualTo(recipientBefore.id());
+      assertThat(person.externalTaskId()).isEqualTo("TEST-TODO");
+      assertThat(person.modules()).containsExactly("DRAWING_BOM", "MANUFACTURING", "PRICE");
+      assertThat(person.latestSubmissionId()).isNull();
+    });
+    assertThat(jdbc.queryForObject("SELECT assignee_user_id FROM lp_quote_tech_module WHERE product_id=? AND module_type='MANUFACTURING'", Long.class, productId)).isEqualTo(101L);
+    completePrice(WANG);
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), oaRecipients.current(taskId).getFirst(),
+        service.read(productId, null, WANG).expectedVersion(), 101L);
+    assertThat(codec.manufacturing(frozen).items()).hasSize(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_integration_message WHERE request_id=?", Integer.class, key)).isEqualTo(1);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"OTHER_OWNER", "OA_DENIED", "SUBMITTED"})
+  void discoveredManufacturingCannotTakeAnotherOwnerOrExtendSubmittedScope(String blocked) {
+    discoveredManufacturingFixture();
+    confirmC();
+    var input = request(service.read(productId, null, WANG), true);
+    if ("OTHER_OWNER".equals(blocked)) jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=102 WHERE product_id=? AND module_type='MANUFACTURING'", productId);
+    if ("OA_DENIED".equals(blocked)) jdbc.update("UPDATE lp_quote_tech_module SET oa_edit_allowed=0 WHERE product_id=? AND module_type='MANUFACTURING'", productId);
+    if ("SUBMITTED".equals(blocked)) jdbc.update("UPDATE lp_quote_tech_oa_recipient SET todo_status='SUBMITTED' WHERE task_id=?", taskId);
+    var before = jdbc.queryForList("SELECT * FROM lp_quote_tech_module WHERE product_id=? ORDER BY id", productId);
+    var versionsBefore = jdbc.queryForList("SELECT * FROM lp_quote_tech_data_version WHERE product_id=? ORDER BY id", productId);
+    // Finance/permission changes and the subsequent original form read are separate requests.
+    assertThat(httpBoundary(() -> service.read(productId, null, WANG)).editable()).isFalse();
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, input, WANG))).isInstanceOf(TechnicalDataTaskException.class);
+    assertThat(jdbc.queryForList("SELECT * FROM lp_quote_tech_module WHERE product_id=? ORDER BY id", productId)).isEqualTo(before);
+    assertThat(jdbc.queryForList("SELECT * FROM lp_quote_tech_data_version WHERE product_id=? ORDER BY id", productId)).isEqualTo(versionsBefore);
+  }
+
+  private void discoveredManufacturingFixture() {
+    jdbc.update("INSERT INTO lp_oa_integration_message(source_system,environment,direction,request_id,interface_type,schema_version,occurred_at,raw_payload,payload_hash,allowed_business_units) VALUES('TEST','UNIT','OUTBOUND',?,'TASK_DISPATCH',1,NOW(3),'{}',REPEAT('b',64),'COMMERCIAL')", key);
+    Long messageId = jdbc.queryForObject("SELECT id FROM lp_oa_integration_message WHERE request_id=?", Long.class, key);
+    jdbc.update("INSERT INTO lp_quote_tech_oa_recipient(task_id,assignment_version,assignee_user_id,assignee_name,external_user_id,module_types_json,outbound_message_id,external_task_id,dispatch_status,todo_status,active_flag,leader_external_id) VALUES(?,1,101,'王工','oa-tech-1','[\"DRAWING_BOM\"]',?,'TEST-TODO','CONFIRMED','OPEN',1,'oa-leader-1')", taskId, messageId);
+    jdbc.update("UPDATE lp_quote_tech_task SET oa_assignment_version=1,external_task_status='PUBLISHED' WHERE id=?", taskId);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='PENDING',source_availability='UNCONFIRMED',assignee_user_id=NULL,oa_edit_allowed=1 WHERE product_id=? AND module_type='MANUFACTURING'", productId);
+  }
+
   @Test void missingPricesStayInTheManufacturingTechniciansOpenTodoAndCanBeFrozenTogether() {
     jdbc.update("INSERT INTO lp_oa_integration_message(source_system,environment,direction,request_id,interface_type,schema_version,occurred_at,raw_payload,payload_hash,allowed_business_units) VALUES('TEST','UNIT','OUTBOUND',?,'TASK_DISPATCH',1,NOW(3),'{}',REPEAT('b',64),'COMMERCIAL')", key);
     Long messageId = jdbc.queryForObject("SELECT id FROM lp_oa_integration_message WHERE request_id=?", Long.class, key);
     jdbc.update("INSERT INTO lp_quote_tech_oa_recipient(task_id,assignment_version,assignee_user_id,assignee_name,external_user_id,module_types_json,outbound_message_id,external_task_id,dispatch_status,todo_status,active_flag,leader_external_id) VALUES(?,1,101,'王工','oa-tech-1','[\"DRAWING_BOM\",\"MANUFACTURING\"]',?,'TEST-TODO','CONFIRMED','OPEN',1,'oa-leader-1')", taskId, messageId);
     jdbc.update("UPDATE lp_quote_tech_task SET oa_assignment_version=1,external_task_status='PUBLISHED' WHERE id=?", taskId);
     jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL,oa_edit_allowed=0 WHERE product_id=? AND module_type='PRICE'", productId);
-    service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(oaRecipients.current(taskId)).singleElement().satisfies(person -> {
       assertThat(person.modules()).containsExactly("DRAWING_BOM", "MANUFACTURING", "PRICE");
       assertThat(person.processingModules()).contains("PRICE");
@@ -263,7 +368,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(priceEntry.get(productId, null, LI).editable()).isFalse();
     completePrice(WANG);
     confirmC();
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(priceEntry.get(productId, null, WANG).moduleStatus()).isEqualTo("READY");
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), oaRecipients.current(taskId).getFirst(), saved.expectedVersion(), 101L);
     assertThat(codec.prices(frozen).items()).hasSize(1);
@@ -272,7 +377,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   }
 
   @Test void savedRawMaterialOpensMissingPriceForTheSameTechnicianBeforeTheWholeBomIsComplete() {
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(saved.issues()).isNotEmpty(); // 另一制造件尚待料号确认，不妨碍已知原材料补价。
     var price = repository.lockModules(productId).stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
     assertThat(price.getRequiredFlag()).isEqualTo(1);
@@ -294,7 +399,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw, scrap);
     if (rawPriced) jdbc.update("INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at) VALUES('210',?,'raw','kg',66,0,'TEST','2026-09-01','2027-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())", raw);
     if (scrapPriced) jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) VALUES('COMMERCIAL','2026-09',?,'scrap','FIXED',5,'{}','IMPORT','2026-09',?,'TEST',NOW(),'TEST',NOW())", scrap, "f".repeat(64));
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     var price = moduleMapper.selectByTaskId(taskId).stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
     assertThat(price.getRequiredFlag()).isEqualTo(rawPriced && scrapPriced ? 0 : 1);
     if (!rawPriced || !scrapPriced) {
@@ -327,12 +432,12 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='NOT_REQUIRED',source_availability='AVAILABLE' WHERE product_id=? AND module_type='PROFILE'", productId);
     var first = service.read(productId, null, ADMIN);
     assertThat(first.editable()).isTrue();
-    assertThatThrownBy(() -> adminDirect.save(taskId, new TechnicalDataAdminDirectSave.Request(null), ADMIN))
+    assertThatThrownBy(() -> httpBoundary(() -> adminDirect.save(taskId, new TechnicalDataAdminDirectSave.Request(null), ADMIN)))
         .hasMessageContaining("当前产品版本");
     var incomplete = adminDirect.save(taskId, new TechnicalDataAdminDirectSave.Request(first.expectedVersion()), ADMIN);
     assertThat(incomplete.effectiveVersionId()).isNull(); assertThat(incomplete.validation().valid()).isFalse();
     confirmC();
-    var saved = service.save(productId, request(service.read(productId, null, ADMIN), true), ADMIN);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, ADMIN), true), ADMIN);
     assertThat(saved.issues()).isEmpty();
     assertThat(service.read(productId, null, ADMIN).saved()).isEqualTo(saved.saved());
     completePrice(ADMIN);
@@ -361,7 +466,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(adminDirect.save(taskId, new TechnicalDataAdminDirectSave.Request(saved.expectedVersion()), ADMIN).effectiveVersionId()).isEqualTo(effective.getId());
     var later = request(saved, true);
     later.setExpectedVersion(service.read(productId, null, ADMIN).expectedVersion());
-    assertThatThrownBy(() -> service.save(productId, later, ADMIN)).hasMessageContaining("未分派");
+    assertThatThrownBy(() -> saveAndCheck(productId, later, ADMIN)).hasMessageContaining("未分派");
   }
 
   @Test void directSaveRejectsAssignedTasksAndNonAdminWithoutPublishingAnything() {
@@ -378,6 +483,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @AfterEach void clearActor() { org.springframework.security.core.context.SecurityContextHolder.clearContext(); }
 
   @BeforeEach void fixture() throws Exception {
+    TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
     key = "TW09-" + UUID.randomUUID().toString().substring(0, 8);
     jdbc.update("INSERT INTO oa_form(oa_no,accounting_period_month,business_unit_type) VALUES(?,'2026-09','COMMERCIAL')", key);
     Long formId = jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?", Long.class, key);
@@ -403,14 +509,14 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Test void partialSaveSurvivesFinanceResolutionAndComposesExactParentsWithoutMultiplyingSingleWeightTwice() {
     var first = service.read(productId, null, WANG);
     assertThat(first.source().nodes()).extracting(node -> node.state().name()).containsExactly("U9_READY", "MISSING_RAW", "MISSING_RAW", "WAIT_FINANCE");
-    var partial = service.save(productId, request(first, true), WANG);
+    var partial = saveAndCheck(productId, request(first, true), WANG);
     assertThat(partial.priceRequirements()).hasSize(1).allSatisfy(row -> assertThat(row.status()).isEqualTo("MISSING_PRICE"));
     assertThat(partial.issues()).isNotEmpty(); assertThat(partial.bomComposed()).isFalse();
     assertThat(validation.validate(taskId, 101L, WANG).valid()).isFalse();
     confirmC();
     var current = service.read(productId, null, WANG);
     assertThat(current.saved()).isEqualTo(partial.saved());
-    var saved = service.save(productId, request(current, true), WANG);
+    var saved = saveAndCheck(productId, request(current, true), WANG);
     assertThat(saved.source()).as("单纯保存原材料不能改动图库或 U9 来源").isEqualTo(current.source());
     assertThat(saved.issues()).isEmpty(); assertThat(saved.bomComposed()).isTrue();
     assertThat(saved.calculationInputs()).allSatisfy(row -> {
@@ -426,7 +532,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(validation.validate(taskId, 101L, WANG).issues()).anySatisfy(issue -> assertThat(issue.moduleType()).isEqualTo("PRICE"));
     completePrice(WANG);
     assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
-    assertThat(service.save(productId, request(service.read(productId, null, WANG), true), WANG).bomComposed()).isTrue();
+    assertThat(saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG).bomComposed()).isTrue();
   }
 
   @Test void missingDrawingNetWeightUsesMatchedU9WeightForDisplaySavingAndHistoricalVersion() {
@@ -439,7 +545,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
           assertThat(row.sourceNetWeight()).isEqualByComparingTo("10.5");
           assertThat(row.sourceNetWeightUnit()).isEqualTo("g");
         });
-    var saved = service.save(productId, request(current, true), WANG);
+    var saved = saveAndCheck(productId, request(current, true), WANG);
     assertThat(saved.saved().items().stream().filter(row -> (key + "-B").equals(row.parentMaterialNo())))
         .hasSize(2).allSatisfy(row -> {
           var input = TechnicalDataManufacturingRules.calculationInput(row);
@@ -459,7 +565,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   }
 
   @Test void deletingDraftRawClearsCompositionAndCannotSubmitAnEmptyGapWhileFrozenSnapshotSurvivesReturn() {
-    confirmC(); var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    confirmC(); var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
     var person = new Recipient(1L, taskId, 1, 101L, "王工", "wang", "FILL", List.of("DRAWING_BOM", "MANUFACTURING", "PRICE"), 1L,
         "todo", "CONFIRMED", "OPEN", null, "工程部", "leader", "王总", null, 0, 0, null, true, null, null, "T-TEST", null);
@@ -467,7 +573,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     String fingerprint = frozen.getContentFingerprint();
     assertThat(service.read(productId, null, WANG).editable()).isFalse();
     versions.restore(repository.lockProduct(productId).orElseThrow(), person, frozen.getId(), 101L);
-    var removed = service.save(productId, request(service.read(productId, null, WANG), false), WANG);
+    var removed = saveAndCheck(productId, request(service.read(productId, null, WANG), false), WANG);
     assertThat(removed.saved().items()).isEmpty(); assertThat(removed.issues()).isNotEmpty(); assertThat(removed.bomComposed()).isFalse();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=?", Long.class, sourceId)).isZero();
     assertThat(jdbc.queryForObject("SELECT composition_fingerprint FROM lp_quote_bom_supplement_version WHERE id=?", String.class, sourceId)).isNull();
@@ -479,7 +585,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Test void returnedUnchangedManufacturingDoesNotRebuildTheDrawingAndKeepsItsOriginalMaterialEvidence() {
     confirmC();
     var input = request(service.read(productId, null, WANG), true);
-    var saved = service.save(productId, input, WANG);
+    var saved = saveAndCheck(productId, input, WANG);
     completePrice(WANG);
     var person = new Recipient(1L, taskId, 1, 101L, "王工", "wang", "FILL", List.of("DRAWING_BOM", "MANUFACTURING", "PRICE"), 1L,
         "todo", "CONFIRMED", "OPEN", null, "工程部", "leader", "王总", null, 0, 0, null, true, null, null, "T-TEST", null);
@@ -488,7 +594,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     jdbc.update("UPDATE lp_material_master_raw SET import_batch_id=? WHERE material_code=?", key + "-NEXT", key + "-RAW");
     var composition = jdbc.queryForObject("SELECT composition_fingerprint FROM lp_quote_bom_supplement_version WHERE id=?", String.class, sourceId);
     input.setExpectedVersion(repository.findProduct(productId).orElseThrow().getRowVersion());
-    var unchanged = service.save(productId, input, WANG);
+    var unchanged = saveAndCheck(productId, input, WANG);
     assertThat(unchanged.saved()).isEqualTo(saved.saved());
     assertThat(unchanged.issues()).isEmpty();
     assertThat(jdbc.queryForObject("SELECT composition_fingerprint FROM lp_quote_bom_supplement_version WHERE id=?", String.class, sourceId)).isEqualTo(composition);
@@ -500,13 +606,13 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Test void authorizationOriginSpoofingAndDuplicateParentAreRejectedAndAdminCannotWrite() {
     var state = service.read(productId, null, WANG);
     assertThat(service.read(productId, null, LI).editable()).isFalse();
-    assertThatThrownBy(() -> service.save(productId, request(state, true), LI)).hasMessageContaining("未分派给本人");
+    assertThatThrownBy(() -> saveAndCheck(productId, request(state, true), LI)).hasMessageContaining("未分派给本人");
     var duplicate = request(state, true); duplicate.setItems(List.of(duplicate.getItems().getFirst(), duplicate.getItems().getFirst()));
-    assertThatThrownBy(() -> service.save(productId, duplicate, WANG)).hasMessageContaining("只能补一种原材料");
+    assertThatThrownBy(() -> saveAndCheck(productId, duplicate, WANG)).hasMessageContaining("只能补一种原材料");
     var forged = request(state, true); forged.getItems().getFirst().unknown("netWeightKg", "0.001");
-    assertThatThrownBy(() -> service.save(productId, forged, WANG)).hasMessageContaining("来源字段");
-    assertThatThrownBy(() -> service.save(productId, request(state, true), ADMIN)).hasMessageContaining("未分派");
-    var saved = service.save(productId, request(state, true), WANG);
+    assertThatThrownBy(() -> saveAndCheck(productId, forged, WANG)).hasMessageContaining("来源字段");
+    assertThatThrownBy(() -> saveAndCheck(productId, request(state, true), ADMIN)).hasMessageContaining("未分派");
+    var saved = saveAndCheck(productId, request(state, true), WANG);
     assertThat(repository.findVersion(saved.versionId()).orElseThrow().getUpdatedBy()).isEqualTo(101L);
     assertThat(jdbc.queryForObject("SELECT assignee_user_id FROM lp_quote_tech_module WHERE product_id=? AND module_type='MANUFACTURING'", Long.class, productId)).isEqualTo(101L);
   }
@@ -530,7 +636,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void quoteViewerReadsSubmittedManufacturingDetailsButNeverTheTechnicianDraft() {
     confirmC();
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
     assertThat(service.readQuote(itemId, "2026-09", ADMIN).saved()).isNull();
     assertThat(moduleMapper.selectByTaskId(taskId).stream().filter(row -> Set.of("DRAWING_BOM", "MANUFACTURING", "PRICE").contains(row.getModuleType())))
@@ -558,7 +664,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       assertThat(row.grossWeightKg()).isEqualByComparingTo("0.012");
     });
     var deniedSave = request(saved, true); deniedSave.setExpectedVersion(viewed.expectedVersion());
-    assertThatThrownBy(() -> service.save(productId, deniedSave, ADMIN)).hasMessageContaining("未分派");
+    assertThatThrownBy(() -> saveAndCheck(productId, deniedSave, ADMIN)).hasMessageContaining("未分派");
   }
 
   @Test void quoteManufacturingReadKeepsActorBusinessUnitAndMonthBoundaries() {
@@ -575,7 +681,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   }
 
   @Test void fulfilledFormalRequirementStopsConsumingRetainedTechnicalDraft() {
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     var module = moduleMapper.selectByTaskId(taskId).stream().filter(row -> "MANUFACTURING".equals(row.getModuleType())).findFirst().orElseThrow();
     module.setRequiredFlag(0); module.setSourceAvailability("AVAILABLE"); module.setModuleStatus("NOT_REQUIRED");
     moduleMapper.updateById(module);
@@ -594,7 +700,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
         + "VALUES('COMMERCIAL','2026-09',?,'kg scrap','FIXED',5,'{}','IMPORT','2026-09',?,'MPP12',NOW(),'MPP12',NOW())",scrap,"e".repeat(64));
     jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'克',1,'COMMERCIAL',NOW(),NOW())",key+"-RAW",scrap);
     confirmC();
-    var saved = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(saved.issues()).isEmpty();
     var source = jdbc.queryForMap("SELECT path,qty_per_top FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=? AND material_code=? ORDER BY line_no LIMIT 1",sourceId,key+"-B");
     var date = LocalDateTime.of(2026,9,24,12,0);
@@ -652,7 +758,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void sameManufacturedComponentIsOfferedFromSiblingWithoutCopyingOtherComponentsOrWritingOnRead() throws Exception {
     confirmC();
-    var first = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var first = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     long originalProduct = productId;
     String originalKey = key;
     createSibling();
@@ -670,7 +776,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     input.setGrossWeightKg(reference.grossWeightKg()); input.setNetLengthMm(reference.netLengthMm());
     input.setReuseReference(reference.sourceReference());
     var write = request(response, false); write.setItems(List.of(input));
-    var partial = service.save(productId, write, WANG);
+    var partial = saveAndCheck(productId, write, WANG);
     assertThat(partial.saved().items()).singleElement().satisfies(row -> {
       assertThat(row.sourceVersionId()).isEqualTo(sourceId);
       assertThat(row.sourceReference()).isEqualTo(reference.sourceReference());
@@ -684,7 +790,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
         && !row.sourceNodeId().equals(reference.parentSourceNodeId())).findFirst().orElseThrow().sourceNodeId());
     other.setRawMaterialNo(originalKey + "-RAW"); other.setGrossWeightKg(new BigDecimal("0.013")); other.setNetLengthMm(BigDecimal.TEN);
     var complete = request(partial, false); complete.setItems(List.of(input, other));
-    var result = service.save(productId, complete, WANG);
+    var result = saveAndCheck(productId, complete, WANG);
     assertThat(result.issues()).isEmpty(); assertThat(result.bomComposed()).isTrue();
     assertThat(result.saved().items()).hasSize(2);
     assertThat(result.saved().items().getFirst().sourceReference()).isEqualTo(reference.sourceReference());
@@ -698,7 +804,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void siblingReuseRejectsChangedSourceAndHidesAnotherPersonsDraft() throws Exception {
     confirmC();
-    var original = service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    var original = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     long ownerId = productId;
     createSibling();
     var response = service.read(productId, null, WANG);
@@ -714,13 +820,13 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     input.setParentSourceNodeId(reference.parentSourceNodeId()); input.setRawMaterialNo(reference.rawMaterialNo());
     input.setGrossWeightKg(reference.grossWeightKg()); input.setNetLengthMm(reference.netLengthMm()); input.setReuseReference(reference.sourceReference());
     var write = request(response, false); write.setItems(List.of(input));
-    assertThatThrownBy(() -> service.save(productId, write, WANG)).hasMessageContaining("引用的制造件资料已变化");
+    assertThatThrownBy(() -> saveAndCheck(productId, write, WANG)).hasMessageContaining("引用的制造件资料已变化");
     assertThat(service.read(productId, null, WANG).saved()).isNull();
     assertThat(service.read(productId, null, WANG).reusedItems()).isEmpty(); // 同一制造件不同用量，不能任取一行。
   }
 
   @Test void siblingReuseRequiresMatchingNetWeightAndLiveSource() throws Exception {
-    confirmC(); service.save(productId, request(service.read(productId, null, WANG), true), WANG);
+    confirmC(); saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     long ownerId = productId, ownerSource = sourceId;
     createSibling();
     assertThat(service.read(productId, null, WANG).reusedItems()).hasSize(1);

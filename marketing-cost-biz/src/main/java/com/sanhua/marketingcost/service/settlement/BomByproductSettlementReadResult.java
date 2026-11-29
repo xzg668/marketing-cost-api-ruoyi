@@ -6,9 +6,13 @@ import java.util.List;
 public record BomByproductSettlementReadResult(
     List<BomSettlementByproduct> byproducts,
     List<BomSettlementScrapRef> scrapRefs,
-    List<String> warnings) {
+    List<String> warnings,List<String> inputIssues) {
 
+  public BomByproductSettlementReadResult(List<BomSettlementByproduct> byproducts,List<BomSettlementScrapRef> scrapRefs,List<String> warnings) {
+    this(byproducts,scrapRefs,warnings,List.of());
+  }
   public BomByproductSettlementReadResult {
+    inputIssues=inputIssues==null?List.of():List.copyOf(inputIssues);
     byproducts = byproducts == null ? List.of() : List.copyOf(byproducts);
     scrapRefs = scrapRefs == null ? List.of() : List.copyOf(scrapRefs);
     warnings = warnings == null ? List.of() : List.copyOf(warnings);

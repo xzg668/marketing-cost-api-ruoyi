@@ -37,6 +37,15 @@ class TechnicalPriceCostingSourcesTest {
     when(approvals.requireSource(context, owner)).thenReturn(new TechnicalDataCostingSources.Source("PRICE", null, product, version, 39L));
   }
 
+  @Test void specificationSourceUsesActualRecordScopeWithoutInventingAMaterialCode() {
+    String claim=com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim("","BOX-SPEC","210","COMMERCIAL","只","CNY");
+    when(jdbc.queryForList(contains("SELECT spec_model,unit"),any(Object[].class))).thenReturn(List.of(java.util.Map.of("spec_model","BOX-SPEC","unit","只")));
+    when(claims.find(claim)).thenReturn(new TechnicalDataPriceOwner(claim,5L,20L,30L,"张工","APPROVED","APPROVED",39L,"210","COMMERCIAL","只","CNY","SOURCE-PRODUCT"));
+    var result=service.require(context,new TechnicalPriceCostingSources.Reference("","FIXED",80L,"TECH:39"));
+    assertThat(result.price().materialNo()).isEmpty();assertThat(result.price().priceRecordId()).isEqualTo(80L);
+    verify(claims).find(claim);verify(claims,never()).find("");
+  }
+
   @Test void sharedPriceKeepsOriginalProductAndBothApprovedVersionsAcrossMonths() {
     var result = service.require(context, reference).price();
     assertThat(result.productId()).isEqualTo(20L);

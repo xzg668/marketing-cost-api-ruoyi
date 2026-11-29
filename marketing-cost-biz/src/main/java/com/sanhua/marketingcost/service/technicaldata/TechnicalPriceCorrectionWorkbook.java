@@ -85,7 +85,7 @@ public class TechnicalPriceCorrectionWorkbook {
                   "",
                   "",
                   item.materialNo(),
-                  "",
+                  item.specification()==null?"":item.specification(),
                   item.unit(),
                   item.formula(),
                   p == null ? "" : decimal(p.blankWeight(), multiplier),
@@ -206,7 +206,8 @@ public class TechnicalPriceCorrectionWorkbook {
           throw new IllegalArgumentException(
               "工作表 " + dataSheet + " 第 " + (n + 1) + " 行补录归属错误或重复：" + key);
         if (!Objects.equals(source.organizationCode(), value(row, columns, "组织"))
-            || !Objects.equals(source.unit(), value(row, columns, "单位")))
+            || !Objects.equals(source.unit(), value(row, columns, "单位"))
+            || source.specification()!=null && !Objects.equals(source.specification(),value(row,columns,"规格型号")))
           throw new IllegalArgumentException(
               "工作表 " + dataSheet + " 第 " + (n + 1) + " 行组织或采购单位不符合原需求，不能串用其他取价条件");
         var model = new PriceItemExcelImportRow();

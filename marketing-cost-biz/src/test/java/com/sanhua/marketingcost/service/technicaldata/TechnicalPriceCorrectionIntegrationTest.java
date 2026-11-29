@@ -233,6 +233,10 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
       next.setFormula("第二技术公式");
       request.setItems(List.of(entry, next));
     }
+    if(test.getTestMethod().orElseThrow().getName().startsWith("specification")) {
+      when(requirements.check(any(),any())).thenReturn(new TechnicalDataPriceRequirementsResponse(List.of(
+          new TechnicalDataPriceRequirement("key","","包装","型号","210","只","CNY",List.of("PACKAGE"),"MISSING",null,"缺价",material+"-SPEC")),List.of(),"basis"));
+    }
     var saved = prices.save(productId, request, WANG);
     var person =
         new com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository
@@ -330,6 +334,22 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
     var newBasis = json.readTree(calculations.selectById(revised.resultRefId()).getInputSnapshotJson()).path("context").path("financial").path("factors").path("AVG|1#CU");
     assertThat(new java.math.BigDecimal(oldBasis.path("price").asText())).isEqualByComparingTo("90");
     assertThat(new java.math.BigDecimal(newBasis.path("price").asText())).isEqualByComparingTo("100");
+    assertThat(repository.findVersion(versionId).orElseThrow().getPriceItemsJson()).isEqualTo(frozen);
+  }
+
+  @Test
+  void specificationFormulaExportImportKeepsBlankCodeAndRejectsChangedSpecification() throws Exception {
+    byte[] file=edited("12",null,null);
+    try(var book=new XSSFWorkbook(new ByteArrayInputStream(file))) {
+      assertThat(book.getSheetAt(0).getRow(1).getCell(6).getStringCellValue()).isEmpty();
+      assertThat(book.getSheetAt(0).getRow(1).getCell(7).getStringCellValue()).isEqualTo(material+"-SPEC");
+    }
+    assertThatThrownBy(()->imports.preview(command(edited("12",7,"OTHER-SPEC"),null))).hasMessageContaining("原需求");
+    var preview=imports.preview(command(file,null));assertThat(preview.isCanConfirm()).as(preview.getErrors().toString()).isTrue();
+    var imported=imports.confirm(command(file,preview.getFileSha256()));var result=imported.getTechnicalResults().getFirst();
+    assertThat(result.status()).as(result.message()).isEqualTo("AVAILABLE");
+    var row=linkedRows.selectById(result.linkedItemId());assertThat(row.getMaterialCode()).isEmpty();assertThat(row.getSpecModel()).isEqualTo(material+"-SPEC");
+    assertThat(corrections.get(key,itemId,"2026-09").items()).isEmpty();
     assertThat(repository.findVersion(versionId).orElseThrow().getPriceItemsJson()).isEqualTo(frozen);
   }
 

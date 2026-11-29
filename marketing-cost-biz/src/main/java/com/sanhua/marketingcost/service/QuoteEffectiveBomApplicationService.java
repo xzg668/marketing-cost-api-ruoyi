@@ -6,6 +6,10 @@ import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomCostingCan
 /** 核算工作台第 1 步的单产品本次计价 BOM 应用服务。 */
 public interface QuoteEffectiveBomApplicationService {
 
+  com.sanhua.marketingcost.service.effectivebom.EffectiveBomPreview previewInput(
+      com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext context,
+      java.util.List<com.sanhua.marketingcost.entity.BomRawHierarchy> rows);
+
   com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope materialShapeScope(String oaNo, Long oaFormItemId);
 
   QuoteEffectiveBomResponse getEffectiveBom(String oaNo, Long oaFormItemId);
@@ -22,7 +26,6 @@ public interface QuoteEffectiveBomApplicationService {
   QuoteEffectiveBomCostingCandidate prepareRepriceCandidate(
       com.sanhua.marketingcost.service.reprice.MonthlyRepriceCalculation calculation);
 
-  QuoteEffectiveBomCostingCandidate prepareTechnicalCandidate(String oaNo, Long oaFormItemId, String month);
 
   QuoteEffectiveBomCostingCandidate prepareCostingCandidate(
       String oaNo, Long oaFormItemId);

@@ -141,7 +141,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     } catch (com.sanhua.marketingcost.service.EffectiveTechnicalDataException pendingApproval) {
       // 未获批准的补录不能复用旧成功；继续逐项检查并返回实际资料缺口。
     } catch (RuntimeException exception) {
-      return failure(context, "INPUT_CHECK", exception, true);
+      return failure(context, "INPUT_CHECK", "checkInputsAndReuse", exception, true);
     }
     return withSourceCheck(context, executeStages(context, true, false));
   }
@@ -181,40 +181,47 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       // 审批尚未齐全仍可检查 BOM/价格缺口；正式成本阶段必须再次核验批准输入。
       return executeStages(context, false, includeSavedCostRun);
     } catch (RuntimeException exception) {
-      return failure(context, "INPUT_CHECK", exception, false);
+      return failure(context, "INPUT_CHECK", "checkInputsAndReuse", exception, false);
     }
     return executeStages(context, false, includeSavedCostRun);
   }
 
   private ProductCostingResult executeStages(ProductCostingContext scope, boolean preparationOnly, boolean includeSavedCostRun) {
     String stage = STEP_BOM;
+    var trace = new StageTimings(scope, preparationOnly);
     try {
       if (costItems != null) {
         costItems.requireQuoteOemRate(scope.form(), scope.item(), scope.productCode(), scope.periodMonth());
       }
       // 财务确认刚生成的完整价格仍有效时，沿用它所属的计价行；重新启动工作台
       // 会清空该指针并重复生成 BOM/两侧价格。资料变化时仍走完整准备链。
+      trace.begin("currentForCosting");
       QuotePricePrepareWorkbenchResponse prices =
           pricePrepareService.currentForCosting(scope.oaNo(), scope.itemId(), scope.periodMonth());
+      trace.begin(prices == null ? "launchWorkbench" : "getWorkbench");
       QuoteCostingWorkbenchResponse workbench =
           prices == null
               ? costingWorkbenchService.launchWorkbench(scope.oaNo(), scope.itemId())
               : costingWorkbenchService.getWorkbench(scope.oaNo(), scope.itemId());
+      trace.begin("checkBom");
       ProductCostingResult bomBlocked = bomBlock(scope, workbench);
       if (bomBlocked != null) {
         return bomBlocked;
       }
       // BOM 行生成后再同步本轮实际涉及的料号，避免前置同步读取上一轮成本行。
+      trace.begin("syncProduct");
       materialMasterSyncService.syncProduct(scope.oaNo(), scope.itemId(), scope.periodMonth());
 
       stage = STEP_PRICE;
       QuotePricePrepareGenerateRequest priceRequest = new QuotePricePrepareGenerateRequest();
       priceRequest.setPeriodMonth(scope.periodMonth());
       if (prices == null) {
+        trace.begin(preparationOnly ? "checkPriceSources" : "generatePrices");
         prices = preparationOnly
             ? pricePrepareService.checkPriceSources(scope.oaNo(), scope.itemId(), priceRequest)
             : pricePrepareService.generate(scope.oaNo(), scope.itemId(), priceRequest);
       }
+      trace.begin("checkPrices");
       ProductCostingResult priceBlocked = priceBlock(scope, prices, preparationOnly);
       if (priceBlocked != null) {
         return priceBlocked;
@@ -223,15 +230,18 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       String prepareNo = null;
       if (!preparationOnly) {
         prepareNo = required(readiness.getPrepareNo(), "最终价格批次");
+        trace.begin("bindPriceFingerprint");
         stateService.bindCurrentPriceFingerprint(
             scope.oaNo(), scope.itemId(), scope.periodMonth(), prepareNo);
       }
 
       stage = STEP_COST;
+      trace.begin("technicalSourceCheck");
       var sourceCheck = technicalSources.afterCosting(scope);
       var technicalBlocked = technicalBlock(scope, sourceCheck);
       if (technicalBlocked != null) return technicalBlocked;
       if (preparationOnly) {
+        trace.begin("resolveRevision");
         scope = contextResolver.resolveRevision(scope);
         var prepared = base(scope);
         prepared.setPipelineStatus("READY");
@@ -242,16 +252,19 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         return prepared;
       }
       // 使用价格准备事务记录的输入修订，不能把较晚的基价版本贴在旧价格上。
+      trace.begin("verifyPriceRevision");
       String priceRevision = required(prices.getSourceRevision(), "价格准备输入修订");
       if (!priceRevision.equals(contextResolver.resolveRevision(scope).sourceRevision())) {
         throw new org.springframework.dao.ConcurrencyFailureException("价格准备后上游业务输入已变化，请重新发起核算");
       }
       scope = scope.withRevision(priceRevision);
+      trace.begin("requireCostPublication");
       oaWorkflowAccess.requireCostPublication(scope.form().getId(), scope.itemId());
       QuoteCostRunTrialRequest costRequest = new QuoteCostRunTrialRequest();
       costRequest.setPeriodMonth(scope.periodMonth());
       costRequest.setPricePrepareNo(prepareNo);
       costRequest.setSourceRevision(scope.sourceRevision());
+      trace.begin("runToSuccess");
       QuoteCostRunWorkbenchResponse cost =
           costRunService.runToSuccess(
               scope.oaNo(), scope.itemId(), costRequest, scope.initiatedBy());
@@ -271,15 +284,66 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       if (includeSavedCostRun) result.setSavedCostRun(cost);
       return result;
     } catch (RuntimeException exception) {
-      return failure(scope, stage, exception, preparationOnly);
+      String operation = trace.operation;
+      trace.begin("failureHandling");
+      return failure(scope, stage, operation, exception, preparationOnly);
+    } finally {
+      trace.finish();
+    }
+  }
+
+  private static final class StageTimings {
+    private final String previousItem = org.slf4j.MDC.get("costingItem");
+    private final String item;
+    private final boolean preparationOnly;
+    private final long started = System.nanoTime();
+    private long last = started;
+    private String operation = "requireQuoteOemRate";
+    private final java.util.StringJoiner timings = new java.util.StringJoiner(" ");
+
+    StageTimings(ProductCostingContext scope, boolean preparationOnly) {
+      item = scope.oaNo() + "/" + scope.itemId() + "/" + scope.productCode() + "/" + scope.periodMonth();
+      this.preparationOnly = preparationOnly;
+      org.slf4j.MDC.put("costingItem", item);
+    }
+
+    void begin(String next) {
+      long now = System.nanoTime();
+      timings.add(operation + "=" + (now - last) / 1_000_000);
+      last = now;
+      operation = next;
+    }
+
+    void finish() {
+      begin("done");
+      try {
+        log.info("产品核算耗时 costingItem={} preparationOnly={} totalMs={} stepsMs=[{}]",
+            item, preparationOnly, (last - started) / 1_000_000, timings);
+      } finally {
+        if (previousItem == null) org.slf4j.MDC.remove("costingItem");
+        else org.slf4j.MDC.put("costingItem", previousItem);
+      }
     }
   }
 
   private ProductCostingResult failure(
       ProductCostingContext scope,
       String stage,
+      String operation,
       RuntimeException exception,
       boolean preparationOnly) {
+    var failure = failurePolicy.classify(stage, exception);
+    if (!failure.blocked()) {
+      java.sql.SQLException sql = null;
+      for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+        if (cause instanceof java.sql.SQLException found) { sql = found; break; }
+      }
+      log.error("产品核算异常 oaNo={} itemId={} product={} month={} preparationOnly={} stage={} operation={} "
+              + "errorCode={} retryable={} sqlState={} dbErrorCode={}",
+          scope.oaNo(), scope.itemId(), scope.productCode(), scope.periodMonth(), preparationOnly, stage,
+          operation, failure.errorCode(), failure.retryable(), sql == null ? null : sql.getSQLState(),
+          sql == null ? null : sql.getErrorCode(), exception);
+    }
     try {
       // 原补录退回或财务确认失效时，不能用失败前的输入版本冒充本次成功。
       ProductCostingResult concurrent =
@@ -289,7 +353,6 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       // 故障后的并发结果探测不能覆盖本次真正的错误及其重试属性。
       if (lookupFailure != exception) exception.addSuppressed(lookupFailure);
     }
-    var failure = failurePolicy.classify(stage, exception);
     if (failure.blocked()) {
       return blocked(
           scope,

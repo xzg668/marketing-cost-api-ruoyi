@@ -52,6 +52,8 @@ public final class OriginalRuleSignature {
         .append("，单价变动").append(number(proof.priceStep()));
     if (proof != null && proof.rounding() != null) description.append("（舍入前），按原公式 ROUND(续算价, ")
         .append(proof.rounding().scale()).append(") 取整");
+    if (proof != null && proof.usesNetDeltaTolerance())
+      description.append("（平均档差，以未税档差容差 0.0001 核对，外推未税单价保留四位）");
     return description.toString();
   }
 
@@ -61,6 +63,8 @@ public final class OriginalRuleSignature {
         band(proof.anchor()), number(proof.factorStep()), number(proof.priceStep()), proof.taxIncluded())
         : Arrays.asList(band(proof.anchor()), number(proof.factorStep()), number(proof.priceStep()), proof.taxIncluded(),
             number(proof.rounding().anchorBeforeRounding()), proof.rounding().scale());
+    if (proof != null && proof.usesNetDeltaTolerance())
+      extrapolation = List.of(proof.basis(), extrapolation);
     return hash(List.of("RANGE", rule.taxIncluded(), rule.factorKey(), rule.factorUnit(),
         rule.bands().stream().map(this::band).toList(), extrapolation));
   }

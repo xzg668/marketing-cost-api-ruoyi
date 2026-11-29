@@ -34,6 +34,22 @@ class QuoteFinanceSourceBoundaryTest {
         .read(eq("COMMERCIAL"),eq("2026-11"),eq(174L),anyCollection());
     return target;
   }
+  @Test void writeTransactionsCheckSchemaOnceAndRecheckOnTheNextTransaction() {
+    var jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+    when(jdbc.queryForObject(anyString(), eq(Integer.class))).thenReturn(4, 0);
+    var inputs = new QuoteMaterialShapeInputs(jdbc);
+    for (boolean expected : List.of(true, false)) {
+      org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+      org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+      try {
+        org.assertj.core.api.Assertions.assertThat(inputs.installed()).isEqualTo(expected);
+        org.assertj.core.api.Assertions.assertThat(inputs.installed()).isEqualTo(expected);
+      } finally {
+        org.springframework.transaction.support.TransactionSynchronizationManager.clear();
+      }
+    }
+    verify(jdbc, times(2)).queryForObject(anyString(), eq(Integer.class));
+  }
   @Test void ordinaryPurchasedWiresWithMultipleUnclassifiedSourcesKeepOriginalPriceAndMonthlyScope() {
     var wires=List.of(item("301040002"),item("301040638"));
     assertThat(target(List.of()).priceScopes(context,wires)).isEmpty();

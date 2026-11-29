@@ -111,8 +111,10 @@ public final class MonthlyLegacyLinkedPriceSource {
         String key=request.priceOrgCode()+":"+condition(request);
         var financial=financialCache.computeIfAbsent(key,ignored->captureFinancial(context,request));
         if(financial.failure()!=null)throw financial.failure();
-        factors=new PriceFactorContext(request.materialCode(),
-            new PriceMonthSelection(context.month().toString(),financial.snapshot().scope().priceMonth()),financial.snapshot(),null);
+        var factorMonths=new PriceMonthSelection(context.month().toString(),financial.snapshot().scope().priceMonth());
+        factors=request.family().specificationOnly()
+            ? PriceFactorContext.forSpecification(request.family().specification(),factorMonths,financial.snapshot())
+            : new PriceFactorContext(request.materialCode(),factorMonths,financial.snapshot(),null);
         var board=request.conditions().boardTerms();
         if("220".equals(request.priceOrgCode()) && board!=null)
           factors=factors.withBoardInputs(new BoardPriceInputs(board.sus304PricePerTon(),board.sus316lPricePerTon(),board.finalTender()));
@@ -206,9 +208,13 @@ public final class MonthlyLegacyLinkedPriceSource {
       if(month==null)month=new PriceMonthSelection(context.month().toString(),context.month().toString());
       for(var batch:batches(organization.getValue().keySet())) {
         var byCode=new HashMap<String,List<PriceLinkedItem>>();
-        rules.rules(context.businessUnitType(),organization.getKey(),month.sourceMonth(),context.month().toString(),context.priceAsOfTime().toLocalDate(),batch)
-            .stream().filter(row->specialMonth==null||specialMonth.equals(row.getPricingMonth())).forEach(row->byCode.computeIfAbsent(row.getMaterialCode().trim(),ignored->new ArrayList<>()).add(row));
-        var ratioCodes = byCode.keySet().stream().map(SupplierSupplyRatioNormalizeUtils::normalizeToNull)
+        var found=new ArrayList<PriceLinkedItem>();
+        var codes=batch.stream().filter(code->!code.isBlank()).toList();
+        if(!codes.isEmpty())found.addAll(rules.rules(context.businessUnitType(),organization.getKey(),month.sourceMonth(),context.month().toString(),context.priceAsOfTime().toLocalDate(),codes));
+        if(batch.contains(""))for(var specs:batches(organization.getValue().get("").stream().map(request->request.family().specification()).toList()))
+          found.addAll(rules.specifications(context.businessUnitType(),organization.getKey(),month.sourceMonth(),context.month().toString(),context.priceAsOfTime().toLocalDate(),specs));
+        found.stream().filter(row->specialMonth==null||specialMonth.equals(row.getPricingMonth())).forEach(row->byCode.computeIfAbsent(Objects.toString(row.getMaterialCode(),"").trim(),ignored->new ArrayList<>()).add(row));
+        var ratioCodes = byCode.keySet().stream().map(SupplierSupplyRatioNormalizeUtils::normalizeToNull).filter(Objects::nonNull)
             .collect(java.util.stream.Collectors.toCollection(TreeSet::new));
         var capturedRatios=new HashMap<String,List<SupplierSupplyRatio>>();
         if(!ratioCodes.isEmpty())ratios.ratios(context.businessUnitType(),context.priceAsOfTime().toLocalDate(),ratioCodes)
@@ -242,11 +248,17 @@ public final class MonthlyLegacyLinkedPriceSource {
     String explicit=SupplierSupplyRatioNormalizeUtils.normalizeToNull(request.family().requestedSupplierCode());
     return LinkedPriceRuleVersions.current(rows.stream()
         .filter(row->request.matchesSpecification(row.getSpecModel()))
+        .filter(row->!request.family().specificationOnly() || request.family().unit().equals(row.getUnit()))
         .filter(row->explicit==null || explicit.equals(SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode()))).toList());
   }
 
   private Financial captureFinancial(Context context,MonthlyPriceRequest request) {
-    try{return new Financial(finance.readEffective(new FinanceFactorImportContext(context.businessUnitType(),request.priceOrgCode(),context.month().toString(),null,null),condition(request),request.materialCode()).financial(),null);}
+    try{
+      var scope=new FinanceFactorImportContext(context.businessUnitType(),request.priceOrgCode(),context.month().toString(),null,null);
+      return new Financial((request.family().specificationOnly()
+          ? finance.readEffectiveForSpecification(scope,condition(request),request.family().specification())
+          : finance.readEffective(scope,condition(request),request.materialCode())).financial(),null);
+    }
     catch(IllegalArgumentException | IllegalStateException invalid){return new Financial(null,invalid);}
   }
   private static FactorPriceScope.Condition condition(MonthlyPriceRequest request) {

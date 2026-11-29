@@ -103,9 +103,10 @@ public class TechnicalDataSubmissionRemark {
 
     List<String> sections = new ArrayList<>();
     for (TechnicalDataModuleType type : scope) {
-      String value = brief ? brief(type, details, supplements) : switch (type) {
+      String value = coveredByBom(type, details) ? "随完整BOM提供" : brief ? brief(type, details, supplements) : switch (type) {
         case PROFILE -> profile(details, optionalFees(supplements)) + plateMaterial(supplements);
-        case DRAWING_BOM -> drawing(object(supplements, "drawingBom"));
+        case DRAWING_BOM -> supplements.hasNonNull("technicalBom") ? completeBom(object(supplements,"technicalBom"),false)
+            : drawing(object(supplements, "drawingBom"));
         case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"));
         case PACKAGE -> packaging(details, object(supplements, "packaging"));
         case AUXILIARY -> auxiliary(details);
@@ -115,7 +116,8 @@ public class TechnicalDataSubmissionRemark {
         case PRICE -> prices(details, object(supplements, "prices"));
       };
       if (value.isBlank()) throw invalid(type.displayName() + "缺少实际内容");
-      String label = brief && type == TechnicalDataModuleType.DRAWING_BOM ? "图库" : type.displayName();
+      String label = type == TechnicalDataModuleType.DRAWING_BOM
+          ? supplements.hasNonNull("technicalBom") ? "BOM补录" : brief ? "图库" : type.displayName() : type.displayName();
       sections.add(label + "[" + value + "]");
     }
     // 意见只写能识别本次变更的摘要；完整字段和来源保存在冻结快照，通过工作台链接查看。
@@ -133,6 +135,7 @@ public class TechnicalDataSubmissionRemark {
             + (fees.hasNonNull("unitDepreciationFee") ? "/折旧" + optionalFee(fees, "unitDepreciationFee") : "") + "元/件" + plateMaterial(supplements);
       }
       case DRAWING_BOM -> {
+        if(supplements.hasNonNull("technicalBom")) yield completeBom(object(supplements,"technicalBom"),true);
         var drawing = object(supplements, "drawingBom");
         var nodes = rows(drawing, "nodes");
         if (nodes.isEmpty()) throw invalid("图库没有实际明细");
@@ -174,9 +177,9 @@ public class TechnicalDataSubmissionRemark {
         if (items.isEmpty()) throw invalid("价格没有实际明细");
         var first = items.get(0);
         yield items.size() == 1 && "FIXED".equals(requiredText(first, "entryMode"))
-            ? requiredText(first, "materialNo") + "不含税" + number(first, "unitPrice")
+            ? priceLabel(first) + "不含税" + number(first, "unitPrice")
                 + currency(first) + "/" + requiredText(first, "unit")
-            : items.size() + "项价格，首项" + requiredText(first, "materialNo");
+            : items.size() + "项价格，首项" + priceLabel(first);
       }
     };
   }
@@ -216,6 +219,53 @@ public class TechnicalDataSubmissionRemark {
   private String plateMaterial(JsonNode supplements) {
     String material = text(supplements.path("plateMaterial"), "material");
     return material.isEmpty() ? "" : "，板片材质" + material;
+  }
+
+  private boolean coveredByBom(TechnicalDataModuleType type, JsonNode details) {
+    if(!TechnicalBomModuleCoverage.TYPES.contains(type.name())) return false;
+    for(var module:rows(details,"modules")) {
+      if(type.name().equals(text(module,"moduleType")) && TechnicalBomModuleCoverage.SOURCE.equals(text(module,"referenceSourceType"))) {
+        var evidence=read(requiredText(module,"referenceSnapshotJson"));
+        if(evidence.path("productId").asLong()<=0 || !requiredText(module,"referenceFingerprint").equals(requiredText(evidence,"bomFingerprint")))
+          throw invalid("完整BOM引用依据不一致");
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private String completeBom(JsonNode content, boolean brief) {
+    var nodes=rows(content,"nodes");
+    if(nodes.isEmpty()) throw invalid("完整BOM没有实际明细");
+    String source=switch(requiredText(content,"entryMode")) {
+      case "REFERENCE" -> "参考成品"+requiredText(object(content,"reference"),"productCode");
+      case "UPLOAD" -> "上传"+requiredText(object(content,"upload"),"fileName");
+      default -> throw invalid("未知完整BOM填写方式");
+    };
+    if(brief) return source+"，"+nodes.size()+"项明细";
+    var values=new ArrayList<String>();
+    for(var node:nodes) {
+      var row=object(node,"input");
+      String code=text(node,"resolvedMaterialCode");
+      if(code.isEmpty()) code=text(row,"materialCode");
+      if(code.isEmpty()) code=text(row,"specification");
+      if(code.isEmpty()) code=requiredText(row,"model");
+      values.add(requiredText(row,"hierarchy")+" "+code+"×"+bomQuantity(row)+requiredText(row,"unit")+"/母件");
+    }
+    return source+"，"+items(values);
+  }
+
+  // The complete-BOM DTO serializes precise quantities as decimal strings.
+  private String bomQuantity(JsonNode row) {
+    var value=row.path("quantity");
+    if(!value.isTextual() && !value.isNumber()) throw invalid("BOM用量缺失或格式错误");
+    try { return new BigDecimal(value.asText()).stripTrailingZeros().toPlainString(); }
+    catch(NumberFormatException exception) { throw invalid("BOM用量缺失或格式错误"); }
+  }
+
+  private String priceLabel(JsonNode row) {
+    String code=text(row,"materialNo");
+    return code.isEmpty()?"规格"+requiredText(row,"specification"):code;
   }
 
   private String drawing(JsonNode content) {
@@ -345,7 +395,7 @@ public class TechnicalDataSubmissionRemark {
     List<String> items = new ArrayList<>();
     for (JsonNode row : rows(content, "items")) {
       List<String> fields = new ArrayList<>();
-      fields.add(requiredText(row, "materialNo"));
+      fields.add(priceLabel(row));
       addText(fields, row, "organizationCode", "组织");
       String unit = currency(row) + "/" + requiredText(row, "unit");
       String mode = requiredText(row, "entryMode");
@@ -374,6 +424,7 @@ public class TechnicalDataSubmissionRemark {
   /** 只读本次冻结的共享依据，既不重查当前草稿，也不复制或发布第二份价格。 */
   private List<String> sharedPrices(JsonNode details) {
     var result = new ArrayList<String>();
+    var identities = new java.util.HashSet<String>();
     for (var module : rows(details, "modules")) {
       if (!"PRICE".equals(text(module, "moduleType")) || !"TECH_PRICE_SHARED".equals(text(module, "referenceSourceType"))) continue;
       var reference = read(requiredText(module, "referenceSnapshotJson"));
@@ -383,15 +434,16 @@ public class TechnicalDataSubmissionRemark {
       var items = rows(requirements, "items");
       if (items.isEmpty()) throw invalid("共享价格没有实际引用");
       for (var item : items) {
-        String code = requiredText(item, "materialNo");
+        String code = priceLabel(item);
+        String identity = text(item,"materialNo").isEmpty() ? requiredText(item,"itemKey") : requiredText(item,"materialNo");
         if (!"SHARED".equals(text(item, "status"))) throw invalid("共享价格尚未填完整：" + code);
         boolean owned = false;
         for (var owner : owners) {
-          if (code.equals(text(owner, "materialNo")) && owner.path("productId").asLong() > 0 && owner.path("versionId").asLong() > 0
+          if (identity.equals(text(owner, text(item,"materialNo").isEmpty()?"itemKey":"materialNo")) && owner.path("productId").asLong() > 0 && owner.path("versionId").asLong() > 0
               && requiredText(item, "organizationCode").equals(text(owner, "organizationCode"))
               && requiredText(item, "unit").equals(text(owner, "unit")) && requiredText(item, "currency").equals(text(owner, "currency"))) owned = true;
         }
-        if (!owned || result.contains(code)) throw invalid("共享价格来源缺失或重复：" + code);
+        if (!owned || !identities.add(identity)) throw invalid("共享价格来源缺失或重复：" + code);
         result.add(code);
       }
     }

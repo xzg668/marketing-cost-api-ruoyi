@@ -117,6 +117,32 @@ class ProductCostingPipelineImplTest {
   }
 
   @Test
+  void systemFailureKeepsProductOperationAndDatabaseCauseInLog() {
+    var logger = (ch.qos.logback.classic.Logger)
+        org.slf4j.LoggerFactory.getLogger(ProductCostingPipelineImpl.class);
+    var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    events.start();
+    logger.addAppender(events);
+    var sql = new java.sql.SQLTransientException("diagnostic-lock", "HY000", 1205);
+    var error = new RuntimeException(null, sql);
+    when(workbenchService.launchWorkbench("OA-1", 11L)).thenThrow(error);
+    try {
+      var result = pipeline.execute(request(false));
+      assertThat(result.getErrorCode()).isEqualTo("BOM_SYSTEM_ERROR");
+      assertThat(result.isRetryable()).isTrue();
+      assertThat(events.list).anySatisfy(event -> {
+        assertThat(event.getFormattedMessage()).contains("OA-1", "TOP-1", "itemId=11",
+            MONTH, "launchWorkbench", "1205", "HY000");
+        assertThat(((ch.qos.logback.classic.spi.ThrowableProxy)event.getThrowableProxy()).getThrowable())
+            .isSameAs(error);
+      });
+    } finally {
+      logger.detachAppender(events);
+      events.stop();
+    }
+  }
+
+  @Test
   void preparationChecksCurrentSourcesWithoutCreatingAnyCostVersion() {
     stubReadyStages(0);
     var preview = new QuotePricePrepareWorkbenchResponse();
