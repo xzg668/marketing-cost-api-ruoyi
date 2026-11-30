@@ -60,6 +60,24 @@ class OaQuotationRequestMapperTest {
   }
 
   @Test
+  void commercialQuotationDefaultsBlankWarehouseFlagToNoAndPreservesSource() throws Exception {
+    for (int fixture : new int[] {1, 2}) {
+      var root = sample(fixture);
+      var main = (ObjectNode) root.path("mainData");
+      main.remove("sftghwckfzdkh");
+      var original = root.deepCopy();
+      var mapped = mapper.map(root, PEER);
+      assertThat(mapped.quote().request().getHeader().getOverseasSalesMode()).isEqualTo("否");
+      assertThat(mapped.issues()).noneMatch(issue -> issue.field().contains("sftghwckfzdkh"));
+      assertThat(root).isEqualTo(original);
+      main.put("sftghwckfzdkh", "是");
+      assertThat(mapper.map(root, PEER).quote().request().getHeader().getOverseasSalesMode()).isEqualTo("是");
+      main.put("sftghwckfzdkh", "待定");
+      assertThatThrownBy(() -> mapper.map(root, PEER)).isInstanceOf(OaQuotationValidationException.class);
+    }
+  }
+
+  @Test
   void sc006KeepsTheOptionalPreliminaryFieldWithoutChangingTheFinalTenderDecision()
       throws Exception {
     for (String preliminary : new String[] {null, "", "是", "否"}) {

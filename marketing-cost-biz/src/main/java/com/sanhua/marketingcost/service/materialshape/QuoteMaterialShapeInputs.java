@@ -270,14 +270,14 @@ public class QuoteMaterialShapeInputs implements com.sanhua.marketingcost.servic
 
   public Map<MonthlyQuotationPrices.Item,String> priceScopes(MonthlyMaterialPrices.Context context,
       Collection<MonthlyQuotationPrices.Item> items) {
-    items=items.stream().filter(item -> item.purpose()==MonthlyQuotationPrices.Purpose.MATERIAL
+    items=items.stream().filter(item -> (item.purpose()==MonthlyQuotationPrices.Purpose.MATERIAL
+        || item.purpose()==MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE)
         && item.conditions().materialShapeScope()==null).toList();
     if(items.isEmpty()) return Map.of();
     var catalog=read(context.businessUnitType(),context.month().toString(),context.oaFormItemId(),items.stream().map(MonthlyQuotationPrices.Item::materialCode).toList());
     if(catalog.sources().isEmpty()) return Map.of();
     var result=new HashMap<MonthlyQuotationPrices.Item,String>();
     for(var item:items) {
-      if(item.purpose()!=MonthlyQuotationPrices.Purpose.MATERIAL || item.conditions().materialShapeScope()!=null) continue;
       var choice=catalog.choice(item.organization(),item.materialCode());
       // Default BOM shapes retain the original source order and adopted monthly price scope.
       // Finance classification is required only for an explicit quotation shape decision.

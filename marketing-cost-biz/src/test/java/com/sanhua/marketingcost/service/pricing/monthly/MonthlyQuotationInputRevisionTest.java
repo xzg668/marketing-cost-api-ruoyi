@@ -23,7 +23,9 @@ class MonthlyQuotationInputRevisionTest {
   final MonthlyQuotationInputRevision service = new MonthlyQuotationInputRevision(prepared, nodes,
       workspaces, prices, codec, mock(com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper.class),
       mock(com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis.class),
-      mock(com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService.class));
+      mock(com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService.class),
+      mock(BomCostingRowMapper.class),
+      mock(MonthlyQuotationPrices.class, withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
   final OaForm form = new OaForm();
   final OaFormItem item = new OaFormItem();
   final MonthlyPriceRequest request = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.of(2026, 10),

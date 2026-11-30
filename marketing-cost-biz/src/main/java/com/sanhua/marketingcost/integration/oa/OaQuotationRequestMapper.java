@@ -85,7 +85,7 @@ public class OaQuotationRequestMapper {
     String salesKey = overseasSalesField(main, sr);
     if (sr || sc5 || sc6) {
       yesNo(main, salesKey, "mainData." + salesKey);
-      missing(issues, main, salesKey, "海外销售方式", "SOURCE_FIELD_MISSING", null, null);
+      if (sr) missing(issues, main, salesKey, "海外销售方式", "SOURCE_FIELD_MISSING", null, null);
     }
     JsonNode rows = root.path("detailData");
     if (!rows.isArray() || rows.isEmpty() || rows.size() > 1000)
@@ -193,7 +193,8 @@ public class OaQuotationRequestMapper {
     h.setCustomer(value(m, "khmc"));
     h.setProductAttr(value(m, sc6 ? "cpsx1" : "cpsx"));
     h.setPriceLinkMode(value(m, sr ? "xsjgldqk" : sc5 ? "tjldfs" : "xsjgsfld"));
-    h.setOverseasSalesMode(value(m, overseasSalesField(m, sr)));
+    String salesMode = value(m, overseasSalesField(m, sr));
+    h.setOverseasSalesMode(salesMode == null && (sc5 || sc6) ? "否" : salesMode);
     h.setTradeTerms(value(m, "mytk"));
     h.setExchangeRate(value(m, "hl"));
     h.setCopperPrice(value(m, sr ? "hsstjj" : sc5 ? "djtjg" : "hsstjjhs"));

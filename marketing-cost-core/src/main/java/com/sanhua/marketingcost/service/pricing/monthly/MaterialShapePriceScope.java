@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.Sele
 /** Explicit source eligibility captured with a price request, independent of source priority. */
 public final class MaterialShapePriceScope {
   private MaterialShapePriceScope() {}
+  private static final String FEE_PREFIX = "FEE/";
   private static final List<String> SOURCES = List.of("FIXED","LINKED","RANGE","TIER","ORDER",
       "INVOICE","INQUIRY","HOUSEHOLD_INQUIRY","SETTLE_FIXED","SETTLE_LINKED","SCRAP","MAKE");
 
@@ -24,15 +25,33 @@ public final class MaterialShapePriceScope {
     return shape + ":" + Integer.toHexString(mask) + ":" + revision;
   }
 
-  public static String shape(String scope) { return scope == null ? null : parts(scope)[0]; }
+  public static String processingFeeScope(String scope) {
+    return isProcessingFee(scope) ? scope : FEE_PREFIX + Objects.toString(scope, "");
+  }
+
+  public static boolean isProcessingFee(String scope) {
+    return scope != null && scope.startsWith(FEE_PREFIX);
+  }
+
+  private static String shapeScope(String scope) {
+    if (!isProcessingFee(scope)) return scope;
+    return scope.length() == FEE_PREFIX.length() ? null : scope.substring(FEE_PREFIX.length());
+  }
+
+  public static String shape(String scope) {
+    String base = shapeScope(scope);
+    return base == null ? null : parts(base)[0];
+  }
   public static String pinned(String shape,String source,String revision) {
     return of(shape,List.of(source),revision)+":"+source;
   }
   public static String pinnedSource(String scope) {
+    scope = shapeScope(scope);
     if(scope==null) return null;
     var fields=parts(scope);return fields.length==4?fields[3]:null;
   }
   public static boolean allows(String scope, String source) {
+    scope = shapeScope(scope);
     if (scope == null) return true;
     int bit = SOURCES.indexOf(source);
     return bit >= 0 && (Integer.parseInt(parts(scope)[1],16) & (1 << bit)) != 0;

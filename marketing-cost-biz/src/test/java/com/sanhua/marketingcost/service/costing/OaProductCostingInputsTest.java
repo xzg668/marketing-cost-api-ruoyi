@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 
 class OaProductCostingInputsTest {
   @Test
-  void missingOaSalesModeCannotBecomeDirectSalesButSc020RemainsSupported() {
+  void commercialWarehouseBlankAllowsCostingAndOtherOaChecksRemain() {
     OaForm form = new OaForm();
     form.setId(1L);
     form.setOaNo("OA-1");
@@ -35,9 +35,20 @@ class OaProductCostingInputsTest {
     var resolver =
         new ProductCostingContextResolver(forms, items, mock(CostInputRevisionService.class), unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
     var request = new ProductCostingRequest("OA-1", 2L, null, "tester", false);
-    assertThatThrownBy(() -> resolver.resolve(request)).hasMessageContaining("海外销售标识");
+    assertThat(resolver.resolve(request).productCode()).isEqualTo("1001");
+    form.setOverseasSalesMode("  ");
+    assertThat(resolver.resolve(request).productCode()).isEqualTo("1001");
+    form.setOverseasSalesMode("是");
+    assertThat(resolver.resolve(request).form().getOverseasSalesMode()).isEqualTo("是");
     form.setOverseasSalesMode("否");
     assertThat(resolver.resolve(request).form().getOverseasSalesMode()).isEqualTo("否");
+    form.setOverseasSalesMode("未知");
+    assertThatThrownBy(() -> resolver.resolve(request)).hasMessageContaining("海外销售标识");
+    form.setProcessCode("FI-SR-005");
+    form.setOverseasSalesMode(null);
+    assertThatThrownBy(() -> resolver.resolve(request)).hasMessageContaining("海外销售标识");
+    form.setProcessCode("FI-SC-005");
+    assertThat(resolver.resolve(request).productCode()).isEqualTo("1001");
     form.setOverseasSalesMode(null);
     form.setProcessCode("FI-SC-020");
     assertThat(resolver.resolve(request).productCode()).isEqualTo("1001");

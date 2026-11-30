@@ -69,10 +69,14 @@ public class ProductCostingContextResolver {
     if (!StringUtils.hasText(form.getApplicantDept()) && !StringUtils.hasText(form.getApplicantOffice())) {
       throw new QuoteIngestException("OA需求缺少申请部门或申请处室，不能确定费率");
     }
-    // SC020 表单本身没有这一独立字段，沿用该表既有直销取率规则。
-    if (!"FI-SC-020".equals(form.getProcessCode())
-        && !java.util.Set.of("是", "否").contains(java.util.Objects.toString(form.getOverseasSalesMode(), ""))) {
-      throw new QuoteIngestException("OA需求缺少有效的海外销售标识，不能默认按直销核算，请补充是或否");
+    String process = form.getProcessCode();
+    String salesMode = form.getOverseasSalesMode();
+    // 商用历史单据的空值沿用费率计算的直销口径。SC020 表单本身没有这一独立字段。
+    boolean commercialDefault = ("FI-SC-005".equals(process) || "FI-SC-006".equals(process))
+        && !StringUtils.hasText(salesMode);
+    if (!"FI-SC-020".equals(process) && !commercialDefault
+        && !"是".equals(salesMode) && !"否".equals(salesMode)) {
+      throw new QuoteIngestException("OA需求缺少有效的海外销售标识，请在OA原单填写是或否后重新推送");
     }
   }
 

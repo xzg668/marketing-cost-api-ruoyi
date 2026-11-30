@@ -358,7 +358,9 @@ public final class MonthlyAdoptionPlanConsistency {
 
   private static boolean conflictingRows(IndexedCoverage first, IndexedCoverage second,
       Map<MonthlyPriceRequest, Set<Reason>> errors, Reason reason) {
-    if (second == null || first.row() == second.row()) return false;
+    if (second == null || first.row() == second.row()
+        || !Objects.equals(first.coverage().conditions().materialShapeScope(),
+            second.coverage().conditions().materialShapeScope())) return false;
     first.row().requests().forEach(request -> add(errors, request, reason));
     second.row().requests().forEach(request -> add(errors, request, reason));
     return true;

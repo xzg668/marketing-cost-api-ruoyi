@@ -35,6 +35,7 @@ import com.sanhua.marketingcost.service.PricePrepareQueryService;
 import com.sanhua.marketingcost.service.PricePrepareReadinessService;
 import com.sanhua.marketingcost.service.PricePrepareService;
 import com.sanhua.marketingcost.service.QuotePriceTypeRecognitionService;
+import com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.MissingPublicationException;
 import com.sanhua.marketingcost.service.financefactor.QuoteFinanceFactorReader;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
@@ -64,6 +65,13 @@ class QuotePricePrepareWorkbenchServiceImplTest {
   private PricePrepareInputRevisionService inputRevisions;
   private MaterialMasterRawMapper materialMaster;
 
+  @org.junit.jupiter.api.BeforeAll
+  static void initializeMaterialMapping() {
+    com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+        new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+        MaterialMasterRaw.class);
+  }
+
   @BeforeEach
   void setUp() {
     oaFormMapper = mock(OaFormMapper.class);
@@ -75,8 +83,8 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     pricePrepareService = mock(PricePrepareService.class);
     financePricePrepareService = mock(FinancePricePrepareService.class);
     financeQuoteBasePriceService = mock(QuoteFinanceFactorReader.class);
-    when(financeQuoteBasePriceService.read(any(), any(), any(), any()))
-        .thenThrow(new IllegalArgumentException("未发布财务基价"));
+    when(financeQuoteBasePriceService.read(any(), any(), any(), any(), any()))
+        .thenThrow(new MissingPublicationException("未发布财务基价"));
     pricePrepareQueryService = mock(PricePrepareQueryService.class);
     pricePrepareReadinessService = mock(PricePrepareReadinessService.class);
     inputRevisions = mock(PricePrepareInputRevisionService.class);
@@ -208,6 +216,44 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
     verify(financePricePrepareService, org.mockito.Mockito.never()).generateFromOa(any());
+  }
+
+  @Test
+  void modelOnlyPriceCheckReadsFinanceBaseUsingTheSameSelectedProductAsPricing() {
+    prepareConfirmedScope();
+    OaForm form = oaFormMapper.selectOne(null);
+    OaFormItem original = oaFormItemMapper.selectById(101L);
+    original.setMaterialNo(null);
+    original.setSunlModel("S211AL-300M2-01");
+    original.setProductName("钎焊板式换热器");
+    var selected = new OaFormItem();
+    org.springframework.beans.BeanUtils.copyProperties(original, selected);
+    selected.setMaterialNo("1053100052587");
+    var products = mock(com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts.class);
+    when(products.resolve(form, original, CURRENT_MONTH)).thenReturn(selected);
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "modelProducts", products);
+
+    var factors = mock(com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.class);
+    when(factors.readEffective(any(), any(), any())).thenThrow(new MissingPublicationException("未发布财务基价"));
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "financeFactors",
+        new QuoteFinanceFactorReader(oaFormMapper, oaFormItemMapper, factors));
+    var calculation = new PricePrepareCalculationResult();
+    calculation.setSummary(generated("PREVIEW", "OA_LOCKED"));
+    calculation.setItems(List.of());
+    calculation.setGaps(List.of());
+    when(pricePrepareService.calculate(any())).thenReturn(calculation);
+
+    var request = new QuotePricePrepareGenerateRequest();
+    request.setPeriodMonth(CURRENT_MONTH);
+    service.checkPriceSources("OA-WORKBENCH", 101L, request);
+
+    verify(pricePrepareService).calculate(org.mockito.ArgumentMatchers.argThat(
+        input -> "1053100052587".equals(input.getTopProductCode())));
+    verify(factors).readEffective(
+        new com.sanhua.marketingcost.dto.FinanceFactorImportContext("COMMERCIAL", "220", CURRENT_MONTH, null, null),
+        com.sanhua.marketingcost.service.pricing.FactorPriceScope.Condition.NON_TENDER,
+        "1053100052587");
+    org.assertj.core.api.Assertions.assertThat(original.getMaterialNo()).isNull();
   }
 
   @Test
@@ -571,14 +617,14 @@ class QuotePricePrepareWorkbenchServiceImplTest {
         .isEqualByComparingTo("95123.456789");
     org.assertj.core.api.Assertions.assertThat(response.getFinanceBasePriceId()).isNull();
     verify(financeQuoteBasePriceService, org.mockito.Mockito.never())
-        .read(any(), any(), any(), any());
+        .read(any(), any(), any(), any(), any());
     when(financePricePrepareService.loadPreparedFromOa(oa.getPrepareNo()))
         .thenThrow(new IllegalStateException("原稿财务计算快照损坏"));
     org.assertj.core.api.Assertions.assertThatThrownBy(
             () -> service.getPricePrepare("OA-WORKBENCH", 101L, CURRENT_MONTH))
         .hasMessage("原稿财务计算快照损坏");
     verify(financeQuoteBasePriceService, org.mockito.Mockito.never())
-        .read(any(), any(), any(), any());
+        .read(any(), any(), any(), any(), any());
   }
 
   @Test

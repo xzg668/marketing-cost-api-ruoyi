@@ -40,6 +40,7 @@ import com.sanhua.marketingcost.service.PricePrepareService;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.service.QuotePriceTypeRecognitionService;
 import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
+import com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.MissingPublicationException;
 import com.sanhua.marketingcost.service.financefactor.QuoteFinanceFactorReader;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.service.pricing.FactorPriceUnit;
@@ -625,12 +626,13 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     try {
       var base =
           financeFactors.read(
-              scope.oaNo(), scope.oaFormItemId(), scope.periodMonth(), scope.businessUnitType());
+              scope.oaNo(), scope.oaFormItemId(), scope.periodMonth(), scope.businessUnitType(),
+              scope.topProductCode());
       var price = base.requiredPrice(PriceFactorContext.COPPER, FactorPriceUnit.CNY_KG, true);
       response.setFinanceCuPricePerKg(price);
       response.setFinanceCuPricePerTon(toPerTon(price));
-    } catch (IllegalArgumentException ignored) {
-      // 查询页面允许展示“未配置”；生成时由财务场景服务严格阻断。
+    } catch (MissingPublicationException ignored) {
+      // 尚未发布时价格检查仍可展示，正式财务场景保留发布校验。
     }
   }
 

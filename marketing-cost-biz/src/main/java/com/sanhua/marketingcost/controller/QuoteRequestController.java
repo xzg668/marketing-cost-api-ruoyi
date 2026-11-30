@@ -284,7 +284,7 @@ public class QuoteRequestController {
       @RequestParam(value = "periodMonth", required = false) String periodMonth) {
     try {
       return CommonResult.success(
-          quotePriceTypeRecognitionService.getRecognition(oaNo, oaFormItemId, periodMonth));
+          quotePriceTypeRecognitionService.getRecognitionWithProcessingFeeReview(oaNo, oaFormItemId, periodMonth));
     } catch (QuoteIngestException | IllegalArgumentException ex) {
       return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), ex.getMessage());
     }

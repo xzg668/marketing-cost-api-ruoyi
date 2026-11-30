@@ -15,6 +15,17 @@ import java.util.*;
 import org.junit.jupiter.api.*;
 
 class MonthlyPriceSourcesTest {
+  @Test void processingFeeScopeKeepsTheOriginalShapeAndSeparatesWholePurchaseCoverage() {
+    String base = MaterialShapePriceScope.of("OUTSOURCE", Set.of("FIXED"), "a".repeat(64));
+    String fee = "FEE/" + base;
+    assertThat(MaterialShapePriceScope.shape(fee)).isEqualTo("OUTSOURCE");
+    assertThat(MaterialShapePriceScope.allows(fee, "FIXED")).isTrue();
+    assertThat(MaterialShapePriceScope.allows(fee, "ORDER")).isFalse();
+    assertThat(MaterialShapePriceScope.allows("FEE/", "ORDER")).isTrue();
+    assertThat(ConditionDomain.any().forMaterialShape(fee)
+        .intersection(ConditionDomain.any().forMaterialShape(base))).isEmpty();
+  }
+
   private MonthlyPriceRequest pinned(String code) {
     var r=request(code);
     return new MonthlyPriceRequest(r.family(),r.priceOrgCode(),r.conditions().withMaterialShapeScope(

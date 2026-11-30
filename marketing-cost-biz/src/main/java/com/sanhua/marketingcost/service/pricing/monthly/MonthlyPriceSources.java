@@ -423,7 +423,8 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     var original=scrapOnly?resolveScrap(context,ordinary,dependencies):resolve(context,ordinary,dependencies);
     var values=new LinkedHashMap<>(original.values());var problems=new LinkedHashMap<>(original.problems());
     var groups=new LinkedHashMap<String,Set<MonthlyPriceRequest>>();
-    policies.forEach((request,rule)->groups.computeIfAbsent(rule.priceType()+":"+rule.refreshMode(),ignored->new LinkedHashSet<>()).add(request));
+    policies.forEach((request,rule)->groups.computeIfAbsent(rule.priceUsage()+":"+rule.priceType()+":"+rule.refreshMode(),
+        ignored->new LinkedHashSet<>()).add(request));
     for(var group:groups.values()) {
       var first=policies.get(group.iterator().next());
       var found=MaterialShapePriceScope.read(first.priceType(),group,batch->
@@ -447,6 +448,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       Function<Set<MonthlyPriceRequest>,Candidates> dependencies) {
     if(requests.isEmpty())return new Candidates(Map.of(),Map.of());
     var first=policies.get(requests.iterator().next());
+    if (first.processingFee()) return readProcessingFeeSource(context, first.priceType(), requests);
     if("INQUIRY".equals(first.priceType()))return inquiries.readSpecial(context,requests,first.currentMonthOnly());
     if("FIXED".equals(first.priceType()))return fixed.readSpecial(context,requests,first.currentMonthOnly());
     if(first.priceType().startsWith("SETTLE_"))return readChosenSource(context,first.priceType(),requests,dependencies);
@@ -460,6 +462,11 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       values.putAll(found.values());problems.putAll(found.problems());
     }
     return new Candidates(values,problems);
+  }
+
+  private Candidates readProcessingFeeSource(Context context, String type, Set<MonthlyPriceRequest> requests) {
+    return "FIXED".equals(type) ? fixed.readProcessingFees(context, requests)
+        : ods.comparablePrices(context, requests, false, new HashSet<>());
   }
 
   private Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders(Context context,Set<MonthlyPriceRequest> requests) {

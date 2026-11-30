@@ -53,6 +53,7 @@ public abstract class OriginalPricingIntegrationTestBase extends BomMapperTestBa
             "V321__retire_factor_adjustment.sql",
             "V323__monthly_material_price_priority.sql",
             "V387__material_special_price_policy.sql",
+            "V403__outsource_processing_fee_price_usage.sql",
             "V325__finance_effective_price.sql",
             "V326__original_workbook_source.sql",
             "V327__price_prepare_gap_price_type.sql",

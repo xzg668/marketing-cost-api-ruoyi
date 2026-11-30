@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 @Component
 public final class MonthlyQuotationPrices {
   public static final int MAX_BATCH_OBJECTS = 64;
-  public enum Purpose { MATERIAL, SCRAP, PACKAGE }
+  public enum Purpose { MATERIAL, SCRAP, PACKAGE, OUTSOURCE_PROCESS_FEE }
 
   /** Null tax means the legacy consumer uses the source's amount column without a tax conversion. */
   public record Item(String materialCode, String organization, String unit, String specification,
@@ -76,6 +76,7 @@ public final class MonthlyQuotationPrices {
         || !Objects.equals(context.annualUsage(), expected.annualUsage()))
       throw new IllegalArgumentException("批量取价资料不属于当前客户、产品、月份或取价条件");
     if (!new HashSet<>(items).equals(new HashSet<>(input.demand().items()))) return null;
+    if (items.stream().anyMatch(item -> item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE)) return null;
     if (!input.batch().problems().isEmpty()
         || input.batch().candidates().values().stream().anyMatch(value -> value.selection().monthlyPriceId() == null))
       return null;
@@ -93,6 +94,10 @@ public final class MonthlyQuotationPrices {
   private final BomSpecificationPriceIdentity specifications;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs materialShapes;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicies specialPolicies;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ProcessingFeePriceReview processingFeeReview;
 
   public MonthlyQuotationPrices(MonthlyMaterialPrices prices, HouseholdMonthlyPriceSource household) {
     this(prices, household, null);
@@ -135,6 +140,7 @@ public final class MonthlyQuotationPrices {
         try { inputs.putIfAbsent(item, requestsFor(demand.context(), item,shapeScopes.get(item))); }
         catch (MonthlyPriceProblem missing) { issues.put(item, new Problem(missing.reason(), missing.getMessage())); }
       }
+      applyProcessingFeeScope(demand.context(), inputs, issues, resolveMissing);
       requested.add(inputs); failures.add(issues);
     }
     var all = new LinkedHashSet<MonthlyPriceRequest>();
@@ -260,6 +266,66 @@ public final class MonthlyQuotationPrices {
   List<MonthlyPriceRequest> requestsFor(Context context, Item item) {
     String scope=materialShapes==null ? null : materialShapes.priceScopes(context,List.of(item)).get(item);
     return requestsFor(context,item,scope);
+  }
+
+  public Map<Item, ProcessingFeePriceReview.Review> reviewProcessingFees(Context context, Collection<Item> items) {
+    return reviewProcessingFees(context, items, false);
+  }
+
+  boolean requiresProcessingFeeConfirmation(Context context, Collection<Item> items) {
+    return reviewProcessingFees(context, items, true).values().stream()
+        .anyMatch(ProcessingFeePriceReview.Review::requiresConfirmation);
+  }
+
+  private Map<Item, ProcessingFeePriceReview.Review> reviewProcessingFees(Context context, Collection<Item> items,
+      boolean onlyUnconfirmed) {
+    if (items.isEmpty()) return Map.of();
+    var requests = new LinkedHashMap<Item, List<MonthlyPriceRequest>>();
+    var scopes = materialShapes == null ? Map.<Item,String>of() : materialShapes.priceScopes(context, items);
+    for (var item : items) {
+      if (item.materialCode() == null || item.materialCode().isBlank()) continue;
+      requests.put(item, requestsFor(context, item, scopes.get(item)).stream()
+          .map(MonthlyQuotationPrices::processingFeeRequest).toList());
+    }
+    var rules = specialPolicies.read(requests.values().stream().flatMap(List::stream).toList(), false);
+    if (onlyUnconfirmed) requests.values().removeIf(variants -> hasProcessingFeeRule(variants, rules));
+    return processingFeeReview.read(context, requests, rules);
+  }
+
+  private void applyProcessingFeeScope(Context context, Map<Item, List<MonthlyPriceRequest>> inputs,
+      Map<Item, Problem> issues, boolean resolveMissing) {
+    if (specialPolicies == null) return;
+    var probes = new LinkedHashMap<Item, List<MonthlyPriceRequest>>();
+    inputs.forEach((item, requests) -> {
+      if (item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE)
+        probes.put(item, requests.stream().map(MonthlyQuotationPrices::processingFeeRequest).toList());
+    });
+    var rules = specialPolicies.read(probes.values().stream().flatMap(List::stream).toList(), false);
+    probes.entrySet().removeIf(entry -> {
+      var requests = entry.getValue();
+      boolean confirmed = hasProcessingFeeRule(requests, rules);
+      if (confirmed) inputs.put(entry.getKey(), requests);
+      return confirmed;
+    });
+    if (!resolveMissing || processingFeeReview == null) return;
+    processingFeeReview.read(context, probes, rules).forEach((item, review) -> {
+      if (!review.requiresConfirmation()) return;
+      inputs.remove(item);
+      issues.put(item, new Problem(MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED,
+          ProcessingFeePriceReview.CONFIRMATION_MESSAGE));
+    });
+  }
+
+  private static boolean hasProcessingFeeRule(List<MonthlyPriceRequest> requests,
+      Map<MonthlyPriceRequest, com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy> rules) {
+    return requests.stream().map(rules::get).filter(Objects::nonNull).anyMatch(rule -> rule.processingFee());
+  }
+
+  private static MonthlyPriceRequest processingFeeRequest(MonthlyPriceRequest request) {
+    return new MonthlyPriceRequest(request.family(), request.priceOrgCode(),
+        request.conditions().withMaterialShapeScope(
+            MaterialShapePriceScope.processingFeeScope(request.conditions().materialShapeScope())),
+        request.priceBasisQuantity(), request.annualUsagePieces());
   }
 
   private List<MonthlyPriceRequest> requestsFor(Context context,Item item,String scope) {

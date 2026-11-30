@@ -27,18 +27,26 @@ public class MaterialSpecialPricePolicies {
       for(int start=0;start<codes.size();start+=256) {
         var chunk=codes.subList(start,Math.min(start+256,codes.size()));
         var args=new ArrayList<Object>();args.add(group.getKey());args.addAll(chunk);
-        var rows=jdbc.query("SELECT * FROM lp_material_price_type WHERE business_unit_type=? AND special_rule=1 AND material_code IN ("
+        var rows=jdbc.query("SELECT * FROM lp_material_price_type WHERE business_unit_type=? AND special_rule IN (1,2) AND material_code IN ("
             +String.join(",",Collections.nCopies(chunk.size(),"?"))+") ORDER BY material_code,price_org_code,id"+(lock?" FOR SHARE":""),
             (rs,n)->new MaterialSpecialPricePolicy(rs.getLong("id"),rs.getString("business_unit_type"),rs.getString("price_org_code"),
                 rs.getString("material_code"),rs.getString("material_name"),rs.getString("material_spec"),rs.getString("material_model"),
-                rs.getString("price_type"),rs.getString("price_refresh_mode"),rs.getInt("rule_enabled")==1,rs.getString("reminder_text"),rs.getLong("rule_version")),args.toArray());
+                rs.getString("price_type"),rs.getString("price_refresh_mode"),rs.getInt("rule_enabled")==1,
+                rs.getString("reminder_text"),rs.getLong("rule_version"),rs.getString("price_usage")),args.toArray());
         for(var request:group.getValue()) for(var rule:rows)
           if(rule.enabled()&&rule.materialCode().equals(request.materialCode())
               && (rule.priceOrgCode().equals(request.priceOrgCode())||"ALL".equals(rule.priceOrgCode()))
-              && (!result.containsKey(request)||rule.priceOrgCode().equals(request.priceOrgCode()))) result.put(request,rule);
+              && (!rule.processingFee() || MaterialShapePriceScope.isProcessingFee(request.conditions().materialShapeScope()))
+              && preferred(rule,result.get(request),request.priceOrgCode())) result.put(request,rule);
       }
     }
     return result;
+  }
+
+  private static boolean preferred(MaterialSpecialPricePolicy rule, MaterialSpecialPricePolicy previous, String org) {
+    if (previous == null) return true;
+    if (rule.processingFee() != previous.processingFee()) return rule.processingFee();
+    return rule.priceOrgCode().equals(org);
   }
   public boolean accepts(MonthlyPriceRequest request, Selection selected, MaterialSpecialPricePolicy rule) {
     var document=codec.decode(codec.wrap(selected.fact().evidence().json()),JsonNode.class);
@@ -54,10 +62,11 @@ public class MaterialSpecialPricePolicies {
     String month=sourceMonth(document);
     if(rule.currentMonthOnly()&&!request.family().month().toString().equals(month))
       throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.SPECIAL_PRICE_REQUIRED,rule.requiredMessage(request.family().month().toString()));
-    if(month==null||month.compareTo(request.family().month().toString())>0)
+    if(!rule.processingFee() && (month==null||month.compareTo(request.family().month().toString())>0))
       throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.SPECIAL_PRICE_REQUIRED,rule.requiredMessage(request.family().month().toString()));
     var stamp=document.putObject("specialPricePolicy");stamp.put("id",rule.id());stamp.put("version",rule.version());
     stamp.put("type",rule.priceType());stamp.put("mode",rule.refreshMode());
+    if(rule.processingFee()) stamp.put("usage",rule.priceUsage());
     var revised=new PriceFact(fact.type(),fact.price(),fact.householdRate(),SourceEvidence.ofJson(codec.unwrap(codec.encode(document))),fact.dependencies());
     context.supplierReviews().successfulReviews().stream().filter(binding->binding.evidenceSha256().equals(fact.evidence().sha256())).toList()
         .forEach(binding->context.supplierReviews().add(binding.review(),revised.evidence().sha256()));

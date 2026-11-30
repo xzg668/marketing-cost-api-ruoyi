@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.controller;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService;
+import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Request;
 import com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.State;
 import com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Outcome;
@@ -27,7 +28,7 @@ public class QuoteCostingPreparationController {
       Authentication authentication) {
     try {
       return CommonResult.success(service.prepareAndCost(oaNo, request, authentication.getName()));
-    } catch (IllegalArgumentException | IllegalStateException error) {
+    } catch (QuoteIngestException | IllegalArgumentException | IllegalStateException error) {
       return CommonResult.error(400, error.getMessage());
     }
   }

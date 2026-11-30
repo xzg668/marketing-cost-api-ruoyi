@@ -104,6 +104,11 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
     var issues = new LinkedHashMap<Input, MonthlyMaterialPrices.Problem>();
     for (var input : inputs) if (!values.containsKey(input)) {
       var item = MonthlyQuotationPrices.item(input);
+      if (input.purpose() == Purpose.OUTSOURCE_PROCESS_FEE) {
+        // Resolve the fee policy before reusing any captured whole-material price.
+        missing.putIfAbsent(input, item);
+        continue;
+      }
       List<Value> matches;
       try {
         matches = prices.requestsFor(context, item).stream()

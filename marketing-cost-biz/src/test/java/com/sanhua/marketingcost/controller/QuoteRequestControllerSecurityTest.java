@@ -111,6 +111,19 @@ class QuoteRequestControllerSecurityTest {
   }
 
   @Test
+  void productPreparationReturnsKnownInputErrorToUser() {
+    var service = mock(QuoteCostingPreparationService.class);
+    var request = new QuoteCostingPreparationService.Request(686L, "2026-11", false);
+    var reason = "OA需求缺少有效的海外销售标识，请填写是或否";
+    var authentication = new UsernamePasswordAuthenticationToken("account", null);
+    when(service.prepareAndCost("OA-1", request, "account"))
+        .thenThrow(new com.sanhua.marketingcost.service.ingest.QuoteIngestException(reason));
+    var response = new QuoteCostingPreparationController(service).prepareAndCost("OA-1", request, authentication);
+    assertThat(response.getCode()).isEqualTo(400);
+    assertThat(response.getMsg()).isEqualTo(reason);
+  }
+
+  @Test
   void submitProductCostRunAllowsExecutePermissionAndChecksMonthlyRepriceLock() {
     try (AnnotationConfigApplicationContext context =
         new AnnotationConfigApplicationContext(TestSecurityConfig.class)) {

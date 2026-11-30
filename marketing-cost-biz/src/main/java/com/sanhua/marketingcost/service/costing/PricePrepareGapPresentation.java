@@ -13,6 +13,8 @@ import java.util.stream.Collectors;
 
 /** 上方核算提示与下方缺口明细使用同一展示口径，不执行取价、不改变业务缺口。 */
 public final class PricePrepareGapPresentation {
+  private static final String FEE_CONFIRMATION_REQUIRED = "OUTSOURCE_FEE_CONFIRMATION_REQUIRED";
+  private static final String FEE_CONFIRMATION_LABEL = "委外加工费待财务确认";
   private PricePrepareGapPresentation() {}
 
   public static void enrich(QuotePricePrepareWorkbenchResponse response) {
@@ -24,7 +26,9 @@ public final class PricePrepareGapPresentation {
           && Objects.equals(code, r.scope().materialCode())
           && Set.of("PENDING", "WAIT_IMPORT").contains(text(r.status()))).findFirst().orElse(null);
       boolean priceGap = Set.of("MISSING_PRICE", "PRICE_SOURCE_ERROR").contains(text(gap.getGapType()));
-      if ((priceGap && review != null) || "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getReasonCode())) {
+      if (FEE_CONFIRMATION_REQUIRED.equals(gap.getReasonCode())) {
+        view(gap, FEE_CONFIRMATION_REQUIRED, FEE_CONFIRMATION_LABEL, gap.getMessage(), "在「取价来源」确认加工费来源");
+      } else if ((priceGap && review != null) || "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getReasonCode())) {
         boolean absent = review == null || review.candidates() == null || review.candidates().stream().allMatch(c -> c.supplyRatio() == null);
         view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", absent ? "缺少供货比率" : "供货比率不足",
             review != null && "WAIT_IMPORT".equals(review.status())
@@ -56,6 +60,7 @@ public final class PricePrepareGapPresentation {
         + (entry.getValue().size() > 8 ? "等" + entry.getValue().size() + "种物料" : ""))
         .collect(Collectors.joining("；"));
     if (groups.containsKey("缺少供货比率") || groups.containsKey("供货比率不足")) message += "；供货比率请财务维护或确认取价方式";
+    if (groups.containsKey(FEE_CONFIRMATION_LABEL)) message += "；请财务在「取价来源」完成确认后再核算";
     return message;
   }
 
@@ -63,6 +68,8 @@ public final class PricePrepareGapPresentation {
     enrich(response);
     var gaps = response == null || response.getGaps() == null ? null : response.getGaps().getRecords();
     if (gaps == null || gaps.isEmpty()) return "PRICE_MISSING";
+    if (gaps.stream().allMatch(gap -> FEE_CONFIRMATION_REQUIRED.equals(gap.getDisplayReasonCode())))
+      return FEE_CONFIRMATION_REQUIRED;
     long ratios = gaps.stream().filter(g -> "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(g.getDisplayReasonCode())).count();
     return ratios == gaps.size() ? "SUPPLIER_RATIO_REVIEW_REQUIRED"
         : ratios > 0 ? "PRICE_AND_SUPPLIER_RATIO_MISSING" : "PRICE_MISSING";

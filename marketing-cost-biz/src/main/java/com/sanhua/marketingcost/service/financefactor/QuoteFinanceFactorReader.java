@@ -27,7 +27,8 @@ public class QuoteFinanceFactorReader {
     this.factors = factors;
   }
 
-  public PriceFactorContext read(String oaNo, Long itemId, String month, String businessUnit) {
+  public PriceFactorContext read(
+      String oaNo, Long itemId, String month, String businessUnit, String costingProductCode) {
     var form = forms.selectOne(Wrappers.lambdaQuery(OaForm.class).eq(OaForm::getOaNo, oaNo));
     var item = itemId == null ? null : items.selectById(itemId);
     if (form == null || item == null || !Objects.equals(form.getId(), item.getOaFormId())) {
@@ -43,7 +44,7 @@ public class QuoteFinanceFactorReader {
             item.getBusinessUnitType(),
             item.getProductName(),
             item.getSunlModel(),
-            item.getMaterialNo());
+            costingProductCode);
     Condition condition =
         "220".equals(organization.priceOrgCode())
             ? (Boolean.TRUE.equals(form.getBoardTender()) ? Condition.TENDER : Condition.NON_TENDER)
@@ -54,7 +55,7 @@ public class QuoteFinanceFactorReader {
                 new FinanceFactorImportContext(
                     businessUnit, organization.priceOrgCode(), month, null, null),
                 condition,
-                item.getMaterialNo())
+                costingProductCode)
             .financialOnly();
     var copper = context.financial().required(PriceFactorContext.COPPER);
     if (copper.monthlyPriceId() == null

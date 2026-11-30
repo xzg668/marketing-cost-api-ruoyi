@@ -61,6 +61,25 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
           + " OR EXISTS (SELECT 1 FROM lp_bom_raw_hierarchy h WHERE h.id=n.source_hierarchy_id"
           + " AND h.source_category IN ('委外加工件','委外加工','委外件','委外','OUTSOURCE'))) LIMIT 1";
 
+  static final String OUTSOURCE_FEE_PRICE_REVISIONS_SQL = """
+      SELECT DISTINCT p.id,p.rule_version,p.rule_enabled,p.price_type
+      FROM lp_quote_costing_workspace w
+      JOIN lp_bom_costing_row b ON b.oa_form_item_id=w.oa_form_item_id
+          AND CONVERT(b.build_batch_id USING utf8mb4) COLLATE utf8mb4_bin
+              = CONVERT(w.current_bom_build_batch_id USING utf8mb4) COLLATE utf8mb4_bin
+          AND CONVERT(b.period_month USING utf8mb4) COLLATE utf8mb4_bin
+              = CONVERT(w.period_month USING utf8mb4) COLLATE utf8mb4_bin
+      JOIN lp_material_price_type p ON CONVERT(p.business_unit_type USING utf8mb4) COLLATE utf8mb4_bin
+              = CONVERT(w.business_unit_type USING utf8mb4) COLLATE utf8mb4_bin
+          AND CONVERT(p.material_code USING utf8mb4) COLLATE utf8mb4_bin
+              = CONVERT(b.material_code USING utf8mb4) COLLATE utf8mb4_bin
+          AND CONVERT(p.price_org_code USING utf8mb4) COLLATE utf8mb4_bin IN
+              (CONVERT(b.price_org_code USING utf8mb4) COLLATE utf8mb4_bin,'ALL')
+      WHERE w.oa_form_item_id=? AND w.period_month=? AND b.settlement_row_type='OUTSOURCED_PROCESS_FEE'
+          AND p.special_rule=2 AND p.price_usage='OUTSOURCE_PROCESS_FEE'
+      ORDER BY p.id
+      """;
+
   // Explicit purchase selections present in this product's current BOM need a
   // one-time rebuild under the corrected processing-layer recovery rule. Keep
   // the marker after the old recovery disappears so later retries reuse it.
@@ -261,6 +280,8 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     }
     if (!jdbcTemplate.queryForList(OUTSOURCE_FEE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "outsourceProcessingFeePolicy", "EACH_EFFECTIVE_OUTSOURCE_OCCURRENCE_V1");
+      var feeSources = jdbcTemplate.queryForList(OUTSOURCE_FEE_PRICE_REVISIONS_SQL, item.getId(), pricingMonth);
+      if (!feeSources.isEmpty()) append(canonical, "outsourceProcessingFeeSources", feeSources);
     }
     if (!jdbcTemplate.queryForList(PURCHASE_LAYER_SCRAP_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "purchaseLayerScrapPolicy", "SOLE_QUOTATION_PURCHASE_NO_PROCESSING_RECOVERY_V1");

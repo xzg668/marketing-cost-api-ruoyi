@@ -2,10 +2,12 @@ package com.sanhua.marketingcost.service.pricing.monthly;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sanhua.marketingcost.entity.BomCostingRow;
 import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.entity.PricePrepareItem;
 import com.sanhua.marketingcost.entity.QuoteEffectiveBomNode;
+import com.sanhua.marketingcost.mapper.BomCostingRowMapper;
 import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteEffectiveBomNodeMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper;
@@ -15,6 +17,9 @@ import com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
 import com.sanhua.marketingcost.service.impl.OriginalLinkedPublicationSource;
 import com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.*;
 import org.springframework.stereotype.Component;
 
@@ -30,11 +35,14 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
   private final OaFormItemExtraFieldMapper extraFields;
   private final U9BomQuantityBasis quantityBasis;
   private final MonthlyBomSnapshotDetailService snapshots;
+  private final BomCostingRowMapper costingRows;
+  private final MonthlyQuotationPrices quotationPrices;
 
   public MonthlyQuotationInputRevision(PricePrepareItemMapper preparations,
       QuoteEffectiveBomNodeMapper nodes, QuoteCostingWorkspaceService workspaces,
       MonthlyMaterialPrices prices, MonthlyPriceDocumentCodec codec, OaFormItemExtraFieldMapper extraFields,
-      U9BomQuantityBasis quantityBasis, MonthlyBomSnapshotDetailService snapshots) {
+      U9BomQuantityBasis quantityBasis, MonthlyBomSnapshotDetailService snapshots,
+      BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices) {
     this.preparations = preparations;
     this.nodes = nodes;
     this.workspaces = workspaces;
@@ -44,6 +52,8 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     this.extraFields = extraFields;
     this.quantityBasis = quantityBasis;
     this.snapshots = snapshots;
+    this.costingRows = costingRows;
+    this.quotationPrices = quotationPrices;
   }
 
   @Override public Scope read(OaForm form, OaFormItem item, String month) {
@@ -84,6 +94,11 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         extraFields.selectAnnualVolumeUnit(item.getId())).piecesIfKnown() : null;
     var canonical = new TreeSet<String>();
     if (quantityRevision != null) canonical.add(quantityRevision);
+    if (workspace != null && workspace.getCurrentBomBuildBatchId() != null
+        && requiresProcessingFeeConfirmation(form, item, month, workspace.getCurrentBomBuildBatchId())) {
+      // The current source choice must be checked before reusing prepared prices or a saved success.
+      canonical.add(MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED.name());
+    }
     var customer = CustomerMaterialPrices.fromQuotation(form);
     if (!customer.isEmpty()
         && saved.values().stream().anyMatch(this::mayNeedQuotationBinding))
@@ -166,6 +181,23 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     }
     household.addAll(unresolved);
     return new Scope(MonthlyPriceDocumentCodec.sha256(String.join("\n", canonical)), unresolved, household, true);
+  }
+
+  private boolean requiresProcessingFeeConfirmation(OaForm form, OaFormItem item, String month, String batch) {
+    var fees = costingRows.selectList(Wrappers.<BomCostingRow>lambdaQuery()
+        .eq(BomCostingRow::getOaFormItemId, item.getId())
+        .eq(BomCostingRow::getPeriodMonth, month)
+        .eq(BomCostingRow::getBuildBatchId, batch)
+        .eq(BomCostingRow::getSettlementRowType, "OUTSOURCED_PROCESS_FEE")
+        .ne(BomCostingRow::getQtyPerTop, 0));
+    if (fees.isEmpty()) return false;
+    var context = new MonthlyMaterialPrices.Context(item.getBusinessUnitType(), form.getOaNo(), item.getId(),
+        fees.getFirst().getTopProductCode(), YearMonth.parse(month),
+        LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE), "QUOTE_COSTING", fees.getFirst().getPriceOrgCode());
+    var inputs = fees.stream().map(row -> new MonthlyQuotationPrices.Item(row.getMaterialCode(), row.getPriceOrgCode(),
+        row.getUnit(), row.getMaterialSpec(), null, null, conditions(form, row.getPriceOrgCode()),
+        row.getQtyPerTop().abs(), MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE)).toList();
+    return quotationPrices.requiresProcessingFeeConfirmation(context, inputs);
   }
 
   private static Scope unprepared(String quantityRevision) {

@@ -474,7 +474,8 @@ public class TechnicalDataPriceRequirements {
     // Supplier review remains in the finance pricing workflow; it is not a missing price
     // for the technician to enter and must not prevent dispatching other missing materials.
     var reviews = prepared.getSupplierPriceReviews();
-    return prepared.getGaps().stream().filter(gap -> !"SPECIAL_PRICE_REQUIRED".equals(gap.getReasonCode())).filter(gap -> !(("MISSING_PRICE".equals(gap.getGapType())
+    return prepared.getGaps().stream().filter(gap -> !"SPECIAL_PRICE_REQUIRED".equals(gap.getReasonCode())
+            && !"OUTSOURCE_FEE_CONFIRMATION_REQUIRED".equals(gap.getReasonCode())).filter(gap -> !(("MISSING_PRICE".equals(gap.getGapType())
         && "WAITING".equals(gap.getReasonCode()) || "PRICE_SOURCE_ERROR".equals(gap.getGapType())
         && Set.of("RAW_PRICE_ERROR", "SCRAP_PRICE_ERROR").contains(Objects.toString(gap.getReasonCode(), "")))
         && reviews != null && reviews.stream().anyMatch(review ->

@@ -88,7 +88,8 @@ public class NormalMaterialPricePrepareStrategyImpl implements NormalMaterialPri
           scrap ? "KG" : row.getUnit(), row.getMaterialSpec(), scrap ? TaxBasis.EXCLUDED : null,
           null, session.conditions(organization(item)), q.abs(),
           scrap ? QuotationPriceSession.Purpose.SCRAP : row.isSupplementalPackaging()
-              ? QuotationPriceSession.Purpose.PACKAGE : QuotationPriceSession.Purpose.MATERIAL));
+              ? QuotationPriceSession.Purpose.PACKAGE : "OUTSOURCED_PROCESS_FEE".equals(row.getSettlementRowType())
+                  ? QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE : QuotationPriceSession.Purpose.MATERIAL));
     }
     return java.util.Collections.unmodifiableMap(inputs);
   }

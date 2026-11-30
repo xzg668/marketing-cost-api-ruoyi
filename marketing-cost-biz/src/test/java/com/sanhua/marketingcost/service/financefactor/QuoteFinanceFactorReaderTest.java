@@ -101,7 +101,7 @@ class QuoteFinanceFactorReaderTest {
 
   @Test
   void fixedOnlyCommercialQuoteUsesPublishedMonthAndPreservesSourcePrecision() {
-    var result = reader.read("OA-1", 2L, "2026-11", "COMMERCIAL");
+    var result = reader.read("OA-1", 2L, "2026-11", "COMMERCIAL", "TOP-1");
     assertThat(result.requiredPrice(PriceFactorContext.COPPER, FactorPriceUnit.CNY_KG, true))
         .isEqualByComparingTo("95.1234567890123456");
     assertThat(result.months().sourceMonth()).isEqualTo("2026-10");
@@ -120,7 +120,7 @@ class QuoteFinanceFactorReaderTest {
   void boardProductUsesOrganization220AndActualTenderCondition(boolean tender, String condition) {
     item.setProductName("钎焊板式换热器");
     form.setBoardTender(tender);
-    reader.read("OA-1", 2L, "2026-10", "COMMERCIAL");
+    reader.read("OA-1", 2L, "2026-10", "COMMERCIAL", "TOP-1");
     verify(factors)
         .readEffective(
             new FinanceFactorImportContext("COMMERCIAL", "220", "2026-10", null, null),
@@ -131,7 +131,7 @@ class QuoteFinanceFactorReaderTest {
   @Test
   void boardProcessWithoutTenderFlagUsesNonTender() {
     form.setProcessCode("FI-SC-020");
-    reader.read("OA-1", 2L, "2026-10", "COMMERCIAL");
+    reader.read("OA-1", 2L, "2026-10", "COMMERCIAL", "TOP-1");
     verify(factors)
         .readEffective(
             new FinanceFactorImportContext("COMMERCIAL", "220", "2026-10", null, null),
@@ -139,13 +139,24 @@ class QuoteFinanceFactorReaderTest {
             "TOP-1");
   }
 
+  @ParameterizedTest
+  @CsvSource({"MODEL:S211AL-300M2-01", "DRAWING:BOARD-001"})
+  void readsBaseWithCostingIdentityWhenOaHasNoMaterialNo(String costingProductCode) {
+    item.setMaterialNo(null);
+    item.setProductName("钎焊板式换热器");
+    reader.read("OA-1", 2L, "2026-11", "COMMERCIAL", costingProductCode);
+    verify(factors).readEffective(
+        new FinanceFactorImportContext("COMMERCIAL", "220", "2026-11", null, null),
+        FactorPriceScope.Condition.NON_TENDER, costingProductCode);
+  }
+
   @Test
   void rejectsDifferentQuotationItemAndBusinessUnitBeforeReadingPrices() {
     item.setOaFormId(99L);
-    assertThatThrownBy(() -> reader.read("OA-1", 2L, "2026-10", "COMMERCIAL"))
+    assertThatThrownBy(() -> reader.read("OA-1", 2L, "2026-10", "COMMERCIAL", "TOP-1"))
         .hasMessageContaining("不匹配");
     item.setOaFormId(1L);
-    assertThatThrownBy(() -> reader.read("OA-1", 2L, "2026-10", "HOUSEHOLD"))
+    assertThatThrownBy(() -> reader.read("OA-1", 2L, "2026-10", "HOUSEHOLD", "TOP-1"))
         .hasMessageContaining("业务单元");
     verifyNoInteractions(factors);
   }
@@ -155,7 +166,7 @@ class QuoteFinanceFactorReaderTest {
     doThrow(new IllegalArgumentException("未发布该范围的财务基价"))
         .when(factors)
         .readEffective(any(), any(), any());
-    assertThatThrownBy(() -> reader.read("OA-1", 2L, "2026-10", "COMMERCIAL"))
+    assertThatThrownBy(() -> reader.read("OA-1", 2L, "2026-10", "COMMERCIAL", "TOP-1"))
         .hasMessageContaining("未发布");
   }
 }

@@ -52,6 +52,8 @@ import org.springframework.util.StringUtils;
 @Service
 public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecognitionService {
   @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationPrices monthlyQuotationPrices;
+  @org.springframework.beans.factory.annotation.Autowired
   private QuoteModelBomProducts modelProducts;
 
   private final QuotePricingPeriod pricingPeriods;
@@ -120,17 +122,24 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
   @Transactional(readOnly = true)
   public QuotePriceTypeRecognitionResponse getRecognition(
       String oaNo, Long oaFormItemId, String periodMonth) {
-    return buildRecognition(oaNo, oaFormItemId, periodMonth);
+    return buildRecognition(oaNo, oaFormItemId, periodMonth, false);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public QuotePriceTypeRecognitionResponse getRecognitionWithProcessingFeeReview(
+      String oaNo, Long oaFormItemId, String periodMonth) {
+    return buildRecognition(oaNo, oaFormItemId, periodMonth, true);
   }
 
   private QuotePriceTypeRecognitionResponse buildRecognition(
-      String oaNo, Long oaFormItemId, String periodMonth) {
+      String oaNo, Long oaFormItemId, String periodMonth, boolean withFeeReview) {
     Scope scope = requireScope(oaNo, oaFormItemId, periodMonth);
     List<BomCostingRow> rows = loadRows(scope);
     var packageInputs = new java.util.IdentityHashMap<QuotePriceTypeRecognitionRow, PackagePriceBasis>();
     var currentRows = new java.util.IdentityHashMap<QuotePriceTypeRecognitionRow, BomCostingRow>();
     List<QuotePriceTypeRecognitionRow> resultRows = buildRows(scope, rows, packageInputs, currentRows);
-    fillPriceTypes(scope, resultRows, packageInputs, currentRows);
+    fillPriceTypes(scope, resultRows, packageInputs, currentRows, withFeeReview);
     fillMissingMaterialNames(resultRows);
     fillDrawingNumbers(resultRows);
 
@@ -668,7 +677,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
 
   private void fillPriceTypes(Scope scope, List<QuotePriceTypeRecognitionRow> roots,
       Map<QuotePriceTypeRecognitionRow, PackagePriceBasis> packageInputs,
-      Map<QuotePriceTypeRecognitionRow, BomCostingRow> originals) {
+      Map<QuotePriceTypeRecognitionRow, BomCostingRow> originals, boolean withFeeReview) {
     var rows = flatten(roots);
     var priced = rows.stream().filter(row -> Set.of(OBJECT_NORMAL, OBJECT_MAKE_RAW,
         OBJECT_MAKE_SCRAP, OBJECT_PACKAGE_CHILD).contains(row.getObjectType()))
@@ -679,15 +688,27 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
         java.time.LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),
         PricePrepareScenarioContext.oaLocked(scope.oaFormItemId(), priced.getFirst().getPriceOrgCode()));
     var inputs = new LinkedHashMap<QuotePriceTypeRecognitionRow, QuotationPriceSession.Input>();
+    var feePaths = withFeeReview ? originals.values().stream()
+        .filter(original -> "OUTSOURCED_PROCESS_FEE".equals(original.getSettlementRowType()))
+        .map(original -> com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(original.getPath()))
+        .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
     for (var row : priced) {
       var original = originals.get(row);
       boolean ordinary = OBJECT_NORMAL.equals(row.getObjectType());
+      boolean fee = ordinary && original != null && "OUTSOURCED_PROCESS_FEE".equals(original.getSettlementRowType());
+      if (fee && withFeeReview) {
+        row.setOutsourceProcessingFee(true);
+        String path = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(original.getPath());
+        row.setNestedOutsourceProcessingFee(feePaths.stream().anyMatch(other ->
+            path.startsWith(other + "/") || other.startsWith(path + "/")));
+      }
       boolean scrap = OBJECT_MAKE_SCRAP.equals(row.getObjectType()) || ordinary && original != null
           && ("BYPRODUCT_EXTRA".equals(original.getSettlementRowType()) || "副产品".equals(original.getShapeAttr()));
       var master = masters.get(row.getPriceOrgCode() + "|" + row.getMaterialCode());
       var packaging = packageInputs.get(row);
       BigDecimal quantity = ordinary ? original == null ? null : original.getQtyPerTop()
           : packaging == null ? BigDecimal.ONE : packaging.quantity();
+      if (fee) row.setQuantity(quantity);
       if (quantity != null && quantity.signum() == 0) {
         row.setTypeStatus(STATUS_RECOGNIZED); row.setPriceType("零用量");
         row.setPriceTypeSource("ZERO_USAGE"); row.setMessage("零用量不取价、不采用月价");
@@ -706,10 +727,19 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
       }
       inputs.put(row, new QuotationPriceSession.Input(row.getMaterialCode(), row.getPriceOrgCode(),
           unit, specification, scrap ? TaxBasis.EXCLUDED : null, null, session.conditions(row.getPriceOrgCode()),
-          quantity.abs(), scrap ? QuotationPriceSession.Purpose.SCRAP : QuotationPriceSession.Purpose.MATERIAL));
+          quantity.abs(), scrap ? QuotationPriceSession.Purpose.SCRAP : fee
+              ? QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE : QuotationPriceSession.Purpose.MATERIAL));
     }
     var read = session.read(inputs.values());
+    var feeReviews = !withFeeReview || monthlyQuotationPrices == null
+        ? Map.<com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationPrices.Item,
+            com.sanhua.marketingcost.service.pricing.monthly.ProcessingFeePriceReview.Review>of()
+        : monthlyQuotationPrices.reviewProcessingFees(session.context(), inputs.values().stream()
+            .filter(input -> input.purpose() == QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE)
+            .map(com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationPrices::item).toList());
     inputs.forEach((row, input) -> {
+      if (withFeeReview && input.purpose() == QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE)
+        row.setProcessingFeeReview(feeReviews.get(com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationPrices.item(input)));
       var value = read.values().get(input);
       if (value == null) {
         var problem = java.util.Objects.requireNonNull(read.problems().get(input), "月价识别缺少读取结果");
@@ -724,6 +754,10 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
           ? "TECH_FIXED".equals(source.path("sourceKind").asText()) ? "TECHNICAL_SUPPLEMENT" : "FORMAL_PRICE_SOURCE"
           : "MONTHLY_PRICE");
       row.setTypeStatus(STATUS_RECOGNIZED);
+      if (Boolean.TRUE.equals(row.getOutsourceProcessingFee())) {
+        row.setProcessingFeeUnitPrice(value.customerPrice());
+        row.setProcessingFeeUnit(value.request().family().unit());
+      }
     });
     for (int i = rows.size() - 1; i >= 0; i--)
       if (!rows.get(i).getChildren().isEmpty()) aggregateParent(rows.get(i));

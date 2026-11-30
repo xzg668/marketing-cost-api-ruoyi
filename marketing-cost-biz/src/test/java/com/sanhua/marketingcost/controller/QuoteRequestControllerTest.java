@@ -343,7 +343,7 @@ class QuoteRequestControllerTest {
   void priceTypeRecognitionReturnsServiceResponse() {
     QuotePriceTypeRecognitionResponse response = new QuotePriceTypeRecognitionResponse();
     response.setPeriodMonth("2026-06");
-    when(quotePriceTypeRecognitionService.getRecognition("OA-T8-001", 101L, "2026-06"))
+    when(quotePriceTypeRecognitionService.getRecognitionWithProcessingFeeReview("OA-T8-001", 101L, "2026-06"))
         .thenReturn(response);
 
     CommonResult<QuotePriceTypeRecognitionResponse> result =
@@ -351,7 +351,7 @@ class QuoteRequestControllerTest {
 
     assertThat(result.isSuccess()).isTrue();
     assertThat(result.getData().getPeriodMonth()).isEqualTo("2026-06");
-    verify(quotePriceTypeRecognitionService).getRecognition("OA-T8-001", 101L, "2026-06");
+    verify(quotePriceTypeRecognitionService).getRecognitionWithProcessingFeeReview("OA-T8-001", 101L, "2026-06");
   }
 
   @Test

@@ -7,4 +7,9 @@ public interface QuotePriceTypeRecognitionService {
 
   QuotePriceTypeRecognitionResponse getRecognition(
       String oaNo, Long oaFormItemId, String periodMonth);
+
+  default QuotePriceTypeRecognitionResponse getRecognitionWithProcessingFeeReview(
+      String oaNo, Long oaFormItemId, String periodMonth) {
+    return getRecognition(oaNo, oaFormItemId, periodMonth);
+  }
 }

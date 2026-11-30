@@ -8,9 +8,9 @@ import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput;
 import com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest;
 import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
-import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
 import com.sanhua.marketingcost.service.ProductCostingPipeline;
 import com.sanhua.marketingcost.service.QuoteEffectiveBomApplicationService;
+import com.sanhua.marketingcost.service.technicaldata.EffectiveTechnicalDataQueryServiceImpl;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.*;
@@ -42,7 +42,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
   @Autowired com.sanhua.marketingcost.mapper.OaFormMapper forms;
   @Autowired com.sanhua.marketingcost.mapper.OaFormItemMapper items;
   @Autowired com.sanhua.marketingcost.service.technicaldata.QuoteTechnicalDataPersistenceService technicalPersistence;
-  @MockBean EffectiveTechnicalDataQueryService technicalInput;
+  @MockBean EffectiveTechnicalDataQueryServiceImpl technicalInput;
   @org.springframework.boot.test.mock.mockito.SpyBean
   com.sanhua.marketingcost.service.technicaldata.TechnicalDataSalarySourceQuery salarySources;
   String product, material, month;
@@ -84,6 +84,48 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
 
   @Autowired com.sanhua.marketingcost.service.QuoteCostingWorkbenchService workbench;
   @Autowired com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader sourceReader;
+  @Autowired com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService pricing;
+  @Autowired com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingProductQuery pending;
+  @Autowired com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService costingPreparation;
+
+  @Test void modelOnlyWithMissingPriceAndPackagingShowsBothInOneSupplementEntry() {
+    String model = product + "-MODEL";
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=?,main_category_code='10001' WHERE material_code=?", model, product);
+    jdbc.update("""
+        UPDATE oa_form SET source_type='WEAVER_OA',process_code='FI-SC-006',apply_date=?,
+          source_business_division='板换事业部',applicant_dept='华南业务部',overseas_sales_mode=NULL WHERE id=?
+        """, date.toLocalDate(), form);
+    jdbc.update("UPDATE oa_form_item SET material_no=NULL,sunl_model=? WHERE id=?", model, item);
+    jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?", material);
+    workbench.prepareModelProduct(product, item, month, model, product);
+
+    var request = new com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareGenerateRequest();
+    request.setPeriodMonth(month);
+    var preview = pricing.checkPriceSources(product, item, request);
+    assertThat(preview.getGaps().getRecords()).extracting(row -> row.getGapMaterialCode()).contains(material);
+    assertThat(pending.hasPendingItem(product, item, month)).isFalse();
+
+    var checked = sourceReader.recheck(item, month);
+    assertThat(checked.modules()).filteredOn(row -> row.required()).extracting(row -> row.moduleType())
+        .contains("PRICE", "PACKAGE");
+    var row = pending.page("ALL", null, month, null, product, 0, 10);
+    assertThat(row).hasSize(1);
+    assertThat(row.getFirst().sourceCheck().modules()).filteredOn(module -> module.required())
+        .extracting(module -> module.moduleType()).contains("PRICE", "PACKAGE");
+    assertThat(items.selectById(item).getMaterialNo()).isNull();
+
+    var route = new com.sanhua.marketingcost.controller.QuoteCostingPreparationController(costingPreparation);
+    var costing = route.prepareAndCost(product,
+        new com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Request(item, month, false),
+        SecurityContextHolder.getContext().getAuthentication());
+    assertThat(costing.getCode()).as(costing.getMsg()).isZero();
+    assertThat(costing.getData().preparation().status()).isEqualTo("WAITING_INPUT");
+    assertThat(costing.getData().checks()).singleElement().satisfies(result -> {
+      assertThat(result.getPipelineStatus()).isNotEqualTo("FAILED");
+      assertThat(result.getCostVersionId()).isNull();
+    });
+    assertThat(forms.selectById(form).getOverseasSalesMode()).isNull();
+  }
 
   @Test void recoveredBareWorkspaceBuildsRealRowsAndReplacesOldModuleChecklist() {
     jdbc.update("UPDATE lp_material_master_raw SET main_category_code='110001' WHERE material_code=?",product);
