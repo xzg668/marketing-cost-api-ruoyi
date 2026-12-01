@@ -27,6 +27,13 @@ public class CmsPlanEligibilityServiceImpl implements CmsPlanEligibilityService 
   }
 
   @Override
+  public List<CmsPlanCostRaw> confirmedZeroSalaryPlans(
+      Collection<String> periods, String businessUnitType, String parentCode) {
+    if (!StringUtils.hasText(businessUnitType) || periods.isEmpty()) return List.of();
+    return planCostRawMapper.firstApprovedZeroSalaryPlans(periods, businessUnitType, parentCode);
+  }
+
+  @Override
   public Map<String, PlanEligibility> checkEligibility(
       Collection<String> parentCodes, Collection<String> periods, String businessUnitType) {
     return checkEligibilityInternal(null, parentCodes, periods, businessUnitType);

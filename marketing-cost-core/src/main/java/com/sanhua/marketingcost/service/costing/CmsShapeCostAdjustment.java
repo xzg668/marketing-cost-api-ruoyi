@@ -19,7 +19,8 @@ public class CmsShapeCostAdjustment {
   public record Adjustment(BigDecimal amount,List<Map<String,String>> rows) {}
 
   public CmsCostSourceEffective salary(CmsCostSourceEffective source,String unit,Map<String,BigDecimal> changes) {
-    if(changes.isEmpty()) return source;
+    if (changes.isEmpty() || ("cms_plan_cost_raw".equals(source.getSourceTable())
+        && source.getAmountYuan() != null && source.getAmountYuan().signum() == 0)) return source;
     var adjustment=read(source.getSourceTable(),source.getSourceRowIds(),source.getParentCode(),
         source.getPeriod(),unit,changes,null);
     if(adjustment.amount().signum()==0) return source;

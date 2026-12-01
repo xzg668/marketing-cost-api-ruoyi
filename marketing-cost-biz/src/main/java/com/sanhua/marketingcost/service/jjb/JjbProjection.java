@@ -514,7 +514,8 @@ public class JjbProjection {
       if (row.composition() == null || !("DIRECT_LABOR".equals(code) || "INDIRECT_LABOR".equals(code)
           || code.startsWith("AUX_"))) continue;
       String periods = row.composition().sources().stream().filter(source ->
-              "cms_workshop_labor_raw".equals(source.table()) || "cms_product_subject_cost_raw".equals(source.table()))
+              "cms_workshop_labor_raw".equals(source.table()) || "cms_product_subject_cost_raw".equals(source.table())
+                  || "cms_plan_cost_raw".equals(source.table()))
           .map(com.sanhua.marketingcost.dto.CostAmountComposition.Source::period)
           .filter(period -> period != null && period.matches("[0-9]{4}-(0[1-9]|1[0-2])"))
           .distinct().sorted().collect(Collectors.joining(" / "));

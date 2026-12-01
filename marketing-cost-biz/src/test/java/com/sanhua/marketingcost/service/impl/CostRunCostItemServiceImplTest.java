@@ -174,6 +174,20 @@ class CostRunCostItemServiceImplTest {
     assertThat(items)
         .extracting(CostRunCostItemDto::getCostCode)
         .doesNotContain("OTHER_EXP_FREIGHT");
+    var planZero = effective("SALARY_DIRECT", "P-1", "0301", "0.000000");
+    planZero.setSourceTable("cms_plan_cost_raw");
+    planZero.setSourceRowIds("71");
+    planZero.setPeriod("2025-12");
+    when(effectiveMapper.selectList(any())).thenReturn(List.of(planZero));
+    var zeroItems = svc.listByMaterialCodes(
+        "OA-1", "P-1", Set.of("P-1"), commercialContext("OA-1", "P-1"), null, true, ignored -> {});
+    var zeroWage = findItem(zeroItems, "DIRECT_LABOR");
+    assertThat(zeroWage.getAmount()).isEqualByComparingTo("0");
+    assertThat(findItem(zeroItems, "INDIRECT_LABOR").getAmount()).isEqualByComparingTo("0");
+    assertThat(zeroWage.getComposition().sources()).singleElement().satisfies(source -> {
+      assertThat(source.table()).isEqualTo("cms_plan_cost_raw");
+      assertThat(source.rowIds()).isEqualTo("71");
+    });
     verifyNoInteractions(ensureService);
   }
 

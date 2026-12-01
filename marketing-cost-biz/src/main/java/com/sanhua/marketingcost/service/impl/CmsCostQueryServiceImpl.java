@@ -83,6 +83,15 @@ public class CmsCostQueryServiceImpl implements CmsCostQueryService {
   }
 
   @Override
+  public CmsCostRawPageResponse<CmsPlanCostRaw> planSourceRow(
+      long id, String parentCode, String sourcePeriod, String businessUnitType) {
+    var rows = planCostRawMapper.selectList(new QueryWrapper<CmsPlanCostRaw>()
+        .eq("id", id).eq("parent_code", parentCode).eq("period", sourcePeriod)
+        .eq("business_unit_type", businessUnitType));
+    return new CmsCostRawPageResponse<>("PLAN", rows.size(), rows);
+  }
+
+  @Override
   public CmsCostRawPageResponse<CmsPlanCostRaw> pagePlanRows(
       String batchNo,
       String parentCode,

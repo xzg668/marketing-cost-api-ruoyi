@@ -14,6 +14,9 @@ public interface CmsCostQueryService {
   CmsCostBatchPageResponse pageBatches(
       String batchNo, String status, int current, int size, String businessUnitType);
 
+  CmsCostRawPageResponse<CmsPlanCostRaw> planSourceRow(
+      long id, String parentCode, String sourcePeriod, String businessUnitType);
+
   CmsCostRawPageResponse<CmsPlanCostRaw> pagePlanRows(
       String batchNo,
       String parentCode,

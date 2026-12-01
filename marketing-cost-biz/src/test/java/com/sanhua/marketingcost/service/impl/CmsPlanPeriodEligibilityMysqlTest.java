@@ -12,6 +12,15 @@ import com.sanhua.marketingcost.mapper.CmsPlanCostRawMapper;
 import com.sanhua.marketingcost.mapper.CmsProductSubjectCostRawMapper;
 import com.sanhua.marketingcost.mapper.CmsSubjectSettingRawMapper;
 import com.sanhua.marketingcost.mapper.CmsWorkshopLaborRawMapper;
+import com.sanhua.marketingcost.mapper.CostRunManufacturingSourceMapper;
+import com.sanhua.marketingcost.service.costing.CmsCompositionReader;
+import com.sanhua.marketingcost.service.costing.CmsCostCompositions;
+import com.sanhua.marketingcost.service.costing.CmsShapeCostAdjustment;
+import com.sanhua.marketingcost.service.technicaldata.*;
+import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
+import com.sanhua.marketingcost.service.quotebom.CurrentU9BomGateway;
+import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import java.util.Set;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -62,7 +71,7 @@ class CmsPlanPeriodEligibilityMysqlTest {
     configuration.setMapUnderscoreToCamelCase(true);
     for (Class<?> mapper : List.of(CmsPlanCostRawMapper.class, CmsWorkshopLaborRawMapper.class,
         CmsProductSubjectCostRawMapper.class, CmsSubjectSettingRawMapper.class,
-        CmsCostSourceEffectiveMapper.class, CmsCostSourceEffectiveLogMapper.class)) {
+        CmsCostSourceEffectiveMapper.class, CmsCostSourceEffectiveLogMapper.class, CostRunManufacturingSourceMapper.class)) {
       configuration.addMapper(mapper);
     }
     var factory = new MybatisSqlSessionFactoryBean();
@@ -294,6 +303,101 @@ class CmsPlanPeriodEligibilityMysqlTest {
     request.setNewPeriod("2026-11");
     assertThatThrownBy(() -> transaction.execute(
         ignored -> salary.refreshSource(request, "tester", "COMMERCIAL"))).hasMessageContaining("上年 12 月");
+  }
+
+  @Test
+  void finishedZeroPlanWithoutLaborDetailsBecomesAnEffectiveSalaryForTheQuotedProduct() {
+    String code = "TEST-ZERO-WAGE";
+    var first = java.time.YearMonth.of(2025, 12);
+    for (int month = 0; month < 11; month++) {
+      String period = first.plusMonths(month).toString();
+      plan(code, period, period, null, "COMMERCIAL");
+    }
+    jdbc.update("UPDATE cms_plan_cost_raw SET salary_cost=0, working_hours=0, business_status='finishStatus'");
+    jdbc.update("""
+        INSERT INTO cms_product_subject_cost_raw
+          (import_batch_id,row_no,period,parent_code,source_row_id,second_subject_code,material_price,business_unit_type)
+        VALUES (1,1,'2026-10',?,'packaging','0103',50,'COMMERCIAL')
+        """, code);
+    assertThat(salaryFact(code).reasonCode()).isEqualTo("SALARY_SOURCE_MISSING");
+    sync();
+    assertThat(salaryFact(code).reasonCode()).isEqualTo("SALARY_SOURCE_AVAILABLE");
+    var scope = new CostRunManufacturingSourceMapper.Scope(2026, "COMMERCIAL", "2026-11", Set.of(code));
+    var batch = session.getMapper(CostRunManufacturingSourceMapper.class)
+        .selectSalarySourcesBatch(List.of(new CostRunManufacturingSourceMapper.Read(0, scope)));
+    assertThat(batch).hasSize(1);
+    var selected = batch.getFirst();
+    assertThat(new CmsShapeCostAdjustment(jdbc).salary(selected, "COMMERCIAL", Map.of("changed", BigDecimal.ONE)))
+        .isSameAs(selected);
+    var item = new com.sanhua.marketingcost.dto.CostRunCostItemDto();
+    item.setComposition(CmsCostCompositions.labor(List.of(selected)));
+    new CmsCompositionReader(jdbc).complete(List.of(item), "COMMERCIAL");
+    assertThat(item.getComposition().rows()).singleElement().satisfies(row -> {
+      assertThat(row).containsEntry("sourceTable", "cms_plan_cost_raw").containsEntry("period", "2025-12");
+      assertThat(new BigDecimal(row.get("amountYuan"))).isEqualByComparingTo("0");
+    });
+    var planPage = new CmsCostQueryServiceImpl(null, session.getMapper(CmsPlanCostRawMapper.class),
+        null, null, null, null, null);
+    long sourceId = Long.parseLong(selected.getSourceRowIds());
+    assertThat(planPage.planSourceRow(sourceId, code, "2025-12", "COMMERCIAL").getList())
+        .singleElement().satisfies(row -> assertThat(row.getSalaryCost()).isEqualByComparingTo("0"));
+    assertThat(planPage.planSourceRow(sourceId, code, "2025-12", "HOUSEHOLD").getList()).isEmpty();
+    assertThat(planPage.planSourceRow(sourceId, code, "2026-10", "COMMERCIAL").getList()).isEmpty();
+    assertThat(item.getComposition().note()).isEmpty();
+    var effective = session.getMapper(CmsCostSourceEffectiveMapper.class);
+    assertThat(effective.selectSalarySources(2026, "COMMERCIAL", List.of(code))).singleElement().satisfies(row -> {
+      assertThat(row.getPeriod()).isEqualTo("2025-12");
+      assertThat(row.getAmountYuan()).isEqualByComparingTo("0");
+      assertThat(row.getSourceTable()).isEqualTo("cms_plan_cost_raw");
+      assertThat(row.getSourceRowIds()).isEqualTo(jdbc.queryForObject(
+          "SELECT CAST(id AS CHAR) FROM cms_plan_cost_raw WHERE period='2025-12'", String.class));
+    });
+    sync();
+    assertThat(effectiveCount()).isOne();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cms_cost_source_effective_log", Integer.class)).isOne();
+    var preview = salary.previewDirectSource(code, "2026-10", "COMMERCIAL");
+    assertThat(preview.getSourceTable()).isEqualTo("cms_plan_cost_raw");
+    assertThat(preview.getAmountYuan()).isEqualByComparingTo("0");
+    jdbc.update("UPDATE cms_plan_cost_raw SET salary_cost=3 WHERE period='2025-12'");
+    sync();
+    assertThat(salaryFact(code).reasonCode()).isEqualTo("SALARY_SOURCE_MISSING");
+  }
+
+  @Test
+  void zeroPlanCannotMaskMissingApprovalConflictingRowsOrRealLaborDetails() {
+    for (String code : List.of("NULL","POS","OPEN","HOURS","AUX","MIX","RAW","ONLY-INDIRECT","OTHER-YEAR")) {
+      String month = "OTHER-YEAR".equals(code) ? "2025-11" : "2026-01";
+      plan(code, month, month, null, "COMMERCIAL");
+    }
+    plan("OTHER-UNIT", "2026-01", "2026-01", null, "HOUSEHOLD");
+    plan("MIX", "2026-01", "2026-02", null, "COMMERCIAL");
+    jdbc.update("UPDATE cms_plan_cost_raw SET salary_cost=0, business_status='finishStatus'");
+    jdbc.update("UPDATE cms_plan_cost_raw SET salary_cost=NULL WHERE parent_code='NULL'");
+    jdbc.update("UPDATE cms_plan_cost_raw SET salary_cost=2 WHERE parent_code='POS' OR (parent_code='MIX' AND effective_period='2026-02')");
+    jdbc.update("UPDATE cms_plan_cost_raw SET business_status='draft' WHERE parent_code='OPEN'");
+    jdbc.update("UPDATE cms_plan_cost_raw SET unapproved_items='工时' WHERE parent_code='HOURS'");
+    jdbc.update("UPDATE cms_plan_cost_raw SET unapproved_items='辅料' WHERE parent_code='AUX'");
+    for (String code : List.of("RAW","ONLY-INDIRECT")) {
+      raw(code, "2026-02", 200);
+      plan(code, "2026-02", "2026-02", null, "COMMERCIAL");
+    }
+    jdbc.update("DELETE FROM cms_workshop_labor_raw WHERE parent_code='ONLY-INDIRECT'");
+    sync();
+    var parents = jdbc.queryForList("SELECT parent_code FROM cms_cost_source_effective", String.class);
+    assertThat(parents).containsOnly("RAW", "ONLY-INDIRECT");
+    assertSource("RAW", "SALARY_DIRECT", "2026-02", "2");
+    assertSource("ONLY-INDIRECT", "SALARY_INDIRECT", "2026-02", "4");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cms_cost_source_effective WHERE source_table='cms_plan_cost_raw'", Integer.class)).isZero();
+  }
+
+  private TechnicalDataSourceFact salaryFact(String code) {
+    var codec = new OaMessageCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+    var query = new TechnicalDataSalarySourceQuery(session.getMapper(CmsCostSourceEffectiveMapper.class), null, null, codec);
+    var check = new TechnicalDataPublicSourceCheck(org.mockito.Mockito.mock(CurrentU9BomGateway.class), query, codec,
+        null, null, null, null, null, null, null, null, null, null, null);
+    var context = new QuoteBomReadContext(1L, 2L, "OA-TEST-ZERO-WAGE", "2026-11", "COMMERCIAL",
+        code, "测试产品", null, "TEST-MODEL", "210", "210", null, java.time.LocalDateTime.now());
+    return check.checkDataSources(context, Set.of(TechnicalDataModuleType.SALARY)).getFirst();
   }
 
   private void sync() {

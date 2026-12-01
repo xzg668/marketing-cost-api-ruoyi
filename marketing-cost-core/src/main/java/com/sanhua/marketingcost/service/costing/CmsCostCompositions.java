@@ -26,7 +26,11 @@ public final class CmsCostCompositions {
         .reduce(BigDecimal.ZERO, BigDecimal::add);
     var excluded=selected.stream().map(CmsCostSourceEffective::getShapeExcludedAmount).filter(Objects::nonNull)
         .reduce(BigDecimal.ZERO,BigDecimal::add);
-    return new CostAmountComposition("SAVED", "按本次采用的CMS年度生效工资来源，原始明细逐行由分÷100转元、保留6位小数后相加；直接人工和辅助人工分别汇总，不乘辅料上浮系数。",
+    String formula = "按本次采用的CMS年度生效工资来源，原始明细逐行由分÷100转元、保留6位小数后相加；直接人工和辅助人工分别汇总，不乘辅料上浮系数。";
+    if (selected.stream().anyMatch(row -> "cms_plan_cost_raw".equals(row.getSourceTable()))) {
+      formula += "本次采用的计划工资行已确认工资为0，按0元计入。";
+    }
+    return new CostAmountComposition("SAVED", formula,
         number(amount), number(excluded), excluded.signum()==0 ? null : "形态切换按改动料号剔除自身CMS工资，路径已含实际用量", selected.stream().map(row -> new CostAmountComposition.Source(
             row.getSourceTable(), row.getSourceRowIds(), row.getParentCode(), row.getPeriod(),
             row.getSubjectCode(), number(row.getAmountYuan()==null ? null : row.getAmountYuan()

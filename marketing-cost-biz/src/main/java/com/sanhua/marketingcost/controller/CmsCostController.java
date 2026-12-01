@@ -144,6 +144,14 @@ public class CmsCostController {
   }
 
   @PreAuthorize("@ss.hasPermi('cms:cost:list')")
+  @GetMapping("/plan-source-row")
+  public CommonResult<CmsCostRawPageResponse<CmsPlanCostRaw>> planSourceRow(
+      @RequestParam long sourceRowId, @RequestParam String parentCode, @RequestParam String sourcePeriod) {
+    return CommonResult.success(cmsCostQueryService.planSourceRow(
+        sourceRowId, parentCode, sourcePeriod, resolveBusinessUnitType(null)));
+  }
+
+  @PreAuthorize("@ss.hasPermi('cms:cost:list')")
   @GetMapping("/plan-rows")
   public CommonResult<CmsCostRawPageResponse<CmsPlanCostRaw>> pagePlanRows(
       @RequestParam(required = false) String batchNo,

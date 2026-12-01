@@ -6,6 +6,7 @@ import com.sanhua.marketingcost.dto.CmsEffectiveSourceRefreshRequest;
 import com.sanhua.marketingcost.dto.PlanEligibility;
 import com.sanhua.marketingcost.entity.CmsCostSourceEffective;
 import com.sanhua.marketingcost.entity.CmsCostSourceEffectiveLog;
+import com.sanhua.marketingcost.entity.CmsPlanCostRaw;
 import com.sanhua.marketingcost.entity.CmsProductSubjectCostRaw;
 import com.sanhua.marketingcost.entity.CmsSubjectSettingRaw;
 import com.sanhua.marketingcost.entity.CmsWorkshopLaborRaw;
@@ -26,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +41,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
   private static final String DIRECT_LABOR_SUBJECT_NAME = "直接人工工资";
   private static final String FIRST_SUBJECT_SALARY = "工资";
   private static final String INDIRECT_LABOR_SUBJECT_NAME = "辅助人员工资";
+  private static final String PLAN_TABLE = "cms_plan_cost_raw";
   private static final String WORKSHOP_TABLE = "cms_workshop_labor_raw";
   private static final String SUBJECT_TABLE = "cms_product_subject_cost_raw";
   private static final BigDecimal CENT_TO_YUAN = new BigDecimal("100");
@@ -72,8 +75,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
       int costYear, String operator, String businessUnitType) {
     CmsEffectiveSourceGenerateResponse response = new CmsEffectiveSourceGenerateResponse();
     response.setCostYear(costYear);
-    applyAggregates(response, costYear, SALARY_DIRECT, aggregateDirect(costYear, businessUnitType), operator, businessUnitType, true, null);
-    applyAggregates(response, costYear, SALARY_INDIRECT, aggregateIndirect(costYear, businessUnitType), operator, businessUnitType, true, null);
+    applySalarySources(response, costYear, operator, businessUnitType, true, null);
     return response;
   }
 
@@ -87,10 +89,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     CmsDefaultSourceSync sync = new CmsDefaultSourceSync(
         effectiveMapper, logMapper, costYear, normalizeBusinessUnit(businessUnitType),
         List.of(SALARY_DIRECT, SALARY_INDIRECT), operator);
-    applyAggregates(response, costYear, SALARY_DIRECT, aggregateDirect(costYear, businessUnitType),
-        operator, businessUnitType, true, sync);
-    applyAggregates(response, costYear, SALARY_INDIRECT, aggregateIndirect(costYear, businessUnitType),
-        operator, businessUnitType, true, sync);
+    applySalarySources(response, costYear, operator, businessUnitType, true, sync);
     sync.removeMissingDefaults(response);
     return response;
   }
@@ -101,9 +100,33 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
       int costYear, String operator, String businessUnitType) {
     CmsEffectiveSourceGenerateResponse response = new CmsEffectiveSourceGenerateResponse();
     response.setCostYear(costYear);
-    applyAggregates(response, costYear, SALARY_DIRECT, aggregateDirect(costYear, businessUnitType), operator, businessUnitType, false, null);
-    applyAggregates(response, costYear, SALARY_INDIRECT, aggregateIndirect(costYear, businessUnitType), operator, businessUnitType, false, null);
+    applySalarySources(response, costYear, operator, businessUnitType, false, null);
     return response;
+  }
+
+  private void applySalarySources(CmsEffectiveSourceGenerateResponse response, int year, String operator,
+      String unit, boolean updateExistingDefault, CmsDefaultSourceSync sync) {
+    var direct = aggregateDirect(year, unit);
+    var indirect = aggregateIndirect(year, unit);
+    var withLaborDetail = new HashSet<String>();
+    direct.values().forEach(row -> withLaborDetail.add(row.parentCode));
+    indirect.values().forEach(row -> withLaborDetail.add(row.parentCode));
+    // 两类工资明细都缺失时，首个已审批计划月的明确零值可作为工资来源。
+    for (var plan : planEligibilityService.confirmedZeroSalaryPlans(CmsSourcePeriod.months(year), unit, null)) {
+      if (!withLaborDetail.contains(plan.getParentCode())) {
+        var aggregate = zeroPlan(plan);
+        direct.put(key(aggregate.parentCode, aggregate.period), aggregate);
+      }
+    }
+    applyAggregates(response, year, SALARY_DIRECT, direct, operator, unit, updateExistingDefault, sync);
+    applyAggregates(response, year, SALARY_INDIRECT, indirect, operator, unit, updateExistingDefault, sync);
+  }
+
+  private Aggregate zeroPlan(CmsPlanCostRaw plan) {
+    var result = new Aggregate(plan.getParentCode(), plan.getEffectivePeriod());
+    result.planZero = true;
+    result.rowIds.add(plan.getId());
+    return result;
   }
 
   @Override
@@ -176,7 +199,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     source.setSubjectCode(subjectCode(type, aggregate));
     source.setSubjectName(subjectName(type, aggregate));
     source.setBusinessUnitType(normalizeBusinessUnit(businessUnitType));
-    source.setSourceTable(SALARY_DIRECT.equals(type) ? WORKSHOP_TABLE : SUBJECT_TABLE);
+    source.setSourceTable(sourceTable(type, aggregate));
     source.setSourceRowIds(joinIds(aggregate.rowIds));
     source.setAmountYuan(aggregate.amount.setScale(6, RoundingMode.HALF_UP));
     return source;
@@ -189,7 +212,11 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
         .eq("period", period)
         .eq("business_unit_type", normalizeBusinessUnit(businessUnitType))
         .orderByAsc("id"));
-    if (rows.isEmpty()) return null;
+    if (rows.isEmpty()) {
+      var plans = planEligibilityService.confirmedZeroSalaryPlans(List.of(period), businessUnitType, parentCode);
+      return plans.isEmpty() || indirectAggregate(parentCode, period, businessUnitType) != null
+          ? null : zeroPlan(plans.getFirst());
+    }
     var aggregate = new Aggregate(parentCode, period);
     for (var row : rows) addDirectRow(aggregate, row);
     return aggregate;
@@ -207,14 +234,14 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
         response,
         request,
         SALARY_DIRECT,
-        aggregateDirect(request.getCostYear(), businessUnitType).get(key(request.getParentCode(), request.getNewPeriod())),
+        directAggregate(request.getParentCode(), request.getNewPeriod(), businessUnitType),
         operator,
         businessUnitType);
     refreshSalaryType(
         response,
         request,
         SALARY_INDIRECT,
-        aggregateIndirect(request.getCostYear(), businessUnitType).get(key(request.getParentCode(), request.getNewPeriod())),
+        indirectAggregate(request.getParentCode(), request.getNewPeriod(), businessUnitType),
         operator,
         businessUnitType);
     return response;
@@ -440,7 +467,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     effective.setPeriod(aggregate.period);
     effective.setSubjectCode(subjectCode(sourceType, aggregate));
     effective.setSubjectName(subjectName(sourceType, aggregate));
-    effective.setSourceTable(SALARY_DIRECT.equals(sourceType) ? WORKSHOP_TABLE : SUBJECT_TABLE);
+    effective.setSourceTable(sourceTable(sourceType, aggregate));
     effective.setSourceRowIds(joinIds(aggregate.rowIds));
     effective.setAmountYuan(aggregate.amount.setScale(6, RoundingMode.HALF_UP));
     effective.setDefaultFlag(defaultFlag);
@@ -549,6 +576,11 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     return ids.stream().filter(id -> id != null).map(String::valueOf).collect(Collectors.joining(","));
   }
 
+  private String sourceTable(String type, Aggregate aggregate) {
+    if (aggregate.planZero) return PLAN_TABLE;
+    return SALARY_DIRECT.equals(type) ? WORKSHOP_TABLE : SUBJECT_TABLE;
+  }
+
   private String subjectCode(String sourceType, Aggregate aggregate) {
     if (SALARY_DIRECT.equals(sourceType)) {
       return DIRECT_LABOR_SUBJECT_CODE;
@@ -584,6 +616,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
   private static final class Aggregate {
     private final String parentCode;
     private final String period;
+    private boolean planZero;
     private final List<Long> rowIds = new ArrayList<>();
     private BigDecimal amount = BigDecimal.ZERO;
     private String productName;

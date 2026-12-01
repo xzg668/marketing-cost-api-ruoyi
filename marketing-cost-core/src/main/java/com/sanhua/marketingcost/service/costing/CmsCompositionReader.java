@@ -15,6 +15,9 @@ public class CmsCompositionReader {
       "cms_product_subject_cost_raw", "SELECT id,period,parent_code,parent_name,material_price AS cents,material_price_yuan AS yuan,path,"
           + "second_subject_code AS subject_code,second_subject_name AS subject_name,import_batch_id,row_no,source_row_id "
           + "FROM cms_product_subject_cost_raw WHERE business_unit_type=? AND id IN (%s)",
+      "cms_plan_cost_raw", "SELECT id,period,parent_code,parent_name,working_hours,import_batch_id,row_no,"
+          + "'计划工资' AS subject_name,CASE WHEN salary_cost=0 THEN salary_cost END AS yuan "
+          + "FROM cms_plan_cost_raw WHERE business_unit_type=? AND id IN (%s)",
       "cms_workshop_labor_raw", "SELECT id,period,parent_code,parent_name,working_cost_cent AS cents,working_cost_yuan AS yuan,path,"
           + "last_unit_code AS workshop_code,last_unit_name AS workshop_name,working_hours,funding,import_batch_id,row_no,source_row_id "
           + "FROM cms_workshop_labor_raw WHERE business_unit_type=? AND id IN (%s)");
