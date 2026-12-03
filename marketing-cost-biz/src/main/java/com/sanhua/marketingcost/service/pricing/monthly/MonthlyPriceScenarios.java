@@ -13,7 +13,7 @@ import java.time.LocalDate;
 import java.util.*;
 import org.springframework.stereotype.Component;
 
-/** Replays the selected immutable source only. It never reads a current rule, factor or supplier. */
+/** Replays the adopted rule and supplier with the quotation's applicable factor publications. */
 @Component
 public final class MonthlyPriceScenarios {
   public record Pair(long monthlyPriceId, String sourceEvidenceHash, BigDecimal financialPrice,
@@ -146,6 +146,7 @@ public final class MonthlyPriceScenarios {
     BigDecimal customer;
     HouseholdMetalCalculation.Trace householdCalculation=null;
     Map<String, Object> recoveredLinkedCalculation = null;
+    BoardLinkedQuotationFactors boardFactors = null;
     var customerContexts = new ArrayList<PriceFactorContext>();
     switch (kind) {
       case "HOUSEHOLD_INQUIRY" -> {
@@ -243,10 +244,37 @@ public final class MonthlyPriceScenarios {
         var inputs = OriginalLinkedRuleCalculator.quotationInputs(linked, source.selected(), saved.linkedRule(), context);
         var rule = inputs.rule();
         var p0 = linked.calculate(rule, inputs.context().financialOnly());
-        var p1 = linked.calculate(rule, customerContext(inputs.context(), customerPrices, publications, customerContexts));
+        if (p0.priceExcludingTax().setScale(18, RoundingMode.HALF_UP).compareTo(fact.price()) != 0)
+          throw new IllegalArgumentException("Monthly source replay differs from adopted P0: " + id);
+        var scope = inputs.context().financial().scope();
+        OriginalLinkedRuleCalculator.Result p1;
+        if (finance != null && BoardLinkedQuotationFactors.isBoard(scope.businessUnitType(), scope.priceOrgCode())
+            && rule.factors().values().stream().anyMatch(factor ->
+                BoardLinkedQuotationFactors.usesCommercial(factor.canonicalKey()))) {
+          var board = inputs.context().financialOnly();
+          String month = board.months().requestedMonth();
+          var market = publications.computeIfAbsent("BOARD_COMMERCIAL:" + month,
+              ignored -> BoardLinkedQuotationFactors.commercial(finance, month, board.materialCode()));
+          var band = market.customerBand(customerPrices.copper());
+          if (customerPrices.copper() != null && band == null)
+            throw new IllegalArgumentException("物料=" + board.materialCode() + "，商用210财务基价缺少客户铜价档：" + month);
+          boardFactors = new BoardLinkedQuotationFactors(board, market, band);
+          p0 = linked.calculate(rule, board, boardFactors::financialPrice);
+          p1 = linked.calculate(rule, board, boardFactors::customerPrice);
+          var marketMonths = new PriceMonthSelection(month, market.scope().priceMonth());
+          var headerMarket = new PriceFactorContext(board.materialCode(), marketMonths, market, null)
+              .withCustomerMaterials(CustomerMaterialPrices.copperAndZinc(customerPrices.copper(), null));
+          customerContexts.add(headerMarket.evidenceForFactors(Set.of(PriceFactorContext.COPPER)));
+          var stainless = new LinkedHashSet<String>();
+          rule.factors().values().stream().map(OriginalLinkedWorkbookParser.FactorInput::canonicalKey)
+              .filter(key -> !BoardLinkedQuotationFactors.usesCommercial(key)).forEach(stainless::add);
+          if (!stainless.isEmpty()) customerContexts.add(boardFactors.stainlessEvidence(stainless));
+        } else {
+          p1 = linked.calculate(rule, customerContext(inputs.context(), customerPrices, publications, customerContexts));
+        }
         financial = p0.priceExcludingTax().setScale(18, RoundingMode.HALF_UP);
         customer = p1.priceExcludingTax().setScale(18, RoundingMode.HALF_UP);
-        if (rule != saved.linkedRule())
+        if (rule != saved.linkedRule() || boardFactors != null)
           recoveredLinkedCalculation = Map.of("expression", rule.compiled().expression(),
               "sourceTaxIncluded", rule.taxIncluded(), "factorBindings", rule.factors(), "inputs", p0.inputs(),
               "customerInputs", p1.inputs());
@@ -351,7 +379,8 @@ public final class MonthlyPriceScenarios {
       }
       default -> throw new IllegalArgumentException("Unknown monthly source: " + kind);
     }
-    if (financial.compareTo(fact.price()) != 0 || customer.signum() < 0)
+    if ((boardFactors == null && financial.compareTo(fact.price()) != 0)
+        || financial.signum() < 0 || customer.signum() < 0)
       throw new IllegalArgumentException("Monthly source replay differs from adopted P0 or has invalid P1: " + id);
     if ((fact.type() == PricingType.HOUSEHOLD_INQUIRY) != kind.equals("HOUSEHOLD_INQUIRY"))
       throw new IllegalArgumentException("Monthly type differs from source evidence");
@@ -361,6 +390,10 @@ public final class MonthlyPriceScenarios {
     evidence.put("customerZincPerTon", customerPrices.zinc());
     evidence.put("customerMaterialPrices", customerPrices);
     if (recoveredLinkedCalculation != null) evidence.put("recoveredLinkedCalculation", recoveredLinkedCalculation);
+    if (boardFactors != null) {
+      evidence.put("boardLinkedFactorBasis", boardFactors);
+      evidence.put("adoptedFinancialPrice", fact.price());
+    }
     if (!customerContexts.isEmpty()) evidence.put("customerFactorContexts", customerContexts);
     if(householdCalculation!=null) {
       evidence.put("householdCalculation",householdCalculation);
@@ -368,7 +401,9 @@ public final class MonthlyPriceScenarios {
       evidence.put("inquirySourceMonth",root.path("source").path("evidence").path("sourceMonth").asText());
       if(root.path("match").isObject())evidence.put("householdMatch",root.path("match"));
     }
-    evidence.put("customerPrice", customer); evidence.put("projectionVersion", customerPrices.quotationVersion());
+    evidence.put("customerPrice", customer);
+    evidence.put("projectionVersion", boardFactors == null
+        ? customerPrices.quotationVersion() : BoardLinkedQuotationFactors.VERSION);
     var pair = new Pair(id, fact.evidence().sha256(), financial, customer, codec.unwrap(codec.encode(evidence)));
     result.put(id, pair); visiting.remove(id); return pair;
   }

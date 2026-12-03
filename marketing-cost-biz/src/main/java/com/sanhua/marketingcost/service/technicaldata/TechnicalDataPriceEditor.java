@@ -12,49 +12,58 @@ import org.springframework.transaction.annotation.Transactional;
 public class TechnicalDataPriceEditor {
   private final TechnicalDataPriceApplicationService application;
   private final TechnicalDataPricePreviewService inspection;
-  private final QuoteTechnicalDataRepository repository;
+  private final TechnicalDataPriceRequirements requirements;
+
+  private record MaterialKey(String code, String specification) {
+    static MaterialKey of(String code, String specification) {
+      return new MaterialKey(code, code != null && code.isBlank() ? specification : null);
+    }
+  }
   private final OaMessageCodec json;
 
   @Transactional(readOnly=true)
   public TechnicalDataPriceResponse get(Long productId,Long versionId,TechnicalDataActor actor) {
-    var saved=application.get(productId,versionId,actor);
-    if(saved.historical()) return saved;
-    return application.withRequirements(saved,current(saved,actor));
+    return application.read(productId, versionId, actor, false,
+        (task, product) -> current(product, actor, requirements.check(task, product)));
   }
 
   @Transactional
   public void save(Long productId,TechnicalDataPriceSaveRequest request,TechnicalDataActor actor) {
-    var saved=application.get(productId,null,actor);
-    if(!saved.editable()) throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN,"当前价格模块未分派给本人或已送审");
-    application.saveCurrent(productId,request,actor,current(saved,actor));
+    var saved = application.read(productId, null, actor, true,
+        (task, product) -> current(product, actor, requirements.check(task, product)));
+    application.saveCurrent(productId,request,actor,saved.requirements());
   }
 
-  private TechnicalDataPriceRequirementsResponse current(TechnicalDataPriceResponse saved,TechnicalDataActor actor) {
-    var product=repository.findProduct(saved.productId()).orElseThrow();
+  private TechnicalDataPriceRequirementsResponse current(com.sanhua.marketingcost.entity.QuoteTechProduct product,
+      TechnicalDataActor actor, TechnicalDataPriceRequirementsResponse old) {
     var request=new TechnicalDataPreviewRequest(product.getAccountingMonth(),null,null,product.getId(),product.getRowVersion(),null,null);
     var checked=inspection.preview(product.getOaFormItemId(),request,actor);
-    var old=saved.requirements();
     var existing=new LinkedHashMap<String,TechnicalDataPriceRequirement>();
     old.items().forEach(row->existing.put(row.itemKey(),row));
     var rows=new LinkedHashMap<String,TechnicalDataPriceRequirement>();
     boolean complete=checked.bom().state()==TechnicalDataPreviewResponse.State.AVAILABLE;
     if(!complete)rows.putAll(existing);
     else old.items().stream().filter(row->"REVISION".equals(row.status())).forEach(row->rows.put(row.itemKey(),row));
+    var materialNames = new HashMap<MaterialKey, String>();
+    for (var row : checked.bom().settlementRows()) {
+      var key = MaterialKey.of(row.getMaterialCode(), row.getMaterialSpec());
+      if (!materialNames.containsKey(key)) materialNames.put(key, row.getMaterialName());
+    }
     for(var demand:checked.demands()) {
       var input=demand.input();var previous=existing.get(demand.entryKey());
       String status=switch(demand.status()) {
         case "INPUT_COMPLETE" -> "MISSING";
         default -> demand.status();
       };
-      if(previous!=null && "REVISION".equals(previous.status()))status="REVISION";
-      var material=checked.bom().settlementRows().stream().filter(row->Objects.equals(row.getMaterialCode(),input.materialCode())
-          && (!input.materialCode().isBlank() || Objects.equals(row.getMaterialSpec(),input.specification()))).findFirst().orElse(null);
-      String name=previous!=null?previous.name():material==null?null:material.getMaterialName();
+      if(previous!=null && "REVISION".equals(previous.status()) && !"WAIT_FINANCE_SOURCE".equals(status))status="REVISION";
+      String name = previous != null ? previous.name()
+          : materialNames.get(MaterialKey.of(input.materialCode(), input.specification()));
       rows.put(demand.entryKey(),new TechnicalDataPriceRequirement(demand.entryKey(),input.materialCode(),name,input.specification(),
           input.organization(),input.unit(),"CNY",
           previous==null?List.of(input.purpose().name()):previous.roles(),status,demand.unitPrice(),
           "INPUT_COMPLETE".equals(demand.status())?"本轮资料已填齐，尚未提交生效":demand.message(),
-          input.materialCode().isBlank()?input.specification():null));
+          input.materialCode().isBlank() || com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.isPriceCode(input.materialCode())
+              ? input.specification() : previous == null ? null : previous.specification()));
     }
     var issues=new LinkedHashSet<String>();
     if(!complete)issues.addAll(old.issues());

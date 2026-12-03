@@ -20,7 +20,15 @@ public record ElectronicDrawingMaterialResolutionResponse(
     int ambiguousCount,
     boolean complete,
     List<Item> items,
-    String accountingMonth, String workflowStage, boolean bomComposed, boolean bomPublished) {
+    String accountingMonth, String workflowStage, boolean bomComposed, boolean bomPublished, String supplyStatus) {
+  public ElectronicDrawingMaterialResolutionResponse(Long productTaskId, Integer taskVersion, Long sourceVersionId,
+      Integer sourceVersionNo, String sourceVersionStatus, String electronicDrawingNo, String materialOrganizationCode,
+      int totalCount, int autoMatchedCount, int manuallySelectedCount, int unmatchedCount, int ambiguousCount,
+      boolean complete, List<Item> items, String accountingMonth, String workflowStage, boolean bomComposed, boolean bomPublished) {
+    this(productTaskId, taskVersion, sourceVersionId, sourceVersionNo, sourceVersionStatus, electronicDrawingNo,
+        materialOrganizationCode, totalCount, autoMatchedCount, manuallySelectedCount, unmatchedCount, ambiguousCount,
+        complete, items, accountingMonth, workflowStage, bomComposed, bomPublished, null);
+  }
 
   public ElectronicDrawingMaterialResolutionResponse {
     items = items == null ? List.of() : List.copyOf(items);
@@ -51,7 +59,7 @@ public record ElectronicDrawingMaterialResolutionResponse(
       boolean canModify,
       String quantityUnit,
       Long correctedFromSourceNodeId,
-      List<U9Child> u9Children) {
+      List<U9Child> u9Children, List<U9Child> technicalChildren, String technicalItemNo) {
     public Item {
       u9Children = u9Children == null ? List.of() : List.copyOf(u9Children);
     }

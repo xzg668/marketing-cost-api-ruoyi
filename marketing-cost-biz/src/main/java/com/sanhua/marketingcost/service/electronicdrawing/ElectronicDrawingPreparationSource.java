@@ -81,6 +81,17 @@ public class ElectronicDrawingPreparationSource {
       String org,
       String customer,
       String packageMethod) {
+    return composedSnapshot(itemId, month, businessUnit, org, customer, packageMethod, true);
+  }
+
+  public QuoteBomMonthlySnapshot previewSnapshot(
+      Long itemId, String month, String businessUnit, String org, String customer, String packageMethod) {
+    return composedSnapshot(itemId, month, businessUnit, org, customer, packageMethod, false);
+  }
+
+  private QuoteBomMonthlySnapshot composedSnapshot(
+      Long itemId, String month, String businessUnit, String org, String customer, String packageMethod,
+      boolean persist) {
     var context = contexts.load(itemId, businessUnit, org, month);
     if (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
         || context.published()) return null;
@@ -116,8 +127,12 @@ public class ElectronicDrawingPreparationSource {
         versions.selectById(context.sourceVersionId()).getCompositionFingerprint());
     result.setLineCount(preview(context, batch).size());
     result.setActiveFlag(1);
-    snapshots.insert(result);
+    if (persist) snapshots.insert(result);
     return result;
+  }
+
+  public void restorePricingUnits(String batch, List<BomRawHierarchy> rows) {
+    converter.restorePricingUnits(batch, rows);
   }
 
   public List<BomRawHierarchy> rows(QuoteBomMonthlySnapshot snapshot) {
@@ -176,21 +191,33 @@ public class ElectronicDrawingPreparationSource {
 
   public PreviewRows previewRows(Long itemId,String month,String businessUnit,String org,
       List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> manufacturing) {
-    var context = contexts.load(itemId, businessUnit, org, month);
+    return previewRows(contexts.load(itemId,businessUnit,org,month),manufacturing,null);
+  }
+
+  /** A visible saved input can fill an uncomposed tree. Composed and published trees retain their own details. */
+  public PreviewRows previewSavedManufacturing(Long itemId,String month,String businessUnit,String org,
+      java.util.function.Function<ElectronicDrawingWorkContext,List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode>> savedInputs) {
+    return previewRows(contexts.load(itemId,businessUnit,org,month),null,savedInputs);
+  }
+
+  private PreviewRows previewRows(ElectronicDrawingWorkContext context,
+      List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> manufacturing,
+      java.util.function.Function<ElectronicDrawingWorkContext,List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode>> savedInputs) {
     if (context.published() && manufacturing!=null) throw new IllegalArgumentException("已发布图库不能带入当前制造件修改");
     if (manufacturing==null && (context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))) {
       requireVersion(context, context.published());
       return new PreviewRows(preview(context, "ED_PREVIEW:" + context.sourceVersionId()),List.of());
     }
     if (context.sourceVersionId()!=null) {
+      if (savedInputs!=null) manufacturing=savedInputs.apply(context);
       var partial=hybrid.preview(context,manufacturing==null?List.of():manufacturing);
       var rows=partial.details().isEmpty()?List.<BomRawHierarchy>of():converter.preview(new PublicationContext(context.sourceVersionId(),context.quoteProductCode(),
-          context.temporaryProductKey(),org,businessUnit,month),"ED_PREVIEW:"+context.sourceVersionId(),partial.details());
+          context.temporaryProductKey(),context.priceOrgCode(),context.businessUnitType(),context.accountingMonth()),"ED_PREVIEW:"+context.sourceVersionId(),partial.details());
       return new PreviewRows(rows,partial.issues(),partial.details());
     }
-    var shared = technicalSources.sharedDrawing(itemId, month);
+    var shared = technicalSources.sharedDrawing(context.oaFormItemId(), context.accountingMonth());
     if (shared == null) return new PreviewRows(List.of(),List.of());
-    var original = sharedContext(shared, businessUnit, org);
+    var original = sharedContext(shared, context.businessUnitType(), context.priceOrgCode());
     return new PreviewRows(preview(original, sharedBatch(shared, original)),List.of());
   }
 

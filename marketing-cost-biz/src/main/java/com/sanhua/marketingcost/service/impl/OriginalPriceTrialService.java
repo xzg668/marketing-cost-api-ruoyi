@@ -67,7 +67,11 @@ public class OriginalPriceTrialService {
     var context = context(source.key(), item.getPricingMonth(), request);
     var saved = effectivePrices.calculation(effectivePrices.require(item, context.financial()));
     if (saved.linkedRule() == null || saved.linked() == null) throw new IllegalArgumentException("财务有效价缺少联动计算依据");
-    var inputs = OriginalLinkedRuleCalculator.quotationInputs(linkedCalculator, item, saved.linkedRule(), saved.context());
+    var financial = saved.context();
+    if (!financial.months().requestedMonth().equals(request.pricingMonth())
+        && OriginalLinkedFactorPeriod.usesMonthlyPowder(saved.linkedRule(), request.pricingMonth()))
+      financial = savedContext(financial, request.pricingMonth(), false);
+    var inputs = OriginalLinkedRuleCalculator.quotationInputs(linkedCalculator, item, saved.linkedRule(), financial);
     var rule = inputs.rule();
     context = savedContext(inputs.context(), request.pricingMonth(), request.customerCopperPerTon() != null
         && rule.factors().values().stream().anyMatch(factor -> com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.usesCopperBand(factor.canonicalKey())));

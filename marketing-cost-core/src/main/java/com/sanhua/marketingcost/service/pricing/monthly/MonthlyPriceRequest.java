@@ -39,7 +39,12 @@ public record MonthlyPriceRequest(
   /** The BOM keeps its own code, including an absent code after specification matching. */
   public boolean matchesBomMaterialCode(String bomCode) {
     String code = bomCode == null ? "" : bomCode.trim();
-    return family.specificationOnly() ? code.isEmpty() : family.materialCode().equals(code);
+    if (family.specificationOnly() ? code.isEmpty() : family.materialCode().equals(code)) return true;
+    // A declared whole purchase can adopt the historical material or model's original monthly price.
+    String number = family.specificationOnly() ? family.specification() : family.materialCode();
+    return !MaterialShapePriceScope.isProcessingFee(conditions.materialShapeScope())
+        && code.startsWith("DRAW-P") && number != null && !number.isBlank()
+        && code.equals(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.costingCode("PURCHASE", number));
   }
 
   public boolean matchesSpecification(String sourceSpecification) {

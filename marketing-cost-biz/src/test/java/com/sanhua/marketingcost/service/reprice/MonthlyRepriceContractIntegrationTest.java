@@ -107,6 +107,8 @@ class MonthlyRepriceContractIntegrationTest {
     new ResourceDatabasePopulator(new ClassPathResource("db/V359__monthly_price_folder_import.sql")).execute(ds);
     new ResourceDatabasePopulator(new ClassPathResource("db/V361__monthly_reprice_reuse_contract.sql")).execute(ds);
     new ResourceDatabasePopulator(new ClassPathResource("db/V363__monthly_reprice_partial_publication.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("db/V404__monthly_reprice_oa_line_fallback.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/month-close-schema.sql")).execute(ds);
     var config = new com.baomidou.mybatisplus.core.MybatisConfiguration();
     config.setMapUnderscoreToCamelCase(true);
     var pagination = new com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor();
@@ -971,6 +973,24 @@ class MonthlyRepriceContractIntegrationTest {
     assertThat(mapper.tasks(batch.getRepriceNo())).extracting(CostRunTask::getCalcObjectKey).doesNotHaveDuplicates();
   }
 
+  @Test void nextMonthUsesTheClosedCostVersionAndIncludesOtherSuccessfulProducts() {
+    var locked = dated(201, "2025-12-10 00:00:00", "HISTORY");
+    var newer = dated(201, "2025-12-20 00:00:00", "SUCCESS");
+    var unclosed = dated(202, "2025-12-21 00:00:00", "SUCCESS");
+    jdbc.update("UPDATE lp_quote_cost_run_version SET pricing_month='2025-12' WHERE id=?", locked.sourceCostVersionId());
+    jdbc.update("INSERT INTO lp_quote_month_close(id,period_month) VALUES(1,'2025-12')");
+    jdbc.update("INSERT INTO lp_quote_month_close_item VALUES(1,201,'MRP1130-TEST',?)", locked.sourceCostVersionId());
+    try {
+      var batch = service.enqueue("COMMERCIAL", MONTH);
+      assertThat(mapper.results(batch.getRepriceNo())).extracting(MonthlyRepriceResult::getSourceCostVersionId)
+          .containsExactlyInAnyOrder(locked.sourceCostVersionId(), unclosed.sourceCostVersionId())
+          .doesNotContain(newer.sourceCostVersionId());
+    } finally {
+      jdbc.update("DELETE FROM lp_quote_month_close_item");
+      jdbc.update("DELETE FROM lp_quote_month_close");
+    }
+  }
+
   @Test void savedCumulativeTargetsDoNotDriftOnDuplicateOrFailedRetry() {
     var original=dated(210,"2025-12-10 00:00:00","SUCCESS");
     var batch=service.enqueue("COMMERCIAL",MONTH); var task=task(batch);
@@ -1132,6 +1152,75 @@ class MonthlyRepriceContractIntegrationTest {
     complete(b.getRepriceNo(),bad.getId(),newRun,id);
     assertThat(mapper.tasks(b.getRepriceNo()).getFirst().getCostRunVersionId()).isEqualTo(goodVersion);
   }
+  @Test void oneConfirmationPublishesOnlySuccessAndConcurrentRetriesAuditOnce() throws Exception {
+    var batch=start(source("COMMERCIAL",8171),source("COMMERCIAL",8172));
+    String no=batch.getRepriceNo();
+    var good=dispatch.claim("confirmed"); long saved=version(batch,good);
+    complete(no,good.getId(),good.getExecutionNo(),saved);
+    var bad=dispatch.claim("missing"); fail(no,bad.getId(),bad.getExecutionNo(),"缺少物料");
+    var before=mapper.readBatch(no); long revision=before.getResultRevision();
+    assertThat(before.getStatus()).isEqualTo("FAILED");
+    assertThat(before.getCheckedRevision()).isNull();
+    assertThatThrownBy(()->publications.confirm(no,revision)).hasMessageContaining("当前检查");
+    try(var pool=Executors.newFixedThreadPool(2)) {
+      Callable<MonthlyRepriceBatch> apply=()->{
+        auth("COMMERCIAL","ROLE_BU_DIRECTOR");return publications.checkAndConfirm(no,revision);
+      };
+      var a=pool.submit(apply);var b=pool.submit(apply);
+      assertThat(a.get(10,TimeUnit.SECONDS).getConfirmedAt()).isEqualTo(b.get(10,TimeUnit.SECONDS).getConfirmedAt());
+    }
+    var after=publications.checkAndConfirm(no,revision);
+    assertThat(after.getCheckedRevision()).isEqualTo(revision);
+    assertThat(after.getPublishedRevision()).isEqualTo(revision);
+    assertThat(after.getCheckResultJson()).contains("fixture");
+    assertThat(control.blocked("COMMERCIAL")).isFalse();
+    assertThat(mapper.readTask(no,bad.getId()).getStatus()).isEqualTo("FAILED");
+    assertThat(mapper.results(no)).extracting(MonthlyRepriceResult::getPublishedCostVersionId).containsExactlyInAnyOrder(saved,null);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_reprice_audit_log WHERE reprice_no=? AND operation_type='CONFIRM'",Integer.class,no)).isOne();
+  }
+
+  @Test void oneConfirmationOfRunningBatchCannotPublishOtherTaskOrNewRevision() {
+    var batch=start(source("COMMERCIAL",8173),source("COMMERCIAL",8174));
+    String no=batch.getRepriceNo();
+    var good=dispatch.claim("completed"); long saved=version(batch,good);
+    assertThatThrownBy(()->publications.checkAndConfirm(no,mapper.readBatch(no).getResultRevision())).hasMessageContaining("没有可确认");
+    complete(no,good.getId(),good.getExecutionNo(),saved);
+    var pending=dispatch.claim("later");long revision=mapper.readBatch(no).getResultRevision();
+    for(String role:List.of("ROLE_TECHNICIAN","ROLE_BU_STAFF","*:*:*")) {
+      auth("COMMERCIAL",role);
+      assertThatThrownBy(()->publications.checkAndConfirm(no,revision)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    }
+    auth("HOUSEHOLD","ROLE_BU_DIRECTOR");
+    assertThatThrownBy(()->publications.checkAndConfirm(no,revision)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    auth("COMMERCIAL","ROLE_BU_DIRECTOR");
+    var checker=org.mockito.Mockito.mock(MonthlyRepriceCheckService.class);
+    org.mockito.Mockito.when(checker.verify(org.mockito.ArgumentMatchers.any())).thenAnswer(call->{
+      var report=fixtureReport(call.getArgument(0));
+      fail(no,pending.getId(),pending.getExecutionNo(),"后续任务结束");
+      return report;
+    });
+    var publisher=new MonthlyRepricePublicationService(mapper,publicationQuery,checker,control,new ObjectMapper(),tx.getTransactionManager());
+    assertThatThrownBy(()->publisher.checkAndConfirm(no,revision)).hasMessageContaining("已变化");
+    assertThat(mapper.readBatch(no).getCheckedRevision()).isNull();
+    assertThat(mapper.results(no)).allSatisfy(row->assertThat(row.getPublishedCostVersionId()).isNull());
+    assertThat(control.blocked("COMMERCIAL")).isTrue();
+  }
+
+  @Test void oneConfirmationWaitsForOtherCheckAndRollsBackAllWritesIfAuditFails() {
+    var batch=checkingBatch();String no=batch.getRepriceNo();long revision=batch.getResultRevision();
+    assertThatThrownBy(()->publications.checkAndConfirm(no,revision)).hasMessageContaining("正在检查");
+    recordFixtureCheck(no,revision,true,Map.of("firstCheck","original"));
+    jdbc.execute("CREATE TRIGGER mrp_fail_audit BEFORE INSERT ON lp_monthly_reprice_audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='audit rollback'");
+    try {
+      assertThatThrownBy(()->publications.checkAndConfirm(no,revision)).hasStackTraceContaining("audit rollback");
+    } finally { jdbc.execute("DROP TRIGGER mrp_fail_audit"); }
+    var persisted=mapper.readBatch(no);
+    assertThat(persisted.getCheckResultJson()).contains("original");
+    assertThat(persisted.getPublishedRevision()).isNull();
+    assertThat(mapper.results(no)).allSatisfy(row->assertThat(row.getPublishedCostVersionId()).isNull());
+    assertThat(control.blocked("COMMERCIAL")).isTrue();
+  }
+
   @Test void checkedSuccessfulSubsetCanBeConfirmedWhileFailedCustomerRemainsRetryable() {
     var b=start(source("COMMERCIAL",8101),source("COMMERCIAL",8102));String no=b.getRepriceNo();
     var tasks=mapper.tasks(no);var good=tasks.getFirst();var bad=tasks.getLast();
@@ -1157,16 +1246,19 @@ class MonthlyRepriceContractIntegrationTest {
     String no=batch.getRepriceNo();var claims=dispatch.claimBatch("publication-live",2);
     var first=claims.getFirst();var live=claims.getLast();
     complete(no,first.getId(),first.getExecutionNo(),version(batch,first));
-    var checking=service.recheck(no);
-    var checked=recordFixtureCheck(no,checking.getResultRevision(),true,Map.of("fixture","live leases"));
-    var released=publications.confirm(no,checked.getResultRevision());
+    var running=mapper.readBatch(no);
+    assertThat(running.getStatus()).isEqualTo("RUNNING");
+    assertThat(running.getCheckedRevision()).isNull();
+    var released=publications.checkAndConfirm(no,running.getResultRevision());
     assertThat(control.blocked("COMMERCIAL")).isFalse();
     var remaining=dispatch.claim("publication-pending");assertThat(remaining).isNotNull();
     assertThat(remaining.getId()).isNotEqualTo(live.getId());
     complete(no,live.getId(),live.getExecutionNo(),version(batch,live));
-    checking=service.recheck(no);
-    checked=recordFixtureCheck(no,checking.getResultRevision(),true,Map.of("fixture","second subset"));
-    publications.confirm(no,checked.getResultRevision());
+    var repaired=mapper.readBatch(no);
+    assertThat(repaired.getResultRevision()).isGreaterThan(running.getResultRevision());
+    var updated=publications.checkAndConfirm(no,repaired.getResultRevision());
+    assertThat(updated.getPublishedRevision()).isEqualTo(repaired.getResultRevision());
+    assertThat(updated.getConfirmedAt()).isEqualTo(released.getConfirmedAt());
     complete(no,remaining.getId(),remaining.getExecutionNo(),version(batch,remaining));
     assertThat(mapper.readBatch(no).getStatus()).isEqualTo("CHECKING");
     assertThat(mapper.readBatch(no).getConfirmedAt()).isEqualTo(released.getConfirmedAt());
@@ -1275,9 +1367,9 @@ class MonthlyRepriceContractIntegrationTest {
     String dir=System.getProperty("reprice.test.evidence");
     if(dir!=null)new ObjectMapper().writeValue(java.nio.file.Path.of(dir,"check-keyset-pages.json").toFile(),Map.of("objects",130,"pages",sizes,"explain",plan));
   }
-  @Test void knownMissingCustomerSourceIsValidButMissingEvidenceIsNot() {
+  @Test void legacyPendingSourceIsValidButMissingEvidenceIsNot() {
     customerSource(7131,null,"P","2026-01-01 00:00:00");customerSource(7132,"known","P","2026-01-01 00:00:00");
-    var b=service.enqueue("COMMERCIAL",MONTH);
+    var b=legacyCustomerHold(service.enqueue("COMMERCIAL",MONTH));
     assertThat(b.getUnresolvedSourceCount()).isEqualTo(1);
     assertThat(checkQuery.inconsistentSources(b.getId())).isZero();
     jdbc.update("UPDATE lp_monthly_reprice_source SET source_snapshot_json=NULL WHERE batch_id=? AND object_id IS NULL",b.getId());
@@ -1287,10 +1379,10 @@ class MonthlyRepriceContractIntegrationTest {
     customerSource(7141,null,"P-001","2026-01-01 00:00:00");
     customerSource(7142,"customer_001%","P-001","2026-01-02 00:00:00");
     customerSource(7143,"customer_001%","P-001","2026-01-03 00:00:00");
-    var b=service.enqueue("COMMERCIAL",MONTH);
+    var b=legacyCustomerHold(service.enqueue("COMMERCIAL",MONTH));
     var pending=uncalculated.page(MONTH.toString(),null,null,null,1,20);
     assertThat(pending.total()).isEqualTo(2);
-    assertThat(pending.statistics()).isEqualTo(new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.Statistics(3,1,0,0,0,0,0,1,1));
+    assertThat(pending.statistics()).isEqualTo(new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.Statistics(3,1,0,0,0,0,0,1,1,1));
     assertThat(pending.list()).extracting(r->r.kind()).containsExactly("SOURCE","TASK");
     assertThat(pending.list().getFirst().customer()).isNull();
     assertThat(pending.list().getFirst().canRetry()).isTrue();
@@ -1347,7 +1439,7 @@ class MonthlyRepriceContractIntegrationTest {
     customerSource(7162,null,"P","2026-01-01 00:00:00");
     customerSource(7163,null,"P","2026-01-01 00:00:00");
     customerSource(7164,null,"P","2026-01-01 00:00:00");
-    var b=service.enqueue("COMMERCIAL",MONTH);String no=b.getRepriceNo();var known=dispatch.claim("known-first");
+    var b=legacyCustomerHold(service.enqueue("COMMERCIAL",MONTH));String no=b.getRepriceNo();var known=dispatch.claim("known-first");
     long cost=version(b,known);complete(no,known.getId(),known.getExecutionNo(),cost);
     var taskBefore=jdbc.queryForMap("SELECT * FROM lp_cost_run_task WHERE id=?",known.getId());
     var versionBefore=jdbc.queryForMap("SELECT * FROM lp_quote_cost_run_version WHERE id=?",cost);
@@ -1364,21 +1456,23 @@ class MonthlyRepriceContractIntegrationTest {
     assertThat(checkQuery.inconsistentSources(b.getId())).isZero();
     assertThat(dispatch.claim("new-customer-can-proceed")).isNotNull();
     var selection=new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection(List.of(),List.of(((Number)untouched.get("id")).longValue()));
-    service.retry(no,selection);
-    var pending=uncalculated.page(MONTH.toString(),null,null,"WAIT_CUSTOMER",1,20);
+    var pending=uncalculated.page(MONTH.toString(),null,null,"PENDING_ADMISSION",1,20);
     assertThat(pending.list()).singleElement().satisfies(row->{
-      assertThat(row.retryCount()).isEqualTo(1);assertThat(row.lastAttemptAt()).isNotNull();assertThat(row.reason()).contains("仍缺少客户");
+      assertThat(row.canRetry()).isTrue();assertThat(row.reason()).doesNotContain("客户");
     });
+    var admitted=service.retry(no,selection);
+    assertThat(admitted.getUnresolvedSourceCount()).isZero();
+    assertThat(admitted.getTotalCount()).isEqualTo(3);
   }
   @Test void latestRecoveredOaWaitsForItsRunningCustomerThenUpdatesOnlyThatCustomerAndRetainsSavedCosts() throws Exception {
     customerSource(7171,"known","P","2026-01-01 00:00:00");
     var newer=customerSource(7172,null,"P","2026-01-20 00:00:00");
-    var b=service.enqueue("COMMERCIAL",MONTH);String no=b.getRepriceNo();var known=dispatch.claim("running-customer");
+    var b=legacyCustomerHold(service.enqueue("COMMERCIAL",MONTH));String no=b.getRepriceNo();var known=dispatch.claim("running-customer");
     jdbc.update("UPDATE oa_form SET customer='known' WHERE id=17172");
     var selection=new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection(List.of(),jdbc.queryForList("SELECT id FROM lp_monthly_reprice_source WHERE object_id IS NULL",Long.class));
     service.retry(no,selection);
     assertThat(mapper.readBatch(no).getUnresolvedSourceCount()).isEqualTo(1);
-    assertThat(uncalculated.page(MONTH.toString(),null,null,"WAIT_CUSTOMER",1,20).list()).singleElement()
+    assertThat(uncalculated.page(MONTH.toString(),null,null,"PENDING_ADMISSION",1,20).list()).singleElement()
         .satisfies(row->assertThat(row.reason()).contains("正在核算"));
     long cost=version(b,known);complete(no,known.getId(),known.getExecutionNo(),cost);
     var oldCost=jdbc.queryForMap("SELECT * FROM lp_quote_cost_run_version WHERE id=?",cost);
@@ -1710,16 +1804,12 @@ class MonthlyRepriceContractIntegrationTest {
   @Test void absentCustomerDoesNotBlockKnownCustomerAndRepairUsesOnlyFrozenSources() throws Exception {
     var known=customerSource(6021,"001","P","2026-01-01 00:00:00");
     var missing=customerSource(6022,null,"P","2026-01-02 00:00:00");
-    var batch=service.enqueue("COMMERCIAL",MONTH);
+    var batch=legacyCustomerHold(service.enqueue("COMMERCIAL",MONTH));
     assertThat(batch.getStatus()).isEqualTo("FAILED");
     assertThat(batch.getSourceCount()).isEqualTo(2);
     assertThat(batch.getUnresolvedSourceCount()).isEqualTo(1);
     var knownTask=dispatch.claim("known-can-proceed");assertThat(knownTask).isNotNull();
     fail(batch.getRepriceNo(),knownTask.getId(),knownTask.getExecutionNo(),"fixture input gap");
-    var before=jdbc.queryForList("SELECT * FROM lp_monthly_reprice_source ORDER BY id");
-    assertThat(service.retry(batch.getRepriceNo(),new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection(
-        List.of(),jdbc.queryForList("SELECT id FROM lp_monthly_reprice_source WHERE object_id IS NULL",Long.class))).getStatus()).isEqualTo("FAILED");
-    assertThat(jdbc.queryForList("SELECT * FROM lp_monthly_reprice_source ORDER BY id")).isEqualTo(before);
     var ids=jdbc.queryForList("SELECT id FROM lp_monthly_reprice_source ORDER BY id",Long.class);
     customerSource(6023,"001","P","2026-01-20 00:00:00");
     // Only the missing customer's identity can change; the known source stays the accepted customer.
@@ -1740,18 +1830,25 @@ class MonthlyRepriceContractIntegrationTest {
     assertThat(dispatch.claim("after-customer-repair")).isNotNull();
   }
 
-  @Test void allMissingCustomersAreIndividuallyTraceableAndNeverAnEmptySuccessfulBatch() {
+  @Test void allMissingCustomersAreQueuedIndividuallyOnNewBatchesAndRecoverableOnOldBatches() {
     customerSource(6031,null,"P","2026-01-01 00:00:00");
     customerSource(6032," / ","P","2026-01-01 00:00:00");
     var batch=service.enqueue("COMMERCIAL",MONTH);
-    assertThat(batch.getStatus()).isEqualTo("FAILED");
+    assertThat(batch.getStatus()).isEqualTo("QUEUED");
     assertThat(batch.getSourceCount()).isEqualTo(2);
-    assertThat(batch.getTotalCount()).isZero();
-    assertThat(batch.getUnresolvedSourceCount()).isEqualTo(2);
-    assertThat(retryFailed(batch.getRepriceNo()).getStatus()).isEqualTo("FAILED");
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_reprice_source WHERE object_id IS NULL AND issue_code='MISSING_CUSTOMER'",Integer.class)).isEqualTo(2);
-    jdbc.update("UPDATE oa_form SET customer='fixed' WHERE id IN (16031,16032)");
-    assertThat(retryFailed(batch.getRepriceNo()).getTotalCount()).isEqualTo(1);
+    assertThat(batch.getTotalCount()).isEqualTo(2);
+    assertThat(batch.getUnresolvedSourceCount()).isZero();
+    legacyCustomerHold(batch);
+    var all=new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection(List.of(),List.of(),true);
+    var recovered=service.retry(batch.getRepriceNo(),all);
+    assertThat(recovered.getTotalCount()).isEqualTo(2);
+    assertThat(recovered.getUnresolvedSourceCount()).isZero();
+    assertThat(service.retry(batch.getRepriceNo(),all).getResultRevision()).isEqualTo(recovered.getResultRevision());
+    assertThat(mapper.results(batch.getRepriceNo())).hasSize(2).allSatisfy(row->{
+      assertThat(row.getCustomerIdentitySource()).isEqualTo("OA_NUMBER_FALLBACK");
+      assertThat(row.getCustomerIdentityValue()).isEqualTo(row.getOaNo()+"/"+row.getOaFormItemId());
+      assertThat(row.getCustomerName()).isNull();
+    });
   }
 
   @Test void customerCaseAndLeadingZerosRemainDistinctButOuterWhitespaceDoesNot() {
@@ -1824,7 +1921,7 @@ class MonthlyRepriceContractIntegrationTest {
   @Test void failedCustomerRepairRestoresOriginalPendingObjectsAndSourceLinks() {
     customerSource(6091,"001","P","2026-01-01 00:00:00");
     customerSource(6092,null,"P","2026-01-02 00:00:00");
-    var batch=service.enqueue("COMMERCIAL",MONTH);
+    var batch=legacyCustomerHold(service.enqueue("COMMERCIAL",MONTH));
     var original=jdbc.queryForList("SELECT * FROM lp_monthly_reprice_source ORDER BY id");
     long taskId=task(batch).getId();
     jdbc.update("UPDATE oa_form SET customer='001' WHERE id=16092");
@@ -1835,6 +1932,23 @@ class MonthlyRepriceContractIntegrationTest {
     assertThat(task(batch).getId()).isEqualTo(taskId);
     assertThat(mapper.readBatch(batch.getRepriceNo()).getUnresolvedSourceCount()).isEqualTo(1);
     assertThat(mapper.readBatch(batch.getRepriceNo()).getStatus()).isEqualTo("FAILED");
+  }
+
+  private static MonthlyRepriceBatch legacyCustomerHold(MonthlyRepriceBatch batch) {
+    int pending=jdbc.update("""
+        UPDATE lp_monthly_reprice_source s JOIN lp_monthly_reprice_result r ON r.id=s.object_id
+        SET s.object_id=NULL,s.issue_code='MISSING_CUSTOMER'
+        WHERE s.batch_id=? AND r.customer_identity_source='OA_NUMBER_FALLBACK'
+        """,batch.getId());
+    jdbc.update("""
+        DELETE t FROM lp_cost_run_task t JOIN lp_monthly_reprice_result r ON r.calc_object_key=t.calc_object_key
+        WHERE t.source_no=? AND r.reuse_batch_id=? AND r.customer_identity_source='OA_NUMBER_FALLBACK'
+        """,batch.getRepriceNo(),batch.getId());
+    jdbc.update("DELETE FROM lp_monthly_reprice_result WHERE reuse_batch_id=? AND customer_identity_source='OA_NUMBER_FALLBACK'",batch.getId());
+    jdbc.update("UPDATE lp_monthly_reprice_batch SET total_count=total_count-?,unresolved_source_count=?,status='FAILED' WHERE id=?",
+        pending,pending,batch.getId());
+    jdbc.update("UPDATE lp_cost_run_batch SET total_count=total_count-? WHERE batch_no=?",pending,batch.getRepriceNo());
+    return mapper.readBatch(batch.getRepriceNo());
   }
 
 }

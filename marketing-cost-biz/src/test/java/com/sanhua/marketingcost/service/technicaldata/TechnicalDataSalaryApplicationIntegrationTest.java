@@ -119,6 +119,54 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(service.get(productId, null, WANG).totalAmount()).isEqualByComparingTo("0.099600");
   }
 
+  @Test void directOnlyReferenceUsesZeroWithTheReferenceFingerprintAndRechecksAtSubmission() {
+    var old = request(0);
+    var refs = cms.selectSalarySources(2026, "COMMERCIAL", List.of(key + "-REF"));
+    cms.deleteById(refs.stream().filter(row -> "SALARY_INDIRECT".equals(row.getSourceType())).findFirst().orElseThrow().getId());
+    assertThatThrownBy(() -> service.save(productId, old, WANG)).hasMessageContaining("来源已变化");
+    var saved = service.save(productId, request(0), WANG);
+    assertThat(saved.moduleStatus()).isEqualTo("READY");
+    assertThat(saved.totalAmount()).isEqualByComparingTo("4.050877");
+    assertThat(saved.items().getLast().amount()).isZero();
+    assertThat(saved.items().getLast().source().noIndirectSalary()).isTrue();
+    assertThat(saved.items().getLast().source().reference().indirect()).isNull();
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
+    source("INDIRECT", "0.17", "2026-01");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.draftVersionId()).orElseThrow())).isNotEmpty();
+    var changed = service.save(productId, request(saved.expectedVersion()), WANG);
+    assertThat(changed.draftVersionId()).isEqualTo(saved.draftVersionId());
+    assertThat(changed.totalAmount()).isEqualByComparingTo("4.220877");
+  }
+
+  @Test void uploadedTimeSheetCanExplicitlyHaveNoIndirectSalaryAndChangeTheSameDraftBothWays() throws Exception {
+    var upload = service.preview(productId, "工时.xlsx", TechnicalDataSalaryUploadParserTest.original(), WANG);
+    var no = new TechnicalDataSalarySaveRequest();
+    no.setEntryMode("UPLOAD"); no.setExpectedVersion(0); no.setFileSha256(upload.fileSha256());
+    assertThatThrownBy(() -> service.save(productId, no, WANG)).hasMessageContaining("是否有辅助人员工资");
+    no.setHasIndirectSalary(false);
+    var saved = service.save(productId, no, WANG);
+    assertThat(saved.totalAmount()).isEqualByComparingTo(upload.amountYuan());
+    var indirect = saved.items().getLast();
+    assertThat(indirect.amount()).isZero();
+    assertThat(indirect.source().reference()).isNull();
+    assertThat(indirect.source().noIndirectSalary()).isTrue();
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
+    var yes = uploadRequest(saved.expectedVersion(), upload.fileSha256());
+    yes.setHasIndirectSalary(false);
+    assertThatThrownBy(() -> service.save(productId, yes, WANG)).hasMessageContaining("清除工资参考料号");
+    yes.setHasIndirectSalary(true);
+    var both = service.save(productId, yes, WANG);
+    assertThat(both.totalAmount()).isEqualByComparingTo("0.625634");
+    assertThat(both.draftVersionId()).isEqualTo(saved.draftVersionId());
+    no.setExpectedVersion(both.expectedVersion());
+    var last = service.save(productId, no, WANG);
+    assertThat(last.draftVersionId()).isEqualTo(saved.draftVersionId());
+    assertThat(last.items()).hasSize(2);
+    assertThat(last.items().getLast().source().noIndirectSalary()).isTrue();
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
+  }
+
   @Test void uploadUsesOnlyIndirectCmsAndRetainsOriginalForTheFrozenVersion() throws Exception {
     byte[] original = TechnicalDataSalaryUploadParserTest.original();
     var uploaded = service.preview(productId, "工时.xlsx", original, WANG);
@@ -158,7 +206,7 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> service.save(productId, wrong, WANG)).hasMessageContaining("原表不存在");
     var withoutIndirect = new TechnicalDataSalarySaveRequest(); withoutIndirect.setExpectedVersion(0); withoutIndirect.setEntryMode("UPLOAD");
     withoutIndirect.setFileSha256(uploaded.fileSha256());
-    assertThatThrownBy(() -> service.save(productId, withoutIndirect, WANG)).hasMessageContaining("参考成品");
+    assertThatThrownBy(() -> service.save(productId, withoutIndirect, WANG)).hasMessageContaining("是否有辅助人员工资");
     var reference = request(0); reference.setFileSha256(uploaded.fileSha256());
     assertThatThrownBy(() -> service.save(productId, reference, WANG)).hasMessageContaining("不能带入上传");
     assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();

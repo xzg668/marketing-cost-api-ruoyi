@@ -35,10 +35,55 @@ public class TechnicalDataManufacturingController {
     return execute(() -> service.readQuote(itemId, accountingMonth, actors.current()));
   }
 
+  @GetMapping("/products/{productId}/manufacturing/material-scrap-options")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
+  public CommonResult<?> materialScrapOptions(@PathVariable Long productId, @RequestParam Long sourceNodeId) {
+    return execute(() -> service.materialScrapOptions(productId, sourceNodeId, actors.current()));
+  }
+
+  @PutMapping("/products/{productId}/manufacturing/scrap-gap")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
+  public CommonResult<?> reportScrapGap(@PathVariable Long productId,
+      @RequestBody TechnicalDataManufacturingApplicationService.ScrapGapRequest request) {
+    return execute(() -> service.reportScrapGap(productId, request, actors.current()));
+  }
+
+  @GetMapping("/quote-items/{itemId}/manufacturing/scrap-mapping-gaps")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:admin:operate','ingest:quote:cost-run:execute')")
+  public CommonResult<?> quoteScrapGaps(@PathVariable Long itemId, @RequestParam String accountingMonth) {
+    return execute(() -> service.quoteScrapGaps(itemId, accountingMonth, actors.current()));
+  }
+
   @GetMapping("/products/{productId}/manufacturing/raw-material")
   @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<TechnicalDataManufacturingApplicationService.MaterialOption> material(@PathVariable Long productId, @RequestParam String materialNo) {
     return execute(() -> service.material(productId, materialNo, actors.current()));
+  }
+
+  @GetMapping("/products/{productId}/manufacturing/material-options")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
+  public CommonResult<java.util.List<TechnicalDataManufacturingApplicationService.DrawingMaterialOption>> rawOptions(
+      @PathVariable Long productId, @RequestParam String keyword, @RequestParam(defaultValue = "false") boolean includeManual) {
+    return execute(() -> service.options(productId, keyword, true, includeManual, actors.current()));
+  }
+
+  @GetMapping("/products/{productId}/manufacturing/drawing-material-options")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
+  public CommonResult<java.util.List<TechnicalDataManufacturingApplicationService.DrawingMaterialOption>> drawingOptions(
+      @PathVariable Long productId, @RequestParam String keyword) {
+    return execute(() -> service.options(productId, keyword, false, actors.current()));
+  }
+
+  @PutMapping("/products/{productId}/manufacturing/drawing-supply")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
+  public CommonResult<TechnicalDataManufacturingResponse> supply(@PathVariable Long productId,
+      @RequestBody TechnicalDataManufacturingApplicationService.SupplyRequest request) {
+    return execute(() -> {
+      var actor = actors.current();
+      var saved = service.saveSupply(productId, request, actor);
+      prices.afterSaved(productId, actor);
+      return saved;
+    });
   }
 
   @PutMapping("/products/{productId}/manufacturing")

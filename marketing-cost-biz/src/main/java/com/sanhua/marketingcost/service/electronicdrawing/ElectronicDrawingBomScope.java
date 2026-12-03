@@ -36,7 +36,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class ElectronicDrawingBomScope {
   public static final String DRAWING_NODE = "E_DRAWING_NODE";
-  public enum State { PURCHASE, U9_READY, DRAWING_READY, MISSING_RAW, WAIT_FINANCE, EXCLUDED, ERROR }
+  public enum State { PURCHASE, U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, WAIT_FINANCE, EXCLUDED, ERROR }
   public record Branch(ElectronicDrawingSourceNode source, MaterialSnapshot material,
       State state, String message, SubBomResult subBom) {}
   public record Plan(List<ElectronicNode> nodes, Map<Long, Branch> branches, Set<Long> pendingIds) {}
@@ -110,14 +110,26 @@ public class ElectronicDrawingBomScope {
     class Walker {
       MaterialSnapshot snapshot(ElectronicDrawingSourceNode row) {
         String code = text(row.getResolvedMaterialCode());
-        if (code != null && Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL)
-            .contains(Objects.toString(row.getMatchStatus(), ""))) {
+        if (code != null && (row.supplyMode() != null || Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL)
+            .contains(Objects.toString(row.getMatchStatus(), "")))) {
           var found = catalog.getOrDefault(code.toUpperCase(java.util.Locale.ROOT), List.of());
           if (found.size() != 1) return null;
           var raw = found.getFirst();
           return new MaterialSnapshot(raw.getMaterialCode(), raw.getMaterialName(), raw.getMaterialSpec(),
               raw.getMaterialModel(), row.getDrawingCode(), raw.getShapeAttr(), raw.getMainCategoryCode(),
               raw.getProductionCategory(), raw.getCostElement(), raw.getUnit());
+        }
+        if (row.supplyMode() != null && text(row.getTechnicalItemNo()) != null) {
+          String id = row.getTechnicalItemNo();
+          String shape = switch (row.supplyMode()) {
+            case "MANUFACTURE" -> "制造件";
+            case "OUTSOURCE" -> "委外加工件";
+            default -> "采购件";
+          };
+          return new MaterialSnapshot(ElectronicDrawingSupplyMode.costingCode(row.supplyMode(), id),
+              row.getSourceName(), ElectronicDrawingSupplyMode.priceSpecification(row.supplyMode(), id),
+              null, row.getDrawingCode(), shape, null, DRAWING_NODE, null,
+              text(row.getQuantityUnit()) == null ? "件" : row.getQuantityUnit());
         }
         // 无唯一 U9 对应的装配/自制结构采用图库下级。多候选仍必须由财务确认。
         // DRAWING: 是报价内部身份，resolved_material_code 保持为空，不写入 U9 料品档案。
@@ -153,11 +165,13 @@ public class ElectronicDrawingBomScope {
         }
         if (material == null) {
           pending.add(row.getId());
-          branches.put(row.getId(), new Branch(row, null, State.WAIT_FINANCE,
-              "待财务确认 U9 料号，确认后检查实际下级", null)); return;
+          boolean leaf = lower.isEmpty() && row.getResolvedMaterialCode() == null
+              && Set.of("UNMATCHED", "AMBIGUOUS").contains(Objects.toString(row.getMatchStatus(), ""));
+          branches.put(row.getId(), new Branch(row, null, leaf ? State.SUPPLY_NEEDED : State.WAIT_FINANCE,
+              leaf ? "可确认料号，或由技术补录供货方式" : "待财务确认 U9 料号，确认后检查实际下级", null)); return;
         }
         var decision = DRAWING_NODE.equals(material.sourceCategory())
-            ? EffectiveBomShapeDecision.u9(material.materialCode(), material.shapeAttr(), QuoteMaterialShape.MANUFACTURE)
+            ? EffectiveBomShapeDecision.u9(material.materialCode(), material.shapeAttr(), row.supplyMode() == null ? QuoteMaterialShape.MANUFACTURE : QuoteMaterialShape.valueOf(row.supplyMode()))
             : decisions.get(material.materialCode());
         if (decision == null || decision.blocked()) {
           branches.put(row.getId(), new Branch(row, material, State.ERROR,
@@ -204,9 +218,10 @@ public class ElectronicDrawingBomScope {
                 bom.message() == null ? "U9 下级查询未取得明确结论" : bom.message(), bom)); return;
           }
         }
-        var state = decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE ? State.MISSING_RAW : State.ERROR;
+        var state = (decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE
+            || decision.effectiveShape() == QuoteMaterialShape.OUTSOURCE) ? State.MISSING_RAW : State.ERROR;
         branches.put(row.getId(), new Branch(row, material, state,
-            state == State.MISSING_RAW ? "实际保留的制造件缺原材料关系，请补录" : "委外或虚拟件缺少可用下级", bom));
+            state == State.MISSING_RAW ? "请补单件原材料和废料" : "虚拟件缺少可用下级", bom));
       }
     }
     var walker = new Walker();

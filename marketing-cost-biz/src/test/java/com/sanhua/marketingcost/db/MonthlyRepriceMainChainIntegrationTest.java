@@ -3,20 +3,34 @@ import static org.assertj.core.api.Assertions.*;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.*;
+import com.sanhua.marketingcost.service.pricing.MaterialPriceSourceTestData;
+import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked;
+import com.sanhua.marketingcost.controller.QuoteEffectiveBomController;
+import com.sanhua.marketingcost.controller.QuoteEffectiveBomErrorMapper;
+import com.sanhua.marketingcost.config.GlobalExceptionHandler;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.TestPropertySource;
 
 /** Fresh upstream fixtures; every successful cost is calculated by the production ordinary engine. */
 @Tag("integration")
-@TestPropertySource(properties={"srm.fixed-price.enabled=false","oa.person-directory.enabled=false","oa.person-directory.run-at-startup=false","monthly.reprice.enabled=false","cms.sync.publish.enabled=false","quote.drawing-verification.enabled=false"})
+@TestPropertySource(properties={"srm.fixed-price.enabled=false","oa.person-directory.enabled=false","oa.person-directory.run-at-startup=false","monthly.reprice.enabled=false","cms.sync.publish.enabled=false","quote.drawing-verification.enabled=false","quote.month-close.mode=ENABLED"})
 class MonthlyRepriceMainChainIntegrationTest extends MonthlyRepriceCostingFixture {
- @Test void confirmedRepricingSwitchesBomPricesAndCostMonthTogether() {
+ @Autowired QuoteEffectiveBomApplicationService effectiveBom;
+ @Autowired com.sanhua.marketingcost.service.costing.QuoteMonthCloseService monthClose;
+ @Autowired com.sanhua.marketingcost.mapper.MonthlyCostComparisonMapper comparison;
+
+ @Test void confirmedRepricingSwitchesBomPricesAndCostMonthTogether() throws Exception {
    unit="COMMERCIAL";priceOrg="210";materialOrg="COMMERCIAL";
    String target=com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth();
    String old=YearMonth.parse(target).minusMonths(1).toString();
@@ -58,11 +72,42 @@ class MonthlyRepriceMainChainIntegrationTest extends MonthlyRepriceCostingFixtur
      assertThat(jdbc.queryForObject("SELECT pricing_month FROM lp_quote_cost_run_version WHERE id=?",String.class,corrected.getCostVersionId())).isEqualTo(old);
      assertThat(jdbc.queryForObject("SELECT total_cost FROM lp_quote_cost_run_version WHERE id=?",BigDecimal.class,corrected.getCostVersionId())).isNotEqualByComparingTo((BigDecimal)beforeRow.get("total_cost"));
      assertThat(jdbc.queryForObject("SELECT qty FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",BigDecimal.class,corrected.getCostVersionId(),material)).isEqualByComparingTo("2.5");
+     MaterialPriceSourceTestData.schema(jdbc);
+     new ResourceDatabasePopulator(new ClassPathResource("db/V380__quotation_material_shape_selection.sql"))
+         .execute(jdbc.getDataSource());
+     var closed = monthClose.confirm(old, "period-acceptance");
+     long lockedVersion = jdbc.queryForObject(
+         "SELECT cost_version_id FROM lp_quote_month_close_item WHERE close_id=? AND oa_form_item_id=?",
+         Long.class, closed.id(), item);
+     assertThat(lockedVersion).isEqualTo(corrected.getCostVersionId());
      var batch=contracts.enqueue(unit,YearMonth.parse(target));
      var tasks=repriceMapper.tasks(batch.getRepriceNo());assertThat(tasks).hasSize(1);
      var task=claimTask(batch.getRepriceNo(),tasks.getFirst().getId());
+     assertThatThrownBy(() -> effectiveBom.getEffectiveBom(product,item)).isInstanceOf(QuotationBlocked.class);
+     var http=MockMvcBuilders.standaloneSetup(new QuoteEffectiveBomController(effectiveBom,new QuoteEffectiveBomErrorMapper()))
+         .setControllerAdvice(new GlobalExceptionHandler()).build();
+     http.perform(get("/api/v1/quote-requests/{no}/items/{item}/effective-bom",product,item))
+         .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
+         .andExpect(jsonPath("$.data.costPeriodMonth").value(old))
+         .andExpect(jsonPath("$.data.nodes[0].materialCode").value(product));
+     assertThatThrownBy(() -> effectiveBom.prepareCostingCandidate(product,item)).isInstanceOf(QuotationBlocked.class);
      var saved=repricing.execute(com.sanhua.marketingcost.service.reprice.MonthlyRepriceCostingService.Lease.from(task));
      assertThat(saved.version().getPricingMonth()).isEqualTo(target);
+     var pricingBom=saved.snapshot().pricingBom();
+     assertThat(pricingBom).isNotNull();
+     assertThat(pricingBom.costPeriodMonth()).isEqualTo(target);
+     assertThat(pricingBom.oaNo()).isEqualTo(product);
+     assertThat(pricingBom.oaFormItemId()).isEqualTo(item);
+     assertThat(pricingBom.buildBatchId()).isNotBlank();
+     var builtNode=effectiveNodes.selectOne(com.baomidou.mybatisplus.core.toolkit.Wrappers
+         .lambdaQuery(QuoteEffectiveBomNode.class)
+         .eq(QuoteEffectiveBomNode::getBuildBatchId,pricingBom.buildBatchId())
+         .eq(QuoteEffectiveBomNode::getMaterialCode,material));
+     assertThat(builtNode.getCostPeriodMonth()).isEqualTo(target);
+     assertThat(builtNode.getOriginMonthlySnapshotId()).isEqualTo(pricingBom.monthlySnapshotId());
+     assertThat(builtNode.getEffectiveVariantHash()).isEqualTo(pricingBom.effectiveVariantHash());
+     assertThat(pricingBom.nodes()).filteredOn(node -> material.equals(node.materialCode())).singleElement()
+         .satisfies(node -> assertThat(node.qtyPerTop()).isEqualByComparingTo("4"));
      assertThat(jdbc.queryForObject("SELECT qty FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",BigDecimal.class,saved.version().getId(),material)).isEqualByComparingTo("4");
      assertThat(saved.version().getTotalCost()).isNotEqualByComparingTo((BigDecimal)beforeRow.get("total_cost"));
      assertThat(jdbc.queryForObject("SELECT unit_price FROM lp_material_monthly_price WHERE material_code=? AND pricing_month=?",BigDecimal.class,material,target)).isEqualByComparingTo("3");
@@ -72,9 +117,30 @@ class MonthlyRepriceMainChainIntegrationTest extends MonthlyRepriceCostingFixtur
      assertThat(batch.getStatus()).isEqualTo("WAIT_CONFIRM");
      assertThat(pricingPeriods.currentMonth(unit)).isEqualTo(old);
      assertThat(contracts.blocksQuotation(unit)).isTrue();
-     workflow.confirm(batch.getRepriceNo(),batch.getResultRevision());
+     String no=batch.getRepriceNo(); long revision=batch.getResultRevision();
+     long costId=saved.version().getId();
+     BigDecimal amount=jdbc.queryForObject("SELECT final_quote_amount FROM lp_quote_cost_run_version WHERE id=?",BigDecimal.class,costId);
+     jdbc.update("UPDATE lp_quote_cost_run_version SET final_quote_amount=final_quote_amount+1 WHERE id=?",costId);
+     assertThatThrownBy(()->workflow.checkAndConfirm(no,revision)).hasMessageContaining("确认检查失败");
+     var failed=repriceMapper.readBatch(no);
+     assertThat(failed.getCheckStatus()).isEqualTo("FAILED");
+     assertThat(failed.getCheckedRevision()).isEqualTo(revision);
+     assertThat(failed.getCheckResultJson()).contains("problems","Stored total2");
+     assertThat(failed.getConfirmedAt()).isNull();
+     assertThat(contracts.blocksQuotation(unit)).isTrue();
+     jdbc.update("UPDATE lp_quote_cost_run_version SET final_quote_amount=? WHERE id=?",amount,costId);
+     var confirmed=workflow.checkAndConfirm(no,revision).batch();
+     assertThat(confirmed.getStatus()).isEqualTo("CONFIRMED");
+     assertThat(confirmed.getCheckedRevision()).isEqualTo(revision);
+     assertThat(confirmed.getPublishedRevision()).isEqualTo(revision);
+     assertThat(confirmed.getCheckResultJson()).contains("checkedVersionsSha256","checkedSuccess");
+     assertThat(workflow.confirm(no,revision).batch().getConfirmedAt()).isEqualTo(confirmed.getConfirmedAt());
      assertThat(pricingPeriods.currentMonth(unit)).isEqualTo(target);
      assertThat(contracts.blocksQuotation(unit)).isFalse();
+     var compared = comparison.pageSelections(new com.sanhua.marketingcost.mapper.MonthlyCostComparisonMapper.Scope(
+         unit, old, target, product, item, product, false, 0, 20));
+     assertThat(compared).extracting(com.sanhua.marketingcost.service.reprice.MonthlyCostComparisonScope.Selected::versionId)
+         .containsExactly(lockedVersion, saved.version().getId());
      var after=pipeline.execute(new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(product,item,null,"period-acceptance",true));
      assertThat(after.getPipelineStatus()).as(after.getMessage()).isEqualTo("SUCCESS");
      assertThat(jdbc.queryForObject("SELECT pricing_month FROM lp_quote_cost_run_version WHERE id=?",String.class,after.getCostVersionId())).isEqualTo(target);

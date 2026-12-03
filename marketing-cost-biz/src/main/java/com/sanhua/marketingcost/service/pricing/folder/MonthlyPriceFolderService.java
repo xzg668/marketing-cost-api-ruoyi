@@ -67,6 +67,7 @@ public class MonthlyPriceFolderService {
           throw new IllegalArgumentException("同一请求标识不能更换月份或文件清单");
         return existing.getId();
       }
+      imports.financeBase(unit, month).requireReady();
       if (imports.unfinished(unit, month) != 0) throw new IllegalArgumentException("该月份已有未完成文件夹，请继续处理原批次");
       var now = LocalDateTime.now();
       var batch = new MonthlyPriceImport();
@@ -100,7 +101,7 @@ public class MonthlyPriceFolderService {
       throw new IllegalArgumentException("文件不能为空且不得超过25MB");
     String hash = OriginalRuleSignature.digest(bytes);
     // 解析不持有数据库写锁；入库后原件与解析结果作为同一个版本保存。
-    var parsed = parser.parse(bytes, file.getRelativePath(), batch.getBusinessUnitType());
+    var parsed = parser.parse(bytes, file.getRelativePath(), batch.getBusinessUnitType(), batch.getPricingMonth());
     return transaction.execute(tx -> {
       var locked = editable(id); var current = ownedFile(locked, fileId);
       if (hash.equals(current.getFileSha256()) && codec.write(parsed).equals(current.getParsedJson()))
@@ -211,6 +212,7 @@ public class MonthlyPriceFolderService {
       var batch = owned(id, true);
       if (batch.getStatus().equals("COMPLETE")) return;
       revision(batch, revision); identities.lockForFinancePublication(batch.getBusinessUnitType());
+      imports.financeBase(batch.getBusinessUnitType(), batch.getPricingMonth()).requireReady();
       var checked = build(batch);
       if (checked.summary().pendingFiles() > 0 || checked.summary().errorRows() > 0
           || checked.groups().stream().anyMatch(g -> !Set.of("IMPORTED", "PREPARED").contains(g.status())))
@@ -293,6 +295,7 @@ public class MonthlyPriceFolderService {
   private MonthlyPriceImport editable(long id) {
     var batch = owned(id, true);
     if (batch.getStatus().equals("COMPLETE")) throw new IllegalArgumentException("该批次已完成，请新建导入批次");
+    imports.financeBase(batch.getBusinessUnitType(), batch.getPricingMonth()).requireReady();
     return batch;
   }
   private MonthlyPriceImport owned(long id, boolean lock) {

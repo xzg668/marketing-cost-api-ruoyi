@@ -63,12 +63,10 @@ public class MonthlyRepriceBomService {
           throw new QuoteIngestException("原报价单产品身份已变化，请核实保存版本归属后重试");
         if (selected!=null) {
           var identity=convert(request.get("customerIdentity"),MonthlyRepriceObjectScope.Identity.class);
-          var customer=contexts.resolveCustomer(form,null);
-          if (identity==null || !identity.businessUnitType().equals(task.getBusinessUnitType())
-              || !identity.month().toString().equals(task.getPricingMonth())
-              || !identity.productCode().equals(task.getProductCode())
-              || identity.customerSource()!=customer.source() || !identity.customerValue().equals(customer.value()))
-            throw new QuoteIngestException("固定客户身份与原报价资料不一致");
+          var source=new MonthlyRepriceContract.ObjectIdentity(task.getBusinessUnitType(),task.getOaNo(),task.getOaFormItemId());
+          var expected=MonthlyRepriceObjectScope.identity(task.getBusinessUnitType(),java.time.YearMonth.parse(task.getPricingMonth()),
+              task.getProductCode(),contexts.resolveCustomer(form,null),source);
+          if (!expected.equals(identity)) throw new QuoteIngestException("月度对象身份与原报价资料不一致");
         }
         var orgs=contracts.sourceOrganizations(request.path("sourceCostVersionId").asLong());
         if (orgs.size()!=1 || orgs.getFirst().priceOrgCode()==null

@@ -509,7 +509,7 @@ public class BomSettlementRowBuildEngine {
       Set<String> purchasedPassThroughLayers,
       List<BomCostingRow> extraRows,
       List<String> warnings) {
-    if (request.byproducts().isEmpty() || request.byproductRules().isEmpty()) {
+    if (request.byproducts().isEmpty()) {
       return;
     }
     Map<String, List<BomSettlementNode>> allManufacturedNodesByMaterialCode = new LinkedHashMap<>();
@@ -526,6 +526,21 @@ public class BomSettlementRowBuildEngine {
       if (byproduct == null || !inByproductEffectiveWindow(request, byproduct)) {
         continue;
       }
+      // 本次技术用料已按具体节点核实。仅当其原料作为独立叶子计价时扣减废料，
+      // 父件上卷时由原有制造件计算负责回收，避免重复。
+      if (byproduct.parentNodePath() != null && byproduct.versionNo() != null && byproduct.versionNo().startsWith("TECH_SUPPLY:")) {
+        var parent = nodeByPath.get(byproduct.parentNodePath());
+        if (parent != null && parent.materialCode().equals(byproduct.parentMaterialCode())
+            && anchorRows.stream().anyMatch(row -> ROW_TYPE_DEFAULT_LEAF.equals(row.getSettlementRowType())
+                && parent.path().equals(parentPathOf(row.getPath())))) {
+          var recovery = toByproductExtraRow(request, parent, byproduct, null);
+          recovery.setUnit("KG");
+          recovery.setMaterialSpec(byproduct.byproductMaterialSpec());
+          extraRows.add(recovery);
+        }
+        continue;
+      }
+      if (request.byproductRules().isEmpty()) continue;
       List<BomSettlementNode> parentNodes = byproductCandidateNodesByMaterialCode
           .getOrDefault(byproduct.parentMaterialCode(), List.of()).stream()
           .filter(parent -> byproduct.parentNodePath() == null || byproduct.parentNodePath().equals(parent.path())).toList();
@@ -760,8 +775,8 @@ public class BomSettlementRowBuildEngine {
     row.setIsCostingRow(1);
     row.setSubtreeCostRequired(0);
     row.setRawHierarchyNodeId(null);
-    row.setMatchedSettlementRuleId(rule.getId());
-    row.setSettlementRowType(firstText(rule.getSettlementRowType(), ROW_TYPE_BYPRODUCT_EXTRA));
+    row.setMatchedSettlementRuleId(rule == null ? null : rule.getId());
+    row.setSettlementRowType(rule == null ? ROW_TYPE_BYPRODUCT_EXTRA : firstText(rule.getSettlementRowType(), ROW_TYPE_BYPRODUCT_EXTRA));
     row.setMaterialName(byproductDisplayName(parent));
     row.setMaterialSpec(firstText(parent.materialSpec(), byproduct.byproductMaterialSpec()));
     row.setShapeAttr("副产品");

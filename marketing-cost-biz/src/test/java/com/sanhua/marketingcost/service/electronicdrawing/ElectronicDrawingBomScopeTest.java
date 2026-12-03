@@ -51,7 +51,7 @@ class ElectronicDrawingBomScopeTest {
     assertThat(result.pendingIds()).containsExactly(2L);
     assertThat(result.nodes()).hasSize(1);
     assertThat(result.branches().get(1L).state()).isEqualTo(ElectronicDrawingBomScope.State.DRAWING_READY);
-    assertThat(result.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.WAIT_FINANCE);
+    assertThat(result.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.SUPPLY_NEEDED);
     verifyNoInteractions(u9);
   }
 

@@ -96,6 +96,18 @@ class TechnicalManufacturingInputsTest {
     assertThat(input.material().quantityPerParent()).isEqualByComparingTo(".015");
   }
 
+  @Test
+  void partialPreviewUsesItsOwnRowsAndRetainsExactParentAndChildChecks() {
+    var visible=sources.preparationSources(99L,"2026-10");
+    when(details.selectList(any())).thenReturn(List.of());
+    assertThat(service.byParentPath(99L,"2026-10",visible,rows)).containsOnlyKeys("/PRODUCT/ED:7/");
+    assertThatThrownBy(()->service.byParentPath(99L,"2026-10",visible))
+        .hasMessageContaining("唯一图库节点");
+    rows.add(rows.getFirst());
+    assertThatThrownBy(()->service.byParentPath(99L,"2026-10",visible,rows))
+        .hasMessageContaining("唯一图库节点");
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"RAW", "OTHER-RAW"})
   void rejectsDuplicateOrAdditionalRawChildren(String material) {

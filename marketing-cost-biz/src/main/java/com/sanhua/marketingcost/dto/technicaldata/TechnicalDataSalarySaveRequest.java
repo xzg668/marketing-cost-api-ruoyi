@@ -12,6 +12,7 @@ public class TechnicalDataSalarySaveRequest {
   private String referenceMaterialNo;
   private String referenceFingerprint;
   private String fileSha256;
+  private Boolean hasIndirectSalary;
   private final Map<String, Object> unknownFields = new LinkedHashMap<>();
 
   public Integer getExpectedVersion() { return expectedVersion; }
@@ -24,6 +25,8 @@ public class TechnicalDataSalarySaveRequest {
   public void setReferenceFingerprint(String value) { referenceFingerprint = value; }
   public String getFileSha256() { return fileSha256; }
   public void setFileSha256(String value) { fileSha256 = value; }
+  public Boolean getHasIndirectSalary() { return hasIndirectSalary; }
+  public void setHasIndirectSalary(Boolean value) { hasIndirectSalary = value; }
   @JsonAnySetter public void addUnknownField(String key, Object value) { unknownFields.put(key, value); }
   public Map<String, Object> getUnknownFields() { return Collections.unmodifiableMap(unknownFields); }
 }

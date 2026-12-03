@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.pricing.monthly;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sanhua.marketingcost.enums.MaterialPriceSourceType;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext;
 import java.time.LocalDate;
@@ -62,6 +63,15 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     if(requests.isEmpty())return new Candidates(Map.of(),Map.of());
     var special=specialPolicies==null?Map.<MonthlyPriceRequest,com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy>of():specialPolicies.read(requests,false);
     if(!special.isEmpty())return resolveSpecial(context,requests,dependencies,special,false);
+    var inherited = new LinkedHashMap<MonthlyPriceRequest, SupplierPriceReviewContext.ProcessingFeePreference>();
+    for (var request : requests) {
+      String scope = request.conditions().materialShapeScope();
+      if (!MaterialShapePriceScope.isProcessingFee(scope)) continue;
+      var preference = context.supplierReviews().repriceProcessingFeeSource(request);
+      if (preference != null && preference.sourceType().equals(MaterialShapePriceScope.pinnedSource(scope)))
+        inherited.put(request, preference);
+    }
+    if (!inherited.isEmpty()) return resolveRepriceProcessingFees(context, requests, dependencies, inherited);
     var orders=orders(context,requests);
     var local=resolveOrganization(context,requests,dependencies,orders,true);
     var coded=withOtherOrganization(context,requests,local,alternatives->{
@@ -397,7 +407,21 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     var special=specialPolicies==null?Map.<MonthlyPriceRequest,com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy>of():specialPolicies.read(requests,false);
     if(!special.isEmpty())return resolveSpecial(context,requests,dependencies,special,true);
     var local=resolveScrapOrganization(context,requests);
-    return withOtherOrganization(context,requests,local,alternatives->resolveScrapOrganization(context,alternatives));
+    var original = withOtherOrganization(context,requests,local,alternatives->resolveScrapOrganization(context,alternatives));
+    var declared = new LinkedHashSet<MonthlyPriceRequest>();
+    original.problems().forEach((request, problem) -> {
+      if (problem.reason() == Failure.MISSING && MonthlySupplementalFixedPriceSource.isDrawingScrap(request))
+        declared.add(request);
+    });
+    if (declared.isEmpty()) return original;
+    var technical = supplemental.read(context, declared);
+    var values = new LinkedHashMap<>(original.values());
+    var problems = new LinkedHashMap<>(original.problems());
+    technical.values().forEach((request, value) -> { values.put(request, value); problems.remove(request); });
+    technical.problems().forEach((request, problem) -> {
+      if (problem.reason() != Failure.MISSING) problems.put(request, problem);
+    });
+    return new Candidates(values, problems);
   }
 
   private Candidates resolveScrapOrganization(Context context,Set<MonthlyPriceRequest> requests) {
@@ -433,8 +457,12 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         var rule=policies.get(request);var candidate=found.values().get(request);
         if(candidate==null) {
           var problem=found.problems().get(request);
-          problems.put(request,new Problem(Failure.SPECIAL_PRICE_REQUIRED,rule.requiredMessage(context.month().toString())
-              +(problem==null?"":"；"+problem.message())));
+          if (rule.processingFee() && problem != null && problem.reason() != Failure.MISSING) {
+            problems.put(request, processingFeeSourceProblem(request, rule.priceType(), problem));
+          } else {
+            problems.put(request,new Problem(Failure.SPECIAL_PRICE_REQUIRED,rule.requiredMessage(context.month().toString())
+                +(problem==null?"":"；"+problem.message())));
+          }
         } else try { values.put(request,specialPolicies.stamp(context,request,candidate,rule)); }
         catch(MonthlyPriceProblem problem) { problems.put(request,new Problem(problem.reason(),problem.getMessage())); }
       }
@@ -464,9 +492,77 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     return new Candidates(values,problems);
   }
 
+  private static Problem processingFeeSourceProblem(MonthlyPriceRequest request, String type, Problem cause) {
+    String label = "FIXED".equals(type) ? "SRM固定价" : "订单价";
+    return new Problem(cause.reason(), request.materialCode() + "委外加工费（" + label + "）：" + cause.message());
+  }
+
   private Candidates readProcessingFeeSource(Context context, String type, Set<MonthlyPriceRequest> requests) {
     return "FIXED".equals(type) ? fixed.readProcessingFees(context, requests)
         : ods.comparablePrices(context, requests, false, new HashSet<>());
+  }
+
+  private Candidates resolveRepriceProcessingFees(Context context, Set<MonthlyPriceRequest> requests,
+      Function<Set<MonthlyPriceRequest>, Candidates> dependencies,
+      Map<MonthlyPriceRequest, SupplierPriceReviewContext.ProcessingFeePreference> inherited) {
+    var remaining = new LinkedHashSet<>(requests);
+    remaining.removeAll(inherited.keySet());
+    var ordinary = resolve(context, remaining, dependencies);
+    var values = new LinkedHashMap<>(ordinary.values());
+    var problems = new LinkedHashMap<>(ordinary.problems());
+    var groups = new LinkedHashMap<String, Set<MonthlyPriceRequest>>();
+    inherited.forEach((request, preference) ->
+        groups.computeIfAbsent(preference.sourceType(), ignored -> new LinkedHashSet<>()).add(request));
+    groups.forEach((type, batch) -> {
+      var found = MaterialShapePriceScope.read(type, batch, permitted -> readProcessingFeeSource(context, type, permitted));
+      var legacyRequests = batch.stream().filter(request -> inherited.get(request).legacyFixedPriceFallback())
+          .filter(request -> !found.values().containsKey(request) && found.problems().containsKey(request)
+              && found.problems().get(request).reason()==Failure.MISSING)
+          .collect(java.util.stream.Collectors.toSet());
+      var legacy = MaterialShapePriceScope.read(type, legacyRequests,
+          permitted -> fixed.readLegacyProcessingFees(context, permitted));
+      for (var request : batch) {
+        var candidate = found.values().get(request);
+        boolean usedLegacy = legacy.values().containsKey(request);
+        if (usedLegacy) candidate = legacy.values().get(request);
+        if (candidate == null) {
+          var problem = legacy.problems().getOrDefault(request, found.problems().get(request));
+          if (problem != null && problem.reason() != Failure.MISSING) {
+            problems.put(request, processingFeeSourceProblem(request, type, problem));
+            continue;
+          }
+          String label = "FIXED".equals(type) ? "SRM固定价" : "订单价";
+          problems.put(request, new Problem(Failure.SPECIAL_PRICE_REQUIRED,
+              request.materialCode() + "委外加工费：原结账来源" + label + "在目标月没有适用价格"
+                  + (problem == null ? "" : "；" + problem.message())));
+          continue;
+        }
+        values.put(request, stampRepriceProcessingFee(context, candidate, inherited.get(request), usedLegacy));
+      }
+    });
+    return new Candidates(values, problems);
+  }
+
+  private static Candidate stampRepriceProcessingFee(Context context, Candidate candidate,
+      SupplierPriceReviewContext.ProcessingFeePreference preference, boolean usedLegacy) {
+    var selection = candidate.selection();
+    var fact = selection.fact();
+    try {
+      var evidence = (ObjectNode) APPROVAL_EVIDENCE.readTree(fact.evidence().json());
+      var source = evidence.putObject("repriceProcessingFeeSource");
+      source.put("sourceCostVersionId", preference.sourceCostVersionId());
+      source.put("sourceType", preference.sourceType());
+      if (usedLegacy) source.put("legacyFixedPriceFallback", true);
+      var stamped = new MonthlyAdoptionPlan.PriceFact(fact.type(), fact.price(), fact.householdRate(),
+          MonthlyAdoptionPlan.SourceEvidence.ofJson(evidence.toString()), fact.dependencies());
+      context.supplierReviews().successfulReviews().stream()
+          .filter(binding -> binding.evidenceSha256().equals(fact.evidence().sha256())).toList()
+          .forEach(binding -> context.supplierReviews().add(binding.review(), stamped.evidence().sha256()));
+      return new Candidate(new MonthlyAdoptionPlan.Selection(selection.monthlyPriceId(), selection.applicability(), stamped),
+          candidate.householdSourceId());
+    } catch (java.io.IOException invalid) {
+      throw new MonthlyPriceProblem(Failure.EVIDENCE_UNAVAILABLE, "委外加工费取价依据无法读取");
+    }
   }
 
   private Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders(Context context,Set<MonthlyPriceRequest> requests) {

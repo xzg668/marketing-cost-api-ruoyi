@@ -35,6 +35,7 @@ class ElectronicDrawingAutoPublicationServiceTest {
       mock(EffectiveTechnicalDataQueryService.class);
 
   private final ElectronicDrawingBomScope scope = mock(ElectronicDrawingBomScope.class);
+  private final ElectronicDrawingSupplyAcceptance approval = mock(ElectronicDrawingSupplyAcceptance.class);
   private ElectronicDrawingAutoPublicationService service;
   private ElectronicDrawingWorkContext context;
   private QuoteBomSupplementVersion version;
@@ -43,7 +44,7 @@ class ElectronicDrawingAutoPublicationServiceTest {
   void setUp() {
     service = new ElectronicDrawingAutoPublicationService(
         contextPort, versionMapper, sourceRepository, rawPublisher,
-        technicalData, scope);
+        technicalData, scope, approval);
     when(scope.inspect(any(), any(), any())).thenReturn(new ElectronicDrawingBomScope.Plan(List.of(), java.util.Map.of(), java.util.Set.of()));
     context = context("BOM_IN_PROGRESS", "E_DRAWING_COMPOSED", null);
     version = version("DRAFT");
@@ -83,6 +84,18 @@ class ElectronicDrawingAutoPublicationServiceTest {
     assertThat(version.getVersionStatus()).isEqualTo("DRAFT");
     verify(rawPublisher, never()).publish(any(PublicationContext.class));
     verify(contextPort, never()).completePublication(any(), anyString(), any());
+  }
+
+  @Test
+  void anOlderPublicationCannotBypassTheCurrentApproval() {
+    var old = context("READY_FOR_COSTING", "E_DRAWING_COMPOSED", "FP-COMPOSED");
+    when(approval.status(old.oaFormItemId(), old.accountingMonth(), old.sourceVersionId())).thenReturn("WAIT_APPROVAL");
+    assertThat(service.isPublished(old)).isFalse();
+    assertThatThrownBy(() -> service.publish(101L, "COMMERCIAL", "210", "2026-08"))
+        .hasMessageContaining("待领导审批");
+    verify(rawPublisher, never()).publish(any(PublicationContext.class));
+    when(approval.status(old.oaFormItemId(), old.accountingMonth(), old.sourceVersionId())).thenReturn("ACCEPTED");
+    assertThat(service.isPublished(old)).isTrue();
   }
 
   @Test

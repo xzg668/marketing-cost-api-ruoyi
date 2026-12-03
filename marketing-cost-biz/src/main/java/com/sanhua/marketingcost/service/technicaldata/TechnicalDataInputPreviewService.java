@@ -69,7 +69,8 @@ public class TechnicalDataInputPreviewService {
           case AUXILIARY -> { aux=auxiliary.previewInput(task,product,input.auxiliary());issues=aux.issues();evidence=aux.origins(); }
           case SOLDER -> { weld=solder.previewInput(task,product,input.solder());issues=weld.issues();
             evidence=Arrays.asList(weld.content().reference(),weld.content().items().stream().map(row->row.evidence()).toList()); }
-          case SALARY -> { wage=salary.previewInput(task,product,input.salary());issues=wage.issues();evidence=wage.source(); }
+          case SALARY -> { wage=salary.previewInput(task,product,input.salary());issues=wage.issues();
+            evidence=wage.source()==null ? input.salary().getFileSha256() : wage.source(); }
           case NET_LOSS -> { loss=netLoss.previewInput(task,product,input.netLoss());issues=loss.issues();evidence=loss.content().reference(); }
           default -> throw new IllegalStateException("未定义的当前输入模块");
         }

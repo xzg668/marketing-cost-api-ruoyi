@@ -27,7 +27,9 @@ public interface MonthlyRepriceUncalculatedMapper {
         b.success_count successful,b.failed_count failed,
         (SELECT COUNT(*) FROM lp_cost_run_task t WHERE t.source_no=b.reprice_no AND t.scene='MONTHLY_REPRICE' AND t.status='RUNNING') running,
         (SELECT COUNT(*) FROM lp_cost_run_task t WHERE t.source_no=b.reprice_no AND t.scene='MONTHLY_REPRICE' AND t.status='PENDING') pending,
-        COALESCE(b.unresolved_source_count,0) unresolved_sources
+        COALESCE(b.unresolved_source_count,0) unresolved_sources,
+        (SELECT COUNT(*) FROM lp_monthly_reprice_source s WHERE s.batch_id=b.id AND s.object_id IS NULL
+          AND s.issue_code='MISSING_CUSTOMER' AND s.source_snapshot_json IS NOT NULL) pending_admission_sources
       FROM lp_monthly_reprice_batch b WHERE b.id=#{id} AND b.contract_version=1
       """)
   Statistics statistics(long id);
@@ -35,7 +37,9 @@ public interface MonthlyRepriceUncalculatedMapper {
   String ROWS="""
       WITH uncalculated AS (
         SELECT 'TASK' kind,t.id,r.id result_id,b.reprice_no,b.pricing_month,t.product_code,
-          COALESCE(r.customer_identity_value,t.customer_name) customer,t.oa_no,t.oa_form_item_id,r.source_cost_version_id source_version_id,
+          CASE WHEN r.customer_identity_source='OA_NUMBER_FALLBACK' THEN NULL
+            ELSE COALESCE(r.customer_identity_value,t.customer_name) END customer,
+          t.oa_no,t.oa_form_item_id,r.source_cost_version_id source_version_id,
           COALESCE(r.merged_source_count,1) source_count,t.status,
           CASE WHEN r.id IS NULL THEN 'OBJECT_LINK_MISSING'
             ELSE JSON_UNQUOTE(JSON_EXTRACT(t.result_summary_json,'$.failure.code')) END reason_code,
@@ -48,9 +52,11 @@ public interface MonthlyRepriceUncalculatedMapper {
         UNION ALL
         SELECT 'SOURCE',s.id,NULL,b.reprice_no,b.pricing_month,v.product_code,NULL,s.oa_no,s.oa_form_item_id,
           s.source_cost_version_id,1,
-          CASE WHEN s.issue_code='MISSING_CUSTOMER' AND s.source_snapshot_json IS NOT NULL THEN 'WAIT_CUSTOMER' ELSE 'DATA_ISSUE' END,
-          CASE WHEN s.source_snapshot_json IS NULL THEN 'SOURCE_EVIDENCE_MISSING' ELSE s.issue_code END,
-          CASE WHEN s.source_snapshot_json IS NULL THEN '原报价保存依据缺失，请先检查批次' ELSE '请完善原报价的客户资料后再次核算' END,
+          CASE WHEN s.issue_code='MISSING_CUSTOMER' AND s.source_snapshot_json IS NOT NULL THEN 'PENDING_ADMISSION' ELSE 'DATA_ISSUE' END,
+          CASE WHEN s.source_snapshot_json IS NULL THEN 'SOURCE_EVIDENCE_MISSING'
+            WHEN s.issue_code='MISSING_CUSTOMER' THEN 'PENDING_ADMISSION' ELSE s.issue_code END,
+          CASE WHEN s.source_snapshot_json IS NULL THEN '原报价保存依据缺失，请先检查批次'
+            WHEN s.issue_code='MISSING_CUSTOMER' THEN '可直接加入本批次核算' ELSE '原报价资料异常，请先检查批次' END,
           NULL,0,NULL
         FROM lp_monthly_reprice_batch b JOIN lp_monthly_reprice_source s ON s.batch_id=b.id AND s.object_id IS NULL
         JOIN lp_quote_cost_run_version v ON v.id=s.source_cost_version_id

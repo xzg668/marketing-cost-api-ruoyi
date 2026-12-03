@@ -13,9 +13,17 @@ public final class FinanceCostingMessages {
     String status = text(row.getStatus());
     if ("OK".equals(status)) return "价格已生成";
     if ("MISSING_WEIGHT".equals(status)) {
+      var gross = row.getGrossWeightG();
+      var net = row.getNetWeightG();
+      if (gross != null && net != null && gross.compareTo(net) < 0 && row.getRemark() != null
+          && row.getRemark().contains("SRM毛重小于U9本件理论净重")) {
+        return "材料" + child + "的SRM供管部报价投料毛重 " + gross.stripTrailingZeros().toPlainString()
+            + " 克（取报价产品净重）小于制造件" + parent + "的U9理论净重 " + net.stripTrailingZeros().toPlainString()
+            + " 克，无法核算废料。请财务确认报价产品净重是否正确，并核对哪项重量需要更正";
+      }
       var missing = new ArrayList<String>();
-      if (row.getGrossWeightG() == null) missing.add("毛重");
-      if (row.getNetWeightG() == null) missing.add("净重");
+      if (gross == null) missing.add("毛重");
+      if (net == null) missing.add("净重");
       return "制造件" + parent + "（材料" + child + "）"
           + (missing.isEmpty() ? "重量资料需核对" : "缺少" + String.join("、", missing))
           + "，请补齐重量资料";

@@ -21,6 +21,25 @@ public class TechnicalDataPreviewController {
       com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePreviewService prices) {
     this.service=service;this.actors=actors;this.bom=bom;this.prices=prices;
   }
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck quoteDrawings;
+
+  @GetMapping("/drawing-materials")
+  @PreAuthorize("@ss.hasPermi('ingest:quote:list')")
+  public CommonResult<com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck.Result> drawingMaterials(
+      @PathVariable Long itemId, @RequestParam String oaNo, @RequestParam String accountingMonth,
+      @RequestParam Long sourceVersionId, @RequestParam Integer taskVersion, @RequestParam(defaultValue="false") boolean prices) {
+    try { return CommonResult.success(quoteDrawings.read(itemId, oaNo, accountingMonth, sourceVersionId, taskVersion, prices, actors.current())); }
+    catch (TechnicalDataTaskException error) {
+      return CommonResult.error(switch(error.code()) {
+        case FORBIDDEN -> 403;
+        case PRODUCT_NOT_FOUND,TASK_NOT_FOUND -> 404;
+        case INVALID_REQUEST -> 400;
+        default -> 409;
+      }, error.getMessage());
+    } catch (IllegalArgumentException error) { return CommonResult.error(400, error.getMessage()); }
+  }
+
   @PostMapping("/prices")
   @PreAuthorize("@ss.hasRole('admin') or @ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePreviewService.Result> prices(

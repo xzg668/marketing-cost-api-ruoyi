@@ -23,15 +23,18 @@ public final class MonthlyFixedPriceSource {
   private final MonthlyPriceDocumentCodec codec;
   public MonthlyFixedPriceSource(MonthlyFixedSourceMapper rows,MonthlySupplierInputMapper supplierInputs,SupplierPriceSelectionService suppliers,MonthlyPriceDocumentCodec codec){this.rows=rows;this.supplierInputs=supplierInputs;this.suppliers=suppliers;this.codec=codec;}
 
-  public Candidates read(Context context,Set<MonthlyPriceRequest> requests){return read(context,requests,null,false);}
+  public Candidates read(Context context,Set<MonthlyPriceRequest> requests){return read(context,requests,null,false,false);}
   public Candidates readSpecial(Context context,Set<MonthlyPriceRequest> requests,Boolean currentOnly){
-    return read(context,requests,currentOnly,false);
+    return read(context,requests,currentOnly,false,false);
   }
   Candidates readProcessingFees(Context context, Set<MonthlyPriceRequest> requests) {
-    return read(context,requests,null,true);
+    return read(context,requests,null,true,false);
+  }
+  Candidates readLegacyProcessingFees(Context context, Set<MonthlyPriceRequest> requests) {
+    return read(context,requests,null,true,true);
   }
   private Candidates read(Context context,Set<MonthlyPriceRequest> requests,Boolean currentOnly,
-      boolean processingFee){
+      boolean processingFee,boolean allowExpiredFee){
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();
     var groups=new TreeMap<String,Map<String,List<MonthlyPriceRequest>>>();
     for(var request:requests){
@@ -52,7 +55,7 @@ public final class MonthlyFixedPriceSource {
           var candidates=byCode.getOrDefault(code,List.of()).stream()
               .filter(row->request.matchesSpecification(row.getSpecModel()))
               .filter(row->PurchasePriceApproval.availableBefore(row.getRemark(),context.month()))
-              .filter(row->!processingFee || isCurrentSrmContract(row,context,request))
+              .filter(row->!processingFee || isSrmContract(row,context,request,allowExpiredFee))
               .toList();
           if(currentOnly!=null) {
             String month=context.month().toString();
@@ -70,7 +73,7 @@ public final class MonthlyFixedPriceSource {
             var active=List.copyOf(versions.values());for(var row:active)validateBasis(request,row);
             var supplierCandidates=versions.entrySet().stream().map(entry->new SupplierPriceCandidate(entry.getKey(),entry.getKey(),entry.getValue().getSupplierName(),entry.getValue().getFixedPrice(),entry.getValue().getEffectiveFrom(),entry.getValue().getEffectiveTo())).toList();
             var scope=scope(context,organization.getKey(),code);var actualRatios=ratios.getOrDefault(code,List.of());
-            var selected=suppliers.selectPrepared(scope,supplierCandidates,actualRatios,decisions.get(SupplierPriceSelectionService.scopeKey(scope)),context.supplierReviews().packagingHighestFallback());
+            var selected=suppliers.selectPrepared(scope,supplierCandidates,actualRatios,decisions.get(SupplierPriceSelectionService.scopeKey(scope)),context.supplierReviews());
             if(selected.review()!=null)context.supplierReviews().forOrganization(request.priceOrgCode()).add(selected.review());
             if(selected.candidate()==null){problems.put(request,new Problem(SupplierPriceSelectionService.NO_PRIMARY_SUPPLIER_PRICE.equals(selected.rule())?Failure.MISSING:Failure.WAITING,selected.message()));continue;}
             var chosen=versions.get(selected.candidate().key());
@@ -87,13 +90,14 @@ public final class MonthlyFixedPriceSource {
       problems.putIfAbsent(request,new Problem(Failure.MISSING,"没有适用的固定采购价格"));
     return new Candidates(values,problems);
   }
-  private static boolean isCurrentSrmContract(PriceFixedItem row, Context context, MonthlyPriceRequest request) {
+  private static boolean isSrmContract(PriceFixedItem row, Context context, MonthlyPriceRequest request,
+      boolean allowExpired) {
     var asOf = context.priceAsOfTime().toLocalDate();
     return "SRM".equalsIgnoreCase(row.getSourceSystem())
         && row.getUnit() != null && request.family().unit().equals(row.getUnit().strip())
         && Objects.equals(row.getTaxIncluded(), request.family().taxBasis() == TaxBasis.INCLUDED ? 1 : 0)
         && (row.getEffectiveFrom() == null || !row.getEffectiveFrom().isAfter(asOf))
-        && (row.getEffectiveTo() == null || !row.getEffectiveTo().isBefore(asOf));
+        && (allowExpired || row.getEffectiveTo() == null || !row.getEffectiveTo().isBefore(asOf));
   }
   private LinkedHashMap<String,PriceFixedItem> versions(List<PriceFixedItem> candidates){
     var result=new LinkedHashMap<String,PriceFixedItem>();

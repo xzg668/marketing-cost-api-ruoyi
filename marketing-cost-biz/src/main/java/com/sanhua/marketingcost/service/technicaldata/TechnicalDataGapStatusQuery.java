@@ -16,6 +16,8 @@ public class TechnicalDataGapStatusQuery {
 
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance supplyAcceptance;
 
   public TechnicalDataGapStatusQuery(JdbcTemplate jdbc, ObjectMapper json) {
     this.jdbc = jdbc;
@@ -29,6 +31,11 @@ public class TechnicalDataGapStatusQuery {
           t.task_status,p.product_status,m.module_type,m.module_status,v.version_status,
           r.todo_status,r.return_reason,s.submission_status,
           COALESCE(s.source_form_version,0)=COALESCE(d.source_version,0) current_form,
+          CASE WHEN m.module_type='MANUFACTURING' AND JSON_LENGTH(JSON_EXTRACT(v.manufacturing_json,'$.supplies'))>0
+            THEN COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(v.manufacturing_json,'$.evidence.drawingSourceVersionId')) AS UNSIGNED),0) END drawing_supply_id,
+          (t.source_system='QUOTE_ADMIN_DIRECT' AND t.task_status='SUBMITTED' AND t.assignee_user_id>0
+            AND t.oa_flow_id IS NULL AND t.oa_dispatch_message_id IS NULL AND COALESCE(t.oa_assignment_version,0)=0
+            AND t.external_task_id IS NULL AND t.external_task_status IS NULL AND p.effective_version_id IS NOT NULL) admin_direct,
           CASE WHEN m.module_type='PRICE' THEN v.price_items_json END price_json,
           CASE WHEN m.module_type='PRICE' THEN w.technical_check_json END technical_check_json,
           CASE WHEN m.module_type='PRICE' THEN w.gap_count END saved_gap_count
@@ -55,15 +62,20 @@ public class TechnicalDataGapStatusQuery {
   private Status status(List<Map<String, Object>> rows) {
     var first = rows.getFirst();
     boolean returned = rows.stream().anyMatch(row -> "RETURNED".equals(row.get("module_status"))
-        || "PARTIALLY_RETURNED".equals(row.get("task_status"))
+        || "RETURNED".equals(row.get("product_status")) || "RETURNED".equals(row.get("submission_status"))
+        || Set.of("RETURNED","PARTIALLY_RETURNED").contains(text(row,"task_status"))
         || "OPEN".equals(row.get("todo_status")) && row.get("return_reason") != null);
     var required = rows.stream().map(row -> text(row, "module_type")).distinct()
         .sorted(Comparator.comparingInt(TechnicalDataModuleType::orderOf)).toList();
     // 一旦产品被退回，整份补录均待重新提交；不会使用同产品其他人的旧提交掩盖退回。
-    var pending = returned ? required : rows.stream().filter(row -> !submitted(row))
+    var declaration = rows.stream().filter(row -> row.get("drawing_supply_id") != null).findFirst();
+    String acceptance = declaration.map(row -> supplyAcceptance.status(number(first,"oa_form_item_id"),
+        text(first,"accounting_month"), number(row,"drawing_supply_id"))).orElse(null);
+    boolean drawingPending = declaration.isPresent() && !"ACCEPTED".equals(acceptance);
+    var pending = returned || drawingPending ? required : rows.stream().filter(row -> !submitted(row))
         .map(row -> text(row, "module_type")).distinct()
         .sorted(Comparator.comparingInt(TechnicalDataModuleType::orderOf)).toList();
-    String status = returned ? "RETURNED" : pending.isEmpty() ? "SUBMITTED" : "PENDING";
+    String status = returned ? "RETURNED" : pending.isEmpty() ? "SUBMITTED" : "WAIT_APPROVAL".equals(acceptance) ? "WAIT_APPROVAL" : "PENDING";
     var prices = rows.stream().filter(row -> "PRICE".equals(row.get("module_type"))).findFirst().orElse(null);
     List<String> resolved = new ArrayList<>();
     Integer remaining = null;
@@ -74,7 +86,7 @@ public class TechnicalDataGapStatusQuery {
         remaining = prices.get("saved_gap_count") instanceof Number count
             ? Math.max(count.intValue(), evidence.size()) : evidence.size();
         Set<String> fixed = new HashSet<>();
-        if (!returned && submitted(prices)) {
+        if (!returned && !drawingPending && submitted(prices)) {
           for (var price : read(prices.get("price_json")).path("items")) {
             if ("FIXED".equals(price.path("entryMode").asText()) && price.path("unitPrice").isNumber()
                 && price.path("unitPrice").decimalValue().signum() >= 0
@@ -97,6 +109,8 @@ public class TechnicalDataGapStatusQuery {
   }
 
   private boolean submitted(Map<String, Object> row) {
+    if (row.get("admin_direct") instanceof Number n && n.intValue() == 1 || Boolean.TRUE.equals(row.get("admin_direct")))
+      return "SUBMITTED".equals(row.get("module_status")) && "SUBMITTED".equals(row.get("version_status"));
     // 发起退回但 OA 尚未确认时保留已提交结论；真正退回后 OPEN/RETURNED 会恢复缺口。
     return Set.of("SUBMITTED", "APPROVED").contains(text(row, "module_status"))
         && Set.of("SUBMITTED", "APPROVED").contains(text(row, "version_status"))

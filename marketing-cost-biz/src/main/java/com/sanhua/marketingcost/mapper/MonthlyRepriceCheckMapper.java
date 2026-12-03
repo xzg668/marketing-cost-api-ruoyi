@@ -29,7 +29,7 @@ public interface MonthlyRepriceCheckMapper {
       """)
   Counts counts(String no);
 
-  /** Missing customers are known exclusions; broken membership or lost source evidence is corruption. */
+  /** Recognize unregistered sources from older batches and reject broken membership or missing evidence. */
   @Select("""
       SELECT COUNT(*) FROM lp_monthly_reprice_batch b WHERE b.id=#{batchId} AND b.scope_version=1 AND (
         b.source_count<>(SELECT COUNT(*) FROM lp_monthly_reprice_source s WHERE s.batch_id=b.id)

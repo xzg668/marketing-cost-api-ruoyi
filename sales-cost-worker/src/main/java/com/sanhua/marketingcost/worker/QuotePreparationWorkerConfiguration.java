@@ -28,6 +28,8 @@ import org.springframework.context.annotation.Import;
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataGapStatusQuery.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataParticipantVersions.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingApplicationService.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalDrawingScrapCandidates.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalDrawingScrapGapLog.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPackageApplicationService.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataAuxiliaryApplicationService.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataSolderApplicationService.class,

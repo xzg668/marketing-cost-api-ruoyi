@@ -51,6 +51,12 @@ class MonthlyInquiryPriceIntegrationTest {
                   + " inquiry_pricing_test < /tmp/inquiry-monthly.sql");
       assertThat(result.getExitCode()).as(result.getStderr()).isZero();
     }
+    var withdrawalSql = new ClassPathResource("db/V399__individual_price_withdrawal.sql")
+        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    for (String line : withdrawalSql.lines().toList()) {
+      if (line.startsWith("ALTER TABLE ") && line.contains("row_voided")
+          && !line.startsWith("ALTER TABLE lp_inquiry_rule ")) db.jdbc.execute(line);
+    }
     // This focused schema has no costing tables for V369's triggers; use its actual identity constraint.
     db.jdbc.execute(new ClassPathResource("db/V369__bom_specification_price_matching.sql")
         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).split("DELIMITER", 2)[0].trim());

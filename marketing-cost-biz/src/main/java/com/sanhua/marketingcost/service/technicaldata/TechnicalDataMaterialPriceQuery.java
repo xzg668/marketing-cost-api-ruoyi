@@ -41,17 +41,22 @@ public class TechnicalDataMaterialPriceQuery {
           demands.putIfAbsent(scrap.materialNo(), "SCRAP");
       }
     }
-    return check(context.oaNo(), context.oaFormItemId(), context.accountingMonth(), context.businessUnitType(), context.applicableOrgCode(), demands);
+    var drawingInputs = new LinkedHashMap<String, TechnicalDataDrawingPriceInputs>();
+    for (var declaration : TechnicalDataDrawingPriceInputs.from(content)) {
+      if ("RAW".equals(declaration.role()) || "SCRAP".equals(declaration.role()))
+        drawingInputs.putIfAbsent(declaration.code(), declaration);
+    }
+    return check(context.oaNo(), context.oaFormItemId(), context.accountingMonth(), context.businessUnitType(), context.applicableOrgCode(), demands, drawingInputs);
   }
 
   public List<PriceRequirement> check(QuoteTechTask task, QuoteTechProduct product, Solder content) {
     if (content == null || content.items() == null) return List.of();
     var demands = new LinkedHashMap<String, String>();
     content.items().forEach(row -> demands.put(row.materialNo(), "SOLDER"));
-    return check(task.getOaNo(), product.getOaFormItemId(), product.getAccountingMonth(), task.getBusinessUnitType(), task.getApplicableOrgCode(), demands);
+    return check(task.getOaNo(), product.getOaFormItemId(), product.getAccountingMonth(), task.getBusinessUnitType(), task.getApplicableOrgCode(), demands, Map.of());
   }
 
-  private List<PriceRequirement> check(String oaNo, Long itemId, String month, String businessUnit, String orgCode, Map<String, String> demands) {
+  private List<PriceRequirement> check(String oaNo, Long itemId, String month, String businessUnit, String orgCode, Map<String, String> demands, Map<String, TechnicalDataDrawingPriceInputs> drawingInputs) {
     if (demands.isEmpty()) return List.of();
     LocalDateTime now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var scenario = PricePrepareScenarioContext.oaLocked(itemId, orgCode);
@@ -59,18 +64,15 @@ public class TechnicalDataMaterialPriceQuery {
         .map(
             entry -> {
               try {
-                var result =
-                    prices.calculateMaterialUnitPrice(
-                        entry.getKey(),
-                        month,
-                        now.toLocalDate(),
-                        now,
-                        oaNo,
-                        businessUnit,
-                        scenario,
-                        "SCRAP".equals(entry.getValue())
-                            ? MakePartMaterialPriceResolveService.Purpose.SCRAP
-                            : MakePartMaterialPriceResolveService.Purpose.MATERIAL);
+                var purpose = "SCRAP".equals(entry.getValue())
+                    ? MakePartMaterialPriceResolveService.Purpose.SCRAP
+                    : MakePartMaterialPriceResolveService.Purpose.MATERIAL;
+                var declared = drawingInputs.get(entry.getKey());
+                var result = declared != null && declared.role().equals(entry.getValue())
+                    ? prices.calculateDrawingUnitPrice(declared.code(), declared.unit(), declared.specification(),
+                        month, now, oaNo, businessUnit, scenario, purpose)
+                    : prices.calculateMaterialUnitPrice(entry.getKey(), month, now.toLocalDate(), now,
+                        oaNo, businessUnit, scenario, purpose);
                 if (result == null) throw new IllegalStateException("取价服务未返回结果");
                 return new PriceRequirement(
                     entry.getKey(),

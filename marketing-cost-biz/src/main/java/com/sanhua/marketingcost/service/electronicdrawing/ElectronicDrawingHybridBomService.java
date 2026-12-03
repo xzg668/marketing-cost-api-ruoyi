@@ -46,7 +46,7 @@ public class ElectronicDrawingHybridBomService {
     var plan=scope.inspect(context,sources,effectiveDate(version,context));
     var issues=new java.util.ArrayList<ElectronicDrawingHybridBomAssembler.PreviewIssue>();
     plan.branches().forEach((id,branch)-> {
-      if(branch.state()==ElectronicDrawingBomScope.State.ERROR || branch.state()==ElectronicDrawingBomScope.State.WAIT_FINANCE)
+      if(branch.state()==ElectronicDrawingBomScope.State.ERROR || branch.state()==ElectronicDrawingBomScope.State.WAIT_FINANCE || branch.state()==ElectronicDrawingBomScope.State.SUPPLY_NEEDED)
         issues.add(new ElectronicDrawingHybridBomAssembler.PreviewIssue(id,branch.source().getSourceSequence(),
             MAPPING_INCOMPLETE,branch.message()));
     });

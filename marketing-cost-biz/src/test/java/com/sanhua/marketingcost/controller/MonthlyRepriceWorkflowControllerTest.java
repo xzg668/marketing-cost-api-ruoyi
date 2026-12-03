@@ -32,6 +32,7 @@ class MonthlyRepriceWorkflowControllerTest {
       assertThatThrownBy(()->controller.retry("batch",SELECTED)).isInstanceOf(AccessDeniedException.class);
       assertThatThrownBy(()->controller.recheck("batch")).isInstanceOf(AccessDeniedException.class);
       assertThatThrownBy(()->controller.confirm("batch",new MonthlyRepriceWorkflowController.Confirmation(1))).isInstanceOf(AccessDeniedException.class);
+      assertThatThrownBy(()->controller.confirm("batch",new MonthlyRepriceWorkflowController.Confirmation(null,1L))).isInstanceOf(AccessDeniedException.class);
       verifyNoInteractions(context.getBean(MonthlyRepriceWorkflowService.class));
     }
   }
@@ -43,8 +44,23 @@ class MonthlyRepriceWorkflowControllerTest {
       var workflow=context.getBean(MonthlyRepriceWorkflowService.class);
       verify(workflow).current();verify(workflow).start();verify(workflow).retry("batch",SELECTED);verify(workflow).confirm("batch",7);
       verify(workflow).recheck("batch");
+      controller.confirm("batch",new MonthlyRepriceWorkflowController.Confirmation(null,7L));
+      verify(workflow).checkAndConfirm("batch",7);
     }
   }
+  @org.junit.jupiter.api.Test void jsonRequiresExactlyOneNonnegativeVersion() throws Exception {
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var request=MonthlyRepriceWorkflowController.Confirmation.class;
+    org.assertj.core.api.Assertions.assertThat(json.readValue("{\"resultRevision\":0}",request))
+        .isEqualTo(new MonthlyRepriceWorkflowController.Confirmation(null,0L));
+    org.assertj.core.api.Assertions.assertThat(json.readValue("{\"checkedRevision\":7}",request))
+        .isEqualTo(new MonthlyRepriceWorkflowController.Confirmation(7));
+    for (String invalid:List.of("{}","{\"checkedRevision\":null}","{\"checkedRevision\":1,\"resultRevision\":1}",
+        "{\"checkedRevision\":-1}","{\"resultRevision\":-1}")) {
+      assertThatThrownBy(()->json.readValue(invalid,request)).hasRootCauseInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
   private static void auth(String authority){SecurityContextHolder.getContext().setAuthentication(
       new UsernamePasswordAuthenticationToken("fixture",null,List.of(new SimpleGrantedAuthority(authority))));}
 }

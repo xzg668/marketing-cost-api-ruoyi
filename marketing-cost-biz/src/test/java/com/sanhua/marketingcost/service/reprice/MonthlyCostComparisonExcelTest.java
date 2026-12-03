@@ -173,4 +173,24 @@ class MonthlyCostComparisonExcelTest {
       assertThat(s.getRow(2).getCell(32).getStringCellValue()).isEqualTo("-");
     }
   }
+  @Test void unfinishedOaLinePairIsExplainedWithoutPresentingItsKeyAsACustomer() throws Exception {
+    var a=new MonthlyCostComparisonScope.Selected("COMMERCIAL","000A","OA_NUMBER_FALLBACK",null,"opaque-pair-key",A.toString(),"OA-ORIGINAL",1,10L,null,null,null,10,1,"SUCCESS",null);
+    var b=new MonthlyCostComparisonScope.Selected("COMMERCIAL","000A","OA_NUMBER_FALLBACK",null,"opaque-pair-key",B.toString(),"OA-ORIGINAL",1,null,"MR-B",2L,null,10,1,"PENDING","waiting");
+    var oldCost=new ProductMonth(10,P,A.atDay(1).atStartOfDay(),null,Map.of(Metric.MATERIAL,new BigDecimal("17.25")),null,null,null,null);
+    var original=new Panel(a.owner(),A,10,List.of(),oldCost);
+    var comparison=MonthlyCostComparison.compare(A,B,List.of(Metric.MATERIAL),List.of(new SelectedPanel(a,original)),List.of(new SelectedPanel(b,null)));
+    assertThat(comparison.products()).singleElement().satisfies(product -> {
+      assertThat(product.identity().customerValue()).isNull();
+      assertThat(product.change()).isEqualTo(Change.MONTH_MISSING);
+    });
+    assertThat(comparison.warnings()).singleElement().asString().contains("OA-ORIGINAL").doesNotContain("opaque-pair-key","null");
+    try(var wb=new XSSFWorkbook(new ByteArrayInputStream(render(new Page(comparison,1,20,1,List.of()),n->null)))) {
+      var row=wb.getSheetAt(0).getRow(2);
+      var note=row.getCell(8).getCellComment().getString().getString();
+      assertThat(note).contains("按原 OA 产品行配对","OA-ORIGINAL","等待核算").doesNotContain("客户：","opaque-pair-key");
+      assertThat(row.getCell(11).getNumericCellValue()).isEqualTo(17.25);
+      assertThat(row.getCell(22).getCellType()).isEqualTo(CellType.BLANK);
+      assertThat(row.getCell(32).getStringCellValue()).isEqualTo("-");
+    }
+  }
 }

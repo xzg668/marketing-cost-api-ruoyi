@@ -117,6 +117,7 @@ public class ApprovedElectronicBomRawSnapshotPublisher {
     row.setSourceLineKey(sourceLineKey(product.supplementVersionId(), detail));
     row.setQtyPerParent(relativeQuantity(detail, detailsByPath));
     row.setQtyPerTop(detail.getQtyPerTop());
+    if (technicalPricingRow(row)) row.setFrozenPricingUnit(required(detail.getUnit(), "技术用料缺少计价单位"));
     row.setMaterialName(detail.getMaterialName());
     row.setMaterialSpec(detail.getMaterialSpec());
     row.setShapeAttr(detail.getShapeAttr());
@@ -275,6 +276,33 @@ public class ApprovedElectronicBomRawSnapshotPublisher {
     }
     String normalized = path.trim();
     return normalized.endsWith("/") ? normalized : normalized + "/";
+  }
+
+  private static boolean technicalPricingRow(BomRawHierarchy row) {
+    return (row.getSourceLineKey() != null && row.getSourceLineKey().startsWith("TECH_RAW|"))
+        || com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.isPriceCode(row.getMaterialCode());
+  }
+
+  public static boolean needsPricingUnit(BomRawHierarchy row) {
+    return technicalPricingRow(row) && !StringUtils.hasText(row.getFrozenPricingUnit());
+  }
+
+  /** Raw hierarchy rows predate frozen units. Restore drawing declarations from the exact approved detail. */
+  public void restorePricingUnits(String batch, List<BomRawHierarchy> rows) {
+    if (batch == null || !batch.startsWith(BATCH_PREFIX)) return;
+    var missing = rows.stream().filter(ApprovedElectronicBomRawSnapshotPublisher::needsPricingUnit).toList();
+    if (missing.isEmpty()) return;
+    long version = Long.parseLong(batch.substring(BATCH_PREFIX.length()));
+    var details = detailMapper.selectList(Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
+        .eq(QuoteBomSupplementDetail::getSupplementVersionId, version))
+        .stream().collect(Collectors.toMap(QuoteBomSupplementDetail::getPath, Function.identity()));
+    for (var row : missing) {
+      var detail = details.get(row.getPath());
+      if (!batch.equals(row.getBuildBatchId()) || detail == null || !Objects.equals(row.getMaterialCode(),detail.getMaterialCode())
+          || !Objects.equals(row.getSourceLineKey(), sourceLineKey(version, detail)))
+        throw new IllegalStateException("技术用料与已发布图库不一致，请重新核实");
+      row.setFrozenPricingUnit(required(detail.getUnit(), "技术用料缺少计价单位"));
+    }
   }
 
   private String sourceLineKey(Long versionId, QuoteBomSupplementDetail detail) {

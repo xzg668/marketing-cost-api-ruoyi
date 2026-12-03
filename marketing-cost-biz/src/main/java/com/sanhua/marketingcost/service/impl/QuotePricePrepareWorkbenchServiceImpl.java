@@ -214,19 +214,35 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
   @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=true)
   public QuotePricePrepareWorkbenchResponse generate(
       String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request) {
+    return generate(oaNo, oaFormItemId, request, false);
+  }
+
+  @Override
+  @RetryOnConcurrency
+  @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=true)
+  public QuotePricePrepareWorkbenchResponse generateForCosting(
+      String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request) {
+    return generate(oaNo, oaFormItemId, request, true);
+  }
+
+  private QuotePricePrepareWorkbenchResponse generate(String oaNo, Long oaFormItemId,
+      QuotePricePrepareGenerateRequest request, boolean costingOnly) {
     boolean ownsTransaction = !TransactionSynchronizationManager.isActualTransactionActive();
     try {
-      return priceTransaction.execute(status -> generateInTransaction(oaNo, oaFormItemId, request, ownsTransaction, null));
+      return priceTransaction.execute(
+          status -> generateInTransaction(oaNo, oaFormItemId, request, ownsTransaction, null, costingOnly));
     } catch (MonthlyPriceSnapshotRequired snapshot) {
       if (!ownsTransaction) throw snapshot;
       // Keep the outer quotation fence while reopening the read view. A genuine input
       // change in the second transaction still follows the normal bounded retry.
-      return priceTransaction.execute(status -> generateInTransaction(oaNo, oaFormItemId, request, true, snapshot));
+      return priceTransaction.execute(
+          status -> generateInTransaction(oaNo, oaFormItemId, request, true, snapshot, costingOnly));
     }
   }
 
   private QuotePricePrepareWorkbenchResponse generateInTransaction(String oaNo, Long oaFormItemId,
-      QuotePricePrepareGenerateRequest request, boolean ownsTransaction, MonthlyPriceSnapshotRequired snapshot) {
+      QuotePricePrepareGenerateRequest request, boolean ownsTransaction, MonthlyPriceSnapshotRequired snapshot,
+      boolean costingOnly) {
     Scope scope =
         resolveScope(oaNo, oaFormItemId, request == null ? null : request.getPeriodMonth(), true);
     verifyPriceRecognition(scope);
@@ -267,7 +283,23 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
             scope.periodMonth(),
             result.getPrepareNo(),
             finance == null ? null : finance.prepareResult().getPrepareNo());
-    QuotePricePrepareWorkbenchResponse response = queryResponse(scope);
+    var readiness = pricePrepareReadinessService.check(
+        scope.oaNo(), scope.oaFormItemId(), scope.topProductCode(), scope.periodMonth());
+    boolean completeForCosting = costingOnly && finance != null
+        && "SUCCESS".equals(finance.prepareResult().getStatus())
+        && readiness != null && "READY".equals(readiness.getStatus())
+        && "SUCCESS".equals(readiness.getBatchStatus()) && readiness.getGapCount() == 0
+        && result.getPrepareNo().equals(readiness.getPrepareNo())
+        && inputRevision != null && inputRevision.equals(readiness.getSourceRevision());
+    QuotePricePrepareWorkbenchResponse response;
+    if (completeForCosting) {
+      // Both scenarios were validated and bound above. Page rows and price differences
+      // are loaded on demand, after the quotation write transaction has completed.
+      response = baseResponse(scope);
+      response.setReadiness(readiness);
+    } else {
+      response = queryResponse(scope, readiness);
+    }
     response.setSourceRevision(inputRevision);
     response.setGeneratedResult(result);
     if (finance != null) {

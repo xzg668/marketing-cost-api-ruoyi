@@ -13,6 +13,7 @@ import java.util.*;
 import org.apache.ibatis.mapping.Environment;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.*;
 import org.testcontainers.containers.MySQLContainer;
@@ -67,6 +68,10 @@ public final class InquiryDatabaseTestSupport implements AutoCloseable {
         new DriverManagerDataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
     jdbc = new JdbcTemplate(data);
     PriceWithdrawalTestSchema.apply(jdbc, "lp_factor_upload_batch", "lp_scrap_price");
+    var withdrawal = new ClassPathResource("db/V399__individual_price_withdrawal.sql")
+        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    jdbc.execute(withdrawal.lines().filter(line -> line.startsWith("ALTER TABLE lp_inquiry_rule "))
+        .findFirst().orElseThrow());
     manager = new DataSourceTransactionManager(data);
     assertThat(jdbc.queryForObject("SELECT @@version", String.class))
         .startsWith(System.getProperty("mpp.mysql.expected-version", "8.4"));

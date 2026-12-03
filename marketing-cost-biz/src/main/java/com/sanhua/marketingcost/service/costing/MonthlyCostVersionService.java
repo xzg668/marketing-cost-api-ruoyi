@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.costing;
 
+import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomResponse;
+import com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope;
 import com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -52,6 +54,8 @@ public class MonthlyCostVersionService {
   private org.springframework.beans.factory.ObjectProvider<com.sanhua.marketingcost.service.QuoteEffectiveBomApplicationService> pricingBoms;
   @org.springframework.beans.factory.annotation.Autowired
   private org.springframework.beans.factory.ObjectProvider<com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs> shapeInputs;
+  @org.springframework.beans.factory.annotation.Autowired
+  private MonthlyRepriceBomReadScope repriceBomReads;
 
   public MonthlyCostVersionService(QuoteCostRunVersionMapper versions, MonthlyCostVersionMapper locks,
       PricePrepareItemMapper preparations, CostRunPartItemMapper parts, CostRunCostItemMapper costs,
@@ -217,8 +221,7 @@ public class MonthlyCostVersionService {
           version.getOaNo(), Objects.requireNonNull(version.getOaFormItemId()), version.getProductCode(),
           version.getPricingMonth(), calculated, pairedPrices.values().stream()
               .sorted(Comparator.comparingLong(MonthlyPriceScenarios.Pair::monthlyPriceId)).toList(), stableBindings,
-          pricingBoms==null || shapeInputs==null || !shapeInputs.getObject().installed() ? null
-              : pricingBoms.getObject().getEffectiveBom(version.getOaNo(),version.getOaFormItemId()));
+          pricingBom(version));
       storage.saveVersionSnapshot(unit, versionId, calculated.feePolicyVersion(), 1,
           documents.write(snapshot, shared != null));
       int partCount = saveParts(version, calculated, bound);
@@ -243,6 +246,12 @@ public class MonthlyCostVersionService {
     });
   }
 
+  private QuoteEffectiveBomResponse pricingBom(QuoteCostRunVersion version) {
+    if (version.getRepriceNo() != null) return repriceBomReads.pricingBomFor(version);
+    return pricingBoms == null || shapeInputs == null || !shapeInputs.getObject().installed() ? null
+        : pricingBoms.getObject().getEffectiveBom(version.getOaNo(), version.getOaFormItemId());
+  }
+
   public Stored read(String unit, long id) {
     checkUnit(unit);
     var version = versions.selectById(id);
@@ -257,21 +266,9 @@ public class MonthlyCostVersionService {
 
   /** Bounded saved-output read. Restore shared historic facts once per page and index details once. */
   public Map<Long, Stored> readBatch(String unit, List<Long> ids) {
-    checkUnit(unit);
-    if (ids.size()>64 || new HashSet<>(ids).size()!=ids.size() || ids.stream().anyMatch(id->id==null || id<=0))
-      throw new IllegalArgumentException("保存成本每批最多64个不同版本");
+    var rows = ownedVersions(unit, ids);
     if (ids.isEmpty()) return Map.of();
-    var rows=versions.selectBatchIds(ids);
-    if (rows.size()!=ids.size() || rows.stream().anyMatch(v->!unit.equals(v.getBusinessUnitType())))
-      throw new IllegalArgumentException("Cost version not found in current business unit");
-    var encoded=new LinkedHashMap<Long,String>();
-    locks.snapshots(unit,ids).forEach(row->{
-      if(row.json()!=null) {
-        if(!Integer.valueOf(1).equals(row.version()))throw new IllegalStateException("保存成本快照版本不受支持");
-        encoded.put(row.id(),row.json());
-      }
-    });
-    var snapshots=documents.readBatch(unit,encoded);
+    var snapshots = readSnapshots(unit, ids, rows);
     var partIndex=parts.selectList(Wrappers.lambdaQuery(CostRunPartItem.class)
         .in(CostRunPartItem::getCostRunVersionId,ids).orderByAsc(CostRunPartItem::getId)).stream()
         .collect(java.util.stream.Collectors.groupingBy(CostRunPartItem::getCostRunVersionId));
@@ -281,12 +278,40 @@ public class MonthlyCostVersionService {
     var result=new LinkedHashMap<Long,Stored>();
     for(var version:rows) {
       var snapshot=snapshots.get(version.getId());
-      validateSavedSnapshot(version,snapshot);
       result.put(version.getId(),new Stored(version,snapshot,
           List.copyOf(partIndex.getOrDefault(version.getId(),List.of())),
           List.copyOf(costIndex.getOrDefault(version.getId(),List.of()))));
     }
     return Map.copyOf(result);
+  }
+
+  /** Snapshot-only historical provenance uses the same ownership and integrity checks as a full cost read. */
+  public Map<Long, Snapshot> readSnapshots(String unit, List<Long> ids) {
+    var rows = ownedVersions(unit, ids);
+    return rows.isEmpty() ? Map.of() : readSnapshots(unit, ids, rows);
+  }
+
+  private List<QuoteCostRunVersion> ownedVersions(String unit, List<Long> ids) {
+    checkUnit(unit);
+    if (ids.size()>64 || new HashSet<>(ids).size()!=ids.size() || ids.stream().anyMatch(id->id==null || id<=0))
+      throw new IllegalArgumentException("保存成本每批最多64个不同版本");
+    if (ids.isEmpty()) return List.of();
+    var rows = versions.selectBatchIds(ids);
+    if (rows.size()!=ids.size() || rows.stream().anyMatch(v->!unit.equals(v.getBusinessUnitType())))
+      throw new IllegalArgumentException("Cost version not found in current business unit");
+    return rows;
+  }
+
+  private Map<Long, Snapshot> readSnapshots(String unit, List<Long> ids, List<QuoteCostRunVersion> versions) {
+    var encoded = new LinkedHashMap<Long, String>();
+    for (var row : locks.snapshots(unit,ids)) {
+      if (row.json() == null) continue;
+      if (!Integer.valueOf(1).equals(row.version())) throw new IllegalStateException("保存成本快照版本不受支持");
+      encoded.put(row.id(), row.json());
+    }
+    var snapshots = documents.readBatch(unit, encoded);
+    versions.forEach(version -> validateSavedSnapshot(version, snapshots.get(version.getId())));
+    return snapshots;
   }
 
   /** Shared saved-version validation for history reads and atomic reprice association. */

@@ -9,6 +9,10 @@ import java.util.*;
 public final class MonthlyBomPricingScope {
   private MonthlyBomPricingScope() {}
 
+  public static boolean drawingStructureCode(String code) {
+    return code != null && (code.startsWith("DRAWING:") || code.startsWith("DRAWING#"));
+  }
+
   /** Quantities are supplied by the existing BOM/unit conversion path, before any display rounding. */
   public record Node(String path, String materialCode, String parentMaterialCode,
       MonthlyPriceRequest request, BigDecimal quantityPerTop, String specification) {
@@ -22,11 +26,11 @@ public final class MonthlyBomPricingScope {
         throw invalid("BOM material code or specification is required");
       // A quotation-only structural root has no material price identity or unit.
       // Priced children always retain their complete request.
-      if (request == null && !materialCode.isEmpty()
+      if (request == null && !materialCode.isEmpty() && !drawingStructureCode(materialCode)
           && (parent(pathKey(path)) != null || parentMaterialCode != null)) {
         throw invalid("Only a structural BOM root can omit its price request");
       }
-      if (request != null && !materialCode.isEmpty() && !request.family().materialCode().equals(materialCode)) {
+      if (request != null && !materialCode.isEmpty() && !request.matchesBomMaterialCode(materialCode)) {
         throw invalid("BOM material and price identity differ at " + path);
       }
       pathKey(path);
@@ -63,7 +67,11 @@ public final class MonthlyBomPricingScope {
         throw invalid("Mixed business unit or accounting month in BOM");
       }
     }
+    var parents = new HashSet<String>();
+    for (var p : byPath.keySet()) parents.add(parent(p));
     for (var node : nodes) {
+      if (node.request() == null && drawingStructureCode(node.materialCode()) && !parents.contains(pathKey(node.path())))
+        throw invalid("A drawing priced through its children must have at least one child: " + node.path());
       String parentPath = parent(pathKey(node.path()));
       if (parentPath == null) {
         roots++;

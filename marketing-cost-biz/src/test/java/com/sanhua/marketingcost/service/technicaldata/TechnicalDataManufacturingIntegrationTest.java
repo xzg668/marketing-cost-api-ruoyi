@@ -156,10 +156,241 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(repository.findProduct(productId).orElseThrow().getEffectiveVersionId()).isNull();
   }
 
+  @Test void rawIdentitySearchAndSaveUseTheSameArchiveAndRawCodeScrapMapping() {
+    confirmC();
+    String code = key + "-RAW", drawing = key + "-DR", model = key + "-MODEL", scrap = key + "-SCRAP";
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=? WHERE material_code=?", model, code);
+    for (var keyword : List.of(code, drawing.toLowerCase(java.util.Locale.ROOT), model)) {
+      assertThat(service.options(productId, keyword, true, true, WANG)).singleElement().satisfies(row -> {
+        assertThat(row.materialNo()).isEqualTo(code);
+        assertThat(row.drawingNo()).isEqualTo(drawing);
+        assertThat(row.model()).isEqualTo(model);
+        assertThat(row.manualRaw()).isFalse();
+      });
+    }
+    String manual = key + "-UNLISTED";
+    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", manual, scrap);
+    assertThat(service.options(productId, manual, true, WANG)).isEmpty();
+    assertThat(service.options(productId, manual, true, true, WANG)).singleElement().satisfies(row -> {
+      assertThat(row.manualRaw()).isTrue();
+      assertThat(row.scrapMappings()).singleElement().satisfies(m -> assertThat(m.materialNo()).isEqualTo(scrap));
+    });
+    var input = request(service.read(productId, null, WANG), true);
+    input.getItems().getFirst().setRawMaterialNo(drawing);
+    var second = input.getItems().getLast();
+    second.setRawMaterialNo(manual);
+    second.setRawUnit("kg");
+    second.setRawMaterialDrawingNo("TECH-D");
+    second.setRawMaterialModel("TECH-M");
+    var saved = httpBoundary(() -> service.save(productId, input, WANG)).saved().items();
+    assertThat(saved).anySatisfy(row -> {
+      assertThat(row.rawMaterialNo()).isEqualTo(code);
+      assertThat(row.rawMaterialDrawingNo()).isEqualTo(drawing);
+      assertThat(row.evidence().rawMaterialModel()).isEqualTo(model);
+    }).anySatisfy(row -> {
+      assertThat(row.rawMaterialNo()).isEqualTo(manual);
+      assertThat(row.rawMaterialDrawingNo()).isEqualTo("TECH-D");
+      assertThat(row.evidence().rawMaterialModel()).isEqualTo("TECH-M");
+      assertThat(row.evidence().scrapMappings()).singleElement().satisfies(m -> assertThat(m.materialNo()).isEqualTo(scrap));
+    });
+    // Saving another field from an older form keeps the newer identifiers on the same material.
+    input.setExpectedVersion(service.read(productId, null, WANG).expectedVersion());
+    input.getItems().getFirst().setRawMaterialNo(code);
+    second.setGrossWeightKg(new BigDecimal("0.021"));
+    second.setRawMaterialDrawingNo(null);
+    second.setRawMaterialModel(null);
+    var older = httpBoundary(() -> service.save(productId, input, WANG));
+    assertThat(older.saved().items()).anySatisfy(row -> {
+      assertThat(row.rawMaterialNo()).isEqualTo(manual);
+      assertThat(row.rawMaterialDrawingNo()).isEqualTo("TECH-D");
+      assertThat(row.evidence().rawMaterialModel()).isEqualTo("TECH-M");
+    });
+    input.setExpectedVersion(older.expectedVersion());
+    second.setRawMaterialDrawingNo("");
+    second.setRawMaterialModel("");
+    var cleared = httpBoundary(() -> service.save(productId, input, WANG));
+    assertThat(cleared.saved().items()).anySatisfy(row -> {
+      assertThat(row.rawMaterialNo()).isEqualTo(manual);
+      assertThat(row.rawMaterialDrawingNo()).isNull();
+      assertThat(row.evidence().rawMaterialModel()).isNull();
+    });
+    material(key + "-SECOND", model, "采购件", "kg");
+    assertThat(service.options(productId, model, true, WANG)).extracting(row -> row.materialNo())
+        .containsExactlyInAnyOrder(code, key + "-SECOND");
+  }
+
+  @Test void confirmedExactMissingMappingIsVisibleToQuotationUntilImportAndNeverSavesAnInvalidInput() {
+    confirmC();
+    String raw = key + "-RAW", scrap = key + "-SCRAP";
+    jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", raw);
+    var state = service.read(productId, null, WANG);
+    var request = request(state, true);
+    var node = request.getItems().getFirst().getParentSourceNodeId();
+    var gap = new TechnicalDataManufacturingApplicationService.ScrapGapRequest(state.expectedVersion(),
+        state.source().sourceVersionId(), state.source().fingerprint(), node, raw, "CODE", null, "NOTIFY", null);
+    assertThat(service.quoteScrapGaps(itemId, "2026-09", ADMIN)).isEmpty();
+    assertThatThrownBy(() -> httpBoundary(() -> service.reportScrapGap(productId, gap, LI))).isInstanceOf(TechnicalDataTaskException.class);
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId, gap, WANG)).missing()).isTrue();
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId, gap, WANG)).missing()).isTrue();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_business_change_log WHERE biz_type='DRAWING_SCRAP_NOTICE' AND biz_id=?", Integer.class, productId)).isOne();
+    assertThat(service.quoteScrapGaps(itemId, "2026-09", ADMIN)).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.sourceNodeId()).isEqualTo(node);
+    });
+    request.getItems().getFirst().setScrapMaterialNo(scrap);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("缺少回收废料映射");
+    request.getItems().getFirst().setNoScrap(true);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("缺少回收废料映射");
+    assertThat(service.read(productId, null, WANG).saved()).isNull();
+    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw,scrap);
+    assertThat(httpBoundary(() -> service.quoteScrapGaps(itemId,"2026-09",ADMIN))).isEmpty();
+    assertThat(service.read(productId,null,WANG).scrapMappingGaps()).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.missing()).isFalse();
+    });
+    request.getItems().getFirst().setNoScrap(false);
+    var saved = httpBoundary(() -> service.save(productId, request, WANG));
+    assertThat(saved.scrapMappingGaps()).isEmpty();
+    assertThat(saved.saved().items()).allSatisfy(row -> assertThat(row.evidence().scrapStatus()).isEqualTo("MATCHED"));
+  }
+
+  private TechnicalDataManufacturingApplicationService.ScrapGapRequest noticeRequest(TechnicalDataManufacturingResponse state,
+      Long node, String raw, String basis, String action, Long expectedId, List<String> rejected) {
+    return new TechnicalDataManufacturingApplicationService.ScrapGapRequest(state.expectedVersion(), state.source().sourceVersionId(),
+        state.source().fingerprint(), node, raw, basis, rejected, action, expectedId);
+  }
+
+  private void oldScrapEvent(TechnicalDataManufacturingSourceQuery.Node node, String raw, String basis, List<String> rejected)
+      throws com.fasterxml.jackson.core.JsonProcessingException {
+    String value = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+        new TechnicalDrawingScrapGapLog.Notice(raw, basis, node.drawingNo(), node.parentMaterialNo(), rejected));
+    jdbc.update("""
+        INSERT INTO lp_business_change_log(biz_domain,biz_type,biz_id,biz_detail_id,field_name,after_value,change_source)
+        VALUES('TECHNICAL_DATA','DRAWING_SCRAP_GAP',?,?,'scrapMappingGap',?,'TECHNICAL_DATA')
+        """,productId,node.sourceNodeId(),value);
+    sqlSession.clearCache();
+  }
+
+  @Test void legacyLookupNeverCreatesReplacesOrWithdrawsAnExplicitNotice() throws Exception {
+    confirmC();
+    var state = service.read(productId,null,WANG);
+    var nodes = state.source().nodes().stream().filter(node -> node.state()==TechnicalDataManufacturingSourceQuery.State.MISSING_RAW).toList();
+    var node = nodes.getFirst(); var sibling=nodes.getLast();
+    String first=key+"-MISS1", second=key+"-MISS2";
+    oldScrapEvent(node,first,"CODE",List.of());
+    oldScrapEvent(sibling,sibling.specification(),"SPEC",List.of());
+    assertThat(service.quoteScrapGaps(itemId,"2026-09",ADMIN)).isEmpty();
+    assertThat(service.read(productId,null,WANG).scrapMappingGaps()).isEmpty();
+
+    var auto = noticeRequest(state,node.sourceNodeId(),first,"CODE",null,null,null);
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId,auto,WANG)).missing()).isFalse();
+    var notify = noticeRequest(state,node.sourceNodeId(),first,"CODE","NOTIFY",null,null);
+    var sent = httpBoundary(() -> service.reportScrapGap(productId,notify,WANG));
+    assertThat(sent.missing()).isTrue(); assertThat(sent.noticeId()).isPositive();
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId,notify,WANG))).isEqualTo(sent);
+
+    // Even a later event from a concurrently running old server cannot override the new decision.
+    oldScrapEvent(node,second,"CODE",List.of());
+    var clearFromOldTab = noticeRequest(state,node.sourceNodeId(),"","CLEAR",null,null,null);
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId,clearFromOldTab,WANG)).missing()).isFalse();
+    var replace = noticeRequest(state,node.sourceNodeId(),second,"CODE","NOTIFY",sent.noticeId(),null);
+    var replaced=httpBoundary(() -> service.reportScrapGap(productId,replace,WANG));
+    assertThat(replaced.noticeId()).isNotEqualTo(sent.noticeId());
+    var stale = noticeRequest(state,node.sourceNodeId(),first,"CODE","WITHDRAW",sent.noticeId(),null);
+    assertThatThrownBy(() -> httpBoundary(() -> service.reportScrapGap(productId,stale,WANG))).hasMessageContaining("通知已变化");
+    var wrong = noticeRequest(state,node.sourceNodeId(),first,"CODE","WITHDRAW",replaced.noticeId(),null);
+    assertThatThrownBy(() -> httpBoundary(() -> service.reportScrapGap(productId,wrong,WANG))).hasMessageContaining("通知已变化");
+    // An unrelated already-usable material cannot withdraw the current notice.
+    var resolved = noticeRequest(state,node.sourceNodeId(),key+"-RAW","CODE","NOTIFY",replaced.noticeId(),null);
+    var unchanged=httpBoundary(() -> service.reportScrapGap(productId,resolved,WANG));
+    assertThat(unchanged.missing()).isFalse(); assertThat(unchanged.noticeId()).isEqualTo(replaced.noticeId());
+    assertThat(service.quoteScrapGaps(itemId,"2026-09",ADMIN)).singleElement().satisfies(gap -> {
+      assertThat(gap.materialNo()).isEqualTo(second); assertThat(gap.noticeId()).isEqualTo(replaced.noticeId());
+    });
+    var withdraw=noticeRequest(state,node.sourceNodeId(),second,"CODE","WITHDRAW",replaced.noticeId(),null);
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId,withdraw,WANG)).noticeId()).isNull();
+    assertThat(service.quoteScrapGaps(itemId,"2026-09",ADMIN)).isEmpty();
+    assertThat(service.read(productId,null,WANG).scrapMappingGaps()).isEmpty();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_business_change_log WHERE biz_type='DRAWING_SCRAP_NOTICE' AND biz_id=?",
+        Integer.class,productId)).isEqualTo(3);
+  }
+
+  @Test void legacyExplicitRejectedCandidatesSurviveAndOnlyTheSavedNodeIsRetired() throws Exception {
+    confirmC();
+    var initial = service.read(productId,null,WANG);
+    var nodes = initial.source().nodes().stream().filter(node -> node.state()==TechnicalDataManufacturingSourceQuery.State.MISSING_RAW).toList();
+    long first=nodes.getFirst().sourceNodeId(), second=nodes.getLast().sourceNodeId();
+    String spec="TECH"+first+"X", candidate=key+"-S", raw=key+"-MISS";
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET material=? WHERE id=?",spec,first);
+    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-SOURCE",spec,candidate);
+    sqlSession.clearCache();
+    var state=service.read(productId,null,WANG);
+    var parent=state.source().nodes().stream().filter(node -> node.sourceNodeId().equals(first)).findFirst().orElseThrow();
+    oldScrapEvent(parent,spec,"SPEC",List.of(candidate));
+    var legacy=service.quoteScrapGaps(itemId,"2026-09",ADMIN).getFirst();
+    assertThat(legacy.rejectedCandidates()).containsExactly(candidate);
+    var other=noticeRequest(state,second,raw,"CODE","NOTIFY",null,null);
+    var sibling=httpBoundary(() -> service.reportScrapGap(productId,other,WANG));
+    var input=request(state,true); input.setEditedSourceNodeId(second); input.setEditedNoticeId(sibling.noticeId());
+    input.setItems(input.getItems().stream().filter(item -> item.getParentSourceNodeId().equals(second)).toList());
+    // Failed saves must roll back any attempted retire, including matching notices.
+    input.getItems().getFirst().setRawMaterialNo(raw); input.getItems().getFirst().setRawUnit("kg");
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("缺少回收废料映射");
+    assertThat(service.quoteScrapGaps(itemId,"2026-09",ADMIN)).hasSize(2);
+    input.getItems().getFirst().setRawMaterialNo(key+"-RAW");
+    var saved=httpBoundary(() -> service.save(productId,input,WANG));
+    assertThat(service.quoteScrapGaps(itemId,"2026-09",ADMIN)).containsExactly(legacy);
+    var withdraw=noticeRequest(saved,first,spec,"SPEC","WITHDRAW",legacy.noticeId(),null);
+    httpBoundary(() -> service.reportScrapGap(productId,withdraw,WANG));
+    assertThat(service.read(productId,null,WANG).scrapMappingGaps()).isEmpty();
+  }
+
+  @Test void materialOnlySelectsCurrentDrawingCandidatesAndNeverCreatesAnExactMapping() {
+    confirmC();
+    var before = service.read(productId, null, WANG);
+    var node = request(before,true).getItems().getFirst().getParentSourceNodeId();
+    String spec = "SUS301-CSP EH t0.15", scrap = key + "-S301";
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET material=? WHERE id=?",spec,node);
+    sqlSession.clearCache();
+    var state = service.read(productId,null,WANG);
+    var input = request(state,true);
+    var raw = input.getItems().stream().filter(item -> item.getParentSourceNodeId().equals(node)).findFirst().orElseThrow();
+    raw.setRawMaterialNo(spec); raw.setRawUnit("kg"); raw.setMaterialBasis("SPEC"); raw.setProcessType("原材料加工");
+    raw.setScrapMaterialNo(scrap);
+    var gap = new TechnicalDataManufacturingApplicationService.ScrapGapRequest(state.expectedVersion(),
+        state.source().sourceVersionId(),state.source().fingerprint(),node,spec,"SPEC",List.of(), "NOTIFY", null);
+    assertThat(httpBoundary(() -> service.reportScrapGap(productId,gap,WANG)).missing()).isTrue();
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("缺少回收废料映射");
+    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,'SUS301 0.50',?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-OTHER",scrap);
+    assertThat(httpBoundary(() -> service.quoteScrapGaps(itemId,"2026-09",ADMIN))).isEmpty();
+    raw.setScrapMaterialNo(key+"-FORGED");
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("对应的一项废料");
+    raw.setRawMaterialNo("OTHER"); raw.setScrapMaterialNo(scrap);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("图库材质");
+    raw.setRawMaterialNo(spec);
+    var saved=httpBoundary(() -> service.save(productId,input,WANG));
+    assertThat(saved.saved().items()).anySatisfy(item -> {
+      assertThat(item.rawMaterialNo()).isEqualTo(spec);
+      assertThat(item.evidence().materialBasis()).isEqualTo("SPEC");
+      assertThat(item.evidence().scrapMappings().getFirst().materialNo()).isEqualTo(scrap);
+    });
+  }
+
+  // Before CMS mapping was mandatory, editable drafts could contain an unresolved scrap relationship.
+  private void simulateExistingLegacyDraftWithoutScrap(Long versionId) {
+    jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", key + "-RAW");
+    jdbc.update("""
+        UPDATE lp_quote_tech_data_version SET manufacturing_json=JSON_SET(manufacturing_json,
+          '$.items[0].evidence.scrapStatus','MISSING', '$.items[1].evidence.scrapStatus','MISSING')
+        WHERE id=? AND version_status='DRAFT'
+        """, versionId);
+    sqlSession.clearCache();
+  }
+
   @Test void failedBomPriceCheckKeepsManufacturingDraftAndPreventsSubmission() {
     confirmC();
-    jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", key + "-RAW");
-    var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
+    var input = request(service.read(productId, null, WANG), true);
+    var saved = httpBoundary(() -> service.save(productId,input,WANG));
+    simulateExistingLegacyDraftWithoutScrap(saved.versionId());
+    httpBoundary(() -> { bomPriceCheck.afterSaved(productId,WANG); return true; });
     assertThat(saved.saved().items()).hasSize(2);
     var price = moduleMapper.selectByTaskId(taskId).stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
     assertThat(price.getSourceAvailability()).isEqualTo("MISSING");
@@ -178,16 +409,17 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void failedPostSavePriceCheckCannotRollBackTheCommittedDraft() {
     confirmC();
-    jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", key + "-RAW");
     var input = request(service.read(productId, null, WANG), true);
     // An enclosing test transaction hides rollback-only failures until after assertions.
     // Exercise the same commit boundaries as the actual HTTP save.
     org.springframework.test.context.transaction.TestTransaction.flagForCommit();
     org.springframework.test.context.transaction.TestTransaction.end();
-    var saved = saveAndCheck(productId, input, WANG);
+    var saved = service.save(productId, input, WANG);
+    simulateExistingLegacyDraftWithoutScrap(saved.versionId());
+    bomPriceCheck.afterSaved(productId,WANG);
     assertThat(saved.saved().items()).hasSize(2);
     assertThat(repository.findProduct(productId).orElseThrow().getEffectiveVersionId()).isNull();
-    assertThat(service.read(productId, null, WANG).saved()).isEqualTo(saved.saved());
+    assertThat(service.read(productId, null, WANG).saved().items()).hasSize(saved.saved().items().size());
     var price = moduleMapper.selectByTaskId(taskId).stream()
         .filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
     assertThat(price.getSourceAvailability()).isEqualTo("MISSING");
@@ -426,6 +658,37 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     if (!request.getItems().isEmpty()) assertThat(priceEntry.save(productId, request, actor).issues()).isEmpty();
   }
 
+  @Test void adminDirectSubmissionOpensTheDeclaredDrawingsAndRawChildrenToCostingWithoutAnOaApproval() {
+    jdbc.update("UPDATE lp_quote_tech_task SET assignee_user_id=NULL,assignee_name=NULL,task_status='UNASSIGNED' WHERE id=?", taskId);
+    jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?", productId);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='NOT_REQUIRED',source_availability='AVAILABLE' WHERE product_id=? AND module_type='PROFILE'", productId);
+    var before = service.read(productId,null,ADMIN);
+    var target = before.source().nodes().stream().filter(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED)
+        .findFirst().orElseThrow();
+    var state = service.saveSupply(productId,new TechnicalDataManufacturingApplicationService.SupplyRequest(
+        before.expectedVersion(),sourceId,before.source().fingerprint(),target.sourceNodeId(),"MANUFACTURE",target.drawingNo()),ADMIN);
+    var saved = saveAndCheck(productId,request(state,true),ADMIN);
+    assertThat(saved.bomComposed()).isTrue();
+    jdbc.update("INSERT INTO sys_user(user_name,nick_name,password,create_time,update_time) VALUES(?,?,'test',NOW(),NOW())",key,key);
+    var login = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(key,null,
+        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("*:*:*")));
+    login.setDetails(java.util.Map.of("businessUnitType","COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(login);
+    var pending = resolution.state(itemId,"2026-09");
+    assertThat(pending.supplyStatus()).isEqualTo("EDITING");
+    assertThat(pending.items()).allSatisfy(row -> assertThat(row.technicalChildren()).isEmpty());
+    completePrice(ADMIN);
+    var result = adminDirect.save(taskId,new TechnicalDataAdminDirectSave.Request(repository.findProduct(productId).orElseThrow().getRowVersion()),ADMIN);
+    assertThat(result.validation().issues()).isEmpty(); assertThat(result.effectiveVersionId()).isNotNull();
+    var accepted = resolution.state(itemId,"2026-09");
+    assertThat(accepted.supplyStatus()).isEqualTo("ACCEPTED");
+    assertThat(accepted.items()).filteredOn(row -> target.sourceNodeId().equals(row.sourceNodeId())).singleElement()
+        .satisfies(row -> assertThat(row.technicalChildren()).singleElement().satisfies(child -> {
+          assertThat(child.materialCode()).isEqualTo(key+"-RAW"); assertThat(child.quantity()).isEqualByComparingTo("0.012");
+        }));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?",Integer.class,taskId)).isZero();
+  }
+
   @Test void adminDirectSaveValidatesFreezesAndSuppliesCostingWithoutOa() {
     jdbc.update("UPDATE lp_quote_tech_task SET assignee_user_id=NULL,assignee_name=NULL,task_status='UNASSIGNED' WHERE id=?", taskId);
     jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?", productId);
@@ -508,7 +771,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void partialSaveSurvivesFinanceResolutionAndComposesExactParentsWithoutMultiplyingSingleWeightTwice() {
     var first = service.read(productId, null, WANG);
-    assertThat(first.source().nodes()).extracting(node -> node.state().name()).containsExactly("U9_READY", "MISSING_RAW", "MISSING_RAW", "WAIT_FINANCE");
+    assertThat(first.source().nodes()).extracting(node -> node.state().name()).containsExactly("U9_READY", "MISSING_RAW", "MISSING_RAW", "SUPPLY_NEEDED");
     var partial = saveAndCheck(productId, request(first, true), WANG);
     assertThat(partial.priceRequirements()).hasSize(1).allSatisfy(row -> assertThat(row.status()).isEqualTo("MISSING_PRICE"));
     assertThat(partial.issues()).isNotEmpty(); assertThat(partial.bomComposed()).isFalse();
@@ -627,7 +890,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       assertThat(viewed.editable()).isFalse(); assertThat(viewed.historical()).isFalse();
       assertThat(viewed.source().sourceVersionId()).isEqualTo(sourceId);
       assertThat(viewed.source().nodes()).extracting(node -> node.state().name())
-          .containsExactly("U9_READY", "MISSING_RAW", "MISSING_RAW", "WAIT_FINANCE");
+          .containsExactly("U9_READY", "MISSING_RAW", "MISSING_RAW", "SUPPLY_NEEDED");
       assertThat(viewed.source().nodes().get(1).parentMaterialNo()).isEqualTo(key + "-B");
     }
     assertThat(service.readQuote(itemId, "2026-10", ADMIN).source().sourceVersionId()).isNull();
@@ -852,6 +1115,67 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     sourceId = attachHistoricalDrawing();
     confirmC();
     jdbc.update("UPDATE lp_electronic_drawing_source_node SET resolved_material_code=?,drawing_code=?,qty=9 WHERE supplement_version_id=? AND source_sequence='2'", originalKey + "-B", originalKey + "-DB", sourceId);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"MANUFACTURE", "OUTSOURCE", "PURCHASE"})
+  void technicianClassifiesUnmappedDrawingAndBuildsOnlyItsChosenBranch(String mode) {
+    var before = service.read(productId, null, WANG);
+    var target = before.source().nodes().stream().filter(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED).findFirst().orElseThrow();
+    var input = new TechnicalDataManufacturingApplicationService.SupplyRequest(before.expectedVersion(), sourceId,
+        before.source().fingerprint(), target.sourceNodeId(), mode, key + "-NEW");
+    var classified = service.saveSupply(productId, input, WANG);
+    assertThat(classified.saved().supplies()).singleElement().satisfies(s -> {
+      assertThat(s.mode()).isEqualTo(mode); assertThat(s.itemNo()).isEqualTo(key + "-NEW"); assertThat(s.catalogMatched()).isFalse();
+    });
+    assertThat(jdbc.queryForObject("SELECT resolved_material_code FROM lp_electronic_drawing_source_node WHERE id=?",String.class,target.sourceNodeId())).isNull();
+    assertThatThrownBy(() -> httpBoundary(() -> service.saveSupply(productId, input, WANG))).hasMessageContaining("刷新");
+    var saved = saveAndCheck(productId, request(classified,true), WANG);
+    assertThat(saved.issues()).isEmpty(); assertThat(saved.bomComposed()).isTrue();
+    assertThat(saved.saved().supplies()).isEqualTo(classified.saved().supplies());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=? AND node_source_type='TECH_RAW' AND source_electronic_node_id=?",
+        Integer.class,sourceId,target.sourceNodeId())).isEqualTo("PURCHASE".equals(mode)?0:1);
+    assertThat(costingSubmissions.hasPendingSubmissions(repository.findTask(taskId).orElseThrow().getOaFormId(), itemId)).isTrue();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"MANUFACTURE,原材料加工,KG", "MANUFACTURE,毛坯加工,件",
+      "OUTSOURCE,原材料加工,KG", "OUTSOURCE,毛坯加工,件"})
+  void drawingChoiceAndManualWeightsSaveTogetherAndRollbackTogether(String mode, String processType, String unit) {
+    var before = service.read(productId, null, WANG);
+    var target = before.source().nodes().stream().filter(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED)
+        .findFirst().orElseThrow();
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET reference_weight=NULL WHERE id=?", target.sourceNodeId());
+    sqlSession.clearCache();
+    var current = service.read(productId, null, WANG);
+    var raw = new TechnicalDataManufacturingSaveRequest.Item();
+    raw.setParentSourceNodeId(target.sourceNodeId());
+    raw.setRawMaterialDrawingNo(key + "-TECH-D");
+    raw.setRawMaterialModel(key + "-TECH-M");
+    raw.setRawMaterialNo(key + "-MANUAL-RAW"); raw.setRawUnit(unit); raw.setProcessType(processType);
+    raw.setGrossWeightKg(new BigDecimal("0.005")); raw.setNetWeightG(BigDecimal.TEN);
+    String scrapCode = key + "-MANUAL-SCRAP";
+    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",raw.getRawMaterialNo(),scrapCode);
+    raw.setScrapMaterialNo(scrapCode);
+    var input = new TechnicalDataManufacturingApplicationService.SupplyRequest(current.expectedVersion(), sourceId,
+        current.source().fingerprint(), target.sourceNodeId(), mode, target.drawingNo(), raw);
+    assertThatThrownBy(() -> httpBoundary(() -> service.saveSupply(productId, input, WANG))).isInstanceOf(TechnicalDataTaskException.class);
+    assertThat(service.read(productId, null, WANG).source().fingerprint()).isEqualTo(current.source().fingerprint());
+    raw.setGrossWeightKg(new BigDecimal("0.012"));
+    var saved = httpBoundary(() -> service.saveSupply(productId, input, WANG)).saved();
+    assertThat(saved.supplies()).singleElement().satisfies(supply -> assertThat(supply.mode()).isEqualTo(mode));
+    assertThat(saved.items()).singleElement().satisfies(row -> {
+      assertThat(row.rawMaterialNo()).isEqualTo(key + "-MANUAL-RAW");
+      assertThat(row.rawMaterialDrawingNo()).isEqualTo(key + "-TECH-D");
+      assertThat(row.evidence().rawMaterialModel()).isEqualTo(key + "-TECH-M");
+      assertThat(row.netLengthMm()).isNull();
+      assertThat(row.evidence().processType()).isEqualTo(processType);
+      assertThat(row.quantityPerParent()).isEqualByComparingTo("毛坯加工".equals(processType) ? "1" : "0.012");
+      assertThat(row.netWeightKg()).isEqualByComparingTo("0.010");
+      assertThat(row.grossWeightKg()).isEqualByComparingTo("0.012");
+      assertThat(row.evidence().manualRaw() && !row.evidence().manualScrap() && row.evidence().manualNetWeight()).isTrue();
+      assertThat(row.evidence().scrapMappings()).singleElement().satisfies(scrap -> assertThat(scrap.materialNo()).isEqualTo(key + "-MANUAL-SCRAP"));
+    });
   }
 
   private void confirmC() {

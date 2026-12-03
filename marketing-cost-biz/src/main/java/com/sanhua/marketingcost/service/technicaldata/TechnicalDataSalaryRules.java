@@ -1,13 +1,14 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.entity.QuoteTechSalaryItem;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-/** 工资补录的完整性；本成品 CMS 单项免补由来源检查判断，不套到参考成品上。 */
+/** 工资补录的金额及来源校验，包括参考成品或上传人确认的零辅助工资。 */
 public final class TechnicalDataSalaryRules {
   private TechnicalDataSalaryRules() {}
 
@@ -15,6 +16,8 @@ public final class TechnicalDataSalaryRules {
     var issues = new ArrayList<String>();
     var types = new HashSet<String>();
     String reference = null;
+    var direct = rows.stream().filter(row -> "DIRECT".equals(row.getLaborType()))
+        .findFirst().map(codec::salaryEvidence).orElse(null);
     for (var row : rows) {
       if (!Set.of("DIRECT", "INDIRECT").contains(Objects.toString(row.getLaborType(), "")) || !types.add(row.getLaborType())) {
         issues.add("工资人工类型无效或重复");
@@ -36,6 +39,17 @@ public final class TechnicalDataSalaryRules {
             || !Objects.equals(upload.fileSha256(), row.getSourceReferenceVersion())) {
           issues.add("工时表来源或分转元依据不完整，请重新上传");
         }
+        continue;
+      }
+      if (Boolean.TRUE.equals(evidence.noIndirectSalary())) {
+        var ref = evidence.reference();
+        boolean fromReference = ref != null && ref.direct() != null && ref.indirect() == null && ref.issues().isEmpty()
+            && direct != null && ref.equals(direct.reference()) && direct.upload() == null
+            && Objects.equals(ref.fingerprint(), row.getSourceReferenceVersion());
+        boolean fromUpload = ref == null && direct != null && direct.upload() != null
+            && Objects.equals(direct.upload().fileSha256(), row.getSourceReferenceVersion());
+        if (!"INDIRECT".equals(row.getLaborType()) || !TechnicalDataSalaryContent.NO_INDIRECT_SOURCE.equals(row.getSourceReferenceId())
+            || !(fromReference || fromUpload)) issues.add("辅助人员工资按零计的依据无效，请重新确认");
         continue;
       }
       var source = evidence.cmsItem();

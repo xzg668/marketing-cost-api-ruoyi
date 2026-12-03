@@ -43,7 +43,7 @@ public final class TechnicalDataManufacturingRules {
         if (input.netWeightG().signum() <= 0 || input.grossWeightG().compareTo(input.netWeightG()) < 0) {
           issues.add("单件净重必须大于 0，毛重不能小于图库净重");
         }
-        if (row.netLengthMm() == null || row.netLengthMm().signum() <= 0) issues.add("产品净长必须大于 0 mm");
+        if (row.netLengthMm() != null && row.netLengthMm().signum() <= 0) issues.add("产品净长必须大于 0 mm");
         if (row.netWeightKg() == null || input.netWeightG().compareTo(row.netWeightKg().movePointRight(3)) != 0
             || row.quantityPerParent() == null || input.purchasingQuantity().compareTo(row.quantityPerParent()) != 0) {
           issues.add("制造件净重或采购用量与来源单位不一致");
@@ -59,7 +59,7 @@ public final class TechnicalDataManufacturingRules {
         row.evidence().sourceNetWeight(), row.evidence().sourceNetWeightUnit());
     return new CalculationInput(row.parentSourceNodeId(), row.rawMaterialNo(),
         TechnicalDataManufacturingUnits.grossWeightG(row.grossWeightKg()), net, row.netLengthMm(),
-        TechnicalDataManufacturingUnits.purchasingQuantity(row.grossWeightKg(), row.unit()), row.unit());
+        TechnicalDataManufacturingUnits.purchasingQuantity(row.grossWeightKg(), row.unit(), row.evidence().processType()), row.unit());
   }
 
   private static boolean blank(String value) { return value == null || value.isBlank(); }

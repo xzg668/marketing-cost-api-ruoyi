@@ -125,7 +125,10 @@ public final class MonthlyCostComparison {
       boolean missingMonth=a==null || b==null || a.panel()==null || b.panel()==null;
       var representative=b==null?a.selection():b.selection();
       if(!object.matched())warnings.add(representative.oaNo()+"：客户身份缺失，无法跨月匹配，未猜测归并");
-      else if(missingMonth) warnings.add(object.productCode()+" / "+object.customerValue()+"：存在未核算月份，未判为BOM新增或减少");
+      else if(missingMonth) {
+        String display=object.byOriginalOaLine()?representative.oaNo():object.customerValue();
+        warnings.add(object.productCode()+" / "+display+"：存在未核算月份，未判为BOM新增或减少");
+      }
       var ap=a==null || a.panel()==null?null:a.panel().product();var bp=b==null || b.panel()==null?null:b.panel().product();
       {
         if(!missingMonth && ((ap==null)!=(bp==null))) throw new IllegalArgumentException("产品保存依据缺失");

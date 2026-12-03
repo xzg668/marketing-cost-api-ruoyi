@@ -59,6 +59,12 @@ public final class OriginalLinkedWorkbookParser {
   public ParsedWorkbook parseWithCatalog(
       byte[] bytes, String fileName, String businessUnit,
       java.util.function.Function<String, Set<String>> catalog, ImportContext context) {
+    return parseWithCatalog(bytes, fileName, businessUnit, catalog, context, null);
+  }
+
+  public ParsedWorkbook parseWithCatalog(
+      byte[] bytes, String fileName, String businessUnit,
+      java.util.function.Function<String, Set<String>> catalog, ImportContext context, String pricingMonth) {
     List<Rule> rules = new ArrayList<>();
     List<RowError> errors = new ArrayList<>();
     List<RowNotice> notices = new ArrayList<>();
@@ -103,7 +109,8 @@ public final class OriginalLinkedWorkbookParser {
                     identity.orgCode(),
                     org ->
                         bindings(
-                            workbook, fileName, candidates, catalog.apply(org), "220".equals(org)));
+                            workbook, fileName, candidates, catalog.apply(org), "220".equals(org),
+                            OriginalLinkedFactorPeriod.applies(identity.businessUnitType(), org, pricingMonth)));
             CompiledFormula compiled =
                 binding
                     .compiler()
@@ -140,8 +147,7 @@ public final class OriginalLinkedWorkbookParser {
                 || original.subtract(cached).abs().compareTo(new BigDecimal("0.00000001")) > 0) {
               throw new IllegalArgumentException("原输入复算与原稿缓存价不一致：复算=" + original + "，原稿=" + cached);
             }
-            rules.add(
-                new Rule(
+            var rule = new Rule(
                     identity,
                     text(at(row, main, "物料名称")),
                     main.sheet().getSheetName(),
@@ -153,7 +159,8 @@ public final class OriginalLinkedWorkbookParser {
                     layout.approval() ? LinkedApprovalTable.taxIncluded(row, main) : taxIncluded(at(row, main, "是否含税"), price),
                     compiled,
                     Map.copyOf(required),
-                    original));
+                    original);
+            rules.add(OriginalLinkedFactorPeriod.forMonth(rule, pricingMonth));
             if (!layout.approval()) {
               if (!identity.orgCode().equals(text(at(row, main, "组织"))))
                 notices.add(new RowNotice(main.sheet().getSheetName(), index + 1, material,
@@ -213,7 +220,7 @@ public final class OriginalLinkedWorkbookParser {
       String fileName,
       Map<Address, FactorCell> candidates,
       Set<String> financialKeys,
-      boolean board) {
+      boolean board, boolean monthlyPowder) {
     Set<String> publicKeys = new LinkedHashSet<>(financialKeys);
     publicKeys.add("AVG|1#CU");
     Map<Address, String> variables = new LinkedHashMap<>();
@@ -221,6 +228,7 @@ public final class OriginalLinkedWorkbookParser {
     for (var entry : candidates.entrySet()) {
       FactorCell factor = entry.getValue();
       if (!publicKeys.contains(factor.canonicalKey())
+          && !(monthlyPowder && OriginalLinkedFactorPeriod.DERIVED_POWDER.equals(factor.bindingBasis()))
           && !(board && BoardStainlessGrade.fromFactorKey(factor.canonicalKey()) != null)
           && !Set.of("APPROVAL_PUBLIC_FACTOR", "FINANCE_FACTOR_TABLE", "INLINE_MARKET_FACTOR").contains(factor.bindingBasis())) continue;
       // 每个源格独立保留原输入；多个Cu源格在运行时指向同一个财务身份。
@@ -353,11 +361,10 @@ public final class OriginalLinkedWorkbookParser {
     String sourceKey = canonicalKeys.build(source, name);
     String financialKey = sourceKey;
     String basis = "SAME_CANONICAL_FACTOR";
-    // 已确认原稿中的成品磁粉身份：财务表NEOLET-6HR标在原料行，成品值来自其氧化钕派生行。
-    // 保留两边身份，不把783.864原料价误用于成品，也不写死364.187结果。
+    // 保存原表历史因素身份。商用210自2026-12按核算月使用财务磁粉均价。
     if ("联动价".equals(source) && "NEOLET-6HR".equalsIgnoreCase(name)) {
       financialKey = canonicalKeys.build("平均价", "氧化钕");
-      basis = "CONFIRMED_NEOLET_FINISHED_POWDER";
+      basis = OriginalLinkedFactorPeriod.DERIVED_POWDER;
     }
     var factor = new FactorCell(address, financialKey, unit, sourceKey, basis);
     FactorCell previous = factors.putIfAbsent(address, factor);

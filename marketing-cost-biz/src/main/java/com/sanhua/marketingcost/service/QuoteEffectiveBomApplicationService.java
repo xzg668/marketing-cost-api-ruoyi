@@ -14,6 +14,9 @@ public interface QuoteEffectiveBomApplicationService {
 
   QuoteEffectiveBomResponse getEffectiveBom(String oaNo, Long oaFormItemId);
 
+  /** 浏览已准备的来源，不建立月度快照或补写明细。 */
+  QuoteEffectiveBomResponse readPreparedBom(String oaNo, Long oaFormItemId);
+
   QuoteEffectiveBomResponse rebuildPreview(String oaNo, Long oaFormItemId);
 
   QuoteEffectiveBomResponse previewAlternative(

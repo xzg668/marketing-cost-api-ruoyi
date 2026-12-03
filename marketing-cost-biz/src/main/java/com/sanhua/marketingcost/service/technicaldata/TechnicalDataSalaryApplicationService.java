@@ -137,9 +137,12 @@ public class TechnicalDataSalaryApplicationService {
     module.setEntryMode(request.getEntryMode()); module.setCurrentVersionId(draft.getId()); module.setModuleStatus("READY");
     module.setReferenceSourceType("UPLOAD".equals(request.getEntryMode()) ? "EXCEL_UPLOAD" : "CMS_SALARY");
     module.setReferenceSourceId("UPLOAD".equals(request.getEntryMode()) ? request.getFileSha256() : source.materialNo());
-    module.setReferenceSourceVersion(Integer.toString(source.costYear())); module.setReferenceFingerprint(source.fingerprint());
+    module.setReferenceSourceVersion(source == null ? request.getFileSha256() : Integer.toString(source.costYear()));
+    module.setReferenceFingerprint(source == null ? request.getFileSha256() : source.fingerprint());
     module.setReferenceSnapshotJson(items.getFirst().getSourceSnapshotJson()); module.setReferencedAt(now);
-    module.setLastValidationCode("SALARY_VERIFIED"); module.setLastValidationMessage("直接人工和辅助人员工资及来源完整");
+    module.setLastValidationCode("SALARY_VERIFIED");
+    module.setLastValidationMessage(TechnicalDataSalaryContent.NO_INDIRECT_SOURCE.equals(items.getLast().getSourceReferenceId())
+        ? "直接人工已核实，无辅助人员工资，按 0 计" : "直接人工和辅助人员工资及来源完整");
     if (repository.updateModule(module, module.getRowVersion(), now) != 1) throw conflict("工资模块已变化，请刷新后保存");
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
     if (repository.updateProductPointers(scope.product(), request.getExpectedVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后保存");
@@ -157,7 +160,7 @@ public class TechnicalDataSalaryApplicationService {
       var indirect = rows.stream().filter(row -> "INDIRECT".equals(row.getLaborType())).findFirst().orElseThrow();
       var upload = codec.salaryEvidence(direct).upload();
       var selected = codec.salaryEvidence(indirect).reference();
-      var current = sources.requireReference(repository.findTask(product.getTaskId()).orElseThrow(), product,
+      var current = selected == null ? null : sources.requireReference(repository.findTask(product.getTaskId()).orElseThrow(), product,
           selected.materialNo(), selected.fingerprint(), upload == null ? "REFERENCE" : "UPLOAD");
       var expected = upload == null ? referenceItems(current) : uploadItems(product.getId(), upload.fileSha256(), current);
       for (int index = 0; index < rows.size(); index++) {
@@ -173,6 +176,10 @@ public class TechnicalDataSalaryApplicationService {
     var result = new ArrayList<QuoteTechSalaryItem>();
     for (String type : List.of("DIRECT", "INDIRECT")) {
       var evidence = new ItemEvidence(type, source, null); var original = evidence.cmsItem();
+      if ("INDIRECT".equals(type) && original == null) {
+        result.add(zeroIndirectItem(source, source.fingerprint()));
+        continue;
+      }
       var item = new QuoteTechSalaryItem(); item.setLineNo(result.size() + 1); item.setSortSeq(result.size() + 1);
       item.setLaborType(type); item.setAmount(original.amountYuan());
       item.setSourceReferenceId("CMS_SALARY:" + original.sourceId()); item.setSourceReferenceVersion(original.sourcePeriod());
@@ -189,6 +196,7 @@ public class TechnicalDataSalaryApplicationService {
     directRow.setLineNo(1); directRow.setSortSeq(1); directRow.setLaborType("DIRECT"); directRow.setAmount(parsed.amountYuan());
     directRow.setSourceReferenceId("SALARY_UPLOAD:" + stored.sha256()); directRow.setSourceReferenceVersion(stored.sha256());
     directRow.setSourceSnapshotJson(codec.salaryEvidenceJson(new ItemEvidence("DIRECT", null, parsed)));
+    if (indirect == null) return List.of(directRow, zeroIndirectItem(null, stored.sha256()));
     var indirectEvidence = new ItemEvidence("INDIRECT", indirect, null);
     var source = indirectEvidence.cmsItem();
     var indirectRow = new QuoteTechSalaryItem();
@@ -196,6 +204,15 @@ public class TechnicalDataSalaryApplicationService {
     indirectRow.setSourceReferenceId("CMS_SALARY:" + source.sourceId()); indirectRow.setSourceReferenceVersion(source.sourcePeriod());
     indirectRow.setSourceSnapshotJson(codec.salaryEvidenceJson(indirectEvidence));
     return List.of(directRow, indirectRow);
+  }
+
+  private QuoteTechSalaryItem zeroIndirectItem(TechnicalDataSalaryCmsSource reference, String basisVersion) {
+    var item = new QuoteTechSalaryItem();
+    item.setLineNo(2); item.setSortSeq(2); item.setLaborType("INDIRECT"); item.setAmount(BigDecimal.ZERO);
+    item.setSourceReferenceId(TechnicalDataSalaryContent.NO_INDIRECT_SOURCE);
+    item.setSourceReferenceVersion(basisVersion);
+    item.setSourceSnapshotJson(codec.salaryEvidenceJson(new ItemEvidence("INDIRECT", reference, null, true)));
+    return item;
   }
 
   private boolean editable(Scope scope, TechnicalDataActor actor) {
@@ -241,13 +258,17 @@ public class TechnicalDataSalaryApplicationService {
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSalarySaveRequest request) {
     if(request==null || !request.getUnknownFields().isEmpty()
         || !Set.of("REFERENCE","UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("工资请求不完整或包含不支持的字段");
-    var scope=new Scope(task,product,null);
-    Long productId=product.getId();
-    var source = sources.requireReference(scope.task(), scope.product(), request.getReferenceMaterialNo(),
+    boolean upload = "UPLOAD".equals(request.getEntryMode());
+    if (!upload && request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
+    if (!upload && request.getHasIndirectSalary() != null) throw invalid("参考成品的辅助人员工资由生效来源决定");
+    boolean noIndirect = upload && Boolean.FALSE.equals(request.getHasIndirectSalary());
+    if (noIndirect && (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null))
+      throw invalid("已选无辅助人员工资，请清除工资参考料号");
+    if (upload && request.getHasIndirectSalary() == null && request.getReferenceMaterialNo() == null)
+      throw invalid("请选择是否有辅助人员工资");
+    var source = noIndirect ? null : sources.requireReference(task, product, request.getReferenceMaterialNo(),
         request.getReferenceFingerprint(), request.getEntryMode());
-    if ("REFERENCE".equals(request.getEntryMode()) && request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
-    var items = "UPLOAD".equals(request.getEntryMode())
-        ? uploadItems(productId, request.getFileSha256(), source) : referenceItems(source);
+    var items = upload ? uploadItems(product.getId(), request.getFileSha256(), source) : referenceItems(source);
     var issues = TechnicalDataSalaryRules.validate(items, codec);
     return new Prepared(source,List.copyOf(items),issues);
   }

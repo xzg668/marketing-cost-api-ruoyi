@@ -23,6 +23,7 @@ public class ElectronicDrawingAutoPublicationService {
   private final ApprovedElectronicBomRawSnapshotPublisher rawSnapshotPublisher;
   private final com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService technicalData;
   private final ElectronicDrawingBomScope scope;
+  private final ElectronicDrawingSupplyAcceptance supplyAcceptance;
 
   public ElectronicDrawingAutoPublicationService(
       ElectronicDrawingWorkflowContextPort contextPort,
@@ -30,13 +31,14 @@ public class ElectronicDrawingAutoPublicationService {
       ElectronicDrawingSourceNodeRepository sourceNodeRepository,
       ApprovedElectronicBomRawSnapshotPublisher rawSnapshotPublisher,
       com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService technicalData,
-      ElectronicDrawingBomScope scope) {
+      ElectronicDrawingBomScope scope, ElectronicDrawingSupplyAcceptance supplyAcceptance) {
     this.contextPort = contextPort;
     this.versionMapper = versionMapper;
     this.sourceNodeRepository = sourceNodeRepository;
     this.rawSnapshotPublisher = rawSnapshotPublisher;
     this.technicalData = technicalData;
     this.scope = scope;
+    this.supplyAcceptance = supplyAcceptance;
   }
 
   @Transactional(rollbackFor = Exception.class)
@@ -79,17 +81,23 @@ public class ElectronicDrawingAutoPublicationService {
   }
 
   public boolean isPublished(ElectronicDrawingWorkContext context) {
-    return context != null && context.published();
+    return context != null && context.published() && supplyBlock(context) == null;
   }
 
   /** 与正式核算共用已审批、财务确认及输入完整性门槛，不能由组树成功绕过补录流程。 */
   public String blockingReason(ElectronicDrawingWorkContext context) {
     try {
       technicalData.resolve(context.oaFormItemId(), context.accountingMonth());
-      return null;
+      return supplyBlock(context);
     } catch (com.sanhua.marketingcost.service.EffectiveTechnicalDataException exception) {
       return exception.getMessage();
     }
+  }
+
+  private String supplyBlock(ElectronicDrawingWorkContext context) {
+    String state = supplyAcceptance.status(context.oaFormItemId(), context.accountingMonth(), context.sourceVersionId());
+    if (state == null || "ACCEPTED".equals(state)) return null;
+    return "WAIT_APPROVAL".equals(state) ? "技术资料待领导审批" : "图库用料尚未提交生效";
   }
 
   private QuoteBomSupplementVersion requireVersion(ElectronicDrawingWorkContext context) {

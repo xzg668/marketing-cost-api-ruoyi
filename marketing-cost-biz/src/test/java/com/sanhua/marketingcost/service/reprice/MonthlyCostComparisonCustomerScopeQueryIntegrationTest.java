@@ -28,13 +28,15 @@ class MonthlyCostComparisonCustomerScopeQueryIntegrationTest {
     jdbc.execute("CREATE TABLE oa_form_item(id BIGINT PRIMARY KEY,oa_form_id BIGINT,business_unit_type VARCHAR(32))");
     jdbc.execute("CREATE TABLE lp_quote_tech_data_version(id BIGINT PRIMARY KEY)");jdbc.execute("CREATE TABLE lp_material_monthly_price(id BIGINT PRIMARY KEY)");
     new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/pre-v348-schema.sql"),new ClassPathResource("db/V348__monthly_reprice_1130_contract.sql"),new ClassPathResource("db/V361__monthly_reprice_reuse_contract.sql"),new ClassPathResource("db/V363__monthly_reprice_partial_publication.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/month-close-schema.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("db/V404__monthly_reprice_oa_line_fallback.sql")).execute(ds);
     var config=new com.baomidou.mybatisplus.core.MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);config.addMapper(MonthlyCostComparisonMapper.class);
     var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setConfiguration(config);factory.setDataSource(ds);
     mapper=new SqlSessionTemplate(factory.getObject()).getMapper(MonthlyCostComparisonMapper.class);
   }
   @AfterAll static void stop(){if(!Boolean.getBoolean("mpp.mysql.retain"))MYSQL.stop();}
   @BeforeEach void clear(){
-    for(var table:List.of("lp_monthly_reprice_source","lp_monthly_reprice_result","lp_monthly_reprice_compute_group","lp_cost_run_task","lp_cost_run_part_item","lp_cost_run_cost_item","lp_quote_cost_run_version","lp_monthly_reprice_batch","oa_form_item","oa_form")) jdbc.update("DELETE FROM "+table);
+    for(var table:List.of("lp_monthly_reprice_source","lp_monthly_reprice_result","lp_monthly_reprice_compute_group","lp_quote_month_close_item","lp_quote_month_close","lp_cost_run_task","lp_cost_run_part_item","lp_cost_run_cost_item","lp_quote_cost_run_version","lp_monthly_reprice_batch","oa_form_item","oa_form")) jdbc.update("DELETE FROM "+table);
   }
   static Scope scope(String unit,boolean review,int page,int size){return new Scope(unit,"2025-12","2026-03",null,null,null,review,(page-1)*size,size);}
   static long version(String unit,String oa,long item,String month,String status,String finished,String owner,boolean complete){
@@ -262,6 +264,80 @@ class MonthlyCostComparisonCustomerScopeQueryIntegrationTest {
     assertThat(mapper.countObjects(scope("COMMERCIAL",true,1,20))).isEqualTo(2);
     assertThat(mapper.pageSelections(scope("COMMERCIAL",true,1,20)).stream().filter(row -> Objects.equals(row.versionId(),old)))
         .singleElement().satisfies(row -> assertThat(row.identity().matched()).isFalse());
+  }
+
+  @Test void fallbackPairsEachLineWithItsExactClosedVersionForPageAndExport() {
+    String oa="OA-CLOSED";
+    var originalA=closedVersion(oa,905);
+    var newer=version("COMMERCIAL",oa,905,"2026-02","SUCCESS","2026-02-20",null,true);
+    var originalB=closedVersion(oa,906);
+    jdbc.update("UPDATE lp_quote_cost_run_version SET reprice_no='' WHERE id=?",originalB);
+    var currentA=fallbackMonth(oa,905,originalA);
+    var currentB=fallbackMonth(oa,906,originalB);
+
+    for(var months:List.of(List.of("2026-02","2026-03"),List.of("2026-03","2026-02"))) {
+      for(var review:List.of(false,true)) {
+        var scope=new Scope("COMMERCIAL",months.get(0),months.get(1),oa,null,"00001",review,0,20);
+        assertThat(mapper.countObjects(scope)).isEqualTo(2);
+        var page=mapper.pageSelections(scope);
+        assertThat(page).extracting(Selected::versionId).containsExactlyInAnyOrder(originalA,currentA,originalB,currentB)
+            .doesNotContain(newer);
+        assertThat(page).allSatisfy(row -> {
+          assertThat(row.identity().matched()).isTrue();
+          assertThat(row.customerSource()).isEqualTo("OA_NUMBER_FALLBACK");
+          assertThat(row.customerValue()).isNull();
+          assertThat(row.sourceCount()).isEqualTo(1);
+        });
+        assertThat(page.get(0).identity()).isEqualTo(page.get(1).identity()).isNotEqualTo(page.get(2).identity());
+        assertThat(page.get(2).identity()).isEqualTo(page.get(3).identity());
+        var exported=new ArrayList<Selected>();
+        mapper.exportSelections(scope,row->exported.add(row.getResultObject()));
+        assertThat(exported).containsExactlyElementsOf(page);
+      }
+    }
+  }
+
+  @Test void fallbackDoesNotPairAnotherVersionOrInferAKeyForAnUnknownLegacyCost() {
+    var locked=closedVersion("OA-WRONG-SOURCE",907);
+    var unlocked=version("COMMERCIAL","OA-WRONG-SOURCE",907,"2026-02","SUCCESS","2026-02-20",null,true);
+    var current=fallbackMonth("OA-WRONG-SOURCE",907,unlocked);
+    var older=version("COMMERCIAL","OA-LEGACY",908,"2026-02","SUCCESS","2026-02-20",null,true);
+    var newer=version("COMMERCIAL","OA-LEGACY",908,"2026-03","SUCCESS","2026-03-20",null,true);
+
+    var scope=new Scope("COMMERCIAL","2026-02","2026-03",null,null,null,true,0,20);
+    assertThat(mapper.countObjects(scope)).isEqualTo(4);
+    var page=mapper.pageSelections(scope);
+    assertThat(page).extracting(Selected::versionId).containsExactlyInAnyOrder(locked,current,older,newer);
+    assertThat(page).allSatisfy(row -> assertThat(row.customerValue()).isNull());
+    assertThat(page.stream().filter(row -> !Objects.equals(row.versionId(),current)))
+        .allSatisfy(row -> assertThat(row.identity().matched()).isFalse());
+  }
+
+  @Test void anUnscheduledOriginalIsPendingAdmissionAndDoesNotCreateAnOaLinePair() {
+    var original=closedVersion("OA-PENDING-ADMISSION",909);
+    customerMonth("2026-03","OA-OTHER",910,"Customer A",true);
+    long batch=jdbc.queryForObject("SELECT id FROM lp_monthly_reprice_batch WHERE reprice_no='CUSTOMER-2026-03'",Long.class);
+    jdbc.update("UPDATE lp_monthly_reprice_batch SET source_count=2,unresolved_source_count=1 WHERE id=?",batch);
+    jdbc.update("INSERT INTO lp_monthly_reprice_source(batch_id,source_cost_version_id,oa_no,oa_form_item_id,issue_code) VALUES(?,?,'OA-PENDING-ADMISSION',909,'MISSING_CUSTOMER')",batch,original);
+
+    var scope=new Scope("COMMERCIAL","2026-02","2026-03","OA-PENDING-ADMISSION",909L,null,true,0,20);
+    assertThat(mapper.countObjects(scope)).isEqualTo(2);
+    assertThat(mapper.pageSelections(scope)).extracting(Selected::status).containsExactlyInAnyOrder("SUCCESS","PENDING_ADMISSION");
+    assertThat(mapper.pageSelections(scope)).allSatisfy(row -> assertThat(row.identity().matched()).isFalse());
+  }
+
+  private static long closedVersion(String oa,long item) {
+    long original=version("COMMERCIAL",oa,item,"2026-02","HISTORY","2026-02-10",null,true);
+    jdbc.update("INSERT IGNORE INTO lp_quote_month_close(id,period_month) VALUES(1,'2026-02')");
+    jdbc.update("INSERT INTO lp_quote_month_close_item VALUES(1,?,?,?)",item,oa,original);
+    return original;
+  }
+
+  private static long fallbackMonth(String oa,long item,long source) {
+    customerMonth("2026-03",oa,item,"UNKNOWN-"+item,true);
+    jdbc.update("UPDATE lp_monthly_reprice_result SET customer_identity_source='OA_NUMBER_FALLBACK',customer_identity_value=?,source_cost_version_id=? WHERE oa_form_item_id=?",oa+"/"+item,source,item);
+    jdbc.update("UPDATE lp_monthly_reprice_source SET source_cost_version_id=? WHERE oa_form_item_id=?",source,item);
+    return jdbc.queryForObject("SELECT cost_run_version_id FROM lp_monthly_reprice_result WHERE oa_form_item_id=?",Long.class,item);
   }
 
   static void captureSource(long source,String oa,long item,String customer) {

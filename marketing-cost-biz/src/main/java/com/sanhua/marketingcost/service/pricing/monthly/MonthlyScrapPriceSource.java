@@ -65,7 +65,8 @@ public final class MonthlyScrapPriceSource {
           }
           var candidates=calculations.entrySet().stream().map(entry->new SupplierPriceCandidate(entry.getKey(),entry.getValue().original().getSupplierCode(),entry.getValue().original().getSupplierName(),entry.getValue().price(),null,null)).toList();
           var scope=scope(context,request);var actualRatios=ratios.getOrDefault(code,List.of());
-          var chosen=suppliers.selectPrepared(scope,candidates,actualRatios,decisions.get(SupplierPriceSelectionService.scopeKey(scope)));
+          var chosen=suppliers.selectPrepared(scope,candidates,actualRatios,
+              decisions.get(SupplierPriceSelectionService.scopeKey(scope)),context.supplierReviews(),false);
           if(chosen.review()!=null)context.supplierReviews().forOrganization(request.priceOrgCode()).add(chosen.review());
           if(chosen.candidate()==null){problems.put(request,new Problem(SupplierPriceSelectionService.NO_PRIMARY_SUPPLIER_PRICE.equals(chosen.rule())?Failure.MISSING:Failure.WAITING,chosen.message()));continue;}
           var selected=calculations.get(chosen.candidate().key());

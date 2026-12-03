@@ -149,6 +149,27 @@ class TechnicalDataDrawingIntegrationTest extends BomMapperTestBase {
   }
 
   @Test
+  void currentProductDraftWithoutDrawingStillShowsPublicNodesButExplicitSnapshotsDoNot() {
+    var source = service.recheck(productId, request(0), WANG);
+    Long draftId = source.versionId();
+    jdbc.update("UPDATE lp_quote_tech_data_version SET drawing_bom_json=NULL WHERE id=?", draftId);
+    jdbc.update("UPDATE lp_quote_tech_module SET current_version_id=NULL, required_flag=0, module_status='NOT_REQUIRED',"
+        + " source_availability='AVAILABLE', requirement_reason_code='DRAWING_SOURCE_AVAILABLE'"
+        + " WHERE product_id=? AND module_type='DRAWING_BOM'", productId);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1, module_status='EDITING',"
+        + " source_availability='MISSING', current_version_id=? WHERE product_id=? AND module_type='MANUFACTURING'", draftId, productId);
+    var current = service.read(productId, null, WANG);
+    assertThat(current.versionId()).isEqualTo(draftId);
+    assertThat(current.acquired()).isTrue();
+    assertThat(codec.sameSourceEvidence(current.drawing().nodes(), source.drawing().nodes())).isTrue();
+    var snapshot = service.read(productId, draftId, WANG);
+    assertThat(snapshot.drawing()).isNull();
+    assertThat(snapshot.acquired()).isFalse();
+    assertThatThrownBy(() -> service.read(productId, draftId, LI)).isInstanceOf(TechnicalDataTaskException.class);
+    assertThat(service.read(productId, null, LI).versionId()).isNull();
+  }
+
+  @Test
   void confirmedConsumedResultCanBeAdoptedByTechnicalCheckWithoutAnotherVerify() throws Exception {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
     doAnswer(

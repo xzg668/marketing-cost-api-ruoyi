@@ -73,6 +73,7 @@ public class OriginalLinkedPublicationSource {
 
   public static final class BindingBatch {
     private final Map<Long, OriginalLinkedWorkbookParser.ParsedWorkbook> rules = new HashMap<>();
+    private final Map<Long, OriginalLinkedWorkbookParser.ParsedWorkbook> monthlyPowderRules = new HashMap<>();
     private final Map<String, Set<String>> catalogs = new HashMap<>();
     private final Set<Long> legacySnapshots = new java.util.HashSet<>();
   }
@@ -90,13 +91,18 @@ public class OriginalLinkedPublicationSource {
   /** The description selects old rules to check. Bindings come only from the hashed, selected workbook row. */
   public OriginalLinkedWorkbookParser.Rule restoreQuotationFactors(PriceLinkedItem item,
       OriginalLinkedWorkbookParser.Rule saved) {
+    return restoreQuotationFactors(item, saved, null);
+  }
+
+  OriginalLinkedWorkbookParser.Rule restoreQuotationFactors(PriceLinkedItem item,
+      OriginalLinkedWorkbookParser.Rule saved, String pricingMonth) {
     if (item.getSourceUploadBatchId() == null || !mayNeedQuotationBinding(saved.sourceFormulaText(),
         saved.factors().values().stream().map(OriginalLinkedWorkbookParser.FactorInput::canonicalKey)
             .collect(java.util.stream.Collectors.toSet()))) return saved;
     var batch = quotationSources.get(item.getSourceUploadBatchId(), ignored -> new BindingBatch());
     OriginalLinkedWorkbookParser.Rule restored;
     synchronized (batch) {
-      restored = read(item, batch);
+      restored = read(item, batch, pricingMonth);
     }
     var originalAddresses = saved.factors().values().stream()
         .map(OriginalLinkedWorkbookParser.FactorInput::address).collect(java.util.stream.Collectors.toSet());
@@ -113,11 +119,17 @@ public class OriginalLinkedPublicationSource {
   }
 
   public OriginalLinkedWorkbookParser.Rule read(PriceLinkedItem item, BindingBatch batch) {
+    return read(item, batch, null);
+  }
+
+  public OriginalLinkedWorkbookParser.Rule read(PriceLinkedItem item, BindingBatch batch, String pricingMonth) {
     // 先校验已保存来源身份，不能通过重新解析文件掩盖损坏的原稿记录。
     var original = snapshots.read(item);
-    if (item.getSourceUploadBatchId() == null) return original;
+    if (item.getSourceUploadBatchId() == null) return OriginalLinkedFactorPeriod.forMonth(original, pricingMonth);
+    var rules = OriginalLinkedFactorPeriod.applies(item.getBusinessUnitType(), item.getOrgCode(), pricingMonth)
+        ? batch.monthlyPowderRules : batch.rules;
     var parsed =
-        batch.rules.computeIfAbsent(
+        rules.computeIfAbsent(
             item.getSourceUploadBatchId(),
             id -> {
               var source = batches.findSourceWorkbook(id);
@@ -144,14 +156,15 @@ public class OriginalLinkedPublicationSource {
                                   Set.copyOf(
                                       identities.findFinanceManagedKeys(
                                           item.getBusinessUnitType(), org))),
-                      savedContext(bytes, item.getOrgCode(), id));
+                      savedContext(bytes, item.getOrgCode(), id), pricingMonth);
               return workbook;
             });
     for (var error : parsed.errors())
       if (error.row() == null || (original.sheet().equals(error.sheet()) && original.row() == error.row()))
         throw new IllegalArgumentException("原稿财务因素绑定失败：批次=" + item.getSourceUploadBatchId()
             + "，" + error.sheet() + "!" + error.row() + "：" + error.message());
-    if (batch.legacySnapshots.contains(item.getSourceUploadBatchId())) return original;
+    if (batch.legacySnapshots.contains(item.getSourceUploadBatchId()))
+      return OriginalLinkedFactorPeriod.forMonth(original, pricingMonth);
     // 同一身份可能有多个待确认的来源行；只能重读实际已选行，不能回到工作簿第一条。
     var resolved = parsed.rules().stream().filter(r -> r.sheet().equals(original.sheet())
         && r.row() == original.row() && r.identity().identityKey().equals(item.getRuleIdentityKey()))

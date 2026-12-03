@@ -353,7 +353,7 @@ public class OriginalLinkedImportService {
             keysByOrg::get,
             approvalContext == null
                 ? new OriginalLinkedWorkbookParser.ImportContext(command.getPriceOrgCode(), Map.of())
-                : approvalContext.read(command.getFileBytes(), command.getPriceOrgCode()));
+                : approvalContext.read(command.getFileBytes(), command.getPriceOrgCode()), scope.month());
     if (selectedRows != null) parsed = new OriginalLinkedWorkbookParser.ParsedWorkbook(
         parsed.rules().stream().filter(r -> selectedRows.contains(r.sheet() + "!" + r.row())).toList(),
         parsed.errors().stream().filter(e -> e.row() == null || selectedRows.contains(e.sheet() + "!" + e.row())).toList());

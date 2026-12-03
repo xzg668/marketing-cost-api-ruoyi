@@ -81,6 +81,11 @@ class FinanceEffectivePriceIntegrationTest {
         new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
     manager = new DataSourceTransactionManager(data);
     jdbc = new JdbcTemplate(data);
+    // Mirror the V398/V399 columns on the subsystems present in this fixture.
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36), ADD COLUMN voided_by VARCHAR(64), ADD COLUMN voided_at DATETIME(6)");
+    jdbc.execute("ALTER TABLE lp_scrap_price ADD COLUMN voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_inquiry_rule ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_price_range_item ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var config = new MybatisConfiguration();
     config.setMapUnderscoreToCamelCase(true);
     config.addInterceptor(SQL_METER);
@@ -831,6 +836,54 @@ class FinanceEffectivePriceIntegrationTest {
     a.setFormulaExpr("[cu]+3");
     assertThatThrownBy(() -> service.require(a, base.financial())).hasMessageContaining("来源已变化");
     assertThat(results.selectCount(null)).isOne();
+  }
+
+  @Test
+  void monthlyPowderRequiresNewPublishedPriceAndKeepsHistoricalRows() throws Exception {
+    publish("2026-11", "CU_90000");
+    publish("2026-12", "CU_90000");
+    var item = linked("POWDER-READ", "P1", "2026-11", "[cu]+2");
+    generate();
+    // Represent the existing V1 publication with the original confirmed finished-powder binding.
+    var tree = json.readTree(item.getSourceInputSnapshotJson());
+    var factor = (com.fasterxml.jackson.databind.node.ObjectNode) tree.at("/rule/factors/cu");
+    factor.put("sourceKey", "联动价|NEOLET-6HR");
+    factor.put("bindingBasis", "CONFIRMED_NEOLET_FINISHED_POWDER");
+    factor.put("canonicalKey", "AVG|氧化钕");
+    item.setSourceInputSnapshotJson(json.writeValueAsString(tree));
+    linked.updateById(item);
+    var source = FinanceEffectivePriceService.SourceRule.linked(item);
+    jdbc.update("UPDATE lp_finance_effective_price SET rule_fingerprint=? WHERE original_id=?", source.fingerprint(), item.getId());
+    var december = finance.readDefault(new FinanceFactorImportContext("COMMERCIAL", "210", "2026-12", null, null), "POWDER-READ").financial();
+    var november = finance.readDefault(new FinanceFactorImportContext("COMMERCIAL", "210", "2026-11", null, null), "POWDER-READ").financial();
+    var previous = service.read("LINKED", List.of(item.getId()), december).get(item.getId());
+    assertThat(service.require(item, november).getCalculatorVersion()).isEqualTo(FinanceEffectivePriceService.CALCULATOR_VERSION);
+    assertThatThrownBy(() -> service.require(item, december)).hasMessageContaining("财务有效价未就绪");
+
+    var key = new MaterialPriceSourceCatalog.Key("POWDER-READ", "210", "LINKED");
+    var references = List.of(new MaterialPriceSourceCatalog.Reference(key, "lp_price_linked_item", item.getId()));
+    var catalog = new MaterialPriceSourcePrices(jdbc);
+    assertThat(catalog.read(references, Map.of("month", "2026-12")).get(key)).singleElement()
+        .satisfies(price -> assertThat(price.status()).isEqualTo("待生成"));
+    assertThat(catalog.read(references, Map.of("month", "2026-11")).get(key)).singleElement()
+        .satisfies(price -> assertThat(price.status()).isEqualTo("已有价格"));
+
+    var updated = new FinanceEffectivePrice();
+    org.springframework.beans.BeanUtils.copyProperties(previous, updated);
+    updated.setId(null);
+    updated.setCalculatorVersion(FinanceEffectivePriceService.MONTHLY_POWDER_VERSION);
+    updated.setInputFingerprint("1".repeat(64));
+    updated.setUnitPrice(new BigDecimal("321.45"));
+    results.insert(updated);
+    assertThat(service.require(item, december).getId()).isEqualTo(updated.getId());
+    assertThat(catalog.read(references, Map.of("month", "2026-12")).get(key)).singleElement()
+        .satisfies(price -> assertThat(price.value()).isEqualTo("321.45"));
+    assertThat(results.selectById(previous.getId()).getCalculationJson()).isEqualTo(previous.getCalculationJson());
+    // A second V1 is still invalid even when V2 is also present.
+    previous.setId(null);
+    previous.setInputFingerprint("2".repeat(64));
+    results.insert(previous);
+    assertThatThrownBy(() -> service.require(item, december)).hasMessageContaining("冲突");
   }
 
   private static void stubBatchRatios(SupplierSupplyRatioMapper mapper) {

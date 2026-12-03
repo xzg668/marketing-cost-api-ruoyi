@@ -38,11 +38,41 @@ class MonthlyRepriceOperatorTest {
     var service=new MonthlyRepriceWorkflowService(control,mock(MonthlyRepriceContractService.class),
         mock(MonthlyRepriceContractMapper.class),workflow,mock(MonthlyRepricePublicationService.class),
         new MonthlyRepriceProperties(),mock(PlatformTransactionManager.class),
-        mock(com.sanhua.marketingcost.mapper.MonthlyRepriceUncalculatedMapper.class));
+        mock(com.sanhua.marketingcost.mapper.MonthlyRepriceUncalculatedMapper.class),
+        mock(com.sanhua.marketingcost.mapper.MonthlyPriceImportMapper.class));
     var view=service.current();
     assertThat(view.canOperate()).isTrue();
     assertThat(view.batch().getCheckResultJson()).isEqualTo("{\"problems\":[]}");
     verify(workflow).problems("saved-batch");
+  }
+
+  @Test void publishedBaseIsRequiredBeforeStartingOrRetryingEvenFromAnOldPage() {
+    auth("ROLE_ADMIN", "COMMERCIAL");
+    var imports = mock(com.sanhua.marketingcost.mapper.MonthlyPriceImportMapper.class, CALLS_REAL_METHODS);
+    var control = mock(MonthlyQuotationControl.class);
+    when(control.serialized(eq("COMMERCIAL"), any())).thenAnswer(call ->
+        ((java.util.function.Supplier<?>) call.getArgument(1)).get());
+    var batches = mock(MonthlyRepriceContractMapper.class);
+    var contracts = mock(MonthlyRepriceContractService.class);
+    var workflow = mock(MonthlyRepriceWorkflowMapper.class);
+    var service = new MonthlyRepriceWorkflowService(control, contracts, batches, workflow,
+        mock(MonthlyRepricePublicationService.class), new MonthlyRepriceProperties(),
+        mock(PlatformTransactionManager.class), mock(com.sanhua.marketingcost.mapper.MonthlyRepriceUncalculatedMapper.class), imports);
+    String month = com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth();
+    var old = new MonthlyRepriceBatch();
+    old.setBusinessUnitType("COMMERCIAL");
+    old.setPricingMonth("2020-01");
+    when(batches.lock("old")).thenReturn(old);
+    var selection = new com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection(List.of(1L), List.of());
+    assertThat(service.current().financeBase().isReady()).isFalse();
+    assertThatThrownBy(service::start).hasMessageContaining(month);
+    assertThatThrownBy(() -> service.retry("old", selection)).hasMessageContaining("2020-01");
+    verifyNoInteractions(contracts);
+    when(imports.publishedBaseOrgs("COMMERCIAL", month)).thenReturn(List.of("210", "220"));
+    assertThat(service.current().financeBase().isReady()).isTrue();
+    service.start();
+    verify(contracts).enqueue("COMMERCIAL", java.time.YearMonth.parse(month));
+    assertThatThrownBy(() -> service.retry("old", selection)).hasMessageContaining("2020-01");
   }
 
   @ParameterizedTest @ValueSource(strings={"*:*:*","price:monthly-reprice:operate","ROLE_BU_STAFF"})

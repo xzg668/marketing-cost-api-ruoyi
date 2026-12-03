@@ -18,6 +18,15 @@ public class MaterialSpecialPricePolicies {
     this.jdbc=jdbc; this.codec=codec;
   }
   public Map<MonthlyPriceRequest,MaterialSpecialPricePolicy> read(Collection<MonthlyPriceRequest> requests, boolean lock) {
+    return read(requests, lock, false);
+  }
+
+  public boolean processingFeeDisabled(Collection<MonthlyPriceRequest> requests) {
+    return read(requests, false, true).values().stream().anyMatch(rule -> rule.processingFee() && !rule.enabled());
+  }
+
+  private Map<MonthlyPriceRequest,MaterialSpecialPricePolicy> read(Collection<MonthlyPriceRequest> requests,
+      boolean lock, boolean includeDisabledFees) {
     var groups=new TreeMap<String,List<MonthlyPriceRequest>>();
     for(var request:requests) if(!request.family().specificationOnly())
       groups.computeIfAbsent(request.family().businessUnitType(),ignored->new ArrayList<>()).add(request);
@@ -34,7 +43,7 @@ public class MaterialSpecialPricePolicies {
                 rs.getString("price_type"),rs.getString("price_refresh_mode"),rs.getInt("rule_enabled")==1,
                 rs.getString("reminder_text"),rs.getLong("rule_version"),rs.getString("price_usage")),args.toArray());
         for(var request:group.getValue()) for(var rule:rows)
-          if(rule.enabled()&&rule.materialCode().equals(request.materialCode())
+          if((rule.enabled() || includeDisabledFees && rule.processingFee())&&rule.materialCode().equals(request.materialCode())
               && (rule.priceOrgCode().equals(request.priceOrgCode())||"ALL".equals(rule.priceOrgCode()))
               && (!rule.processingFee() || MaterialShapePriceScope.isProcessingFee(request.conditions().materialShapeScope()))
               && preferred(rule,result.get(request),request.priceOrgCode())) result.put(request,rule);
@@ -92,6 +101,10 @@ public class MaterialSpecialPricePolicies {
   }
   static String sourceMonth(JsonNode document) {
     var source=document.path("source");
+    if ("INQUIRY".equals(document.path("sourceKind").asText())) {
+      String effective = source.at("/selected/effectivePriceMonth").asText("");
+      if (effective.matches("[0-9]{4}-(0[1-9]|1[0-2])")) return effective;
+    }
     for(String pointer:List.of("/selected/original/sourceMonth","/originalMonth","/selected/pricingMonth","/selected/priceMonth","/selected/period",
         "/rule/priceMonth","/rule/pricingMonth","/priceMonth","/pricingMonth","/selected/sourceMonth")) {
       String value=source.at(pointer).asText("");

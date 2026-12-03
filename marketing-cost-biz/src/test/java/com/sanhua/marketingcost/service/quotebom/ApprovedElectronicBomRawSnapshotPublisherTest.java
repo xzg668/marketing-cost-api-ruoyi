@@ -158,6 +158,22 @@ class ApprovedElectronicBomRawSnapshotPublisherTest {
     verify(rawMapper, never()).insert(any(BomRawHierarchy.class));
   }
 
+  @Test void technicalRowsKeepTheirDeclaredUnitsInPreviewAndInPublishedRowsReadFromStorage() {
+    var root = detail(1,0,"P-1","P-1","/P-1/");
+    var raw = detail(2,1,"P-1","STEEL-X","/P-1/ED:2/");
+    raw.setNodeSourceType("TECH_RAW"); raw.setUnit("kg");
+    var buy = detail(3,1,"P-1","DRAW-P:BAFFLE","/P-1/ED:3/"); buy.setUnit("只");
+    var details = List.of(root,raw,buy);
+    var projection = publisher.approvedRows(product(),details);
+    assertThat(projection).extracting(BomRawHierarchy::getFrozenPricingUnit).containsExactly(null,"kg","只");
+    projection.forEach(row -> row.setFrozenPricingUnit(null));
+    when(detailMapper.selectList(any())).thenReturn(details);
+    publisher.restorePricingUnits("SUPPLEMENT_VERSION:90",projection);
+    assertThat(projection).extracting(BomRawHierarchy::getFrozenPricingUnit).containsExactly(null,"kg","只");
+    projection.get(1).setFrozenPricingUnit(null); projection.get(1).setMaterialCode("STALE");
+    assertThatThrownBy(() -> publisher.restorePricingUnits("SUPPLEMENT_VERSION:90",projection)).hasMessageContaining("已发布图库");
+  }
+
   private PublicationContext product() {
     return new PublicationContext(
         90L, "P-1", null, "210", "COMMERCIAL", "2026-08");

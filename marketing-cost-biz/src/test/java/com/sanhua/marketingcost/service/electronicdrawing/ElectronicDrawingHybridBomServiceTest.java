@@ -251,7 +251,7 @@ class ElectronicDrawingHybridBomServiceTest {
     verify(detailMapper, never()).deleteElectronicDrawingHybridDraft(any());
   }
 
-  @Test void allUnmatchedPreviewWaitsForFinanceWithoutInvokingTheStrictAssembler() {
+  @Test void unmappedLeafAllowsTechnicalSupplyEntryWithoutInvokingTheStrictAssembler() {
     source = source(ElectronicDrawingSourceNode.MATCH_UNMATCHED, null);
     when(versionMapper.selectById(501L)).thenReturn(version);
     when(sourceNodeRepository.findByVersionId(501L)).thenReturn(List.of(source));
@@ -260,7 +260,7 @@ class ElectronicDrawingHybridBomServiceTest {
     assertThat(result.issues()).singleElement().satisfies(issue -> {
       assertThat(issue.sourceNodeId()).isEqualTo(source.getId());
       assertThat(issue.code()).isEqualTo(ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE);
-      assertThat(issue.message()).contains("财务");
+      assertThat(issue.message()).contains("确认料号", "技术补录供货方式");
     });
     verifyNoInteractions(assembler,detailMapper);
   }

@@ -58,6 +58,22 @@ class ElectronicDrawingHybridBomAssemblerTest {
   }
 
   @Test
+  void missingFilmDoesNotHidePurchasedSiblingsWithinDrawingOnlyGroups() {
+    var group = new MaterialSnapshot("GROUP", "气箱部件", null, null, "D", "制造件", null,
+        ElectronicDrawingBomScope.DRAWING_NODE, null, "件");
+    var request = command(List.of(ed(1L, "1", null, "D", "2", group),
+        ed(2L, "1.1", "1", "膜片", "1", null),
+        ed(3L, "1.2", "1", "顶针", "3", material("PIN", "采购件"))));
+    var partial = assembler.preview(request);
+    assertThat(partial.issues()).singleElement().satisfies(issue -> assertThat(issue.sourceNodeId()).isEqualTo(2L));
+    assertThat(partial.bom().nodes()).hasSize(3);
+    assertThat(partial.bom().nodes().getLast().qtyPerTop()).isEqualByComparingTo("6");
+    assertThatThrownBy(() -> assembler.assemble(request)).isInstanceOf(ElectronicDrawingHybridBomException.class);
+    assertThat(assembler.preview(command(List.of(ed(1L, "1", null, "D", "1", group),
+        ed(2L, "1.1", "1", "膜片", "1", null)))).bom().nodes()).isEmpty();
+  }
+
+  @Test
   void quoteIdentityCanBeAStructuralRootWhileOnlyRealChildMaterialsArePriced() {
     var root = new MaterialSnapshot("1145100050625", "压力变送器", null, "YCQC15H802",
         "YCQC15H802-MX", null, null, null, null, null);

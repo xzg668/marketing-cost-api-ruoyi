@@ -20,4 +20,8 @@ public interface QuotePricePrepareWorkbenchService {
 
   QuotePricePrepareWorkbenchResponse generate(
       String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request);
+
+  /** Generates both price scenarios for the product pipeline, retaining detailed blocking results. */
+  QuotePricePrepareWorkbenchResponse generateForCosting(
+      String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request);
 }

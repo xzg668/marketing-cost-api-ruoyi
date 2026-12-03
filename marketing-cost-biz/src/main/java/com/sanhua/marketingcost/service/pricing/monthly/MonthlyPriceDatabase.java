@@ -13,6 +13,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 /** Same database, bounded acquisition for short independent monthly transactions. */
 public final class MonthlyPriceDatabase implements AutoCloseable {
   static final Duration ACQUISITION_BUDGET=Duration.ofMillis(250);
+  private static final String SOCKET_TIMEOUT_MS =
+      Long.toString(MonthlyAdoptionRetryPolicy.TRANSACTION_BUDGET.toMillis());
   private final HikariDataSource pool;
   private final MonthlyPriceStorage storage;
   private final MonthlyPriceDocumentCodec codec;
@@ -22,7 +24,7 @@ public final class MonthlyPriceDatabase implements AutoCloseable {
     var config=new HikariConfig();
     config.setJdbcUrl(boundedUrl(application.getJdbcUrl()));config.setUsername(application.getUsername());config.setPassword(application.getPassword());
     if(application.getDriverClassName()!=null)config.setDriverClassName(application.getDriverClassName());
-    var properties=new Properties();properties.putAll(application.getDataSourceProperties());properties.setProperty("connectTimeout","250");properties.setProperty("socketTimeout","2000");config.setDataSourceProperties(properties);
+    var properties=new Properties();properties.putAll(application.getDataSourceProperties());properties.setProperty("connectTimeout","250");properties.setProperty("socketTimeout",SOCKET_TIMEOUT_MS);config.setDataSourceProperties(properties);
     config.setPoolName(application.getPoolName()+"-monthly");config.setMaximumPoolSize(Math.min(8,application.getMaximumPoolSize()));config.setMinimumIdle(0);
     config.setConnectionTimeout(ACQUISITION_BUDGET.toMillis());config.setValidationTimeout(250);config.setInitializationFailTimeout(-1);config.setAutoCommit(true);
     if(application.getConnectionInitSql()!=null)config.setConnectionInitSql(application.getConnectionInitSql());
@@ -47,6 +49,6 @@ public final class MonthlyPriceDatabase implements AutoCloseable {
     if(split>=0)for(String parameter:original.substring(split+1).split("&")){
       String key=parameter.split("=",2)[0];if(!parameter.isEmpty() && !key.equalsIgnoreCase("connectTimeout") && !key.equalsIgnoreCase("socketTimeout"))parts.add(parameter);
     }
-    parts.add("connectTimeout=250");parts.add("socketTimeout=2000");return base+"?"+String.join("&",parts);
+    parts.add("connectTimeout=250");parts.add("socketTimeout="+SOCKET_TIMEOUT_MS);return base+"?"+String.join("&",parts);
   }
 }

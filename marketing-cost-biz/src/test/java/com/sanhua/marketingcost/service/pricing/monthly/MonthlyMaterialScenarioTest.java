@@ -132,6 +132,61 @@ class MonthlyMaterialScenarioTest {
     }
   }
 
+  @Test void boardLinkedQuotationUsesCommercialBandForEveryReferencedNonStainlessFactor() {
+    var board = boardFinancial();
+    var identity = new MaterialPriceRuleKey("COMMERCIAL", "220", "BOARD", "SAVED-SUPPLIER",
+        "原供应商", "SUS304", "件");
+    var factors = new LinkedHashMap<String, OriginalLinkedWorkbookParser.FactorInput>();
+    Map.of("cu", "AVG|1#CU", "ag", "AVG|1#AG", "s304", "AVG|304/2B/1219",
+        "s316", "AVG|316L/2B").forEach((name, key) -> factors.put(name,
+            new OriginalLinkedWorkbookParser.FactorInput(key, new Address("基价", "D3"),
+                FactorPriceUnit.CNY_KG, "CNY/KG", key, "SAME_CANONICAL_FACTOR")));
+    String expression = "cu+ag*0.001+s304+s316";
+    var rule = new OriginalLinkedWorkbookParser.Rule(identity, "板换物料", "原稿", 8, "H8",
+        expression, expression, "0.000000", false, new CompiledFormula(expression, List.of(), Map.of()),
+        factors, BigDecimal.ZERO);
+    var calculator = new OriginalLinkedRuleCalculator();
+    var original = calculator.calculate(rule, board);
+    var publication = new FinanceEffectivePrice();
+    publication.setCalculationJson(json(new FinanceEffectivePriceService.Calculation(board, original, null, rule)));
+    var selected = source("LINKED", original.priceExcludingTax(), Map.of("selectedPublication", publication,
+        "calculationJson", json(Map.of("context", board, "inputs", original.inputs(), "factorBindings", factors))));
+    var commercial = financial().financial();
+    var high = new LinkedHashMap<>(commercial.factors());
+    high.put("AVG|1#CU", marketFactor("AVG|1#CU", "120"));
+    high.put("AVG|1#AG", marketFactor("AVG|1#AG", "18000"));
+    commercial = commercial.withCuBands(List.of(
+        new FactorPriceSnapshot.CuBand("CU_90000", d("90000"), commercial.factors()),
+        new FactorPriceSnapshot.CuBand("CU_120000", d("120000"), high)));
+    var finance = org.mockito.Mockito.mock(com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.class);
+    org.mockito.Mockito.when(finance.readDefault(new com.sanhua.marketingcost.dto.FinanceFactorImportContext(
+        "COMMERCIAL", "210", "2026-11", null, null), "BOARD"))
+        .thenReturn(new PriceFactorContext("BOARD", board.months(), commercial, null));
+    var scenarios = new MonthlyPriceScenarios(codec, calculator, null, null, null, null, null, null, finance);
+    var customer = new CustomerMaterialPrices(d("125000"), null, d("999000000"), null, null, null, "固定");
+    var pair = scenarios.calculateMaterials(Map.of(boardRequest(), selected), customer, Map.of()).get(1L);
+    assertThat(pair.financialPrice()).isEqualByComparingTo("158.27286");
+    assertThat(pair.customerPrice()).isEqualByComparingTo("190.5");
+    assertThat(pair.customerEvidenceJson()).contains("CU_120000", "304/2B/1219", "316L/2B");
+    assertThat(selected.fact().price()).isEqualByComparingTo("156.5");
+    assertThat(scenarios.previewMaterials(Map.of(boardRequest(), selected), customer, Map.of())
+        .get(boardRequest()).customerPrice()).isEqualByComparingTo(pair.customerPrice());
+    var sameBand = new CustomerMaterialPrices(d("90000"), null, null, null, null, null, "固定");
+    var linked = new CustomerMaterialPrices(d("125000"), null, d("999000000"), null, null, null, "联动");
+    assertThat(scenarios.calculateMaterials(Map.of(boardRequest(), selected), sameBand, Map.of())
+        .get(1L).customerPrice()).isEqualByComparingTo(pair.financialPrice());
+    assertThat(scenarios.calculateMaterials(Map.of(boardRequest(), selected), linked, Map.of())
+        .get(1L).customerPrice()).isEqualByComparingTo(pair.customerPrice());
+    assertThat(scenarios.calculateMaterials(Map.of(boardRequest(), selected),
+        CustomerMaterialPrices.copperAndZinc(null, null), Map.of())
+        .get(1L).customerPrice()).isEqualByComparingTo(pair.financialPrice());
+    assertThat(BoardLinkedQuotationFactors.applies(codec, selected)).isTrue();
+  }
+
+  private static FactorPriceSnapshot.FactorValue marketFactor(String key, String amount) {
+    return new FactorPriceSnapshot.FactorValue(2L, 2L, key, key, d(amount), "CNY/KG", true, List.of());
+  }
+
   private Selection source(String kind, BigDecimal price, Object source) {
     return new Selection(1L, new MonthlyPriceCoverage(Set.of("220"), QuantityInterval.all(), ConditionDomain.any()),
         PriceFact.normal(price, SourceEvidence.ofJson(json(Map.of("snapshotSchema", 1, "sourceKind", kind, "source", source))), Set.of()));

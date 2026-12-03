@@ -20,6 +20,7 @@ public class SupplierPriceSelectionService {
   public static final String REVIEW_REQUIRED = "SUPPLIER_RATIO_REVIEW_REQUIRED";
   public static final String WAIT_IMPORT = "WAIT_IMPORT";
   public static final String FALLBACK_HIGH = "FALLBACK_HIGH";
+  public static final String REPRICE_FALLBACK_HIGH = "REPRICE_FALLBACK_HIGH";
   public static final String NO_PRIMARY_SUPPLIER_PRICE = "NO_PRIMARY_SUPPLIER_PRICE";
 
   public record Selection(
@@ -60,18 +61,37 @@ public class SupplierPriceSelectionService {
   /** Supplemental packaging may automatically use the highest available price when ratios cannot decide. */
   public Selection selectPrepared(SupplierPriceScope scope,List<SupplierPriceCandidate> candidates,
       List<SupplierSupplyRatio> active,SupplierPriceDecision decision,boolean packagingHighestFallback){
+    return selectPrepared(scope,candidates,active,decision,packagingHighestFallback,false);
+  }
+
+  public Selection selectPrepared(SupplierPriceScope scope,List<SupplierPriceCandidate> candidates,
+      List<SupplierSupplyRatio> active,SupplierPriceDecision decision,SupplierPriceReviewContext reviews) {
+    return selectPrepared(scope,candidates,active,decision,reviews,true);
+  }
+
+  public Selection selectPrepared(SupplierPriceScope scope,List<SupplierPriceCandidate> candidates,
+      List<SupplierSupplyRatio> active,SupplierPriceDecision decision,SupplierPriceReviewContext reviews,
+      boolean allowPackagingHighestFallback) {
+    return selectPrepared(scope,candidates,active,decision,allowPackagingHighestFallback && reviews.packagingHighestFallback(),
+        reviews.repriceHighestFallback(scope));
+  }
+
+  private Selection selectPrepared(SupplierPriceScope scope,List<SupplierPriceCandidate> candidates,
+      List<SupplierSupplyRatio> active,SupplierPriceDecision decision,boolean packagingHighestFallback,
+      boolean repriceHighestFallback) {
     if(decision!=null && !Objects.equals(scopeKey(scope),decision.getScopeKey()))throw new IllegalArgumentException("Prepared supplier decision belongs to another consumer scope");
-    return selectPolicy(scope,candidates,active,()->scope.oaFormItemId()==null?null:decision,packagingHighestFallback);
+    return selectPolicy(scope,candidates,active,()->scope.oaFormItemId()==null?null:decision,
+        packagingHighestFallback,repriceHighestFallback);
   }
 
   private Selection selectPolicy(SupplierPriceScope scope,List<SupplierPriceCandidate> candidates,
       List<SupplierSupplyRatio> active,java.util.function.Supplier<SupplierPriceDecision> readDecision){
-    return selectPolicy(scope,candidates,active,readDecision,false);
+    return selectPolicy(scope,candidates,active,readDecision,false,false);
   }
 
   private Selection selectPolicy(SupplierPriceScope scope,List<SupplierPriceCandidate> candidates,
       List<SupplierSupplyRatio> active,java.util.function.Supplier<SupplierPriceDecision> readDecision,
-      boolean packagingHighestFallback){
+      boolean packagingHighestFallback,boolean repriceHighestFallback){
     int originalCount = candidates.size();
     var perSupplier = highestPerSupplier(candidates);
     // Count quoted suppliers before consulting ratios or excluding a configured supplier.
@@ -126,6 +146,13 @@ public class SupplierPriceSelectionService {
             && FALLBACK_HIGH.equals(decision.getDecision())
             && fingerprint.equals(decision.getFingerprint());
     boolean waiting = decision != null && WAIT_IMPORT.equals(decision.getDecision());
+    if (repriceHighestFallback && !fallback && !waiting) {
+      chosen = candidates.stream().max(Comparator.comparing(SupplierPriceCandidate::unitPrice)
+          .thenComparing(SupplierPriceSelectionService::candidateIdentity)
+          .thenComparing(SupplierPriceCandidate::key)).orElseThrow();
+      return new Selection(chosen, SupplierRatioPricePolicy.match(bySupplier, chosen), REPRICE_FALLBACK_HIGH,
+          "沿用原成本已确认的最高价策略，采用本月最高有效单价", null);
+    }
     String status = fallback ? FALLBACK_HIGH : waiting ? WAIT_IMPORT : "PENDING";
     String message =
         fallback ? "供货比率不足，已确认无新增审核，按最高价取价" : waiting ? "等待导入供货比率，导入后自动取价" : "供货比率不足，请确认是否有新增审核";

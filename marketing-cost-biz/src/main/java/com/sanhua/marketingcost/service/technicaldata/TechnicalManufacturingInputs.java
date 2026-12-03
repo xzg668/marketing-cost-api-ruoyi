@@ -37,6 +37,12 @@ public class TechnicalManufacturingInputs {
   }
 
   public Map<String,Input> byParentPath(Long itemId,String month,Map<String,TechnicalDataCostingSources.Source> selected) {
+    return byParentPath(itemId, month, selected, null);
+  }
+
+  /** A partial drawing has request-local details until the complete tree can be composed. */
+  public Map<String,Input> byParentPath(Long itemId,String month,Map<String,TechnicalDataCostingSources.Source> selected,
+      java.util.List<QuoteBomSupplementDetail> previewDetails) {
     var full = selected.get("DRAWING_BOM");
     if (full != null && codec.technicalBom(full.version()) != null) return completeBom.read(full);
     var result = new LinkedHashMap<>(drawingInputs.read(selected.get("DRAWING_BOM")));
@@ -46,7 +52,7 @@ public class TechnicalManufacturingInputs {
     var content = codec.manufacturing(source.version());
     var issues = TechnicalDataManufacturingRules.validate(content, source.product());
     if (!issues.isEmpty()) throw new IllegalArgumentException(String.join("；", issues));
-    var rows =
+    var rows = previewDetails != null ? previewDetails :
         details.selectList(
             Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
                 .eq(QuoteBomSupplementDetail::getSupplementVersionId, content.evidence().drawingSourceVersionId()));
@@ -73,7 +79,8 @@ public class TechnicalManufacturingInputs {
       var parent = parents.getFirst();
       requireRawRelation(rows, parent, material);
       if (!submittedPaths.add(parent.getPath())) throw new IllegalArgumentException("制造件补录节点重复");
-      result.put(parent.getPath(), new Input(versionId, parent.getPath(), material));
+      result.put(parent.getPath(), new Input(versionId, parent.getPath(), material, content.supplies().stream()
+          .anyMatch(n -> n.sourceNodeId().toString().equals(material.parentSourceNodeId()))));
     }
     return Map.copyOf(result);
   }
@@ -195,11 +202,11 @@ public class TechnicalManufacturingInputs {
               material.parentMaterialNo(),
               scrap.materialNo(),
               scrap.name(),
-              null,
-              quantity,
-              scrap.unit(),
+              evidence.manualScrap() ? com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo()) : null,
+              input.drawingSupply() || evidence.manualScrap() ? grams.movePointLeft(3) : quantity,
+              input.drawingSupply() || evidence.manualScrap() ? "KG" : scrap.unit(),
               "主制造",
-              "TECH:" + input.versionId(),
+              (input.drawingSupply() || evidence.manualScrap() ? "TECH_SUPPLY:" : "TECH:") + input.versionId(),
               java.time.YearMonth.parse(month).atDay(1),
               null,
               businessUnit,
@@ -213,5 +220,7 @@ public class TechnicalManufacturingInputs {
         java.util.List.copyOf(values), publicResult.scrapRefs(), publicResult.warnings(),incompleteInputs);
   }
 
-  public record Input(Long versionId, String parentPath, RawMaterial material) {}
+  public record Input(Long versionId, String parentPath, RawMaterial material, boolean drawingSupply) {
+    public Input(Long versionId, String parentPath, RawMaterial material) { this(versionId,parentPath,material,false); }
+  }
 }

@@ -130,15 +130,32 @@ public final class MonthlySupplementalFixedPriceSource {
         if(request.family().requestedSupplierCode()!=null && !request.family().requestedSupplierCode().equals(row.getSupplierCode()))
           throw new IllegalArgumentException("补录来源没有声明本次指定供应商");
         var masterRows=masterByOrganization.get(request.priceOrgCode()).getOrDefault(code,List.of());
-        if(!request.family().specificationOnly() && masterRows.size()!=1)
+        boolean drawingScrap = isDrawingScrap(request);
+        if (drawingScrap || !request.family().specificationOnly() && masterRows.isEmpty()) {
+          var effective = capturedProducts.get(owner.productId()).versions().get(owner.effectiveVersionId());
+          boolean declared = TechnicalDataDrawingPriceInputs.from(content.manufacturing(effective)).stream()
+              .anyMatch(input -> input.matches(code, request.family().unit())
+                  && input.unit().equals(declaration.unit()) && Objects.equals(input.specification(), request.family().specification())
+                  && (!drawingScrap || input.purpose() == QuotationPriceSession.Purpose.SCRAP));
+          if (!declared) throw new IllegalArgumentException("补录料品来源资料不唯一，且没有同编号、单位和用途的已生效图库填报记录");
+        }
+        if (!request.family().specificationOnly() && masterRows.size() > 1)
           throw new IllegalArgumentException("补录料品来源资料不唯一");
-        var snapshot=new Snapshot(1,"TECH_FIXED",new FixedSource(row,declaration,approved.approval(owner),request.family().specificationOnly()?null:masterRows.getFirst()),row.getUnit(),"CNY",TaxBasis.EXCLUDED);
+        var master = request.family().specificationOnly() || masterRows.isEmpty() ? null : masterRows.getFirst();
+        var snapshot=new Snapshot(1,"TECH_FIXED",new FixedSource(row,declaration,approved.approval(owner),master),row.getUnit(),"CNY",TaxBasis.EXCLUDED);
         var fact=PriceFact.normal(row.getFixedPrice(),SourceEvidence.ofJson(documents.unwrap(documents.encode(snapshot))),Set.of());
         var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),QuantityInterval.all(),ConditionDomain.any()));
         values.put(request,new Candidate(new Selection(null,coverage,fact),null));
       }catch(IllegalArgumentException | IllegalStateException invalid){problems.put(request,new Problem(Failure.INVALID_INPUT,"最终技术价格来源无效："+invalid.getMessage()));}
     }
     return new Candidates(values,problems);
+  }
+
+  static boolean isDrawingScrap(MonthlyPriceRequest request) {
+    return !request.family().specificationOnly() && "KG".equals(request.family().unit())
+        && request.family().taxBasis() == TaxBasis.EXCLUDED
+        && Objects.equals(request.family().specification(), com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode
+            .scrapPriceSpecification(request.materialCode()));
   }
 
   private Approved approve(Context context,Long form,MonthlyPriceRequest request,Ownership owner,ProductCapture data,Flow flow,String basis) {

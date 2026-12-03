@@ -30,6 +30,17 @@ public final class TechnicalDataManufacturingUnits {
     };
   }
 
+  public static BigDecimal purchasingQuantity(BigDecimal grossKg, String unit, String processType) {
+    if ("毛坯加工".equals(processType)) {
+      if (unit == null || !java.util.Set.of("只", "件", "个", "pc", "pcs", "ea").contains(unit.trim().toLowerCase(Locale.ROOT)))
+        throw new IllegalArgumentException("毛坯按件计价，请选择按件采购的毛坯型号或料号");
+      return BigDecimal.ONE;
+    }
+    if (processType != null && !"原材料加工".equals(processType))
+      throw new IllegalArgumentException("请选择原材料加工或毛坯加工");
+    return purchasingQuantity(grossKg, unit);
+  }
+
   /** 既有制造件计算器的原料/废料价格契约为元/kg，公共取价仍按真实采购单位返回。 */
   public static BigDecimal pricePerKg(BigDecimal purchasingPrice, String purchasingUnit) {
     if (purchasingPrice == null) return null;

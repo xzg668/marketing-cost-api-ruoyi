@@ -243,14 +243,27 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
             new org.springframework.transaction.support.TransactionSynchronization(){
               @Override public void beforeCommit(boolean readOnly){committing.set(true);}
             });
-        return persist(context,planned);
+        try {
+          return persist(context,planned);
+        } catch (MonthlyPriceProblem | org.springframework.dao.DataIntegrityViolationException
+            | org.springframework.dao.InvalidDataAccessResourceUsageException knownFailure) {
+          throw knownFailure;
+        } catch (RuntimeException error) {
+          // Connector/J can lose the socket error while closing its statement timer. Check the
+          // already-bound connection before Spring rolls it back and drops the transaction holder.
+          if (currentConnectionClosed()) throw interruptedBeforeCommit(error);
+          throw error;
+        }
       }));
     } catch(MonthlyPriceProblem expected) {
       throw expected;
     } catch(DataAccessException | org.springframework.transaction.TransactionException error) {
       logAdoptionError(context, error, started, committing.get());
-      if(!committing.get() && concurrencyFailure(error))
-        throw new MonthlyPriceProblem(Failure.TRANSIENT_CONCURRENCY_FAILURE,"Monthly price lock conflict; transaction rolled back",error);
+      if (!committing.get()) {
+        Throwable original = originalTransactionFailure(error);
+        if (original instanceof MonthlyPriceProblem problem) throw problem;
+        if (concurrencyFailure(original)) throw interruptedBeforeCommit(error);
+      }
       // A lost commit response is recovered from immutable prices, without a separate receipt table.
       try {
         var read=transaction(remaining(budget,started));
@@ -266,10 +279,27 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     }
   }
 
+  private boolean currentConnectionClosed() {
+    if (!(transactions instanceof org.springframework.jdbc.datasource.DataSourceTransactionManager jdbc)
+        || jdbc.getDataSource() == null) return false;
+    Object resource = org.springframework.transaction.support.TransactionSynchronizationManager.getResource(jdbc.getDataSource());
+    if (!(resource instanceof org.springframework.jdbc.datasource.ConnectionHolder holder)) return false;
+    try {
+      return holder.getConnection().isClosed();
+    } catch (java.sql.SQLException inspectionFailure) {
+      return concurrencyFailure(inspectionFailure);
+    }
+  }
+
+  private static MonthlyPriceProblem interruptedBeforeCommit(Throwable cause) {
+    return new MonthlyPriceProblem(Failure.TRANSIENT_CONCURRENCY_FAILURE,
+        "月价提交前发生临时数据库冲突或连接中断，重试时会先核对已存价格", cause);
+  }
+
   private static void logAdoptionError(Context context, RuntimeException error, long started, boolean committing) {
     java.sql.SQLException sql = null;
-    Throwable root = error;
-    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+    Throwable root = originalTransactionFailure(error);
+    for (Throwable cause = root; cause != null; cause = cause.getCause()) {
       root = cause;
       if (sql == null && cause instanceof java.sql.SQLException jdbcError) sql = jdbcError;
     }
@@ -396,8 +426,19 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     var result=new TransactionTemplate(transactions);result.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);result.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);result.setTimeout((int)Math.min(3,seconds));return result;
   }
   private static java.time.Duration remaining(java.time.Duration budget,long started){return budget.minus(java.time.Duration.ofNanos(System.nanoTime()-started));}
+  // When rollback fails, Spring stores the exception from the transactional work outside getCause().
+  private static Throwable originalTransactionFailure(Throwable error) {
+    if (error instanceof org.springframework.transaction.TransactionSystemException transaction
+        && transaction.getApplicationException() != null)
+      return transaction.getApplicationException();
+    return error;
+  }
+
   private static boolean concurrencyFailure(Throwable failure){
     for(Throwable cause=failure;cause!=null;cause=cause.getCause()){
+      Throwable original = originalTransactionFailure(cause);
+      if (original != cause) return concurrencyFailure(original);
+      if (cause instanceof java.net.SocketTimeoutException) return true;
       if(cause instanceof java.sql.SQLTransientConnectionException || cause instanceof java.sql.SQLTimeoutException || cause instanceof org.springframework.dao.QueryTimeoutException || cause instanceof org.springframework.transaction.TransactionTimedOutException)return true;
       if(cause instanceof java.sql.SQLException sql && (sql.getErrorCode()==1213 || sql.getErrorCode()==1205 || sql.getSQLState()!=null && sql.getSQLState().startsWith("08")))return true;
     }

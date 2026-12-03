@@ -82,19 +82,11 @@ public class ElectronicDrawingHybridBomAssembler {
     rootAncestors.add(normalizeCode(root.materialCode()));
     var issues=new ArrayList<PreviewIssue>();
     for (ElectronicNode child : electronicTree.roots()) {
-      int start=output.size();
-      int u9Leaves=stats.u9PurchaseLeaves;
-      int drawingLeaves=stats.electronicPurchaseLeaves;
-      try {
-        composeElectronic(valid, electronicTree, child, rootKey, rootPath, ONE,
-            new LinkedHashSet<>(rootAncestors), output, stats);
-      } catch(ElectronicDrawingHybridBomException error) {
-        if(!partial) throw error;
-        output.subList(start,output.size()).clear();
-        stats.u9PurchaseLeaves=u9Leaves;
-        stats.electronicPurchaseLeaves=drawingLeaves;
-        issues.add(new PreviewIssue(child.sourceNodeId(),child.sourceSequence(),error.code(),error.getMessage()));
-      }
+      composeBranch(valid, electronicTree, child, rootKey, rootPath, ONE,
+          rootAncestors, output, stats, partial ? issues : null);
+    }
+    if (partial && output.size() == 1 && !issues.isEmpty()) {
+      return new Preview(new HybridBom(List.of(), fingerprint(List.of()), 0, 0, stats.u9QueryCount), issues);
     }
     validateFinalTree(output, valid.materialOrganizationCode());
     String fingerprint = fingerprint(output);
@@ -102,6 +94,31 @@ public class ElectronicDrawingHybridBomAssembler {
         List.copyOf(output), fingerprint, stats.u9PurchaseLeaves,
         stats.electronicPurchaseLeaves,
         stats.u9QueryCount),issues);
+  }
+
+  private void composeBranch(
+      ValidCommand command,
+      EdTree tree,
+      ElectronicNode source,
+      String parentKey,
+      String parentPath,
+      BigDecimal parentOccurrencesToTop,
+      Set<String> ancestorMaterialCodes,
+      List<Node> output,
+      ComposeStats stats, List<PreviewIssue> issues) {
+    int start = output.size();
+    int u9Leaves = stats.u9PurchaseLeaves;
+    int drawingLeaves = stats.electronicPurchaseLeaves;
+    try {
+      composeElectronic(command, tree, source, parentKey, parentPath, parentOccurrencesToTop,
+          ancestorMaterialCodes, output, stats, issues);
+    } catch (ElectronicDrawingHybridBomException error) {
+      if (issues == null) throw error;
+      output.subList(start, output.size()).clear();
+      stats.u9PurchaseLeaves = u9Leaves;
+      stats.electronicPurchaseLeaves = drawingLeaves;
+      issues.add(new PreviewIssue(source.sourceNodeId(), source.sourceSequence(), error.code(), error.getMessage()));
+    }
   }
 
   private void composeElectronic(
@@ -113,11 +130,11 @@ public class ElectronicDrawingHybridBomAssembler {
       BigDecimal parentOccurrencesToTop,
       Set<String> ancestorMaterialCodes,
       List<Node> output,
-      ComposeStats stats) {
+      ComposeStats stats, List<PreviewIssue> issues) {
     MaterialSnapshot material = source.material();
     if (material == null) throw invalid(MAPPING_INCOMPLETE, "实际参与核算的图库物料未确认 U9 料号：" + source.drawingCode());
     if (!ElectronicDrawingBomScope.DRAWING_NODE.equals(material.sourceCategory())
-        && !Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL).contains(source.matchStatus()))
+        && !Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL, "TECH_PURCHASE", "TECH_MANUFACTURE", "TECH_OUTSOURCE").contains(source.matchStatus()))
       throw invalid(MAPPING_INCOMPLETE, "实际参与核算的图库物料未确认 U9 料号：" + source.drawingCode());
     validateMaterial(material, "电子图库当前可达节点");
     Nature nature = source.effectiveNature() == null ? Nature.parse(material.shapeAttr()) : source.effectiveNature();
@@ -146,8 +163,15 @@ public class ElectronicDrawingHybridBomAssembler {
 
     // 图纸有下级时逐项沿图纸组树；U9 仅补充图纸未列出的制造件下级。
     if (!children.isEmpty()) {
-      for (var child : children) composeElectronic(command, tree, child, nodeKey, path, occurrencesToTop,
-          withAncestor(ancestorMaterialCodes, normalizedCode), output, stats);
+      // Structural drawing groups carry quantities. Each confirmed child can advance independently.
+      // A priced manufacturing parent still requires its whole branch for a valid settlement row.
+      boolean structural = ElectronicDrawingBomScope.DRAWING_NODE.equals(material.sourceCategory())
+          && !java.util.Objects.toString(source.matchStatus(), "").startsWith("TECH_");
+      int parentSize = output.size();
+      var ancestors = withAncestor(ancestorMaterialCodes, normalizedCode);
+      for (var child : children) composeBranch(command, tree, child, nodeKey, path, occurrencesToTop,
+          ancestors, output, stats, structural ? issues : null);
+      if (structural && issues != null && output.size() == parentSize) output.removeLast();
       return;
     }
 
@@ -180,7 +204,7 @@ public class ElectronicDrawingHybridBomAssembler {
       }
       case NOT_FOUND -> {
         var savedRaw = command.manufacturingRawNodes().get(source.sourceNodeId());
-        if (nature == Nature.MANUFACTURE && savedRaw != null) {
+        if ((nature == Nature.MANUFACTURE || nature == Nature.OUTSOURCE) && savedRaw != null) {
           attachTechnicalRaw(savedRaw, source, nodeKey, path, occurrencesToTop, withAncestor(ancestorMaterialCodes, normalizedCode), output);
           return;
         }

@@ -155,7 +155,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getPricePrepareNo()).isNull();
     verify(syncService).syncProduct("OA-1", 11L, MONTH);
     verify(priceService).checkPriceSources(anyString(), anyLong(), any());
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
     verify(stateService, never()).bindCurrentPriceFingerprint(anyString(), anyLong(), anyString(), anyString());
     verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
   }
@@ -200,7 +200,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getCostVersionId()).isEqualTo(88L);
     assertThat(result.getSourceRevision()).isEqualTo("SOURCE-1");
     verify(workbenchService, never()).launchWorkbench(anyString(), anyLong());
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
     verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
   }
 
@@ -242,7 +242,7 @@ class ProductCostingPipelineImplTest {
     when(workbenchService.getWorkbench("OA-1", 11L)).thenReturn(workbench("DONE", "DONE", 0));
     assertThat(pipeline.execute(request(false)).getPipelineStatus()).isEqualTo("SUCCESS");
     verify(workbenchService, never()).launchWorkbench(anyString(), anyLong());
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
     verify(syncService).syncProduct("OA-1", 11L, MONTH);
     verify(technicalSources, org.mockito.Mockito.atLeastOnce()).afterCosting(any());
     verify(costService).runToSuccess(anyString(), anyLong(), any(), anyString());
@@ -258,7 +258,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getBlockingStatus()).isEqualTo("WAIT_BOM");
     assertThat(result.getCurrentStep()).isEqualTo("QUOTE_BOM");
     assertThat(result.getErrorCode()).isEqualTo("BOM_MISSING");
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
   }
 
   @Test
@@ -272,7 +272,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getPipelineStatus()).isEqualTo("BLOCKED");
     assertThat(result.getBlockingStatus()).isEqualTo("WAIT_BOM");
     verify(workbenchService).launchWorkbench("OA-1", 11L);
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
   }
 
   @Test
@@ -284,7 +284,7 @@ class ProductCostingPipelineImplTest {
     prices.setReadiness(
         PricePrepareReadinessResult.notReady(
             "NOT_READY", false, true, "缺 2 项正式价格", null, MONTH, "PARTIAL", 2, null));
-    when(priceService.generate(anyString(), anyLong(), any())).thenReturn(prices);
+    when(priceService.generateForCosting(anyString(), anyLong(), any())).thenReturn(prices);
     var result = pipeline.execute(request(false));
 
     assertThat(result.getBlockingStatus()).isEqualTo("WAIT_PRICE");
@@ -325,7 +325,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getPipelineStatus()).isEqualTo("BLOCKED");
     assertThat(result.getBlockingStatus()).isEqualTo("WAIT_BOM");
     assertThat(result.getProductCode()).isEqualTo("MODEL:MODEL-NEW-1");
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
   }
 
   @Test
@@ -379,14 +379,14 @@ class ProductCostingPipelineImplTest {
     QuotePricePrepareWorkbenchResponse prices = new QuotePricePrepareWorkbenchResponse();
     prices.setReadiness(PricePrepareReadinessResult.notReady(
         "NOT_READY", false, true, "缺 2 项正式价格", null, MONTH, "PARTIAL", 2, null));
-    when(priceService.generate(anyString(), anyLong(), any())).thenReturn(prices);
+    when(priceService.generateForCosting(anyString(), anyLong(), any())).thenReturn(prices);
 
     var result = pipeline.execute(request(false));
 
     assertThat(result.getBlockingStatus()).isEqualTo("WAIT_PRICE");
     assertThat(result.getCurrentStep()).isEqualTo("PRICE_PREPARE");
     assertThat(result.getGapCount()).isEqualTo(2);
-    verify(priceService).generate(anyString(), anyLong(), any());
+    verify(priceService).generateForCosting(anyString(), anyLong(), any());
   }
 
   @Test
@@ -398,7 +398,7 @@ class ProductCostingPipelineImplTest {
     prices.setReadiness(
         PricePrepareReadinessResult.notReady(
             "NOT_READY", false, true, "缺 2 项正式价格", null, MONTH, "PARTIAL", 2, null));
-    when(priceService.generate(anyString(), anyLong(), any())).thenReturn(prices);
+    when(priceService.generateForCosting(anyString(), anyLong(), any())).thenReturn(prices);
     var result = pipeline.execute(request(false));
 
     assertThat(result.getBlockingStatus()).isEqualTo("WAIT_PRICE");
@@ -457,7 +457,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getGapCount()).isEqualTo(3);
     assertThat(result.getMessage()).contains("产品11", "PACKAGE", "SALARY");
     verify(workbenchService).launchWorkbench("OA-1", 11L);
-    verify(priceService).generate(anyString(), anyLong(), any());
+    verify(priceService).generateForCosting(anyString(), anyLong(), any());
     verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
     verify(stateService)
         .markBlocked(
@@ -475,7 +475,7 @@ class ProductCostingPipelineImplTest {
   @DisplayName("财务基准缺失属于价格缺口，不归类为系统异常")
   void financeBaseMissingIsPriceBlock() {
     when(workbenchService.launchWorkbench("OA-1", 11L)).thenReturn(workbench("DONE", "DONE", 0));
-    when(priceService.generate(anyString(), anyLong(), any()))
+    when(priceService.generateForCosting(anyString(), anyLong(), any()))
         .thenThrow(new IllegalArgumentException("未维护当月财务报价Cu基准"));
 
     var result = pipeline.execute(request(false));
@@ -502,7 +502,7 @@ class ProductCostingPipelineImplTest {
     assertThat(result.getSourceRevision()).isEqualTo("SOURCE-1");
     assertThat(result.isReusedSuccess()).isTrue();
     verify(workbenchService, never()).launchWorkbench(anyString(), anyLong());
-    verify(priceService, never()).generate(anyString(), anyLong(), any());
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
     verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
   }
 
@@ -522,7 +522,7 @@ class ProductCostingPipelineImplTest {
     assertThat(executed.getCostVersionId()).isEqualTo(88L);
     verify(workbenchService,never()).launchWorkbench(anyString(),anyLong());
     verify(priceService,never()).checkPriceSources(anyString(),anyLong(),any());
-    verify(priceService,never()).generate(anyString(),anyLong(),any());
+    verify(priceService,never()).generateForCosting(anyString(),anyLong(),any());
     verify(costService,never()).runToSuccess(anyString(),anyLong(),any(),anyString());
   }
 
@@ -650,6 +650,25 @@ class ProductCostingPipelineImplTest {
   }
 
   @Test
+  void completingOnePreparationUsesItsCheckedBomAndStillGeneratesTheFinalPrice() {
+    stubReadyStages(0);
+    when(workbenchService.getWorkbench("OA-1", 11L)).thenReturn(workbench("DONE", "DONE", 0));
+    var result = pipeline.execute(request(false).afterPreparation("SOURCE-1"));
+    assertThat(result.getPipelineStatus()).isEqualTo("SUCCESS");
+    verify(workbenchService, never()).launchWorkbench(anyString(), anyLong());
+    verify(priceService).generateForCosting(eq("OA-1"), eq(11L), any());
+    verify(costService).runToSuccess(eq("OA-1"), eq(11L), any(), any());
+  }
+
+  @Test
+  void changedPreparationCannotPublishEvenWhenTheWorkbenchPreviouslyPassed() {
+    var result = pipeline.execute(request(false).afterPreparation("OLDER"));
+    assertThat(result.isRetryable()).isTrue();
+    verify(priceService, never()).generateForCosting(anyString(), anyLong(), any());
+    verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
+  }
+
+  @Test
   void transientRevisionFailureReturnsRetryableInputFailure() {
     when(workspaceService.find(11L, MONTH)).thenReturn(Optional.of(workspace()));
     when(revisionService.currentRevision(any(), any(), eq(MONTH)))
@@ -676,7 +695,7 @@ class ProductCostingPipelineImplTest {
   @Test
   void wrappedNetworkFailureIsNotMisreportedAsMissingPrice() {
     when(workbenchService.launchWorkbench("OA-1", 11L)).thenReturn(workbench("DONE", "DONE", 0));
-    when(priceService.generate(anyString(), anyLong(), any()))
+    when(priceService.generateForCosting(anyString(), anyLong(), any()))
         .thenThrow(new IllegalArgumentException("价格服务连接失败", new java.net.ConnectException()));
     var result = pipeline.execute(request(false));
     assertThat(result.getPipelineStatus()).isEqualTo("FAILED");
@@ -723,7 +742,7 @@ class ProductCostingPipelineImplTest {
             : PricePrepareReadinessResult.readyWithWarnings(
                 "PPR-OA-1", MONTH, "SUCCESS", warningCount, "沿用历史价 " + warningCount + " 项");
     prices.setReadiness(readiness);
-    when(priceService.generate(anyString(), anyLong(), any())).thenReturn(prices);
+    when(priceService.generateForCosting(anyString(), anyLong(), any())).thenReturn(prices);
     QuoteCostRunWorkbenchResponse cost = new QuoteCostRunWorkbenchResponse();
     cost.setCurrentDisplayVersion(summary());
     when(costService.runToSuccess(anyString(), anyLong(), any(), anyString())).thenReturn(cost);

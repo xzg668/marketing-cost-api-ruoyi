@@ -34,7 +34,9 @@ public class TechnicalDataVersionContentCodec {
     return write(snapshot);
   }
   public com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ItemEvidence salaryEvidence(QuoteTechSalaryItem item) {
-    if (item.getSourceReferenceId() == null || !(item.getSourceReferenceId().startsWith("CMS_SALARY:") || item.getSourceReferenceId().startsWith("SALARY_UPLOAD:"))) return null;
+    String source = item.getSourceReferenceId();
+    if (source == null || !(source.startsWith("CMS_SALARY:") || source.startsWith("SALARY_UPLOAD:")
+        || com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.NO_INDIRECT_SOURCE.equals(source))) return null;
     return read(item.getSourceSnapshotJson(), com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ItemEvidence.class);
   }
   public String salaryEvidenceJson(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ItemEvidence value) { return write(value); }

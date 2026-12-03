@@ -78,16 +78,18 @@ public final class MonthlyCostSnapshotDocuments {
           if (selected == null || !Objects.equals(selected.monthlyPriceId(), id)
               || !reference.path("sha256").asText().equals(fingerprints.computeIfAbsent(id, ignored -> fingerprint(selected))))
             throw new IllegalArgumentException("保存成本引用的历史月价缺失或已被修改");
-          var request = codec.decode(codec.wrap(row.required("request").toString()), MonthlyPriceRequest.class);
+          var request = codec.readTree(row.required("request"), MonthlyPriceRequest.class);
           if (!unit.equals(request.family().businessUnitType())
               || !document.path("pricingMonth").asText().equals(request.family().month().toString())
               || !selected.applicability().matches(request))
             throw new IllegalArgumentException("保存成本月价引用适用范围不一致");
-          ((ObjectNode) row).set("selection", codec.decode(codec.encode(selected), ObjectNode.class));
+          // Both values are immutable and validated. Bind them into the snapshot without re-encoding the price evidence.
+          ((ObjectNode) row).putPOJO("request", request);
+          ((ObjectNode) row).putPOJO("selection", selected);
         }
         document.remove(REFERENCES);
       }
-      result.put(key, codec.decode(codec.wrap(document.toString()), MonthlyCostVersionService.Snapshot.class));
+      result.put(key, codec.readTree(document, MonthlyCostVersionService.Snapshot.class));
     });
     return Map.copyOf(result);
   }

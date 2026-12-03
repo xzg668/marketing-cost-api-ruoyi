@@ -30,6 +30,56 @@ class MaterialPriceSourceIntegrationTest extends OriginalPricingIntegrationTestB
   private Page read(String m,String c,String a){return service.list("COMMERCIAL",new Filter(m,c,"",a,1,100));}
   private void both(String c,String m){fixed(jdbc,"COMMERCIAL","210",c,m,"0.18");linked(jdbc,"COMMERCIAL","210",c,m);}
   private Entry row(String m,String c,String t){return read(m,c,"").rows().stream().filter(r->r.sourceType().equals(t)).findFirst().orElseThrow();}
+
+  @Test void savedManufacturingOrganizationUsesTheLatestMatchingReadyPreparation() {
+    String code = "CAT-SAVED-ORGANIZATION";
+    String month = "2026-11";
+    long missingBom = 800001;
+    long liveBom = 800002;
+    jdbc.update("""
+        INSERT INTO lp_bom_costing_row(id,oa_no,top_product_code,material_code,level,path,qty_per_top,
+          build_batch_id,built_at,price_org_code,period_month,as_of_date,raw_version_effective_from,unit)
+        VALUES(?,'CAT-HISTORY','CAT-TOP',?,1,'/CAT-TOP/CAT-SAVED-ORGANIZATION',1,
+          'CAT-HISTORY',NOW(),'220',?,'2026-11-01','2026-11-01','只')
+        """, liveBom, code, month);
+    for (long source : new long[]{missingBom, liveBom, 800003}) {
+      jdbc.update("""
+          INSERT INTO lp_make_part_price_calc_row(calc_batch_id,oa_no,business_unit_type,pricing_month,
+            price_as_of_time,parent_material_no,child_material_no,item_process_type,source_costing_row_id)
+          VALUES(?,'CAT-HISTORY','COMMERCIAL',?,'2026-11-02',?,'CAT-RAW','STANDARD',?)
+          """, "CAT-HISTORY-" + source, month, code, source);
+    }
+    var history = """
+        INSERT INTO lp_price_prepare_item(prepare_no,period_month,oa_no,top_product_code,bom_row_id,
+          material_code,item_type,result_ref_type,price_org_code,status,business_unit_type)
+        VALUES(?,?,'CAT-HISTORY','CAT-TOP',?,?,'MAKE_PART',?,?,?,?)
+        """;
+    jdbc.update(history, "CAT-OLD", month, missingBom, code, "MAKE_PART_PRICE", "210", "READY", "COMMERCIAL");
+    jdbc.update(history, "CAT-NEW", month, missingBom, code.toLowerCase(java.util.Locale.ROOT),
+        "MAKE_PART_PRICE", "220", "READY", "COMMERCIAL");
+    jdbc.update(history, "CAT-WRONG-TYPE", month, missingBom, code,
+        "PACKAGE_PRICE", "210", "READY", "COMMERCIAL");
+    jdbc.update(history, "CAT-WRONG-MONTH", "2026-10", missingBom, code,
+        "MAKE_PART_PRICE", "210", "READY", "COMMERCIAL");
+    jdbc.update(history, "CAT-WRONG-BU", month, missingBom, code,
+        "MAKE_PART_PRICE", "210", "READY", "HOUSEHOLD");
+    jdbc.update(history, "CAT-NOT-READY", month, missingBom, code,
+        "MAKE_PART_PRICE", "210", "FAILED", "COMMERCIAL");
+    jdbc.update(history, "CAT-CURRENT-BOM-WINS", month, liveBom, code,
+        "MAKE_PART_PRICE", "210", "READY", "COMMERCIAL");
+    var query = MaterialPriceSourcePrices.manufacturedCalculations();
+    var named = new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc);
+    var rows = named.queryForList("""
+        SELECT source_costing_row_id, source_price_org_code, source_unit
+        FROM (
+        """ + query + """
+        ) p WHERE p.parent_material_no=:code ORDER BY source_costing_row_id
+        """, java.util.Map.of("unit", "COMMERCIAL", "month", month, "code", code));
+    assertThat(rows).hasSize(3);
+    assertThat(rows.get(0)).containsEntry("source_price_org_code", "220").containsEntry("source_unit", null);
+    assertThat(rows.get(1)).containsEntry("source_price_org_code", "220").containsEntry("source_unit", "只");
+    assertThat(rows.get(2)).containsEntry("source_price_org_code", null);
+  }
   @Test void queryDoesNotGenerateAndOneSourceIsNotSaved(){
     String c="CAT-QUERY";both(c,"2026-11");assertThat(read("2026-11",c,"").total()).isZero();
     fixed(jdbc,"COMMERCIAL","210","CAT-SINGLE","2026-11","0");service.refresh("COMMERCIAL","2026-11","finance");

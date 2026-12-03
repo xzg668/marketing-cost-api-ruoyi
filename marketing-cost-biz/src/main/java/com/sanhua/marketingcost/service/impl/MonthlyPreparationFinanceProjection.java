@@ -112,7 +112,7 @@ final class MonthlyPreparationFinanceProjection {
         || (!ordinary && !Objects.equals(source.getPriceOrgCode(), request.priceOrgCode()))
         || !Objects.equals(source.getPeriodMonth(), request.family().month().toString())
         || !selected.applicability().matches(request)
-        || value.financialPrice().compareTo(selected.fact().price()) != 0
+        || !validFinancialPrice(value, selected)
         || value.customerPrice().signum() < 0
         || (ordinary && selected.fact().type() != MonthlyAdoptionPlan.PricingType.NORMAL))
       throw new IllegalArgumentException("保存基础价格身份或P0与月价事实不一致");
@@ -123,6 +123,15 @@ final class MonthlyPreparationFinanceProjection {
         throw new IllegalArgumentException("保存基础价格不是本次已采用月价");
     }
     return value.financialPrice().multiply(value.unitPriceMultiplier());
+  }
+
+  private boolean validFinancialPrice(MonthlyPreparationPrice value, MonthlyAdoptionPlan.Selection selected) {
+    // The board quotation may have a different P0 from the immutable adopted fact.
+    // MonthlyPreparationValidation independently verifies both projected prices before a cost is saved.
+    return value.financialPrice().compareTo(selected.fact().price()) == 0
+        || value.financialPrice().signum() >= 0
+            && BoardLinkedQuotationFactors.isBoard(value.request().family().businessUnitType(), value.request().priceOrgCode())
+            && BoardLinkedQuotationFactors.applies(codec, selected);
   }
 
   private static BigDecimal number(JsonNode value, String field) {

@@ -168,6 +168,10 @@ class QuoteRequestControllerTest {
   void costingWorkbenchReturnsServiceResponse() {
     QuoteCostingWorkbenchResponse response = new QuoteCostingWorkbenchResponse();
     response.setPeriodMonth("2026-06");
+    var header = new com.sanhua.marketingcost.dto.quotecosting.QuoteCostingWorkbenchHeaderResponse();
+    header.setBusinessUnitType("COMMERCIAL");
+    response.setHeader(header);
+    when(repriceLockGuard.isBlocked("COMMERCIAL")).thenReturn(true);
     when(quoteCostingWorkbenchService.getWorkbench("OA-T8-001", 101L)).thenReturn(response);
 
     CommonResult<QuoteCostingWorkbenchResponse> result =
@@ -175,6 +179,7 @@ class QuoteRequestControllerTest {
 
     assertThat(result.isSuccess()).isTrue();
     assertThat(result.getData().getPeriodMonth()).isEqualTo("2026-06");
+    assertThat(result.getData().isQuotationBlockedByReprice()).isTrue();
     verify(quoteCostingWorkbenchService).getWorkbench("OA-T8-001", 101L);
   }
 

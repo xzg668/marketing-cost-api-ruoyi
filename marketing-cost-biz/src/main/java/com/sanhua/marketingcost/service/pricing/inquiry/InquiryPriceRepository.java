@@ -139,7 +139,7 @@ public final class InquiryPriceRepository {
     var rows =
         jdbc.query(
             select()
-                + " WHERE r.business_unit_type=? AND r.price_month<=? ORDER BY r.batch_id DESC,r.id"
+                + " WHERE r.business_unit_type=? AND r.price_month<=? ORDER BY r.price_month DESC,r.batch_id DESC,r.id"
                 + (lock ? " FOR UPDATE" : ""),
             this::source,
             unit,
@@ -168,8 +168,9 @@ public final class InquiryPriceRepository {
                 + String.join(" OR ", clauses)
                 + ") AND NOT EXISTS (SELECT 1 FROM lp_inquiry_rule newer WHERE"
                 + " newer.business_unit_type=r.business_unit_type AND"
-                + " newer.identity_key=r.identity_key AND newer.batch_id>r.batch_id AND"
-                + " newer.price_month<=?) ORDER BY r.batch_id DESC,r.id",
+                + " newer.identity_key=r.identity_key AND newer.price_month<=? AND"
+                + " (newer.price_month>r.price_month OR (newer.price_month=r.price_month AND newer.batch_id>r.batch_id)))"
+                + " ORDER BY r.price_month DESC,r.batch_id DESC,r.id",
             this::source,
             args.toArray()));
   }
@@ -184,22 +185,6 @@ public final class InquiryPriceRepository {
     return List.copyOf(result);
   }
 
-
-  /** Special rules choose the latest eligible source month before considering import batch order. */
-  public List<Source> matchingPolicy(String unit,String month,Set<String> materials,boolean currentOnly) {
-    if(materials.isEmpty())return List.of();
-    var args=new ArrayList<Object>(List.of(unit,month));args.addAll(materials);
-    var rows=jdbc.query(select()+" WHERE r.business_unit_type=? AND r.price_month"+(currentOnly?"=":"<=")
-        +"? AND r.material_key IN ("+placeholders(materials.size())+") ORDER BY r.price_month DESC,r.batch_id DESC,r.id DESC",
-        this::source,args.toArray());
-    var months=new HashMap<String,String>();var selected=new LinkedHashMap<String,Source>();
-    for(var row:rows) {
-      String code=InquiryNames.normalize(row.rule().materialCode());
-      if(!months.computeIfAbsent(code,ignored->row.sourceMonth()).equals(row.sourceMonth()))continue;
-      selected.putIfAbsent(row.identityKey(),row);
-    }
-    return selected.values().stream().filter(row -> !"VOIDED".equals(row.batchStatus())).toList();
-  }
 
   public Map<Long, Map<String, Object>> effective(String unit, String month, Collection<Long> ids) {
     var result = new HashMap<Long, Map<String, Object>>();

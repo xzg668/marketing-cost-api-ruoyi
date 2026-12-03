@@ -537,6 +537,54 @@ class MonthlyMaterialPriceServiceIntegrationTest {
   }
 
   @Test
+  void socketTimeoutAfterInsertBeforeCommitReplansAndKeepsOneCommittedPrice() {
+    var interruptedStorage = org.mockito.Mockito.spy(storage);
+    var writes = new AtomicInteger();
+    org.mockito.Mockito.doAnswer(invocation -> {
+      Object inserted = invocation.callRealMethod();
+      if (writes.incrementAndGet() == 1) {
+        var connection = DataSourceUtils.getConnection(jdbc.getDataSource());
+        connection.setNetworkTimeout(Runnable::run, 100);
+        jdbc.queryForObject("SELECT SLEEP(0.75)", Integer.class);
+      }
+      return inserted;
+    }).when(interruptedStorage).insertPrice(org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.nullable(Long.class), org.mockito.ArgumentMatchers.anyString(),
+        org.mockito.ArgumentMatchers.anyString());
+
+    var service = new MonthlyMaterialPriceService(interruptedStorage,
+        new DataSourceTransactionManager(jdbc.getDataSource()) {
+          @Override
+          protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) {
+            try {
+              super.doRollback(status);
+            } catch (org.springframework.transaction.TransactionSystemException brokenConnection) {
+              // Match the state-less rollback exception logged for task 2166. Spring retains the read error separately.
+              throw new org.springframework.transaction.TransactionSystemException("rollback failed",
+                  new java.sql.SQLException("connection already closed"));
+            }
+          }
+        }, codec, (context, requests, dependencies) -> {
+          throw new AssertionError("the plan is supplied by the test");
+        });
+    var request = request("MPP05-read-timeout-" + UUID.randomUUID(), "210");
+    var attempts = new AtomicInteger();
+    var price = new Selection(null, shared(), normal("10"));
+    long before = count("lp_material_monthly_price");
+    var adopted = new MonthlyAdoptionExecutor(service).execute(context(), remaining -> {
+      attempts.incrementAndGet();
+      var stored = service.lookup(Set.of(request)).values().get(request);
+      return plan(request, stored == null ? price : stored);
+    });
+    assertThat(attempts.get()).isEqualTo(2);
+    assertThat(writes.get()).isEqualTo(2);
+    assertThat(service.lookup(Set.of(request)).values()).isEqualTo(adopted.plan().selections());
+    service.adopt(context(), adopted.plan());
+    assertThat(count("lp_material_monthly_price")).isEqualTo(before + 1);
+  }
+
+  @Test
   void commitAcknowledgementLossRecoversTheSameActuallyCommittedPrices() throws Exception {
     var lost = new java.util.concurrent.atomic.AtomicBoolean(true);
     var ds =
@@ -1028,7 +1076,7 @@ class MonthlyMaterialPriceServiceIntegrationTest {
       assertThat(database.pool().getConnectionTimeout()).isEqualTo(250);
       assertThat(database.pool().getJdbcUrl())
           .contains("connectTimeout=250")
-          .contains("socketTimeout=2000")
+          .contains("socketTimeout=3000")
           .doesNotContain("socketTimeout=30000");
       var operation =
           database.createService(
@@ -1036,7 +1084,7 @@ class MonthlyMaterialPriceServiceIntegrationTest {
                 throw new AssertionError("AdoptionResult recovery must not resolve sources");
               });
       try (var occupied = database.pool().getConnection()) {
-        assertThat(occupied.getNetworkTimeout()).isEqualTo(2000);
+        assertThat(occupied.getNetworkTimeout()).isEqualTo(3000);
         long started = System.nanoTime();
         assertThatThrownBy(
                 () ->

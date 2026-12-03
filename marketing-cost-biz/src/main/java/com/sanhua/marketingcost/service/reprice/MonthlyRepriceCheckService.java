@@ -116,8 +116,8 @@ public class MonthlyRepriceCheckService {
         || !Objects.equals(task.getPricingMonth(),batch.getPricingMonth())
         || (Integer.valueOf(1).equals(batch.getScopeVersion())
           && (!Objects.equals(result.getReuseBatchId(),batch.getId())
-            || !Objects.equals(result.getCustomerIdentityValue(),task.getCustomerName()))))
-      throw new IllegalStateException("任务、结果与客户产品归属不一致");
+            || !matchesScope(result,task))))
+      throw new IllegalStateException("任务、结果与原报价产品归属不一致");
     var request=json.readTree(task.getRequestSnapshotJson());
     var source=request.path("sourceCostVersionId");
     if(!source.isIntegralNumber() || !source.canConvertToLong() || source.longValue()<=0
@@ -139,6 +139,15 @@ public class MonthlyRepriceCheckService {
     return new MonthlyRepriceCheckMapper.Input(task.getCostRunVersionId(),snapshot,
         task.getOaFormItemId(),task.getProductCode(),context.path("organization").path("priceOrgCode").asText());
   }
+  private static boolean matchesScope(MonthlyRepriceResult result,CostRunTask task) {
+    if ("OA_NUMBER_FALLBACK".equals(result.getCustomerIdentitySource())) {
+      return task.getCustomerName()==null && task.getOaFormItemId()!=null
+          && Objects.equals(result.getCustomerIdentityValue(),
+              MonthlyRepriceObjectScope.oaLineIdentity(task.getOaNo(),task.getOaFormItemId()));
+    }
+    return Objects.equals(result.getCustomerIdentityValue(),task.getCustomerName());
+  }
+
   private static void validateSaved(MonthlyRepriceBatch batch,CostRunTask task,MonthlyRepriceResult result,
       MonthlyCostVersionService.Stored stored,MonthlyRepriceCheckMapper.Evidence proof) {
     var v=stored.version();

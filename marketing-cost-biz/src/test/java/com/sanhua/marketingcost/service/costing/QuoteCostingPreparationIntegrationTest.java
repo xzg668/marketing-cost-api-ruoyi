@@ -173,7 +173,8 @@ class QuoteCostingPreparationIntegrationTest extends BomMapperTestBase {
         QuoteCostingPreparationService.Request.class);
     assertThat(service.prepareAndCost(oaNo, request, "admin").product().getPipelineStatus()).isEqualTo("SUCCESS");
     verify(pipeline).prepare(argThat(r -> r.force() && r.oaFormItemId().equals(items.getFirst())));
-    verify(pipeline).execute(argThat(r -> r.force() && r.oaFormItemId().equals(items.getFirst())));
+    verify(pipeline).execute(argThat(r -> r.force() && r.oaFormItemId().equals(items.getFirst())
+        && "revision".equals(r.preparedSourceRevision())));
     verifyNoInteractions(batches, oa);
     assertThatThrownBy(() -> service.prepareAndCost(oaNo,
         new QuoteCostingPreparationService.Request(null, month, true), "admin"))

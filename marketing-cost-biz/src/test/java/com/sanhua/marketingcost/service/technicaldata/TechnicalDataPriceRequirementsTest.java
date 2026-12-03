@@ -46,6 +46,66 @@ class TechnicalDataPriceRequirementsTest {
         .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
   }
 
+  @Test void olderEmptyManufacturingDraftHasNoDrawingPriceDemands() throws Exception {
+    var old = new ObjectMapper().findAndRegisterModules().readValue("{}", Manufacturing.class);
+    assertThat(TechnicalDataDrawingPriceInputs.from(old)).isEmpty();
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING")));
+    when(content.manufacturing(draft)).thenReturn(old);
+    assertThat(service.checkManufacturingReferences(task, product).items()).isEmpty();
+  }
+
+  @Test void materialMasterMatchUsesItsOriginalCodeAndRoutesAnOutsourceFeeToFinanceReview() {
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING")));
+    when(content.manufacturing(draft)).thenReturn(new Manufacturing(List.of(),null,List.of(
+        new DrawingSupply(1L,"D1","零件","OUTSOURCE","只","U9-1",true))));
+    var result = service.checkManufacturingReferences(task,product);
+    assertThat(result.items()).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo("U9-1"); assertThat(row.unit()).isEqualTo("只");
+    });
+    verify(prices).calculateMaterialUnitPrice(eq("U9-1"),any(),any(),any(),any(),any(),any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.OUTSOURCE_PROCESS_FEE));
+  }
+
+  @Test void longDrawingNumbersKeepAFullSpecificationAndFitExistingPriceTables() {
+    var number = "part-" + "1234567890".repeat(12);
+    String code = com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.costingCode("OUTSOURCE", number);
+    String spec = com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.priceSpecification("OUTSOURCE", number);
+    var item = new PriceItem("key",code,"210","件","CNY","FIXED",BigDecimal.ONE,null,null,null,null,null,null,spec,"膜片");
+    assertThat(code).hasSize(64).startsWith("DRAW-F#");
+    assertThat(item.specification()).endsWith(number);
+    assertThat(TechnicalDataPricePublication.publishedSpecification(item)).isEqualTo(code);
+    assertThat(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.costingCode("PURCHASE", number))
+        .startsWith("DRAW-P#").isNotEqualTo(code);
+  }
+
+  @Test void drawingPurchaseFeeAndManualWeightsCreateSeparateEditableDemandsAndRespectFinance() {
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING")));
+    when(materials.selectByLatestBatchAndCodes(anyList(), isNull(), eq("COMMERCIAL"))).thenReturn(List.of());
+    var raw = new RawMaterial("R", "2", 5L, "PART", "HAND-RAW", null, null, BigDecimal.ONE, "千克", null,
+        null, null, new ManufacturingNodeEvidence("膜片", "D1", BigDecimal.ONE, null, null, "手填板料", null,
+            "MATCHED", List.of(new ManufacturingScrap("HAND-SCRAP", "手填废料", "千克")), true, false, true));
+    when(content.manufacturing(draft)).thenReturn(new Manufacturing(List.of(raw), null, List.of(
+        new DrawingSupply(1L,"D1","膜片","PURCHASE","件","TECH-123",false),
+        new DrawingSupply(2L,"D2","膜片","OUTSOURCE","件","TECH-123",false))));
+    when(prices.calculateDrawingUnitPrice(anyString(),anyString(),nullable(String.class),anyString(),any(),any(),any(),any(),any()))
+        .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
+    var checked = service.checkManufacturingReferences(task, product);
+    assertThat(checked.issues()).isEmpty();
+    assertThat(checked.items()).extracting(TechnicalDataPriceRequirement::materialNo)
+        .containsExactlyInAnyOrder("DRAW-P:TECH-123","DRAW-F:TECH-123","HAND-RAW","HAND-SCRAP");
+    assertThat(checked.items()).extracting(TechnicalDataPriceRequirement::itemKey).doesNotHaveDuplicates();
+    assertThat(checked.items()).allMatch(TechnicalDataPriceRequirement::requiresEntry);
+    verify(prices).calculateDrawingUnitPrice(eq("HAND-SCRAP"),eq("KG"),eq("图库补录废料 · HAND-SCRAP"),any(),any(),any(),any(),any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.SCRAP));
+    var finance = MakePartMaterialPriceResolveResult.miss("DRAW-F:TECH-123","ERROR","多个独立加工费来源待财务确认",null);
+    finance.setFailureReason("OUTSOURCE_FEE_CONFIRMATION_REQUIRED");
+    when(prices.calculateDrawingUnitPrice(eq("DRAW-F:TECH-123"),eq("件"),eq("委外加工费 · TECH-123"),any(),any(),any(),any(),any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.OUTSOURCE_PROCESS_FEE))).thenReturn(finance);
+    assertThat(service.checkManufacturingReferences(task, product).items())
+        .filteredOn(row -> "DRAW-F:TECH-123".equals(row.materialNo())).singleElement()
+        .satisfies(row -> { assertThat(row.status()).isEqualTo("WAIT_FINANCE_SOURCE"); assertThat(row.requiresEntry()).isFalse(); assertThat(row.message()).contains("财务确认"); });
+  }
+
   @Test void manualPackageSpecificationsUseRealUnitsAndStayDistinctWithoutMasterCodes() {
     var specPrices=mock(TechnicalDataSpecificationPrices.class);
     org.springframework.test.util.ReflectionTestUtils.setField(service,"specificationPrices",specPrices);

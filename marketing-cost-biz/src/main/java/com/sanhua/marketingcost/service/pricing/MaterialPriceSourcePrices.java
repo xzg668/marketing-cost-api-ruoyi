@@ -2,7 +2,9 @@ package com.sanhua.marketingcost.service.pricing;
 
 import static com.sanhua.marketingcost.service.pricing.MaterialPriceSourceCatalog.*;
 
+import com.sanhua.marketingcost.entity.PriceLinkedItem;
 import java.util.*;
+import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -20,14 +22,23 @@ public class MaterialPriceSourcePrices {
     var saved=new HashMap<RecordKey,List<Price>>();
     for (var table:ids.entrySet()) {
       var all=new ArrayList<>(table.getValue());
+      boolean financial = "lp_price_linked_item".equals(table.getKey()) || "lp_price_range_factor_rule".equals(table.getKey());
+      var seenConditions = new HashSet<Map.Entry<Long, String>>();
       for (int start=0;start<all.size();start+=256) {
         var params=new HashMap<String,Object>(scope); params.put("ids",all.subList(start,Math.min(start+256,all.size())));
-        jdbc.query(query(table.getKey()),params,(org.springframework.jdbc.core.RowCallbackHandler) r -> {
+        if ("lp_price_linked_item".equals(table.getKey())) {
+          var powderIds = monthlyPowderRules(params);
+          if (!powderIds.isEmpty()) params.put("monthlyPowderIds", powderIds);
+        }
+        jdbc.query(query(table.getKey(), params.containsKey("monthlyPowderIds")),params,(org.springframework.jdbc.core.RowCallbackHandler) r -> {
           var amount=r.getBigDecimal("price");
+          long id = r.getLong("record_id");
+          if (financial && amount != null && !seenConditions.add(Map.entry(id, r.getString("condition_text"))))
+            throw new IllegalArgumentException("同一原稿版本存在冲突的财务有效价：" + id);
           var price=new Price(amount==null ? null : amount.stripTrailingZeros().toPlainString(),r.getString("unit"),
               r.getString("currency"),r.getString("tax_basis"),r.getString("supplier_code"),r.getString("supplier_name"),
               r.getString("condition_text"),amount==null ? "待生成" : "已有价格");
-          saved.computeIfAbsent(new RecordKey(table.getKey(),r.getLong("record_id")),ignored -> new ArrayList<>()).add(price);
+          saved.computeIfAbsent(new RecordKey(table.getKey(),id),ignored -> new ArrayList<>()).add(price);
         });
       }
     }
@@ -43,38 +54,69 @@ public class MaterialPriceSourcePrices {
     return "SELECT p.id record_id,"+price+" price,"+unit+" unit,"+currency+" currency,"+tax+" tax_basis,"
         +code+" supplier_code,"+name+" supplier_name,"+condition+" condition_text FROM "+from+" WHERE p.id IN (:ids)";
   }
-  private static String financial() {
-    return """
+  private static final String FINANCE_BATCH = """
         LEFT JOIN lp_factor_upload_batch b ON b.id=(SELECT h.id FROM lp_factor_upload_batch h
           WHERE h.business_unit_type=p.business_unit_type AND h.price_org_code=p.org_code AND h.import_type='FINANCE_BASE'
             AND h.status='PUBLISHED' AND h.price_month<=:month ORDER BY h.price_month DESC,h.publication_revision DESC,h.id DESC LIMIT 1)
+        """;
+
+  private List<Long> monthlyPowderRules(Map<String,Object> params) {
+    var itemMapper = BeanPropertyRowMapper.newInstance(PriceLinkedItem.class);
+    var eligible = new ArrayList<Long>();
+    jdbc.query("SELECT p.*, GREATEST(p.pricing_month,b.price_month) AS effective_month FROM lp_price_linked_item p " + FINANCE_BATCH + """
+        WHERE p.id IN (:ids) AND p.business_unit_type='COMMERCIAL' AND p.org_code='210'
+          AND p.expression_version='ORIGINAL_V1' AND b.id IS NOT NULL
+          AND p.source_input_snapshot_json LIKE '%NEOLET-6HR%'
+        """, params, (org.springframework.jdbc.core.RowCallbackHandler) row -> {
+      var item = itemMapper.mapRow(row, 0);
+      var rule = FinanceEffectivePriceService.SourceRule.linked(item);
+      if (FinanceEffectivePriceService.MONTHLY_POWDER_VERSION.equals(
+          FinanceEffectivePriceService.calculatorVersion(rule, row.getString("effective_month")))) eligible.add(item.getId());
+    });
+    return eligible;
+  }
+
+  private static String financial(boolean includesPowder) {
+    String legacy = "'" + FinanceEffectivePriceService.CALCULATOR_VERSION + "'";
+    String version = includesPowder ? "CASE WHEN p.id IN (:monthlyPowderIds) THEN '"
+        + FinanceEffectivePriceService.MONTHLY_POWDER_VERSION + "' ELSE " + legacy + " END" : legacy;
+    return FINANCE_BATCH + """
         LEFT JOIN lp_finance_effective_price f ON f.business_unit_type=p.business_unit_type AND f.org_code=p.org_code
           AND f.original_id=p.id AND f.price_type=:priceType AND f.original_revision=COALESCE(p.rule_revision,1)
-          AND f.finance_batch_id=b.id AND f.scheme_code=b.default_scheme_code AND f.calculator_version='FINANCE_EFFECTIVE_V1'
-        """;
+          AND f.finance_batch_id=b.id AND f.scheme_code=b.default_scheme_code AND f.calculator_version=""" + version;
   }
   /** Costing rows are rebuilt on shape changes; saved preparation retains the original organization. */
   static String manufacturedCalculations() {
     return """
-        SELECT p.*, CONVERT(COALESCE(c.price_org_code,(
-          SELECT i.price_org_code FROM lp_price_prepare_item i
-          WHERE i.bom_row_id=p.source_costing_row_id AND i.business_unit_type COLLATE utf8mb4_0900_ai_ci=p.business_unit_type
-            AND i.period_month COLLATE utf8mb4_0900_ai_ci=p.pricing_month AND i.material_code COLLATE utf8mb4_0900_ai_ci=p.parent_material_no
-            AND i.result_ref_type='MAKE_PART_PRICE' AND i.status='READY'
-          ORDER BY i.id DESC LIMIT 1)) USING utf8mb4) COLLATE utf8mb4_0900_ai_ci source_price_org_code, c.unit source_unit
+        SELECT p.*, CONVERT(COALESCE(c.price_org_code,i.price_org_code) USING utf8mb4)
+          COLLATE utf8mb4_0900_ai_ci source_price_org_code, c.unit source_unit
         FROM lp_make_part_price_calc_row p LEFT JOIN lp_bom_costing_row c ON c.id=p.source_costing_row_id
+        LEFT JOIN (
+          SELECT i.bom_row_id, i.business_unit_type COLLATE utf8mb4_0900_ai_ci business_unit_type,
+            i.period_month COLLATE utf8mb4_0900_ai_ci period_month,
+            i.material_code COLLATE utf8mb4_0900_ai_ci material_code, MAX(i.id) id
+          FROM lp_price_prepare_item i
+          WHERE i.business_unit_type=:unit AND i.period_month=:month AND i.bom_row_id IS NOT NULL
+            AND i.result_ref_type='MAKE_PART_PRICE' AND i.status='READY'
+          GROUP BY i.bom_row_id, i.business_unit_type COLLATE utf8mb4_0900_ai_ci,
+            i.period_month COLLATE utf8mb4_0900_ai_ci, i.material_code COLLATE utf8mb4_0900_ai_ci
+        ) saved ON c.price_org_code IS NULL AND saved.bom_row_id=p.source_costing_row_id
+          AND saved.business_unit_type=p.business_unit_type COLLATE utf8mb4_0900_ai_ci
+          AND saved.period_month=p.pricing_month COLLATE utf8mb4_0900_ai_ci
+          AND saved.material_code=p.parent_material_no COLLATE utf8mb4_0900_ai_ci
+        LEFT JOIN lp_price_prepare_item i ON i.id=saved.id
         WHERE p.business_unit_type=:unit AND p.pricing_month=:month
         """;
   }
 
-  private static String query(String table) {
+  private static String query(String table, boolean includesPowder) {
     return switch(table) {
       case "lp_price_fixed_item" -> select(table+" p","p.fixed_price","p.unit","'CNY'",
           "CASE p.tax_included WHEN 1 THEN 'INCLUDED' WHEN 0 THEN 'EXCLUDED' ELSE 'UNKNOWN' END",
           "p.supplier_code","p.supplier_name","CONCAT('生效：',COALESCE(CAST(p.effective_from AS CHAR),''),'～',COALESCE(CAST(p.effective_to AS CHAR),''))");
-      case "lp_price_linked_item" -> select(table+" p "+financial().replace(":priceType","'LINKED'"),"f.unit_price","COALESCE(f.unit,p.unit)","'CNY'","'EXCLUDED'",
+      case "lp_price_linked_item" -> select(table+" p "+financial(includesPowder).replace(":priceType","'LINKED'"),"f.unit_price","COALESCE(f.unit,p.unit)","'CNY'","'EXCLUDED'",
           "p.supplier_code","p.supplier_name","CONCAT(COALESCE(f.scheme_code,''),' ',COALESCE(f.condition_code,''))");
-      case "lp_price_range_factor_rule" -> select(table+" p "+financial().replace(":priceType","'RANGE'").replace("p.rule_revision","p.version_no"),
+      case "lp_price_range_factor_rule" -> select(table+" p "+financial(false).replace(":priceType","'RANGE'").replace("p.rule_revision","p.version_no"),
           "f.unit_price","COALESCE(f.unit,p.price_unit)","'CNY'","'EXCLUDED'","p.supplier_code","p.supplier_name",
           "CONCAT(COALESCE(f.scheme_code,''),' ',COALESCE(f.condition_code,''))");
       case "lp_price_range_item" -> select(table+" p","COALESCE(p.price_excl_tax,p.price_incl_tax)","p.unit","'CNY'",

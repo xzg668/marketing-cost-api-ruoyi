@@ -101,7 +101,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
           ProductCostingContext current = contextResolver.resolve(request);
           oaWorkflowAccess.requireCosting(current.form().getId());
           requireOpenMonth(current);
-          return withSourceCheck(current, executeResolved(current, request.force(), request.includeSavedCostRun()));
+          return withSourceCheck(current, executeResolved(current, request));
         });
   }
 
@@ -109,15 +109,15 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=false)
   public ProductCostingResult prepare(ProductCostingRequest request) {
     ProductCostingContext context = contextResolver.resolve(request);
-    return executionGuard.execute(context, () -> prepareResolved(contextResolver.resolve(request), request.force()));
+    return executionGuard.execute(context, () -> prepareResolved(contextResolver.resolve(request), request));
   }
 
-  private ProductCostingResult prepareResolved(ProductCostingContext context, boolean force) {
+  private ProductCostingResult prepareResolved(ProductCostingContext context, ProductCostingRequest request) {
     oaWorkflowAccess.requireCosting(context.form().getId());
     requireOpenMonth(context);
     try {
-      if (force || !successLookup.hasCurrentVersion(context))
-        return withSourceCheck(context, executeStages(context, true, false));
+      if (request.force() || !successLookup.hasCurrentVersion(context))
+        return withSourceCheck(context, executeStages(context, true, request));
       ProductCostingContext current = contextResolver.resolveRevision(context);
       var reusable = successLookup.find(current);
       if (reusable.isPresent()) {
@@ -143,7 +143,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     } catch (RuntimeException exception) {
       return failure(context, "INPUT_CHECK", "checkInputsAndReuse", exception, true);
     }
-    return withSourceCheck(context, executeStages(context, true, false));
+    return withSourceCheck(context, executeStages(context, true, request));
   }
 
   private void requireOpenMonth(ProductCostingContext context) {
@@ -170,23 +170,30 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     return result;
   }
 
-  private ProductCostingResult executeResolved(ProductCostingContext context, boolean force, boolean includeSavedCostRun) {
+  private ProductCostingResult executeResolved(ProductCostingContext context, ProductCostingRequest request) {
     try {
+      if (request.preparedSourceRevision() != null) {
+        context = contextResolver.resolveRevision(context);
+        if (!request.preparedSourceRevision().equals(context.sourceRevision())) {
+          throw new org.springframework.dao.ConcurrencyFailureException("本次检查后产品核算资料已变化，请重新核算");
+        }
+      }
       // 新产品没有成功版本可复用，直接进入正式检查；价格和成本发布边界仍完整校验。
-      if (force || !successLookup.hasCurrentVersion(context)) return executeStages(context, false, includeSavedCostRun);
-      context = contextResolver.resolveRevision(context);
+      if (request.force() || !successLookup.hasCurrentVersion(context)) return executeStages(context, false, request);
+      if (context.sourceRevision() == null) context = contextResolver.resolveRevision(context);
       ProductCostingResult reusable = reusableSuccess(context);
       if (reusable != null) return reusable;
     } catch (com.sanhua.marketingcost.service.EffectiveTechnicalDataException pendingApproval) {
       // 审批尚未齐全仍可检查 BOM/价格缺口；正式成本阶段必须再次核验批准输入。
-      return executeStages(context, false, includeSavedCostRun);
+      if (request.preparedSourceRevision() != null) return failure(context, "INPUT_CHECK", "checkInputsAndReuse", pendingApproval, false);
+      return executeStages(context, false, request);
     } catch (RuntimeException exception) {
       return failure(context, "INPUT_CHECK", "checkInputsAndReuse", exception, false);
     }
-    return executeStages(context, false, includeSavedCostRun);
+    return executeStages(context, false, request);
   }
 
-  private ProductCostingResult executeStages(ProductCostingContext scope, boolean preparationOnly, boolean includeSavedCostRun) {
+  private ProductCostingResult executeStages(ProductCostingContext scope, boolean preparationOnly, ProductCostingRequest request) {
     String stage = STEP_BOM;
     var trace = new StageTimings(scope, preparationOnly);
     try {
@@ -198,9 +205,11 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       trace.begin("currentForCosting");
       QuotePricePrepareWorkbenchResponse prices =
           pricePrepareService.currentForCosting(scope.oaNo(), scope.itemId(), scope.periodMonth());
-      trace.begin(prices == null ? "launchWorkbench" : "getWorkbench");
+      // 同一次点击已按本轮输入检查并生成 BOM，生成价格时沿用它，避免再发起图库核验。
+      boolean launch = prices == null && (preparationOnly || request.preparedSourceRevision() == null);
+      trace.begin(launch ? "launchWorkbench" : "getWorkbench");
       QuoteCostingWorkbenchResponse workbench =
-          prices == null
+          launch
               ? costingWorkbenchService.launchWorkbench(scope.oaNo(), scope.itemId())
               : costingWorkbenchService.getWorkbench(scope.oaNo(), scope.itemId());
       trace.begin("checkBom");
@@ -219,7 +228,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         trace.begin(preparationOnly ? "checkPriceSources" : "generatePrices");
         prices = preparationOnly
             ? pricePrepareService.checkPriceSources(scope.oaNo(), scope.itemId(), priceRequest)
-            : pricePrepareService.generate(scope.oaNo(), scope.itemId(), priceRequest);
+            : pricePrepareService.generateForCosting(scope.oaNo(), scope.itemId(), priceRequest);
       }
       trace.begin("checkPrices");
       ProductCostingResult priceBlocked = priceBlock(scope, prices, preparationOnly);
@@ -281,7 +290,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
               false,
               readiness.getWarningCount() > 0 ? readiness.getMessage() : "产品核算成功");
       result.setTechnicalDataCheck(sourceCheck);
-      if (includeSavedCostRun) result.setSavedCostRun(cost);
+      if (request.includeSavedCostRun()) result.setSavedCostRun(cost);
       return result;
     } catch (RuntimeException exception) {
       String operation = trace.operation;

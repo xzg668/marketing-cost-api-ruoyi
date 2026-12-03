@@ -55,13 +55,31 @@ class TechnicalDataManufacturingSourceQueryTest {
       return "A".equals(request.parentMaterialCode()) ? available("A") : SubBomResult.failure(Status.NOT_FOUND, "B", "无下级");
     });
     var result = query.inspect(context);
-    assertThat(result.nodes()).extracting(row -> row.state().name()).containsExactly("U9_READY", "MISSING_RAW", "WAIT_FINANCE", "MISSING_RAW");
+    assertThat(result.nodes()).extracting(row -> row.state().name()).containsExactly("U9_READY", "MISSING_RAW", "SUPPLY_NEEDED", "MISSING_RAW");
     assertThat(result.nodes()).extracting(row -> row.sourceNodeId()).containsExactly(1L, 2L, 3L, 4L);
     assertThat(result.nodes().get(1).sourceNetWeight()).isEqualByComparingTo("10");
     assertThat(result.nodes().get(1).quantityPerParent()).isEqualByComparingTo("2");
     assertThat(result.nodes().get(1).sourceNetWeightUnit()).isEqualTo("g");
+    assertThat(result.nodes().get(1).effectiveShape()).isEqualTo("MANUFACTURE");
+    assertThat(result.nodes().get(1).catalogShape()).isEqualTo("制造件");
+    assertThat(result.nodes().get(2).effectiveShape()).isNull();
+    var legacy = new TechnicalDataManufacturingSourceQuery.Assessment(result.sourceVersionId(),
+        result.accountingMonth(), null, result.nodes().stream().map(TechnicalDataManufacturingSourceQuery.Node::inputBasis).toList(), null);
+    var legacyHash = new OaMessageCodec(new ObjectMapper().findAndRegisterModules()).dataFingerprint(legacy);
+    assertThat(result.fingerprint()).isEqualTo(legacyHash);
+    assertThat(query.matchesFingerprint(result, legacyHash)).isTrue();
     assertThat(result.hasMissing()).isTrue(); assertThat(result.hasUnresolved()).isTrue();
     verify(u9, times(2)).query(any());
+  }
+
+  @Test void catalogOutsourceUsesKnownChildrenAndRequestsOnlyMissingInputs() {
+    var material = material("A");
+    material.setShapeAttr("委外加工件");
+    when(sources.findByVersionId(31L)).thenReturn(List.of(node(1, "A", null)));
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(material));
+    when(u9.query(any())).thenReturn(available("A"), SubBomResult.failure(Status.NOT_FOUND, "A", "无下级"));
+    assertThat(query.inspect(context).nodes().getFirst().state().name()).isEqualTo("U9_READY");
+    assertThat(query.inspect(context).nodes().getFirst().state().name()).isEqualTo("MISSING_RAW");
   }
 
   @Test void drawingChildrenRemainPendingAndCannotBeSkippedUsingParentU9() {
@@ -70,8 +88,8 @@ class TechnicalDataManufacturingSourceQueryTest {
     lenient().when(u9.query(any())).thenReturn(available("A"));
     var result = query.inspect(context);
     assertThat(result.nodes()).hasSize(2); assertThat(result.hasUnresolved()).isTrue();
-    assertThat(result.hasMissing()).isFalse();
-    assertThat(result.nodes()).extracting(row -> row.state().name()).containsExactly("DRAWING_READY", "WAIT_FINANCE");
+    assertThat(result.hasMissing()).isTrue();
+    assertThat(result.nodes()).extracting(row -> row.state().name()).containsExactly("DRAWING_READY", "SUPPLY_NEEDED");
     verifyNoInteractions(u9);
   }
 
@@ -96,7 +114,8 @@ class TechnicalDataManufacturingSourceQueryTest {
     var original = query.inspect(context);
     var codec = new OaMessageCodec(new ObjectMapper().findAndRegisterModules());
     String oldFingerprint = codec.canonicalHash(new TechnicalDataManufacturingSourceQuery.Assessment(
-        original.sourceVersionId(), original.accountingMonth(), null, original.nodes(), original.unavailableReason()));
+        original.sourceVersionId(), original.accountingMonth(), null, original.nodes().stream().map(TechnicalDataManufacturingSourceQuery.Node::inputBasis).toList(),
+        original.unavailableReason()));
     row.setReferenceWeight(new BigDecimal("1E+1"));
     var restarted = query.inspect(context);
     assertThat(restarted.fingerprint()).isEqualTo(original.fingerprint());

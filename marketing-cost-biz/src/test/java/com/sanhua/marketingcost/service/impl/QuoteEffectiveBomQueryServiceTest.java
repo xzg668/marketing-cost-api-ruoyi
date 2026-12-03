@@ -350,6 +350,34 @@ class QuoteEffectiveBomQueryServiceTest {
   }
 
   @Test
+  void browsingReadsTheExistingMonthlyBatchWithoutBackfillingALegacyCard() {
+    when(monthlyMapper.selectList(any(Wrapper.class))).thenReturn(List.of(snapshot));
+    when(rawMapper.selectList(any(Wrapper.class))).thenReturn(rawRows());
+
+    var view = service.readPreparedBom("OA-QEB-11", 42L);
+
+    assertThat(view.state()).isEqualTo("DRAFT");
+    assertThat(view.nodes()).extracting(node -> node.materialCode()).containsExactly("P", "A");
+    verify(monthlyDetails, never()).save(any(), any());
+    verify(quoteBomStatusService, never()).checkItemForCostRun(any(), any(), any());
+    verify(selectionRepository, never()).insert(any());
+  }
+
+  @Test
+  void browsingAnUnpreparedLineReturnsItsStateAndStillChecksTheOrderIdentity() {
+    when(preparationMapper.selectOne(any(Wrapper.class))).thenReturn(null);
+    when(monthlyMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
+    var view = service.readPreparedBom("OA-QEB-11", 42L);
+    assertThat(view.state()).isEqualTo("NOT_PREPARED");
+    assertThat(view.nodes()).isEmpty();
+    assertThat(view.costPeriodMonth()).isEqualTo(CURRENT_PERIOD);
+    assertThatThrownBy(() -> service.readPreparedBom("OTHER-OA", 42L))
+        .hasMessageContaining("不属于同一报价范围");
+    verify(quoteBomStatusService, never()).checkItemForCostRun(any(), any(), any());
+    verify(monthlyMapper, never()).insert(any(QuoteBomMonthlySnapshot.class));
+  }
+
+  @Test
   void usesApprovedElectronicDrawingSnapshotOnlyAfterMonthlyU9NotFound() {
     QuoteBomMonthlySnapshot u9NotFound = snapshot(42L);
     u9NotFound.setId(500L);

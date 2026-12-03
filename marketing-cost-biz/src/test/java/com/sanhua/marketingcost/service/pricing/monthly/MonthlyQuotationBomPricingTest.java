@@ -94,6 +94,29 @@ class MonthlyQuotationBomPricingTest {
   }
 
   @Test
+  void nestedUnmappedDrawingIsPricedThroughChildAndRetainsParentAndQuantity() {
+    var root = node("TOP", null, 0, "/TOP/");
+    var child = node("RAW", "DRAWING:PST2A-11001", 2, "/TOP/A/RAW/");
+    var branch = new BomSettlementNode(2L,"TOP","TOP","DRAWING:PST2A-11001",1,"/TOP/A/",
+        BigDecimal.TEN,BigDecimal.TEN,"感压部件",null,"制造件","E_DRAWING_NODE",null,null,null,null,
+        null,null,null,0,null,null,null,"210","COMMERCIAL","COMMERCIAL",null);
+    var at = LocalDateTime.of(2026, 11, 20, 0, 0);
+    var context = new MonthlyMaterialPrices.Context("COMMERCIAL","OA",1L,"TOP",YearMonth.of(2026,11),at,"admin","210");
+    when(session.context()).thenReturn(context);
+    when(session.conditions("210")).thenReturn(NonCuConditions.empty());
+    when(monthly.lookup(anyCollection())).thenAnswer(call -> new MonthlyMaterialPrices.Lookup(
+        Map.of(),new HashSet<MonthlyPriceRequest>(call.getArgument(0))));
+    var view = pricing.select("OA",1L,"COMMERCIAL","2026-11","210",at,List.of(root,branch,child),Map.of(child.path(),"KG"));
+    assertThat(view.visible()).containsExactly(root,branch,child);
+    var parent = view.scope().original().get(1);
+    assertThat(parent.request()).isNull(); assertThat(parent.parentMaterialCode()).isEqualTo("TOP");
+    assertThat(parent.quantityPerTop()).isEqualByComparingTo("10");
+    verifyNoInteractions(materials);
+    verify(monthly).lookup(argThat(requests -> !requests.isEmpty() && requests.stream().allMatch(
+        request -> request.family().materialCode().equals("RAW"))));
+  }
+
+  @Test
   void missingChildUnitStillBlocksInsteadOfGuessing() {
     var root = node("1145100050625", null, 0, "/1145100050625/");
     var child = node("301300203", root.materialCode(), 1, root.path() + "A/");

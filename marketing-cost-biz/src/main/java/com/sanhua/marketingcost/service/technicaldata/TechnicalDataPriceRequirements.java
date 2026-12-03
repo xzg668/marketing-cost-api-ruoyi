@@ -46,16 +46,17 @@ public class TechnicalDataPriceRequirements {
   }
 
   public TechnicalDataPriceRequirementsResponse check(QuoteTechTask task, QuoteTechProduct product) {
-    var failed = tasks.findModules(product.getId()).stream().filter(module ->
+    var modules = tasks.findModules(product.getId());
+    var failed = modules.stream().filter(module ->
         "PRICE".equals(module.getModuleType()) && "TECHNICAL_BOM_PRICE_FAILED".equals(module.getRequirementReasonCode())).findFirst();
     if (failed.isPresent()) return checkAfterBomFailure(task, product, failed.get().getRequirementReason());
     var demands = new TreeMap<String, Set<String>>();
     List<String> issues = new ArrayList<>();
     // 制造件保存产生的补价先处理已知原料/废料，不以整棵 BOM 完成为前置条件。
     // 核算发现的普通 PRICE 需求仍按正式计价 BOM 检查。
-    boolean manufacturingPrices = tasks.findModules(product.getId()).stream().anyMatch(module ->
+    boolean manufacturingPrices = modules.stream().anyMatch(module ->
         "PRICE".equals(module.getModuleType()) && TechnicalDataManufacturingPrices.ownsRequirement(module));
-    boolean composed = tasks.findModules(product.getId()).stream().anyMatch(module ->
+    boolean composed = modules.stream().anyMatch(module ->
         "PRICE".equals(module.getModuleType()) && isComposedCheck(module));
     if (composed) return checkComposedBom(task, product);
     addModules(product, demands, manufacturingPrices ? Set.of("MANUFACTURING") : Set.of("MANUFACTURING", "SOLDER", "PACKAGE"));
@@ -102,7 +103,7 @@ public class TechnicalDataPriceRequirements {
       throw new IllegalArgumentException("包装子件料号无效");
     var demands = new TreeMap<String, Set<String>>();
     codes.forEach(code -> add(demands, code, "PACKAGE"));
-    return resolve(task, product, demands, new ArrayList<>(), Set.of());
+    return resolve(task, product, demands, new ArrayList<>(), Set.of(), List.of());
   }
 
   public TechnicalDataPriceRequirementsResponse checkModuleReferences(QuoteTechTask task, QuoteTechProduct product) {
@@ -200,6 +201,11 @@ public class TechnicalDataPriceRequirements {
       switch (module.getModuleType()) {
         case "MANUFACTURING" -> {
           var value = content.manufacturing(version);
+          for (var input : TechnicalDataDrawingPriceInputs.from(value)) add(demands, input.code(), input.role());
+          if (value != null && value.supplies() != null) for (var supply : value.supplies()) {
+            if (supply.catalogMatched() && !"MANUFACTURE".equals(supply.mode()))
+              add(demands, supply.itemNo(), "OUTSOURCE".equals(supply.mode()) ? "OUTSOURCE_PROCESS_FEE" : "DRAWING_PURCHASE");
+          }
           if (value != null && value.items() != null) for (var row : value.items()) {
             add(demands, row.rawMaterialNo(), "RAW");
             if (row.evidence() != null && "MATCHED".equals(row.evidence().scrapStatus())) {
@@ -224,6 +230,21 @@ public class TechnicalDataPriceRequirements {
   }
 
   private TechnicalDataPriceRequirementsResponse resolve(QuoteTechTask task, QuoteTechProduct product, Map<String, Set<String>> demands, List<String> issues, Set<String> revisionKeys) {
+    return resolve(task, product, demands, issues, revisionKeys, drawingInputs(product));
+  }
+
+  private List<TechnicalDataDrawingPriceInputs> drawingInputs(QuoteTechProduct product) {
+    return tasks.findModules(product.getId()).stream().filter(module -> "MANUFACTURING".equals(module.getModuleType()))
+        .map(QuoteTechModule::getCurrentVersionId).filter(Objects::nonNull).findFirst().map(id -> {
+          var version = versions.findVersion(id).orElseThrow();
+          if (!Objects.equals(product.getId(), version.getProductId())) throw new IllegalStateException("制造件价格依据不属于本产品");
+          return TechnicalDataDrawingPriceInputs.from(content.manufacturing(version));
+        }).orElse(List.of());
+  }
+
+  private TechnicalDataPriceRequirementsResponse resolve(QuoteTechTask task, QuoteTechProduct product,
+      Map<String, Set<String>> demands, List<String> issues, Set<String> revisionKeys,
+      List<TechnicalDataDrawingPriceInputs> drawingInputs) {
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var scenario = PricePrepareScenarioContext.oaLocked(product.getOaFormItemId(), task.getApplicableOrgCode());
     List<TechnicalDataPriceRequirement> result = new ArrayList<>();
@@ -232,12 +253,19 @@ public class TechnicalDataPriceRequirements {
     for (var demand : demands.entrySet()) {
       String code = demand.getKey();
       var masters = priceMaterials(code, organization, demand.getValue());
-      if (masters.size() != 1 || masters.getFirst().getUnit() == null || masters.getFirst().getUnit().isBlank()) {
+      var declared = drawingInputs.stream().filter(row -> code.equals(row.code())).toList();
+      if (declared.stream().map(row -> Arrays.asList(row.unit(), row.purpose(), row.specification())).distinct().count() > 1) {
+        issues.add(code + " 的图库补录计价单位、规格或用途不一致，请核对");
+        continue;
+      }
+      var drawing = declared.isEmpty() ? null : declared.getFirst();
+      if (masters.size() > 1 || drawing == null && (masters.isEmpty() || masters.getFirst().getUnit() == null
+          || masters.getFirst().getUnit().isBlank())) {
         issues.add(code + " 的组织或采购单位尚未核实，请先核对料品档案");
         continue;
       }
-      var master = masters.getFirst();
-      String unit = master.getUnit().trim();
+      var master = masters.isEmpty() ? null : masters.getFirst();
+      String unit = drawing == null ? master.getUnit().trim() : drawing.unit();
       String key =
           json.canonicalHash(
               List.of(code, task.getApplicableOrgCode(), task.getBusinessUnitType(), unit, "CNY"));
@@ -245,7 +273,9 @@ public class TechnicalDataPriceRequirements {
       BigDecimal price = null;
       boolean waiting = false;
       try {
-        var resolved =
+        var resolved = drawing != null ? prices.calculateDrawingUnitPrice(code,
+            drawing.unit(), drawing.specification(), product.getAccountingMonth(), now, task.getOaNo(), task.getBusinessUnitType(),
+            scenario, MakePartMaterialPriceResolveService.Purpose.valueOf(drawing.purpose().name())) :
             prices.calculateMaterialUnitPrice(
                 code,
                 product.getAccountingMonth(),
@@ -254,7 +284,9 @@ public class TechnicalDataPriceRequirements {
                 task.getOaNo(),
                 task.getBusinessUnitType(),
                 scenario,
-                demand.getValue().contains("SCRAP")
+                demand.getValue().contains("OUTSOURCE_PROCESS_FEE")
+                    ? MakePartMaterialPriceResolveService.Purpose.OUTSOURCE_PROCESS_FEE
+                    : demand.getValue().contains("SCRAP")
                     ? MakePartMaterialPriceResolveService.Purpose.SCRAP
                     : demand.getValue().contains("PACKAGE")
                         ? MakePartMaterialPriceResolveService.Purpose.PACKAGE
@@ -264,6 +296,8 @@ public class TechnicalDataPriceRequirements {
         waiting = "WAITING".equals(resolved.getFailureReason());
         if ("OK".equals(resolved.getStatus()) && price != null && price.signum() > 0) {
           status = "AVAILABLE";
+        } else if ("OUTSOURCE_FEE_CONFIRMATION_REQUIRED".equals(resolved.getFailureReason())) {
+          status = "WAIT_FINANCE_SOURCE";
         } else if (price == null && "MISSING_PRICE".equals(resolved.getStatus())) {
           status = "MISSING";
         } else {
@@ -279,7 +313,7 @@ public class TechnicalDataPriceRequirements {
             exception);
         status = "ERROR"; message = "取价检查失败，请重试";
       }
-      if (!"ERROR".equals(status) && revisionKeys.contains(key)) {
+      if (!Set.of("ERROR", "WAIT_FINANCE_SOURCE").contains(status) && revisionKeys.contains(key)) {
         status = "REVISION";
         message = "修改原补录来源；已采用的月价保持不变";
       }
@@ -309,8 +343,10 @@ public class TechnicalDataPriceRequirements {
           }
         }
       }
-      result.add(new TechnicalDataPriceRequirement(key, code, master.getMaterialName(), master.getMaterialModel(), task.getApplicableOrgCode(),
-          unit, "CNY", List.copyOf(demand.getValue()), status, price, message));
+      String specification = drawing == null ? null : drawing.specification();
+      result.add(new TechnicalDataPriceRequirement(key, code, drawing == null ? master.getMaterialName() : drawing.name(),
+          drawing == null ? master.getMaterialModel() : specification, task.getApplicableOrgCode(),
+          unit, "CNY", List.copyOf(demand.getValue()), status, price, message, specification));
       if ("ERROR".equals(status)) issues.add(code + "：" + message);
     }
     return new TechnicalDataPriceRequirementsResponse(List.copyOf(result), List.copyOf(issues), json.canonicalHash(List.of(result, issues, sharedEvidence)));

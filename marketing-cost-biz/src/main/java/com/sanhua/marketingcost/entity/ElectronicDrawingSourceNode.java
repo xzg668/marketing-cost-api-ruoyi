@@ -39,6 +39,15 @@ public class ElectronicDrawingSourceNode {
   private String referenceWeightUnit;
   private String sourceRemark;
   private String matchStatus;
+  private String technicalItemNo;
+  public String supplyMode() {
+    return switch (java.util.Objects.toString(matchStatus, "")) {
+      case "TECH_MANUFACTURE" -> "MANUFACTURE";
+      case "TECH_OUTSOURCE" -> "OUTSOURCE";
+      case "TECH_PURCHASE" -> "PURCHASE";
+      default -> null;
+    };
+  }
   private String resolvedMaterialCode;
   private String resolvedBy;
   private LocalDateTime resolvedAt;

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 只查公共 BOM、工资、包装和制造资料；不依赖价格生成，组树阶段可安全复用。 */
 @Service
@@ -78,7 +79,9 @@ public class TechnicalDataPublicSourceCheck {
 
   private List<TechnicalDataSourceFact> checkSelectedSources(QuoteBomReadContext context,
       java.util.Set<TechnicalDataModuleType> selected) {
-    return checkSelectedSources(context, selected, u9::read);
+    // 待办预览及其下游组树都可能从这里核对来源，只读事务不能补建或锁定 U9 月度快照。
+    return checkSelectedSources(context, selected,
+        TransactionSynchronizationManager.isCurrentTransactionReadOnly() ? u9::preview : u9::read);
   }
 
   /** Temporary checks share the source rules but cannot create/backfill U9 monthly cards. */
@@ -318,6 +321,12 @@ public class TechnicalDataPublicSourceCheck {
                   drawing.sourceVersionId(),
                   "fingerprint",
                   result.fingerprint()));
+      if (result.nodes().stream().anyMatch(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED))
+        return fact(context, TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.MISSING,
+            "DRAWING_SUPPLY_NEEDED", "请确认末级图号的供货方式", reference);
+      if (result.nodes().stream().anyMatch(n -> n.supplyMode() != null))
+        return fact(context, TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.MISSING,
+            "DRAWING_SUPPLY_TECHNICAL", "按本产品技术补录的供货方式及用料核算", reference);
       if (result.hasMissing())
         return fact(
             context,

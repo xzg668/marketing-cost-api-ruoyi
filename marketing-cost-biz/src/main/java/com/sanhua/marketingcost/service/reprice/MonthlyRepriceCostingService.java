@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.reprice;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.dto.financequote.QuoteCuAdjustmentCalcRequest;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest;
+import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomResponse;
 import com.sanhua.marketingcost.mapper.MonthlyRepriceContractMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostRunVersionMapper;
 import com.sanhua.marketingcost.service.FinancePricePrepareService;
@@ -22,7 +23,9 @@ import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
 import com.sanhua.marketingcost.entity.CostRunTask;
 import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.time.YearMonth;
@@ -97,6 +100,7 @@ public class MonthlyRepriceCostingService {
       throw new IllegalArgumentException("同批调价对象不能重复");
     var active = new LinkedHashMap<Lease, MonthlyRepriceCalculation>();
     var completed = new LinkedHashMap<Lease, MonthlyCostVersionService.Stored>();
+    var originalVersionIds = new LinkedHashMap<String, Set<Long>>();
     for (var lease : work) {
       var task = requiredTask(lease);
       if ("SUCCESS".equals(task.getStatus())) {
@@ -111,8 +115,29 @@ public class MonthlyRepriceCostingService {
       var batch = Objects.requireNonNull(tasks.readBatch(lease.repriceNo()), "调价批次不存在");
       var asOf = YearMonth.from(batch.getPriceAsOfTime()).equals(month) ? batch.getPriceAsOfTime()
           : month.atEndOfMonth().atTime(23,59,59);
-      active.put(lease, new MonthlyRepriceCalculation(lease.repriceNo(), task.getCalcObjectKey(), input, prepared.bom(), asOf));
+      active.put(lease, new MonthlyRepriceCalculation(lease.repriceNo(), task.getCalcObjectKey(),
+          input.bomInput(), prepared.bom(), asOf, null, input.sourceCostVersionId(), Set.of()));
+      originalVersionIds.computeIfAbsent(task.getBusinessUnitType(), ignored -> new LinkedHashSet<>())
+          .add(input.sourceCostVersionId());
     }
+    var originalSnapshots = new LinkedHashMap<String, Map<Long, MonthlyCostVersionService.Snapshot>>();
+    var legacyFeeRows = new LinkedHashMap<Long, List<MonthlyRepriceContractMapper.LegacyProcessingFeeRow>>();
+    originalVersionIds.forEach((unit, ids) -> {
+      var snapshots = savedCosts.readSnapshots(unit, List.copyOf(ids));
+      originalSnapshots.put(unit, snapshots);
+      var withUses = snapshots.values().stream().filter(snapshot -> !snapshot.calculation().effectiveUses().isEmpty())
+          .map(MonthlyCostVersionService.Snapshot::versionId).toList();
+      if (!withUses.isEmpty()) {
+        for (var row : tasks.legacyProcessingFeeRows(unit, withUses)) {
+          legacyFeeRows.computeIfAbsent(row.sourceCostVersionId(), ignored -> new ArrayList<>()).add(row);
+        }
+      }
+    });
+    active.replaceAll((lease, calculation) -> {
+      var source = originalSnapshots.get(calculation.input().form().getBusinessUnitType()).get(calculation.sourceCostVersionId());
+      var rows = legacyFeeRows.getOrDefault(calculation.sourceCostVersionId(), List.of());
+      return calculation.withInheritedSupplierStrategies(MonthlyRepriceSupplierStrategies.inherited(calculation, source, rows, json));
+    });
     var feeConsumers = new LinkedHashMap<CostRunPublicInputPreparation.Request, MonthlyRepriceCalculation>();
     for (var input : active.values()) {
       feeConsumers.put(new CostRunPublicInputPreparation.Request(input.costContext(),
@@ -123,7 +148,7 @@ public class MonthlyRepriceCostingService {
     var frozenBoms = bomDetails.loadBatch(active.values().stream().map(input -> input.bom().getSyncRecordId()).toList());
     return bomDetails.useLoaded(frozenBoms, () -> {
       var prepared = new LinkedHashMap<Lease, MonthlyRepriceCalculation>();
-      var builds = new LinkedHashMap<Lease, String>();
+      var builds = new LinkedHashMap<Lease, QuoteEffectiveBomResponse>();
       var demands = new ArrayList<MonthlyQuotationPrices.Demand>();
       int index = 0;
       for (var entry : active.entrySet()) {
@@ -137,7 +162,7 @@ public class MonthlyRepriceCostingService {
         }
         prepared.put(lease,calculation);
         builds.put(lease,build);
-        demands.add(bomReads.use(calculation, () -> prices.repriceDemand(calculation,build)));
+        demands.add(bomReads.use(calculation, () -> prices.repriceDemand(calculation,build.buildBatchId())));
       }
       var selectedPrices = monthlyPrices.prepareBatch(demands);
       index = 0;
@@ -151,19 +176,19 @@ public class MonthlyRepriceCostingService {
   }
 
   private MonthlyCostVersionService.Stored executePrepared(Lease lease, MonthlyRepriceCalculation calculation,
-      String build) {
+      QuoteEffectiveBomResponse build) {
     return guarded(calculation, () -> transaction.execute(tx -> {
       var task = requiredTask(lease);
       if ("SUCCESS".equals(task.getStatus()))
         return savedCosts.read(task.getBusinessUnitType(),task.getCostRunVersionId());
       requireUnchanged(task,calculation);
       var input = calculation.input();
-      return bomReads.use(calculation, () -> {
+      return bomReads.use(calculation, build, () -> {
         var priceRequest=new PricePrepareGenerateRequest();
         priceRequest.setOaNo(task.getOaNo()); priceRequest.setOaFormItemId(task.getOaFormItemId());
         priceRequest.setTopProductCode(task.getProductCode()); priceRequest.setPeriodMonth(task.getPricingMonth());
         priceRequest.setBusinessUnitType(task.getBusinessUnitType()); priceRequest.setPriceAsOfTime(calculation.priceAsOfTime());
-        var preparedPrices=prices.generateForReprice(priceRequest,calculation,build);
+        var preparedPrices=prices.generateForReprice(priceRequest,calculation,build.buildBatchId());
         if (!"SUCCESS".equals(preparedPrices.getStatus()) || preparedPrices.getGapCount()!=0)
           throw new MonthlyRepriceInputNotReady("调价价格未齐全："+preparedPrices.getMessage(),preparedPrices.getIssues());
         finance.generateFromOa(preparedPrices.getPrepareNo());
@@ -179,7 +204,7 @@ public class MonthlyRepriceCostingService {
     }));
   }
 
-  private String prepareBom(Lease lease, MonthlyRepriceCalculation calculation) {
+  private QuoteEffectiveBomResponse prepareBom(Lease lease, MonthlyRepriceCalculation calculation) {
     return guarded(calculation, () -> transaction.execute(tx -> {
       var task = requiredTask(lease);
       if ("SUCCESS".equals(task.getStatus())) return null;
@@ -188,8 +213,17 @@ public class MonthlyRepriceCostingService {
         var candidate=effective.prepareRepriceCandidate(calculation);
         var tree=persistence.persistCurrentVariant(new QuoteEffectiveBomPersistenceRequest(
             calculation.bom().getSyncRecordId(),null,candidate.alternativeSelectionIdByGroupKey(),candidate.candidateVariant()));
+        var response=candidate.response();
+        if (!Objects.equals(response.effectiveVariantHash(),tree.variantHash())
+            || response.nodes().size()!=tree.nodeCount())
+          throw new IllegalStateException("调价计价BOM与已保存构建不一致");
         settlement.buildForReprice(calculation,tree.buildBatchId());
-        return tree.buildBatchId();
+        return new QuoteEffectiveBomResponse(response.state(), response.oaNo(), response.oaFormItemId(),
+            response.costPeriodMonth(), response.topProductCode(), response.customerKey(), response.customerKeySource(),
+            response.packageMethod(), response.priceOrgCode(), response.materialOrganizationCode(),
+            response.monthlySnapshotId(), response.sourceBomBatchId(), tree.buildBatchId(), tree.variantHash(),
+            response.monthlySourceOaFormItemId(), response.nodes(), response.alternativeSelections(),
+            response.exclusionSummary(), response.blockIssues(), response.warnings());
       });
     }));
   }
@@ -204,7 +238,8 @@ public class MonthlyRepriceCostingService {
   private void requireUnchanged(CostRunTask task,
       MonthlyRepriceCalculation calculation) {
     var input=readInput(task.getRequestSnapshotJson());
-    if (!json.valueToTree(input).equals(json.valueToTree(calculation.input()))
+    if (!json.valueToTree(input.bomInput()).equals(json.valueToTree(calculation.input()))
+        || input.sourceCostVersionId() != calculation.sourceCostVersionId()
         || !Objects.equals(task.getCalcObjectKey(),calculation.objectKey()))
       throw new IllegalStateException("调价固定输入已变化，必须重新批量解析");
   }
@@ -221,9 +256,15 @@ public class MonthlyRepriceCostingService {
     return task;
   }
 
-  private MonthlyRepriceBomService.Input readInput(String saved) {
+  private record SavedInput(long sourceCostVersionId, MonthlyRepriceBomService.Input bomInput) {}
+
+  private SavedInput readInput(String saved) {
     try {
-      return json.treeToValue(json.readTree(saved).required("bomInput"),MonthlyRepriceBomService.Input.class);
+      var request = json.readTree(saved);
+      var source = request.path("sourceCostVersionId");
+      if (!source.isIntegralNumber() || !source.canConvertToLong() || source.longValue() <= 0)
+        throw new IllegalStateException("调价任务缺少保存的原成本版本");
+      return new SavedInput(source.longValue(), json.treeToValue(request.required("bomInput"), MonthlyRepriceBomService.Input.class));
     } catch (java.io.IOException invalid) {
       throw new IllegalStateException("保存的调价输入不可读取",invalid);
     }

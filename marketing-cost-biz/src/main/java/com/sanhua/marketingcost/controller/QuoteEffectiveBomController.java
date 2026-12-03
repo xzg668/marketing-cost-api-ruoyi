@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomAlternativePreview
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomResponse;
 import com.sanhua.marketingcost.service.QuoteEffectiveBomApplicationService;
 import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomQueryException;
+import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,9 +34,17 @@ public class QuoteEffectiveBomController {
       @PathVariable("oaNo") String oaNo,
       @PathVariable("oaFormItemId") Long oaFormItemId) {
     try {
-      return CommonResult.success(service.getEffectiveBom(oaNo, oaFormItemId));
+      return CommonResult.success(browse(oaNo, oaFormItemId));
     } catch (QuoteEffectiveBomQueryException | IllegalArgumentException exception) {
       return errorMapper.map(exception);
+    }
+  }
+
+  private QuoteEffectiveBomResponse browse(String oaNo, Long itemId) {
+    try {
+      return service.getEffectiveBom(oaNo, itemId);
+    } catch (QuotationBlocked locked) {
+      return service.readPreparedBom(oaNo, itemId);
     }
   }
 

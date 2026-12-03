@@ -107,6 +107,23 @@ class TechnicalDataSourceCheckServiceTest {
     verify(salary).read(anyString(), anyInt(), anyString());
   }
 
+  @Test void readOnlyPendingAndCostInputChecksUseTheU9Preview() {
+    when(u9.read(any())).thenThrow(new IllegalStateException("U9 snapshot locking in a read-only transaction"));
+    when(u9.preview(context)).thenReturn(CurrentU9BomResult.available("U9", "V1", "BOM-1", 2));
+    var selected = java.util.Set.of(TechnicalDataModuleType.PROFILE);
+    org.springframework.transaction.support.TransactionSynchronizationManager.setCurrentTransactionReadOnly(true);
+    try {
+      var pending = service.preview(context, workspace, selected).facts();
+      assertThat(pending).extracting(TechnicalDataSourceFact::availability)
+          .containsExactly(TechnicalDataAvailability.AVAILABLE);
+      assertThat(publicSources.checkDataSources(context)).filteredOn(row -> row.moduleType() == TechnicalDataModuleType.PROFILE)
+          .extracting(TechnicalDataSourceFact::availability).containsExactly(TechnicalDataAvailability.AVAILABLE);
+      verify(u9, never()).read(any());
+    } finally {
+      org.springframework.transaction.support.TransactionSynchronizationManager.setCurrentTransactionReadOnly(false);
+    }
+  }
+
   @Test void pendingPriceStillUsesTheActualCalculatorAndDoesNotPretendMissingPriceWasResolved() {
     when(prices.calculateForTechnical(any())).thenReturn(priceResult(List.of(), "READY"));
     var result = service.preview(context, workspace, java.util.Set.of(TechnicalDataModuleType.PRICE));

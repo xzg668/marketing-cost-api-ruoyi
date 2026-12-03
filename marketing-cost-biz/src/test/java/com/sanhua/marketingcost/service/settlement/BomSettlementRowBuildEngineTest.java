@@ -585,6 +585,27 @@ class BomSettlementRowBuildEngineTest {
         .hasSize(1).allMatch(row -> row.getPath().startsWith("/P/A/"));
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"制造件", "委外加工件"})
+  void explicitDrawingRecoveryUsesOnlyItsOwnOccurrenceWithoutCmsByproductRules(String shape) {
+    var scoped = new BomSettlementByproduct(90L, "MAKE", "SCRAP", "铜屑", "回收铜屑",
+        new BigDecimal("0.002"), "KG", "主制造", "TECH_SUPPLY:40",
+        LocalDate.of(2026, 1, 1), null, "COMMERCIAL", "/P/A/");
+    var result = engine.build(byproductRequest(List.of(
+        node("P", "P", null, 0, "/P/", 0, "组件", null),
+        node("MAKE", "P", "P", 1, "/P/A/", 0, shape, null),
+        purchaseNode("RAW", "P", "MAKE", 2, "/P/A/RAW/", "原料"),
+        node("MAKE", "P", "P", 1, "/P/B/", 0, shape, null),
+        purchaseNode("RAW", "P", "MAKE", 2, "/P/B/RAW/", "原料")),
+        List.of(scoped), List.of(), List.of()));
+    assertThat(result.costingRows()).filteredOn(r -> "BYPRODUCT_EXTRA".equals(r.getSettlementRowType()))
+        .singleElement().satisfies(row -> {
+          assertThat(row.getPath()).startsWith("/P/A/"); assertThat(row.getUnit()).isEqualTo("KG");
+          assertThat(row.getQtyPerParent()).isEqualByComparingTo("-0.002");
+          assertThat(row.getMaterialSpec()).isEqualTo("回收铜屑");
+        });
+  }
+
   @Test
   @DisplayName("当前加工层采购件没有废料映射时，父件副产品作为附加结算行输出")
   void byproductWithoutAnyScrapMappingAddsExtraRow() {

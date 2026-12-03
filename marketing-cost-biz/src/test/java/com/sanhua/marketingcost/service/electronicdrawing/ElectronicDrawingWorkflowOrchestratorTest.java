@@ -132,6 +132,18 @@ class ElectronicDrawingWorkflowOrchestratorTest {
   }
 
   @Test
+  void returnedPublishedDrawingKeepsItsSourcesWithoutRematching() {
+    current.set(copy(current.get(), 3, 201L, "PUBLISHED", "READY_FOR_COSTING", true, null, null, "OLD"));
+    verificationTask.setConsumedResultId(verificationTask.getCurrentResultId());
+    when(autoPublicationService.blockingReason(current.get())).thenReturn("图库用料尚未提交生效");
+    var result=orchestrator.process(command());
+    assertThat(result.costingCanContinue()).isFalse();
+    assertThat(result.message()).contains("图库用料尚未提交生效");
+    verify(resolutionService,never()).autoMatch(anyLong(), anyString(), anyString(), anyString());
+    verify(contextPort,never()).updateStage(any(),anyString(),any(),any(),any());
+  }
+
+  @Test
   void unresolvedMaterialsWaitForFinanceSelection() {
     when(resolutionService.autoMatch(101L, "COMMERCIAL", "210", "2026-08"))
         .thenReturn(resolution(false, 1, 2));

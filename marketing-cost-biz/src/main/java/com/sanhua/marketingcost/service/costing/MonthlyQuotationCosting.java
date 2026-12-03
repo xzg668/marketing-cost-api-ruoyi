@@ -177,7 +177,14 @@ public final class MonthlyQuotationCosting {
     var version = stored.version(); var snapshot = Objects.requireNonNull(stored.snapshot());
     var adopted = new LinkedHashMap<MonthlyPriceRequest, MonthlyAdoptionPlan.Selection>();
     snapshot.calculation().adoptedPrices().forEach(price -> adopted.put(price.request(), price.selection()));
-    var exposure = new MonthlyMetalExposure(codec).read(adopted);
+    var exposure = new HashMap<>(new MonthlyMetalExposure(codec).read(adopted));
+    for (var pair : snapshot.priceScenarios()) {
+      if (Boolean.TRUE.equals(exposure.get(pair.monthlyPriceId())) || pair.customerEvidenceJson() == null
+          || pair.customerEvidenceJson().isBlank()) continue;
+      var proof = codec.decode(codec.wrap(pair.customerEvidenceJson()), com.fasterxml.jackson.databind.JsonNode.class);
+      if (BoardLinkedQuotationFactors.VERSION.equals(proof.path("projectionVersion").asText()))
+        exposure.put(pair.monthlyPriceId(), true);
+    }
     var ids = snapshot.preparations().values().stream()
         .flatMap(binding -> java.util.stream.Stream.of(binding.financialItemId(), binding.customerItemId()))
         .distinct().toList();

@@ -18,18 +18,29 @@ public interface ElectronicDrawingSourceNodeMapper
       "INSERT INTO lp_electronic_drawing_source_node (",
       "supplement_version_id,source_row_no,source_sequence,parent_source_sequence,",
       "drawing_code,source_name,qty,material,importance_class,hsf_risk_class,",
-      "reference_weight,reference_weight_unit,source_remark,match_status,resolved_material_code,resolved_by,resolved_at,quantity_unit,corrected_from_source_node_id",
+      "reference_weight,reference_weight_unit,source_remark,match_status,technical_item_no,resolved_material_code,resolved_by,resolved_at,quantity_unit,corrected_from_source_node_id",
       ") VALUES",
       "<foreach collection='sourceNodes' item='node' separator=','>",
       "(#{node.supplementVersionId},#{node.sourceRowNo},#{node.sourceSequence},",
       "#{node.parentSourceSequence},#{node.drawingCode},#{node.sourceName},#{node.qty},",
       "#{node.material},#{node.importanceClass},#{node.hsfRiskClass},#{node.referenceWeight},",
-      "#{node.referenceWeightUnit},#{node.sourceRemark},#{node.matchStatus},#{node.resolvedMaterialCode},",
+      "#{node.referenceWeightUnit},#{node.sourceRemark},#{node.matchStatus},#{node.technicalItemNo},#{node.resolvedMaterialCode},",
       "#{node.resolvedBy},#{node.resolvedAt},#{node.quantityUnit},#{node.correctedFromSourceNodeId})",
       "</foreach>",
       "</script>"
   })
   int insertBatch(@Param("sourceNodes") List<ElectronicDrawingSourceNode> sourceNodes);
+
+  @Update("""
+      UPDATE lp_electronic_drawing_source_node n
+      JOIN lp_quote_bom_supplement_version v ON v.id=n.supplement_version_id
+      SET n.match_status=#{status}, n.technical_item_no=#{itemNo}, n.resolved_material_code=#{code},
+          n.resolved_by=IF(#{code} IS NULL,NULL,#{actor}), n.resolved_at=IF(#{code} IS NULL,NULL,#{now}), n.updated_at=#{now}
+      WHERE n.id=#{nodeId} AND v.id=#{versionId} AND n.match_status=#{previous} AND v.version_status='DRAFT'
+      """)
+  int updateSupply(@Param("nodeId") Long nodeId, @Param("versionId") Long versionId, @Param("previous") String previous,
+      @Param("status") String status, @Param("itemNo") String itemNo, @Param("code") String code,
+      @Param("actor") String actor, @Param("now") LocalDateTime now);
 
   /** 只更新解析字段；来源字段没有出现在 SQL 中，并且仅草稿版本允许更新。 */
   @Update("""
@@ -37,6 +48,7 @@ public interface ElectronicDrawingSourceNodeMapper
       INNER JOIN lp_quote_bom_supplement_version version
         ON version.id = source_node.supplement_version_id
       SET source_node.match_status = #{targetStatus},
+          source_node.technical_item_no = NULL,
           source_node.resolved_material_code = #{resolvedMaterialCode},
           source_node.resolved_by = #{resolvedBy},
           source_node.resolved_at = #{resolvedAt},

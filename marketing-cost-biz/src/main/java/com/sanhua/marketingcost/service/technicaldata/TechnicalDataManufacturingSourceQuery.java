@@ -23,18 +23,41 @@ import org.springframework.stereotype.Service;
 /** 按精确来源节点检查原材料关系；与混合组树使用同一 U9 查询和物料形态规则。 */
 @Service
 public class TechnicalDataManufacturingSourceQuery {
-  public enum State { U9_READY, DRAWING_READY, MISSING_RAW, WAIT_FINANCE, ERROR }
+  public enum State { U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, PURCHASE, WAIT_FINANCE, ERROR }
 
   public record Node(Long sourceNodeId, String sourceSequence, String parentSourceSequence,
       String name, String drawingNo, String specification, BigDecimal quantityPerParent,
       BigDecimal sourceNetWeight, String sourceNetWeightUnit, String parentMaterialNo,
-      State state, String message, List<U9Node> existingChildren) {}
+      State state, String message, List<U9Node> existingChildren,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String supplyMode,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String itemNo,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String supplyUnit,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean catalogMatched,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String effectiveShape,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String catalogShape) {
+    public Node(Long id, String seq, String parent, String name, String drawingNo, String spec, BigDecimal qty,
+        BigDecimal weight, String weightUnit, String material, State state, String message, List<U9Node> children,
+        String supplyMode, String itemNo, String supplyUnit, boolean catalogMatched) {
+      this(id, seq, parent, name, drawingNo, spec, qty, weight, weightUnit, material, state, message, children,
+          supplyMode, itemNo, supplyUnit, catalogMatched, null, null);
+    }
+    Node inputBasis() {
+      return new Node(sourceNodeId, sourceSequence, parentSourceSequence, name, drawingNo, specification,
+          quantityPerParent, sourceNetWeight, sourceNetWeightUnit, parentMaterialNo, state, message, existingChildren,
+          supplyMode, itemNo, supplyUnit, catalogMatched);
+    }
+
+    public Node(Long id, String seq, String parent, String name, String drawingNo, String spec, BigDecimal qty,
+        BigDecimal weight, String weightUnit, String material, State state, String message, List<U9Node> children) {
+      this(id, seq, parent, name, drawingNo, spec, qty, weight, weightUnit, material, state, message, children, null, null, null, false);
+    }
+  }
 
   public record Assessment(Long sourceVersionId, String accountingMonth, String fingerprint,
       List<Node> nodes, String unavailableReason) {
-    public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW); }
+    public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW || node.state() == State.SUPPLY_NEEDED); }
     public boolean hasUnresolved() {
-      return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
+      return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.SUPPLY_NEEDED || node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
     }
   }
 
@@ -78,11 +101,15 @@ public class TechnicalDataManufacturingSourceQuery {
       var plan = scope.inspect(context, rows, effectiveDate);
       var reused = drawingReuse.read(context).stream().map(row -> row.nodeId()).collect(java.util.stream.Collectors.toSet());
       var materialWeights = missingDrawingWeights(context, plan);
+      var effectiveShapes = new LinkedHashMap<Long, String>();
+      for (var node : plan.nodes()) {
+        if (node.effectiveNature() != null) effectiveShapes.put(node.sourceNodeId(), node.effectiveNature().name());
+      }
       var result = new ArrayList<Node>();
       for (var source : rows) {
         var branch = plan.branches().get(source.getId());
         if (branch == null || branch.state() == ElectronicDrawingBomScope.State.EXCLUDED
-            || branch.state() == ElectronicDrawingBomScope.State.PURCHASE) continue;
+            || branch.state() == ElectronicDrawingBomScope.State.PURCHASE && source.supplyMode() == null) continue;
         State state = State.valueOf(branch.state().name());
         String message = branch.message();
         if (state == State.MISSING_RAW && reused.contains(source.getId())) {
@@ -100,7 +127,11 @@ public class TechnicalDataManufacturingSourceQuery {
             source.getSourceName(), source.getDrawingCode(), source.getMaterial(), source.getQty(),
             netWeight, weightUnit,
             branch.material() == null ? source.getResolvedMaterialCode() : branch.material().materialCode(),
-            state, message, List.copyOf(children)));
+            state, message, List.copyOf(children), source.supplyMode(), source.getTechnicalItemNo(),
+            source.supplyMode() == null || branch.material() == null ? null : branch.material().unit(),
+            source.supplyMode() != null && source.getResolvedMaterialCode() != null,
+            effectiveShapes.get(source.getId()),
+            source.getResolvedMaterialCode() != null && branch.material() != null ? branch.material().shapeAttr() : null));
       }
       return assessment(context, result, null);
     } catch (IllegalArgumentException | IllegalStateException exception) {
@@ -141,13 +172,18 @@ public class TechnicalDataManufacturingSourceQuery {
 
   private Assessment assessment(ElectronicDrawingWorkContext context, List<Node> nodes, String reason) {
     var immutable = List.copyOf(nodes);
-    String hash = codec.dataFingerprint(new Assessment(context.sourceVersionId(), context.accountingMonth(), null, immutable, reason));
+    String hash = codec.dataFingerprint(new Assessment(context.sourceVersionId(), context.accountingMonth(), null, inputBasis(immutable), reason));
     return new Assessment(context.sourceVersionId(), context.accountingMonth(), hash, immutable, reason);
+  }
+
+  // Displaying the existing shape decision must not invalidate open drafts or saved material references.
+  private static List<Node> inputBasis(List<Node> nodes) {
+    return nodes.stream().map(Node::inputBasis).toList();
   }
 
   public boolean matchesFingerprint(Assessment assessment, String expected) {
     return codec.matchesDataFingerprint(expected, new Assessment(assessment.sourceVersionId(),
-        assessment.accountingMonth(), null, assessment.nodes(), assessment.unavailableReason()));
+        assessment.accountingMonth(), null, inputBasis(assessment.nodes()), assessment.unavailableReason()));
   }
 
 }

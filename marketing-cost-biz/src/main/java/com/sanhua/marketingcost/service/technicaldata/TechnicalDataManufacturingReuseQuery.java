@@ -81,7 +81,7 @@ public class TechnicalDataManufacturingReuseQuery {
             + raw.parentSourceNodeId() + ":" + fingerprints.dataFingerprint(raw);
         candidates.add(new ReusedItem(node.sourceNodeId(), id, owner.getMaterialNo(), selected, reference,
             raw.rawMaterialNo(), raw.rawMaterialDrawingNo(), raw.unit(), raw.grossWeightKg(), raw.netLengthMm(),
-            raw.evidence().rawMaterialName(), raw.evidence().rawMaterialSpec()));
+            raw.evidence().rawMaterialName(), raw.evidence().rawMaterialSpec(), raw.evidence()));
       }
     }
     var result = new ArrayList<ReusedItem>();
@@ -96,6 +96,7 @@ public class TechnicalDataManufacturingReuseQuery {
   private boolean matches(Node node, RawMaterial raw) {
     if (node.state() != State.MISSING_RAW || !Objects.equals(node.parentMaterialNo(), raw.parentMaterialNo())
         || raw.evidence() == null || !Objects.equals(trim(node.drawingNo()), trim(raw.evidence().parentDrawingNo()))) return false;
+    if ("SPEC".equals(raw.evidence().materialBasis()) && !raw.rawMaterialNo().equals(trim(node.specification()))) return false;
     try {
       return same(TechnicalDataManufacturingUnits.sourceWeightG(node.sourceNetWeight(), node.sourceNetWeightUnit()),
           TechnicalDataManufacturingRules.calculationInput(raw).netWeightG());
@@ -104,9 +105,15 @@ public class TechnicalDataManufacturingReuseQuery {
 
   private boolean sameValues(ReusedItem left, ReusedItem right) {
     return Objects.equals(left.rawMaterialNo(), right.rawMaterialNo()) && Objects.equals(left.unit(), right.unit())
+        && Objects.equals(left.rawMaterialDrawingNo(), right.rawMaterialDrawingNo())
+        && Objects.equals(left.evidence().rawMaterialModel(), right.evidence().rawMaterialModel())
+        && Objects.equals(left.evidence().processType(), right.evidence().processType())
+        && Objects.equals(left.evidence().materialBasis(), right.evidence().materialBasis())
+        && Objects.equals(left.evidence().scrapMappings(), right.evidence().scrapMappings())
+        && Objects.equals(left.evidence().scrapStatus(), right.evidence().scrapStatus())
         && same(left.grossWeightKg(), right.grossWeightKg()) && same(left.netLengthMm(), right.netLengthMm());
   }
 
-  private static boolean same(BigDecimal left, BigDecimal right) { return left != null && right != null && left.compareTo(right) == 0; }
+  private static boolean same(BigDecimal left, BigDecimal right) { return left == null ? right == null : right != null && left.compareTo(right) == 0; }
   private static String trim(String value) { return value == null ? "" : value.trim(); }
 }

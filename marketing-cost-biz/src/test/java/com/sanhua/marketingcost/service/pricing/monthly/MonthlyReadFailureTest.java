@@ -34,6 +34,17 @@ class MonthlyReadFailureTest {
       assertThatThrownBy(action::run).isInstanceOfSatisfying(MonthlyPriceProblem.class,
           problem -> assertThat(problem.reason()).isEqualTo(MonthlyAdoptionRetryPolicy.Failure.TRANSIENT_CONCURRENCY_FAILURE));
   }
+  @Test void readTimeoutSurvivesASeparateRollbackFailureWithoutSqlState() {
+    var timeout = new org.springframework.jdbc.UncategorizedSQLException("read monthly price", "SELECT ...",
+        new SQLException("connection lost", new java.net.SocketTimeoutException("Read timed out")));
+    var rollback = new org.springframework.transaction.TransactionSystemException("rollback failed",
+        new SQLException("connection already closed"));
+    rollback.initApplicationException(timeout);
+    when(storage.readFamilies(any())).thenThrow(rollback);
+    assertThatThrownBy(() -> prices.lookup(Set.of(request))).isInstanceOfSatisfying(MonthlyPriceProblem.class,
+        problem -> assertThat(problem.reason()).isEqualTo(MonthlyAdoptionRetryPolicy.Failure.TRANSIENT_CONCURRENCY_FAILURE));
+  }
+
   @Test void currentSourceAndScrapDependencyReadsUseTheSameRetryClassification() {
     when(storage.readFamilies(any())).thenReturn(List.of());
     when(sources.resolve(any(), any(), any())).thenThrow(unavailable());
@@ -48,6 +59,11 @@ class MonthlyReadFailureTest {
         new SQLException("missing column", "42S22", 1054));
     when(storage.readFamilies(any())).thenThrow(invalidSql);
     assertThatThrownBy(() -> prices.lookup(Set.of(request))).isSameAs(invalidSql);
+    var rollback = new org.springframework.transaction.TransactionSystemException("rollback failed",
+        new SQLException("connection closed during cleanup", "08003"));
+    rollback.initApplicationException(invalidSql);
+    doThrow(rollback).when(storage).readFamilies(any());
+    assertThatThrownBy(() -> prices.lookup(Set.of(request))).isSameAs(rollback);
     var domain = new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.EVIDENCE_UNAVAILABLE, "Incomplete immutable evidence");
     doThrow(domain).when(storage).readFamilies(any());
     assertThatThrownBy(() -> prices.resolveCandidates(context, Set.of(request))).isSameAs(domain);

@@ -37,6 +37,33 @@ class OriginalLinkedRuleCalculatorTest {
   }
 
   @Test
+  void rotorUsesTheFinancialFactorForTheRequestedMonthAndNeverFallsBackToTheOtherPrice() {
+    var expression = "ROUND([powder]*7.14/1000+0.904,4)/1.13";
+    var identity = new MaterialPriceRuleKey("COMMERCIAL", "210", "1003000301908", "S001081", "", "", "只");
+    var raw = new Rule(identity, "转子部件", "ImportData", 1967, "O1967", expression, null,
+        "0.0000", false, new CompiledFormula(expression, List.of(), Map.of("powder", new BigDecimal("364.187"))),
+        Map.of("powder", new FactorInput("AVG|氧化钕", new Address("影响因素", "E28"), FactorPriceUnit.CNY_KG,
+            "公斤", "联动价|NEOLET-6HR", "CONFIRMED_NEOLET_FINISHED_POWDER")), new BigDecimal("3.101150442478"));
+    var oxide = powderContext("2026-11", "AVG|氧化钕", "320.830088495575");
+    var powder = powderContext("2026-12", "AVG|NEOLET-6HR", "319.484955752212");
+    assertThat(calculator.calculate(raw, oxide).priceExcludingTax())
+        .isEqualByComparingTo("2.827168141592920353982300884955752");
+    assertThat(calculator.calculatePair(raw, powder, null).financial().priceExcludingTax())
+        .isEqualByComparingTo("2.818672566371681415929203539823009");
+    var missing = powderContext("2026-12", "AVG|氧化钕", "320.830088495575");
+    assertThatThrownBy(() -> calculator.calculate(raw, missing)).hasMessageContaining("AVG|NEOLET-6HR");
+    assertThat(raw.factors().get("powder").canonicalKey()).isEqualTo("AVG|氧化钕");
+  }
+
+  private static PriceFactorContext powderContext(String month, String key, String price) {
+    var scope = new FactorPriceScope("COMMERCIAL", "210", month, "CU_90000", FactorPriceScope.Condition.GENERAL);
+    var value = new FactorPriceSnapshot.FactorValue(1L, 2L, key, key, new BigDecimal(price), "CNY/KG", true, List.of());
+    var financial = new FactorPriceSnapshot(scope, 91L, 1, "商用财务基价.xlsx", "sha", "hash",
+        Map.of(key, value), List.of("CU_90000"), "finance", null, null);
+    return new PriceFactorContext("1003000301908", new PriceMonthSelection(month, month), financial, null);
+  }
+
+  @Test
   void taxIncludedOutputIsConvertedOnceAndSameCopperHasZeroDifference() {
     var result =
         calculator.calculatePair(

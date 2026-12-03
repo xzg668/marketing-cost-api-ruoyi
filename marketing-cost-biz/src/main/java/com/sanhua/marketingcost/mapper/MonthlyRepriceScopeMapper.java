@@ -53,6 +53,14 @@ public interface MonthlyRepriceScopeMapper {
   List<SavedSource> selectedSources(@Param("batch") long batch,@Param("ids") List<Long> ids);
 
   @Select("""
+      SELECT id,object_id,source_cost_version_id version_id,oa_no,oa_form_item_id item_id,
+        issue_code issue,source_snapshot_json snapshot FROM lp_monthly_reprice_source
+      WHERE batch_id=#{batch} AND object_id IS NULL AND issue_code='MISSING_CUSTOMER'
+        AND source_snapshot_json IS NOT NULL ORDER BY id
+      """)
+  List<SavedSource> pendingSources(long batch);
+
+  @Select("""
       SELECT * FROM lp_monthly_reprice_result WHERE reuse_batch_id=#{batch}
         AND product_code=#{product} AND customer_identity_source=#{source} AND customer_identity_value=#{customer}
         AND BINARY product_code=BINARY #{product} AND BINARY customer_identity_source=BINARY #{source}

@@ -70,6 +70,20 @@ public final class MonthlyPriceDocumentCodec {
     return read(unwrap(encoded),type);
   }
 
+  /** Bind an already parsed document with the same numeric, property and date rules as decode. */
+  public <T> T readTree(com.fasterxml.jackson.databind.JsonNode document, Class<T> type) {
+    try { return json.treeToValue(document, type); }
+    catch (com.fasterxml.jackson.core.JsonProcessingException treeFailure) {
+      // A DecimalNode such as 1.00 can render as the integer literal 1 on the historical text path.
+      // The codec's writer also knows how to emit the Java time fields of embedded adopted facts.
+      try {
+        byte[] text=json.writer().without(com.fasterxml.jackson.core.JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN)
+            .writeValueAsBytes(document);
+        return json.readValue(text,type);
+      } catch (java.io.IOException failure) { throw new IllegalArgumentException("Invalid monthly price document", failure); }
+    }
+  }
+
   private <T> T read(String document, Class<T> type) {
     try { return json.readValue(document, type); }
     catch (java.io.IOException failure) { throw new IllegalArgumentException("Invalid monthly price document", failure); }

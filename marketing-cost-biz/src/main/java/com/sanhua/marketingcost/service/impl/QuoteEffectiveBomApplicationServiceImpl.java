@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.QuoteDataOrganization;
@@ -166,6 +167,38 @@ public class QuoteEffectiveBomApplicationServiceImpl
   public QuoteEffectiveBomResponse getEffectiveBom(String oaNo, Long oaFormItemId) {
     QueryContext context = requireContext(oaNo, oaFormItemId);
     return readDraft(context);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public QuoteEffectiveBomResponse readPreparedBom(String oaNo, Long itemId) {
+    var preparation = activePreparation(itemId);
+    var context = resolveContext(oaNo, itemId, preparation);
+    var snapshot = findMonthlyU9(context);
+    if (snapshot != null && "NOT_FOUND".equals(snapshot.getSyncStatus()) && preparation != null) {
+      snapshot = completeBom.existingSnapshot(itemId, context.costPeriodMonth(), context.businessUnit(),
+          context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
+      if (snapshot == null) {
+        String reason = drawingPreparation.currentBlockReason(itemId, context.costPeriodMonth(),
+            context.businessUnit(), context.organization().priceOrgCode());
+        if (reason != null) return notPrepared(context, reason);
+        snapshot = drawingPreparation.previewSnapshot(itemId, context.costPeriodMonth(), context.businessUnit(),
+            context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
+        if (snapshot == null) snapshot = findApprovedDrawingSnapshot(context);
+      }
+    }
+    if (snapshot == null || !("SUCCESS".equals(snapshot.getSyncStatus()) || "DRAFT".equals(snapshot.getSyncStatus()))) {
+      return notPrepared(context, "本产品尚无已准备的本次计价 BOM");
+    }
+    var raw = loadRawSnapshot(context, snapshot, false);
+    return evaluateDraft(context, snapshot, Map.of(), raw).response();
+  }
+
+  private QuoteEffectiveBomResponse notPrepared(QueryContext context, String reason) {
+    var warnings = baseWarnings(context);
+    warnings.add(reason);
+    return response("NOT_PREPARED", context, null, null, null, null, List.of(), List.of(),
+        new QuoteEffectiveBomExclusionSummaryResponse(true, 0, Map.of()), List.of(), warnings);
   }
 
   @Override
@@ -488,26 +521,26 @@ public class QuoteEffectiveBomApplicationServiceImpl
   }
 
   private QueryContext requireContext(String oaNo, Long oaFormItemId) {
-    return requireContext(oaNo, oaFormItemId, null);
+    var preparation = activePreparation(oaFormItemId);
+    if (preparation == null) throw failure("EFFECTIVE_BOM_NOT_FOUND", "当前报价产品没有有效的BOM准备记录");
+    return resolveContext(oaNo, oaFormItemId, preparation);
   }
 
-  private QueryContext requireContext(String oaNo, Long oaFormItemId, String technicalMonth) {
-    String normalizedOaNo = required(oaNo, "oaNo");
+  private QuoteBomPreparationRecord activePreparation(Long oaFormItemId) {
     if (oaFormItemId == null || oaFormItemId <= 0) {
       throw new IllegalArgumentException("oaFormItemId不能为空");
     }
-    QuoteBomPreparationRecord preparation =
-        preparationMapper.selectOne(
+    return preparationMapper.selectOne(
             Wrappers.<QuoteBomPreparationRecord>lambdaQuery()
                 .eq(QuoteBomPreparationRecord::getOaFormItemId, oaFormItemId)
                 .eq(QuoteBomPreparationRecord::getActiveFlag, ACTIVE)
                 .orderByDesc(QuoteBomPreparationRecord::getUpdatedAt)
                 .orderByDesc(QuoteBomPreparationRecord::getId)
                 .last("LIMIT 1"));
-    if (preparation == null) {
-      throw failure(
-          "EFFECTIVE_BOM_NOT_FOUND", "当前报价产品没有有效的BOM准备记录");
-    }
+  }
+
+  private QueryContext resolveContext(String oaNo, Long oaFormItemId, QuoteBomPreparationRecord preparation) {
+    String normalizedOaNo = required(oaNo, "oaNo");
     OaFormItem item = oaFormItemMapper.selectById(oaFormItemId);
     OaForm form =
         item == null || item.getOaFormId() == null
@@ -515,8 +548,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
             : oaFormMapper.selectById(item.getOaFormId());
     if (item == null
         || form == null
-        || !Objects.equals(item.getOaFormId(), preparation.getOaFormId())
-        || !sameText(normalizedOaNo, preparation.getOaNo())
+        || (preparation != null && (!Objects.equals(item.getOaFormId(), preparation.getOaFormId())
+            || !sameText(normalizedOaNo, preparation.getOaNo())))
         || !sameText(normalizedOaNo, form.getOaNo())) {
       throw failure(
           "EFFECTIVE_BOM_SCOPE_INVALID", "路径OA单号、产品行与BOM准备记录不属于同一报价范围");
@@ -540,14 +573,14 @@ public class QuoteEffectiveBomApplicationServiceImpl
     try {
       bomContext =
           contextResolver.resolveWithExistingCostPeriod(
-              form, item, technicalMonth == null ? pricingPeriods.currentMonth(form.getBusinessUnitType()) : technicalMonth);
+              form, item, pricingPeriods.currentMonth(form.getBusinessUnitType()));
     } catch (QuoteIngestException exception) {
       throw failure("EFFECTIVE_BOM_SCOPE_INVALID", exception.getMessage());
     }
     QuoteDataOrganization preparedOrganization;
     try {
       preparedOrganization =
-          MaterialOrganization.normalizeQuoteDataOrganization(
+           preparation == null ? bomContext.organization() : MaterialOrganization.normalizeQuoteDataOrganization(
               new QuoteDataOrganization(
                   preparation.getPriceOrgCode(),
                   preparation.getMaterialOrganizationCode()));
@@ -594,6 +627,13 @@ public class QuoteEffectiveBomApplicationServiceImpl
   }
 
   private QuoteBomMonthlySnapshot findMonthlySnapshot(QueryContext context) {
+    var u9 = findMonthlyU9(context);
+    if (u9 == null) return null;
+    if ("SUCCESS".equals(u9.getSyncStatus()) && Objects.equals(u9.getActiveFlag(), ACTIVE)) return u9;
+    return "NOT_FOUND".equals(u9.getSyncStatus()) ? findApprovedDrawingSnapshot(context) : null;
+  }
+
+  private QuoteBomMonthlySnapshot findMonthlyU9(QueryContext context) {
     U9MonthlySnapshotIdentity identity = U9MonthlySnapshotIdentity.of(
         context.businessUnit(), context.organization().priceOrgCode(),
         context.organization().materialOrganizationCode(), context.costPeriodMonth(),
@@ -604,14 +644,11 @@ public class QuoteEffectiveBomApplicationServiceImpl
                 .eq(QuoteBomMonthlySnapshot::getSnapshotIdentityKey, identity.identityKey())
                 .eq(QuoteBomMonthlySnapshot::getActiveFlag, ACTIVE)
                 .last("LIMIT 1"));
-    QuoteBomMonthlySnapshot u9 =
-        u9Rows == null || u9Rows.isEmpty() ? null : u9Rows.getFirst();
-    if (u9 != null && "SUCCESS".equals(u9.getSyncStatus())
-        && Objects.equals(u9.getActiveFlag(), ACTIVE)) {
-      return u9;
-    }
-    // U9 本月明确无 BOM 后，才允许读取当前报价关联的已审核电子图库候选。
-    if (u9 == null || !"NOT_FOUND".equals(u9.getSyncStatus())) return null;
+    return u9Rows == null || u9Rows.isEmpty() ? null : u9Rows.getFirst();
+  }
+
+  /** 仅在当月 U9 已明确无 BOM 后选择已审核图库。 */
+  private QuoteBomMonthlySnapshot findApprovedDrawingSnapshot(QueryContext context) {
     List<QuoteBomMonthlySnapshot> rows =
         monthlySnapshotMapper.selectList(
             Wrappers.<QuoteBomMonthlySnapshot>lambdaQuery()
@@ -685,15 +722,22 @@ public class QuoteEffectiveBomApplicationServiceImpl
   }
 
   private RawSnapshot loadRawSnapshot(QueryContext context, QuoteBomMonthlySnapshot snapshot) {
+    return loadRawSnapshot(context, snapshot, true);
+  }
+
+  private RawSnapshot loadRawSnapshot(QueryContext context, QuoteBomMonthlySnapshot snapshot, boolean captureDetails) {
     List<BomRawHierarchy> frozenRows = monthlyDetails.load(snapshot.getId());
     if (frozenRows.isEmpty()) {
       var selectedDrawing = repriceBom.drawingHierarchy(snapshot);
       if (selectedDrawing != null) {
-        monthlyDetails.save(snapshot.getId(), selectedDrawing);
+        if (captureDetails) monthlyDetails.save(snapshot.getId(), selectedDrawing);
         frozenRows = selectedDrawing;
       }
     }
     if (!frozenRows.isEmpty()) {
+      if (snapshot.getBomBatchId() != null && snapshot.getBomBatchId().startsWith(ApprovedElectronicBomRawSnapshotPublisher.BATCH_PREFIX)
+          && frozenRows.stream().anyMatch(ApprovedElectronicBomRawSnapshotPublisher::needsPricingUnit))
+        drawingPreparation.restorePricingUnits(snapshot.getBomBatchId(), frozenRows);
       return new RawSnapshot(
           technicalContributions.merge(context.oaFormItemId(), context.costPeriodMonth(), frozenRows),
           snapshot.getBomBatchId(), List.of(), List.of());
@@ -760,6 +804,9 @@ public class QuoteEffectiveBomApplicationServiceImpl
           "月度卡片保存的是U9导入批次，已定位到对应层级构建批次="
               + display(sourceBuildBatchId));
     }
+    if (batchId.startsWith(ApprovedElectronicBomRawSnapshotPublisher.BATCH_PREFIX)
+        && selected.stream().anyMatch(ApprovedElectronicBomRawSnapshotPublisher::needsPricingUnit))
+      drawingPreparation.restorePricingUnits(batchId, selected);
     List<BomRawHierarchy> pruned =
         BomEffectiveTreePruner.prune(selected, context.topProductCode());
     // 板换产品必须先完成“220采购件 -> 210同料号制造BOM”的既有跨组织展开，
@@ -783,7 +830,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
       return new RawSnapshot(
           expansion.rows(), sourceBuildBatchId, warnings, issues);
     }
-    if ("SUCCESS".equals(snapshot.getSyncStatus()) && !expansion.rows().isEmpty()) {
+    if (captureDetails && "SUCCESS".equals(snapshot.getSyncStatus()) && !expansion.rows().isEmpty()) {
       monthlyDetails.save(snapshot.getId(), expansion.rows());
     }
     return new RawSnapshot(

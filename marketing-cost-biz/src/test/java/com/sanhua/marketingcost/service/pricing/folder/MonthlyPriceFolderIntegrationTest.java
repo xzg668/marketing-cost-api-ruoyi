@@ -78,6 +78,11 @@ class MonthlyPriceFolderIntegrationTest {
       var result = MYSQL.execInContainer("sh", "-c", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot monthly_folder < \"$1\"", "migration", "/tmp/" + name);
       assertThat(result.getExitCode()).as(result.getStderr()).isZero();
     }
+    // 本套件只建价格子系统，补上 V398/V399 在这些表上的字段。
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD range_workbook_group CHAR(36), ADD voided_by VARCHAR(64), ADD voided_at DATETIME(6)");
+    jdbc.execute("ALTER TABLE lp_scrap_price ADD voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_inquiry_rule ADD row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_price_range_item ADD row_voided TINYINT NOT NULL DEFAULT 0");
     login("COMMERCIAL");
     finance = new FinanceFactorPriceReader(mapper(FactorUploadBatchMapper.class), mapper(FactorMonthlyPriceMapper.class),
         mapper(FactorIdentityMapper.class), mapper(FactorRowRefMapper.class));
@@ -154,12 +159,18 @@ class MonthlyPriceFolderIntegrationTest {
   }
 
   @Test void targetMonthBaseRequiredAndRepairingFinancialInputsReusesSavedFiles() throws Exception {
+    assertThatThrownBy(() -> start("new.xlsx")).hasMessageContaining("2026-11");
+    assertThat(count("lp_monthly_price_import", "1=1")).isZero();
+    publishFinance("210", "2026-11", "CU_100000");
     var report = start("new.xlsx");
     upload(report, "new.xlsx", workbook(row("NEW", "因素!E2+2")));
-    report = process(report.id(), "new.xlsx");
-    assertThat(report.summary().errorRows()).isPositive();
+    // 模拟旧版已保存原件、但该月财务基价尚未发布的批次。
+    jdbc.update("UPDATE lp_factor_upload_batch SET status='DRAFT' WHERE import_type='FINANCE_BASE' AND price_month='2026-11' AND price_org_code='210'");
+    var saved = folders.report(report.id());
+    assertThatThrownBy(() -> process(saved.id(), "new.xlsx")).hasMessageContaining("2026-11");
+    assertThatThrownBy(() -> folders.complete(saved.id(), saved.revision())).hasMessageContaining("2026-11");
     assertThat(count("lp_price_linked_item", "1=1")).isZero();
-    publishFinance("210", "2026-11", "CU_100000");
+    jdbc.update("UPDATE lp_factor_upload_batch SET status='PUBLISHED' WHERE import_type='FINANCE_BASE' AND price_month='2026-11' AND price_org_code='210'");
     report = process(report.id(), "new.xlsx");
     assertThat(report.summary().errorRows()).isZero();
     folders.complete(report.id(), report.revision()); assertPrice("NEW", "2026-11", "102");
@@ -220,6 +231,7 @@ class MonthlyPriceFolderIntegrationTest {
   }
 
   @Test void requestReplayReloadAndBusinessUnitIsolationPreserveOneBatch() throws Exception {
+    publishFinance("210", "2026-11", "CU_100000");
     var report = folders.start("2026-11", "repeat-request", List.of("a.xlsx"));
     assertThat(folders.start("2026-11", "repeat-request", List.of("a.xlsx")).id()).isEqualTo(report.id());
     assertThatThrownBy(() -> folders.start("2026-11", "another-request", List.of("a.xlsx"))).hasMessageContaining("未完成");

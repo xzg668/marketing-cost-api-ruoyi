@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.impl.TechnicalPriceSourceResolverImpl;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -61,7 +62,7 @@ public class TechnicalDataPricePublication {
     if(!existing.isEmpty()) return;
     var row=new PriceFixedItem(); row.setSourceKind("TECH_SUPPLEMENTAL"); row.setTechnicalVersionId(version.getId()); row.setTechnicalItemKey(item.itemKey());
     row.setTechnicalPublicationStatus("AVAILABLE"); row.setTechnicalPublicationMessage("技术资料已提交，固定不含税价可用");
-    row.setMaterialCode(item.materialNo()); row.setSpecModel(item.specification()); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit()); row.setBusinessUnitType(task.getBusinessUnitType());
+    row.setMaterialCode(item.materialNo()); row.setSpecModel(publishedSpecification(item)); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit()); row.setBusinessUnitType(task.getBusinessUnitType());
     row.setSourceType("PURCHASE_FIXED"); row.setSourceName("技术补录"); row.setSourceSystem("TECH_SUPPLEMENTAL");
     row.setSourceBatchNo("TECH:"+version.getId()); row.setFixedPrice(item.unitPrice()); row.setTaxIncluded(0);
     row.setEffectiveFrom(LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE).toLocalDate()); row.setEffectiveTo(null);
@@ -72,7 +73,7 @@ public class TechnicalDataPricePublication {
     var existing=linked.selectList(Wrappers.lambdaQuery(PriceLinkedItem.class).eq(PriceLinkedItem::getTechnicalVersionId,version.getId()).eq(PriceLinkedItem::getTechnicalItemKey,item.itemKey()));
     if(!existing.isEmpty() && "AVAILABLE".equals(existing.getFirst().getTechnicalPublicationStatus())) return;
     var row=new PriceLinkedItem(); row.setSourceKind("TECH_SUPPLEMENTAL"); row.setTechnicalVersionId(version.getId()); row.setTechnicalItemKey(item.itemKey());
-    row.setTechnicalPublicationStatus("FAILED"); row.setMaterialCode(item.materialNo()); row.setSpecModel(item.specification()); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit());
+    row.setTechnicalPublicationStatus("FAILED"); row.setMaterialCode(item.materialNo()); row.setSpecModel(publishedSpecification(item)); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit());
     row.setBusinessUnitType(task.getBusinessUnitType()); row.setPricingMonth(product.getAccountingMonth()); row.setSourceName("技术补录");
     row.setFormulaExpr(item.formula()); row.setFormulaExprCn(item.reference().formulaText()); row.setTaxIncluded(item.reference().taxIncluded());
     row.setEffectiveFrom(LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE).toLocalDate()); row.setEffectiveTo(null); row.setDeleted(0);
@@ -119,6 +120,15 @@ public class TechnicalDataPricePublication {
     }
     if(row.getTechnicalPublicationMessage().length()>1000) row.setTechnicalPublicationMessage(row.getTechnicalPublicationMessage().substring(0,1000));
     linked.updateById(row);
+  }
+
+  static String publishedSpecification(PriceItem item) {
+    // Legacy fixed and linked tables allow 64 characters. A coded drawing declaration
+    // retains its complete display specification on the submitted version and BOM.
+    var spec = item.specification();
+    if (spec == null || spec.length() <= 64 || item.materialNo() == null || item.materialNo().isBlank()) return spec;
+    return ElectronicDrawingSupplyMode.isPriceCode(item.materialNo())
+        || spec.equals(ElectronicDrawingSupplyMode.scrapPriceSpecification(item.materialNo())) ? item.materialNo() : spec;
   }
 
   private static String priceUnit(String value) {

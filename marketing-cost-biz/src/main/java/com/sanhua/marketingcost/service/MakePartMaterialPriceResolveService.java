@@ -9,7 +9,8 @@ public interface MakePartMaterialPriceResolveService {
   enum Purpose {
     MATERIAL,
     SCRAP,
-    PACKAGE
+    PACKAGE,
+    OUTSOURCE_PROCESS_FEE
   }
 
   /** 预览不写价格及优先级配置。 */
@@ -22,4 +23,7 @@ public interface MakePartMaterialPriceResolveService {
       String businessUnitType,
       PricePrepareScenarioContext scenarioContext,
       Purpose purpose);
+  MakePartMaterialPriceResolveResult calculateDrawingUnitPrice(String materialCode, String unit, String specification,
+      String period, LocalDateTime priceAsOfTime, String oaNo, String businessUnitType,
+      PricePrepareScenarioContext scenario, Purpose purpose);
 }

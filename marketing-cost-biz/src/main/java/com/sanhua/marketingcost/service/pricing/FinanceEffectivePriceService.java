@@ -13,6 +13,7 @@ import com.sanhua.marketingcost.mapper.FinanceEffectivePriceMapper;
 import com.sanhua.marketingcost.mapper.PriceLinkedItemMapper;
 import com.sanhua.marketingcost.mapper.PriceRangeFactorRuleMapper;
 import com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader;
+import com.sanhua.marketingcost.service.impl.OriginalLinkedFactorPeriod;
 import com.sanhua.marketingcost.service.impl.OriginalLinkedRuleCalculator;
 import com.sanhua.marketingcost.service.impl.OriginalLinkedRuleSnapshot;
 import com.sanhua.marketingcost.service.impl.OriginalRangeRuleCalculator;
@@ -39,11 +40,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Service
 public class FinanceEffectivePriceService {
   public static final String CALCULATOR_VERSION = "FINANCE_EFFECTIVE_V1";
+  public static final String MONTHLY_POWDER_VERSION = "FINANCE_EFFECTIVE_POWDER_V2";
   private static final ObjectMapper FINGERPRINT_JSON =
       new ObjectMapper()
           .enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
           .enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
   private static final int WRITE_BATCH_SIZE = 200;
+  private static final OriginalLinkedRuleSnapshot STORED_RULE = new OriginalLinkedRuleSnapshot(FINGERPRINT_JSON);
   private static final int WRITE_BATCH_BYTES = 2 * 1024 * 1024;
   private final FinanceEffectivePriceMapper results;
   private final PriceLinkedItemMapper linked;
@@ -196,14 +199,17 @@ public class FinanceEffectivePriceService {
                         condition,
                         batch.getPublicationRevision()));
         for (var rule : original.getValue().values()) {
-          String fingerprint = inputFingerprint(rule, snapshot);
+          String effectiveMonth = rule.month().compareTo(snapshot.scope().priceMonth()) >= 0
+              ? rule.month() : snapshot.scope().priceMonth();
+          String version = calculatorVersion(rule, effectiveMonth);
+          String fingerprint = inputFingerprint(rule, snapshot, version);
           if (!visited.add(fingerprint)) continue;
           waiting.remove(rule.type() + ":" + rule.id());
           if (existing.contains(fingerprint)) {
             reused++;
             continue;
           }
-          var calculated = calculate(rule, snapshot, bindings);
+          var calculated = calculate(rule, snapshot, bindings, effectiveMonth, version, fingerprint);
           int rowBytes = calculated.getCalculationJson().getBytes(StandardCharsets.UTF_8).length;
           if (!pending.isEmpty() && pendingBytes + rowBytes > WRITE_BATCH_BYTES) {
             results.insertBatch(pending);
@@ -238,11 +244,8 @@ public class FinanceEffectivePriceService {
   private FinanceEffectivePrice calculate(
       SourceRule source,
       FactorPriceSnapshot snapshot,
-      com.sanhua.marketingcost.service.impl.OriginalLinkedPublicationSource.BindingBatch bindings) {
-    String fromMonth =
-        source.month().compareTo(snapshot.scope().priceMonth()) >= 0
-            ? source.month()
-            : snapshot.scope().priceMonth();
+      com.sanhua.marketingcost.service.impl.OriginalLinkedPublicationSource.BindingBatch bindings,
+      String fromMonth, String version, String fingerprint) {
     var context =
         new PriceFactorContext(
             source.key().materialCode(),
@@ -260,7 +263,7 @@ public class FinanceEffectivePriceService {
       com.sanhua.marketingcost.service.impl.OriginalLinkedWorkbookParser.Rule boundRule = null;
       Set<String> factorKeys;
       if (source.linked() != null) {
-        var rule = linkedSources.read(source.linked(), bindings);
+        var rule = linkedSources.read(source.linked(), bindings, fromMonth);
         boundRule = rule;
         linkedResult = linkedCalculator.calculate(rule, context);
         factorKeys =
@@ -295,8 +298,8 @@ public class FinanceEffectivePriceService {
       row.setSchemeCode(snapshot.scope().schemeCode());
       row.setConditionCode(snapshot.scope().condition().name());
       row.setEffectiveFromMonth(fromMonth);
-      row.setCalculatorVersion(CALCULATOR_VERSION);
-      row.setInputFingerprint(inputFingerprint(source, snapshot));
+      row.setCalculatorVersion(version);
+      row.setInputFingerprint(fingerprint);
       row.setUnitPrice(
           linkedResult != null
               ? linkedResult.priceExcludingTax()
@@ -340,11 +343,15 @@ public class FinanceEffectivePriceService {
                 .eq(FinanceEffectivePrice::getFinanceBatchId, snapshot.batchId())
                 .eq(FinanceEffectivePrice::getSchemeCode, snapshot.scope().schemeCode())
                 .eq(FinanceEffectivePrice::getConditionCode, snapshot.scope().condition().name())
-                .eq(FinanceEffectivePrice::getCalculatorVersion, CALCULATOR_VERSION)
+                .in(FinanceEffectivePrice::getCalculatorVersion, "LINKED".equals(priceType)
+                    ? List.of(CALCULATOR_VERSION, MONTHLY_POWDER_VERSION) : List.of(CALCULATOR_VERSION))
                 .in(FinanceEffectivePrice::getOriginalId, originalIds));
+    var seenByVersion = new HashSet<Map.Entry<Long, String>>();
     for (var row : rows) {
-      if (answer.putIfAbsent(row.getOriginalId(), row) != null)
+      if (!seenByVersion.add(Map.entry(row.getOriginalId(), row.getCalculatorVersion())))
         throw new IllegalArgumentException("同一原稿版本存在冲突的财务有效价：" + row.getOriginalId());
+      if (MONTHLY_POWDER_VERSION.equals(row.getCalculatorVersion())) answer.put(row.getOriginalId(), row);
+      else answer.putIfAbsent(row.getOriginalId(), row);
     }
     return answer;
   }
@@ -361,7 +368,8 @@ public class FinanceEffectivePriceService {
     var row = values.get(rule.id());
     if (row == null
         || !rule.fingerprint().equals(row.getRuleFingerprint())
-        || !Objects.equals(rule.revision(), row.getOriginalRevision()))
+        || !Objects.equals(rule.revision(), row.getOriginalRevision())
+        || !calculatorVersion(rule, row.getEffectiveFromMonth()).equals(row.getCalculatorVersion()))
       throw new IllegalArgumentException(
           "财务有效价未就绪或来源已变化：物料="
               + rule.key().materialCode()
@@ -390,7 +398,19 @@ public class FinanceEffectivePriceService {
       OriginalRangeRuleCalculator.Result range,
       com.sanhua.marketingcost.service.impl.OriginalLinkedWorkbookParser.Rule linkedRule) {}
 
-  private static String inputFingerprint(SourceRule rule, FactorPriceSnapshot finance) {
+  static String calculatorVersion(SourceRule rule, String effectiveMonth) {
+    if (rule.linked() != null) {
+      String snapshot = rule.linked().getSourceInputSnapshotJson();
+      // 只解析可能引用磁粉的原稿，其余数千条有效价继续使用已发布的指纹。
+      if (snapshot != null && snapshot.contains("NEOLET-6HR")
+          && OriginalLinkedFactorPeriod.usesMonthlyPowder(STORED_RULE.read(rule.linked()), effectiveMonth)) {
+        return MONTHLY_POWDER_VERSION;
+      }
+    }
+    return CALCULATOR_VERSION;
+  }
+
+  private static String inputFingerprint(SourceRule rule, FactorPriceSnapshot finance, String version) {
     return hash(
         String.join(
             "|",
@@ -401,7 +421,7 @@ public class FinanceEffectivePriceService {
             finance.batchId().toString(),
             finance.scope().schemeCode(),
             finance.scope().condition().name(),
-            CALCULATOR_VERSION));
+            version));
   }
 
   private static String hash(String value) {

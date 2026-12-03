@@ -46,6 +46,55 @@ class OriginalLinkedWorkbookParserTest {
   }
 
   @Test
+  void commercialPowderKeepsTheNovemberSourceAndBindsTheDecemberFinanceFactorWithoutOxide() throws Exception {
+    try (var book = workbook("ROUND(因素!E28*7.14/1000+0.904,4)/1.13")) {
+      var sheet = book.getSheet("因素");
+      var header = sheet.createRow(0);
+      String[] columns = {"序号", "价表影响因素名称", "简称", "取价来源", "价格", "单位"};
+      for (int i = 0; i < columns.length; i++) header.createCell(i).setCellValue(columns[i]);
+      for (var names : java.util.List.of(new String[]{"NEOLET-6HR", "联动价"},
+          new String[]{"氧化钕", "平均价"}, new String[]{"氧化铝", "平均价"})) {
+        int row = Math.max(27, sheet.getLastRowNum() + 1);
+        var input = sheet.createRow(row);
+        input.createCell(0).setCellValue(row);
+        input.createCell(1).setCellValue(names[0]);
+        input.createCell(2).setCellValue(names[0]);
+        input.createCell(3).setCellValue(names[1]);
+        input.createCell(4).setCellValue(364.187);
+        input.createCell(5).setCellValue("公斤");
+      }
+      book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+      var bytes = new ByteArrayOutputStream(); book.write(bytes);
+      var context = new OriginalLinkedWorkbookParser.ImportContext(null, java.util.Map.of());
+      var old = parser.parseWithCatalog(bytes.toByteArray(), "转子.xlsx", "COMMERCIAL",
+          org -> Set.of("AVG|氧化钕"), context, "2026-11").rules().getFirst();
+      var december = parser.parseWithCatalog(bytes.toByteArray(), "转子.xlsx", "COMMERCIAL",
+          org -> Set.of("AVG|NEOLET-6HR"), context, "2026-12").rules().getFirst();
+      var oldInput = old.factors().values().iterator().next();
+      var decemberInput = december.factors().values().iterator().next();
+      assertThat(oldInput.canonicalKey()).isEqualTo("AVG|氧化钕");
+      assertThat(decemberInput.canonicalKey()).isEqualTo("AVG|NEOLET-6HR");
+      assertThat(decemberInput.sourceKey()).isEqualTo("联动价|NEOLET-6HR");
+      assertThat(decemberInput.bindingBasis()).isEqualTo(OriginalLinkedFactorPeriod.MONTHLY_POWDER);
+      assertThat(decemberInput.address()).isEqualTo(oldInput.address());
+      assertThat(OriginalLinkedFactorPeriod.forMonth(old, "2026-11")).isSameAs(old);
+      assertThat(OriginalLinkedFactorPeriod.forMonth(old, "2026-12")).isEqualTo(december);
+      assertThat(OriginalLinkedFactorPeriod.forMonth(december, "2027-01")).isSameAs(december);
+      var household = parser.parseWithCatalog(bytes.toByteArray(), "转子.xlsx", "HOUSEHOLD",
+          org -> Set.of("AVG|氧化钕"), context, "2026-12").rules().getFirst();
+      assertThat(household.factors()).isEqualTo(old.factors());
+      book.getSheet("ImportData").getRow(1).getCell(6).setCellFormula("因素!E29+因素!E30");
+      book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+      bytes.reset(); book.write(bytes);
+      var oxide = parser.parseWithCatalog(bytes.toByteArray(), "氧化物.xlsx", "COMMERCIAL",
+          org -> Set.of("AVG|氧化钕", "AVG|氧化铝"), context, "2026-12").rules().getFirst();
+      assertThat(oxide.factors().values()).extracting(OriginalLinkedWorkbookParser.FactorInput::canonicalKey)
+          .containsExactlyInAnyOrder("AVG|氧化钕", "AVG|氧化铝");
+      assertThat(OriginalLinkedFactorPeriod.usesMonthlyPowder(oxide, "2026-12")).isFalse();
+    }
+  }
+
+  @Test
   void aBlankPublicFactorNeverBecomesAnOrdinaryZeroCellEvenWhenExcelCachedAZeroPrice()
       throws Exception {
     try (var book = workbook("因素!E2")) {

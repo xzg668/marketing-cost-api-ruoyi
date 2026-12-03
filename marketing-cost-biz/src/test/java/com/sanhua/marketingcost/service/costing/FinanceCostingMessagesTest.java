@@ -26,4 +26,16 @@ class FinanceCostingMessagesTest {
     var row=row("RAW_PRICE_ERROR");row.setRemark("净重按U9副产品反算(gross_weight_g=1)；原材料取价异常(status=FAILED): 联动公式缺少行情档位120000；按当月适用基础物料单价计算；缺原材料价格(child_material_no=301210119)");
     assertThat(FinanceCostingMessages.manufacturingGap(row)).contains("301210119", "联动公式缺少行情档位120000").doesNotContain("gross_weight_g", "副产品", "status=");
   }
+  @Test void negativeScrapFromQuotedWeightAsksFinanceToVerifyTheQuotedProductNetWeight() {
+    var row=row("MISSING_WEIGHT");
+    row.setParentMaterialNo("725000074");
+    row.setChildMaterialNo("205000002");
+    row.setGrossWeightG(new BigDecimal("11.3"));
+    row.setNetWeightG(new BigDecimal("11.5"));
+    row.setRemark("毛重来源=SRM联动价表；SRM毛重小于U9本件理论净重，无法计算有效废料重");
+    assertThat(FinanceCostingMessages.manufacturingGap(row))
+        .contains("材料205000002的SRM供管部报价投料毛重 11.3 克", "制造件725000074的U9理论净重 11.5 克",
+            "请财务确认报价产品净重是否正确，并核对哪项重量需要更正")
+        .doesNotContain("请补齐重量资料");
+  }
 }

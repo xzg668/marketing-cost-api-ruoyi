@@ -38,33 +38,46 @@ public interface MonthlyRepriceContractMapper {
       @Param("actor") String actor, @Param("count") int count);
 
   String SUCCESSFUL_SOURCES = """
-      SELECT v.id,v.oa_no,v.oa_form_item_id,v.product_code,v.business_unit_type,v.pricing_month,v.trial_finished_at FROM lp_quote_cost_run_version v
+      SELECT v.id,v.oa_no,v.oa_form_item_id,v.product_code,v.business_unit_type,v.pricing_month,v.trial_finished_at,
+        CASE WHEN closed_item.cost_version_id=v.id AND BINARY month_close.period_month=BINARY v.pricing_month
+          THEN 1 ELSE 0 END closed_priority
+      FROM lp_quote_cost_run_version v
       JOIN oa_form_item i ON i.id=v.oa_form_item_id AND BINARY i.business_unit_type=BINARY v.business_unit_type
       JOIN oa_form f ON f.id=i.oa_form_id AND BINARY f.oa_no=BINARY v.oa_no
         AND BINARY f.business_unit_type=BINARY v.business_unit_type
+      LEFT JOIN lp_quote_month_close month_close ON BINARY v.business_unit_type=BINARY 'COMMERCIAL'
+        AND BINARY month_close.active_period_month=BINARY DATE_FORMAT(DATE_SUB(#{until},INTERVAL 2 MONTH),'%Y-%m')
+      LEFT JOIN lp_quote_month_close_item closed_item ON closed_item.close_id=month_close.id
+        AND closed_item.oa_form_item_id=v.oa_form_item_id AND BINARY closed_item.oa_no=BINARY v.oa_no
       WHERE BINARY v.business_unit_type=BINARY #{unit}
-        AND v.status IN ('SUCCESS','CONFIRMED','HISTORY','VOIDED','STALE') AND v.reprice_no IS NULL
+        AND v.status IN ('SUCCESS','CONFIRMED','HISTORY','VOIDED','STALE')
+        AND (v.reprice_no IS NULL OR v.reprice_no='')
         AND v.trial_finished_at IS NOT NULL AND v.total_cost IS NOT NULL
         AND v.trial_finished_at >= #{from} AND v.trial_finished_at < #{until}
       """;
 
   // A quotation contains multiple product lines: retain each line once under its original OA number.
-  // Completion time and id select the latest successful version, regardless of current OA status.
+  // The exclusive cutoff is the first day after the target month, two months after the closing month.
+  // An active close pins its product line. Other successful products retain their completion order.
   @Select("SELECT ranked.* FROM (SELECT eligible.*,ROW_NUMBER() OVER (PARTITION BY "
-      + "BINARY eligible.oa_no,eligible.oa_form_item_id ORDER BY eligible.trial_finished_at DESC,eligible.id DESC) source_rank "
+      + "BINARY eligible.oa_no,eligible.oa_form_item_id ORDER BY eligible.closed_priority DESC,eligible.trial_finished_at DESC,eligible.id DESC) source_rank "
       + "FROM (" + SUCCESSFUL_SOURCES + ") eligible) ranked WHERE source_rank=1 "
       + "ORDER BY BINARY ranked.oa_no,ranked.oa_form_item_id")
   List<QuoteCostRunVersion> cumulativeSources(@Param("unit") String unit,
       @Param("from") LocalDateTime from, @Param("until") LocalDateTime until);
 
   record Target(String key,QuoteCostRunVersion version,long batchId,String customerSource,
-      String customerValue,int mergedCount,String packageMethod,String request) {}
+      String customerValue,int mergedCount,String packageMethod,String request) {
+    public String customerName() {
+      return "OA_NUMBER_FALLBACK".equals(customerSource) ? null : customerValue;
+    }
+  }
   @Insert("""
       <script>INSERT INTO lp_cost_run_task(batch_no,scene,source_no,calc_object_key,oa_no,oa_form_item_id,
         product_code,business_unit_type,pricing_month,status,customer_name,package_method,request_snapshot_json) VALUES
       <foreach collection="targets" item="t" separator=",">
         (#{no},'MONTHLY_REPRICE',#{no},#{t.key},#{t.version.oaNo},#{t.version.oaFormItemId},
-        #{t.version.productCode},#{t.version.businessUnitType},#{month},'PENDING',#{t.customerValue},#{t.packageMethod},
+        #{t.version.productCode},#{t.version.businessUnitType},#{month},'PENDING',#{t.customerName},#{t.packageMethod},
         #{t.request})
       </foreach></script>
       """)
@@ -76,7 +89,7 @@ public interface MonthlyRepriceContractMapper {
       <foreach collection="targets" item="t" separator=",">
         (#{no},#{month},#{t.version.businessUnitType},#{t.version.oaNo},#{t.version.oaFormItemId},
         #{t.version.productCode},#{t.key},#{t.version.id},'PENDING',1,
-        #{t.batchId},#{t.customerSource},#{t.customerValue},#{t.mergedCount},#{t.customerValue},#{t.packageMethod})
+        #{t.batchId},#{t.customerSource},#{t.customerValue},#{t.mergedCount},#{t.customerName},#{t.packageMethod})
       </foreach></script>
       """)
   void objectsBatch(@Param("no") String no,@Param("month") String month,@Param("targets") List<Target> targets);
@@ -100,6 +113,22 @@ public interface MonthlyRepriceContractMapper {
 
   @Select("SELECT DISTINCT price_org_code,material_organization_code FROM lp_cost_run_part_item WHERE cost_run_version_id=#{id}")
   List<com.sanhua.marketingcost.dto.QuoteDataOrganization> sourceOrganizations(long id);
+
+  record LegacyProcessingFeeRow(long sourceCostVersionId, String priceOrgCode, String materialCode, String path) {}
+
+  /** Old costs may retain the original path in their snapshot after its original settlement row is rebuilt. */
+  @Select("""
+      <script>SELECT DISTINCT v.id AS sourceCostVersionId, r.price_org_code AS priceOrgCode,
+        r.material_code AS materialCode, r.path
+      FROM lp_quote_cost_run_version v JOIN lp_bom_costing_row r
+        ON r.oa_form_item_id=v.oa_form_item_id AND BINARY r.oa_no=BINARY v.oa_no
+        AND BINARY r.top_product_code=BINARY v.product_code AND BINARY r.period_month=BINARY v.pricing_month
+        AND BINARY r.business_unit_type=BINARY v.business_unit_type
+      WHERE BINARY v.business_unit_type=BINARY #{unit} AND (v.reprice_no IS NULL OR v.reprice_no='')
+        AND r.calculation_scope='' AND r.settlement_row_type='OUTSOURCED_PROCESS_FEE'
+        AND v.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach></script>
+      """)
+  List<LegacyProcessingFeeRow> legacyProcessingFeeRows(@Param("unit") String unit, @Param("ids") List<Long> ids);
 
   @Update("UPDATE lp_cost_run_task SET request_snapshot_json=#{json} WHERE id=#{id} AND scene='MONTHLY_REPRICE'")
   int saveRequest(@Param("id") long id, @Param("json") String json);

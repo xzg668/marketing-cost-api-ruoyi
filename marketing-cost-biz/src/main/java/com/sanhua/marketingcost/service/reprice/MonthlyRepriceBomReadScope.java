@@ -1,12 +1,15 @@
 package com.sanhua.marketingcost.service.reprice;
 
+import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomResponse;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
 import com.sanhua.marketingcost.entity.QuoteBomMonthlySnapshot;
+import com.sanhua.marketingcost.entity.QuoteCostRunVersion;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkContext;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext;
 import com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
@@ -35,11 +38,41 @@ public class MonthlyRepriceBomReadScope {
   }
 
   public <T> T use(MonthlyRepriceCalculation calculation, Supplier<T> work) {
+    return use(calculation, null, work);
+  }
+
+  <T> T use(MonthlyRepriceCalculation calculation, QuoteEffectiveBomResponse pricingBom, Supplier<T> work) {
     if (current.get() != null) throw new IllegalStateException("调价产品核算不能嵌套复用 BOM 来源");
-    var read = new Read(calculation, drawing(calculation));
+    var read = new Read(calculation, drawing(calculation), pricingBom);
     current.set(read);
     try { return work.get(); }
     finally { current.remove(); }
+  }
+
+  /** 保存调价成本仅使用本次实际构建的 BOM，避免重走普通报价的计价 BOM 入口。 */
+  public QuoteEffectiveBomResponse pricingBomFor(QuoteCostRunVersion version) {
+    var read = current.get();
+    if (read == null || read.pricingBom == null)
+      throw new IllegalStateException("调价成本缺少本次已构建的计价BOM");
+    var calculation = read.calculation;
+    var input = calculation.input();
+    var bom = read.pricingBom;
+    if (!Objects.equals(version.getRepriceNo(), calculation.repriceNo())
+        || !Objects.equals(version.getBusinessUnitType(), input.form().getBusinessUnitType())
+        || !Objects.equals(version.getOaNo(), bom.oaNo())
+        || !Objects.equals(version.getOaFormItemId(), bom.oaFormItemId())
+        || !Objects.equals(version.getProductCode(), bom.topProductCode())
+        || !Objects.equals(version.getPricingMonth(), bom.costPeriodMonth())
+        || !Objects.equals(input.form().getOaNo(), bom.oaNo())
+        || !Objects.equals(input.item().getId(), bom.oaFormItemId())
+        || !Objects.equals(input.context().productCode(), bom.topProductCode())
+        || !Objects.equals(input.context().costPeriodMonth(), bom.costPeriodMonth())
+        || !Objects.equals(input.context().organization().priceOrgCode(), bom.priceOrgCode())
+        || !Objects.equals(input.context().organization().materialOrganizationCode(), bom.materialOrganizationCode())
+        || !Objects.equals(calculation.bom().getSyncRecordId(), bom.monthlySnapshotId())
+        || !StringUtils.hasText(bom.buildBatchId()) || !StringUtils.hasText(bom.effectiveVariantHash()))
+      throw new IllegalStateException("调价成本与本次已构建的计价BOM归属不一致");
+    return bom;
   }
 
   /** Price and fee preparation must use the same selected OA, including its copper/board terms. */
@@ -67,6 +100,15 @@ public class MonthlyRepriceBomReadScope {
       com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSessions.Request request) {
     if (quotation(request) == null) return null;
     return current.get().calculation.input().annualUsage();
+  }
+
+  public SupplierPriceReviewContext applyInheritedPrices(
+      com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSessions.Request request,
+      SupplierPriceReviewContext reviews) {
+    if (quotation(request) == null) return reviews;
+    var calculation = current.get().calculation;
+    return reviews.withRepriceHighestPriceScopes(calculation.inheritedHighestPriceScopes())
+        .withRepriceProcessingFeeSources(calculation.inheritedProcessingFeeSources());
   }
 
   /** Historical supplemental reuse is confined to this captured repricing consumer. */
@@ -210,12 +252,15 @@ public class MonthlyRepriceBomReadScope {
   private static final class Read {
     final MonthlyRepriceCalculation calculation;
     final ElectronicDrawingWorkContext drawing;
+    final QuoteEffectiveBomResponse pricingBom;
     List<TechnicalDataSourceFact> facts;
     List<QuoteBomSupplementDetail> rows;
     List<BomRawHierarchy> hierarchy;
-    Read(MonthlyRepriceCalculation calculation, ElectronicDrawingWorkContext drawing) {
+    Read(MonthlyRepriceCalculation calculation, ElectronicDrawingWorkContext drawing,
+        QuoteEffectiveBomResponse pricingBom) {
       this.calculation = calculation;
       this.drawing = drawing;
+      this.pricingBom = pricingBom;
     }
   }
 }

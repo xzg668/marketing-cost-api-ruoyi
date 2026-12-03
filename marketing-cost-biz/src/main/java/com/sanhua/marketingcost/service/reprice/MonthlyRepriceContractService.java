@@ -133,9 +133,9 @@ public class MonthlyRepriceContractService {
       var batch=required(no);String actor=requireOperator(batch.getBusinessUnitType());
       requireFolderComplete(batch.getBusinessUnitType(),batch.getPricingMonth());
       var tasks=selection.taskIds().isEmpty()?List.<CostRunTask>of():mapper.selectedTasks(no,selection.taskIds());
-      if(tasks.size()!=selection.taskIds().size())throw new IllegalArgumentException("所选客户对象不属于该调价批次或对象资料不完整");
+      if(tasks.size()!=selection.taskIds().size())throw new IllegalArgumentException("所选产品不属于该调价批次或原报价依据不完整");
       publications.pinLegacyResults(no);publications.pinLegacyRevision(no);
-      var changed=scopes.repairMissingCustomers(batch,selection.sourceIds(),actor);
+      var changed=scopes.registerPendingSources(batch,selection,actor);
       var failed=tasks.stream().filter(t->"FAILED".equals(t.getStatus())).map(CostRunTask::getId).toList();
       int retried=failed.isEmpty()?0:mapper.retry(no,failed);
       if(changed.resolved()==0 && retried==0)return mapper.lock(no);
@@ -186,23 +186,30 @@ public class MonthlyRepriceContractService {
 
   /** Publish the checker report in a short revision-fenced transaction; no BOM reads under this lock. */
   public MonthlyRepriceBatch recordCheck(MonthlyRepriceCheckService.Report report) {
-    String no=report.repriceNo();long expectedRevision=report.resultRevision();boolean passed=report.passed();
-    var findings=report.evidence();
-    if (findings == null || findings.isEmpty()) throw new IllegalArgumentException("检查依据不能为空");
-    final String evidence;
-    try { evidence = json.writeValueAsString(findings); }
-    catch (JsonProcessingException ex) { throw new IllegalArgumentException("检查依据不可序列化", ex); }
     return transaction.execute(tx -> {
-      var batch = required(no);
-      if (state(batch) != State.CHECKING || batch.getResultRevision() != expectedRevision)
+      var batch = required(report.repriceNo());
+      if (state(batch) != State.CHECKING || batch.getResultRevision() != report.resultRevision())
         throw new IllegalStateException("检查针对的结果已变化");
-      if (passed && (report.objects()!=batch.getTotalCount() || report.checkedSuccess()!=batch.getSuccessCount()))
-        throw new IllegalStateException("检查对象与批次进度不一致");
-      State next = passed ? State.WAIT_CONFIRM : State.FAILED;
-      mapper.check(no, next.name(), passed ? "PASSED" : "FAILED", evidence);
-      syncQueue(no);
-      return mapper.lock(no);
+      return saveCheck(mapper,json,batch,report);
     });
+  }
+
+  /** Caller holds the batch lock for the inspected result revision. */
+  static MonthlyRepriceBatch saveCheck(MonthlyRepriceContractMapper mapper, ObjectMapper json,
+      MonthlyRepriceBatch batch, MonthlyRepriceCheckService.Report report) {
+    if (!batch.getRepriceNo().equals(report.repriceNo()) || batch.getResultRevision()!=report.resultRevision())
+      throw new IllegalStateException("检查针对的结果已变化");
+    if (report.passed() && (report.objects()!=batch.getTotalCount() || report.checkedSuccess()!=batch.getSuccessCount()))
+      throw new IllegalStateException("检查对象与批次进度不一致");
+    if (report.evidence().isEmpty()) throw new IllegalArgumentException("检查依据不能为空");
+    String evidence;
+    try { evidence=json.writeValueAsString(report.evidence()); }
+    catch (JsonProcessingException ex) { throw new IllegalArgumentException("检查依据不可序列化",ex); }
+    String no=batch.getRepriceNo();
+    mapper.check(no,report.passed() ? "WAIT_CONFIRM" : "FAILED",report.passed() ? "PASSED" : "FAILED",evidence);
+    var checked=mapper.lock(no);
+    syncQueue(mapper,checked);
+    return checked;
   }
 
   private QuoteCostRunVersion validateVersion(MonthlyRepriceBatch batch, CostRunTask task, long id) {
@@ -219,11 +226,14 @@ public class MonthlyRepriceContractService {
   }
 
   private void syncQueue(String no) {
-    var batch = mapper.lock(no);
+    syncQueue(mapper, mapper.lock(no));
+  }
+
+  private static void syncQueue(MonthlyRepriceContractMapper mapper, MonthlyRepriceBatch batch) {
     int success=batch.getSuccessCount(),failed=batch.getFailedCount(),total=batch.getTotalCount();
     String status = "FAILED".equals(batch.getStatus()) ? "FAILED"
         : success == total ? "SUCCESS" : "QUEUED".equals(batch.getStatus()) ? "PENDING" : "RUNNING";
-    mapper.queueState(no,status,success,failed,total==0 ? 0 : (int)(success*100L/total));
+    mapper.queueState(batch.getRepriceNo(),status,success,failed,total==0 ? 0 : (int)(success*100L/total));
   }
 
   /** Caller holds the batch lock and has changed exactly the fenced task rows in this transaction. */

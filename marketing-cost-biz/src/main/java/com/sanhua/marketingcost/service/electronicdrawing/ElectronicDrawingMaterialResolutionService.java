@@ -48,6 +48,10 @@ public class ElectronicDrawingMaterialResolutionService {
   private final MaterialMasterRawMapper materialMapper;
   private final ElectronicDrawingActorProvider actorProvider;
   private final ElectronicDrawingBomScope scope;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper details;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ElectronicDrawingSupplyAcceptance supplyAcceptance;
 
   public ElectronicDrawingMaterialResolutionService(
       ElectronicDrawingWorkflowContextPort contextPort,
@@ -345,6 +349,11 @@ public class ElectronicDrawingMaterialResolutionService {
                         Function.identity(),
                         (first, ignored) -> first,
                         LinkedHashMap::new));
+    String supplyStatus = nodes.stream().anyMatch(n -> n.supplyMode() != null)
+        ? supplyAcceptance.status(context.oaFormItemId(), context.accountingMonth(), version.getId()) : null;
+    boolean showTechnical = "ACCEPTED".equals(supplyStatus)
+        || supplyStatus == null && context.published() && "APPROVED".equals(version.getVersionStatus());
+    var technical = showTechnical ? publishedChildren(version) : Map.<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>>of();
     int auto = 0;
     int manual = 0;
     int unmatched = 0;
@@ -368,7 +377,7 @@ public class ElectronicDrawingMaterialResolutionService {
               node,
               material,
               plan.branches().get(node.getId()),
-              plan.pendingIds().contains(node.getId()),
+              plan.pendingIds().contains(node.getId()), technical.getOrDefault(node.getId(), List.of()),
               VERSION_DRAFT.equals(version.getVersionStatus()) && !context.published()));
     }
     return new ElectronicDrawingMaterialResolutionResponse(
@@ -389,14 +398,14 @@ public class ElectronicDrawingMaterialResolutionService {
         context.accountingMonth(),
         context.workflowStage(),
         version.getCompositionFingerprint() != null,
-        context.published());
+        context.published(), supplyStatus);
   }
 
   private static ElectronicDrawingMaterialResolutionResponse.Item item(
       ElectronicDrawingSourceNode node,
       MaterialMasterRaw material,
       ElectronicDrawingBomScope.Branch branch,
-      boolean requiresAction,
+      boolean requiresAction, List<ElectronicDrawingMaterialResolutionResponse.U9Child> technical,
       boolean canModify) {
     return new ElectronicDrawingMaterialResolutionResponse.Item(
         node.getId(),
@@ -414,16 +423,31 @@ public class ElectronicDrawingMaterialResolutionService {
         material == null ? null : material.getMaterialSpec(),
         material == null ? null : material.getMaterialModel(),
         material == null ? null : material.getDrawingNo(),
-        material == null ? null : material.getShapeAttr(),
+        node.supplyMode() != null && branch != null && branch.material() != null ? branch.material().shapeAttr() : material == null ? null : material.getShapeAttr(),
         material == null ? null : material.getUnit(),
         node.getResolvedBy(),
         node.getResolvedAt(),
-        branch == null ? null : branch.state().name(),
-        branch == null ? null : branch.message(),
+        !technical.isEmpty() ? "TECH_READY" : branch == null ? null : branch.state().name(),
+        !technical.isEmpty() ? "已采用补录原料" : branch == null ? null : branch.message(),
         canModify,
         node.getQuantityUnit(),
         node.getCorrectedFromSourceNodeId(),
-        u9Children(branch));
+        u9Children(branch), technical, node.supplyMode() == null ? null : node.getTechnicalItemNo());
+  }
+
+  private Map<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>> publishedChildren(
+      QuoteBomSupplementVersion version) {
+    if (version.getCompositionFingerprint() == null)
+      return Map.of();
+    return details.selectList(com.baomidou.mybatisplus.core.toolkit.Wrappers.<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail>lambdaQuery()
+        .eq(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getSupplementVersionId, version.getId())
+        .eq(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getNodeSourceType, "TECH_RAW")
+        .orderByAsc(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getLineNo)).stream()
+        .collect(Collectors.groupingBy(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getSourceElectronicNodeId,
+            Collectors.mapping(row -> new ElectronicDrawingMaterialResolutionResponse.U9Child(
+                row.getPath(), null, null, null, row.getMaterialCode(), row.getMaterialName(), row.getMaterialSpec(), row.getDrawingNo(),
+                row.getShapeAttr(), row.getQtyPerParent(), row.getParentBaseQty(), row.getUnit(), row.getBomPurpose(), row.getBomVersion(),
+                row.getSortSeq()), Collectors.toList())));
   }
 
   private static List<ElectronicDrawingMaterialResolutionResponse.U9Child> u9Children(

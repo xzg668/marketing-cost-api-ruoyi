@@ -45,10 +45,18 @@ public class MakePartMaterialPriceResolveServiceImpl implements MakePartMaterial
         || masters.getFirst().getUnit() == null || masters.getFirst().getUnit().isBlank())))
       return MakePartMaterialPriceResolveResult.miss(code, "INVALID_INPUT", "原料采购单位或料品组织尚未核实", null);
     var master = masters.isEmpty() ? null : masters.getFirst();
+    return calculateDrawingUnitPrice(code, purpose == Purpose.SCRAP ? "KG" : master.getUnit(),
+        master == null ? null : master.getMaterialSpec(), period, asOf, oaNo, businessUnit, scenario, purpose);
+  }
+
+  @Override public MakePartMaterialPriceResolveResult calculateDrawingUnitPrice(String code, String unit,
+      String specification, String period, LocalDateTime asOf, String oaNo, String businessUnit,
+      PricePrepareScenarioContext scenario, Purpose purpose) {
+    String organization = scenario.supplierReviews().priceOrgCode();
     var session = sessions.open(oaNo, businessUnit, period,
         asOf == null ? LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE) : asOf, scenario);
     var input = new QuotationPriceSession.Input(code, organization,
-        purpose == Purpose.SCRAP ? "KG" : master.getUnit(), master == null ? null : master.getMaterialSpec(),
+        unit, specification,
         purpose == Purpose.SCRAP ? TaxBasis.EXCLUDED : null, null, session.conditions(organization),
         BigDecimal.ONE, QuotationPriceSession.Purpose.valueOf(purpose.name()));
     var read = session.read(List.of(input));

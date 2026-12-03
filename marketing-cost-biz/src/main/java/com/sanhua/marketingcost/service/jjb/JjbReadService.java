@@ -22,7 +22,7 @@ public class JjbReadService {
   private final MonthlyCostVersionService versions;
   private final JjbProjection projection;
   private final JjbMeasurementUnits units;
-  private final JjbManufacturingNetWeights netWeights;
+  private final JjbManufacturingWeights manufacturingWeights;
   private final MaterialMasterRawMapper materials;
   private final QuoteBomContextResolver contexts;
   @org.springframework.beans.factory.annotation.Autowired
@@ -34,7 +34,7 @@ public class JjbReadService {
       com.sanhua.marketingcost.mapper.PricePrepareItemMapper preparations, JjbMeasurementUnits units,
       MaterialMasterRawMapper materials, QuoteBomContextResolver contexts) {
     this.units=units;
-    this.netWeights=new JjbManufacturingNetWeights(materials);
+    this.manufacturingWeights=new JjbManufacturingWeights(materials);
     this.materials=materials;
     this.contexts=contexts;
     this.preparations=preparations;
@@ -73,7 +73,7 @@ public class JjbReadService {
     var sheet=units.complete(projection.project(saved,owned.form(),owned.item(),frozenDetails,frozenPreparations,
         readBareCode(owned, saved)),saved.parts());
     if (saved.snapshot() != null && saved.snapshot().pricingBom() != null) {
-      sheet = netWeights.complete(sheet, saved.snapshot().pricingBom().nodes());
+      sheet = manufacturingWeights.complete(sheet, saved.snapshot().pricingBom().nodes());
     }
     if(materialShapes!=null) {
       var catalog=materialShapes.read(owned.businessUnit(),saved.version().getPricingMonth(),saved.version().getOaFormItemId());

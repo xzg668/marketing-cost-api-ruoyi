@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.reprice;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.MonthlyRepriceContractMapper;
 import com.sanhua.marketingcost.mapper.MonthlyRepriceScopeMapper;
@@ -62,9 +63,14 @@ public class MonthlyRepriceScopeRegistration {
     persist(batch,snapshots);
   }
 
-  MonthlyRepriceScopeRepair.Changes repairMissingCustomers(MonthlyRepriceBatch batch,List<Long> ids,String actor) {
+  MonthlyRepriceScopeRepair.Changes registerPendingSources(MonthlyRepriceBatch batch,RetrySelection selection,String actor) {
     requireTransaction();
-    return new MonthlyRepriceScopeRepair(scopes,contracts,customers,json).repair(batch,ids,actor);
+    var rows= selection.allPendingSources() ? scopes.pendingSources(batch.getId())
+        : selection.sourceIds().isEmpty() ? List.<MonthlyRepriceScopeMapper.SavedSource>of()
+            : scopes.selectedSources(batch.getId(),selection.sourceIds());
+    if (!selection.allPendingSources() && rows.size()!=selection.sourceIds().size())
+      throw new IllegalArgumentException("所选原报价不属于该调价批次");
+    return new MonthlyRepriceScopeRepair(scopes,contracts,customers,json).repair(batch,rows,actor);
   }
 
   private void persist(MonthlyRepriceBatch batch,List<SourceSnapshot> snapshots) {
@@ -103,14 +109,13 @@ public class MonthlyRepriceScopeRegistration {
     var rows=new ArrayList<MonthlyRepriceScopeMapper.SourceRow>();
     for (var s:snapshots) {
       var v=s.version(); var key=sourceKeys.get(v.getId());
-      Long id=key==null ? null : Objects.requireNonNull(objectIds.get(key),"月度对象未保存");
+      long id=Objects.requireNonNull(objectIds.get(key),"月度对象未保存");
       rows.add(new MonthlyRepriceScopeMapper.SourceRow(v.getId(),id,v.getOaNo(),v.getOaFormItemId(),
-          id==null ? "MISSING_CUSTOMER" : null,write(s)));
+          null,write(s)));
     }
     chunks(rows, chunk -> scopes.sources(batch.getId(),chunk));
-    scopes.counts(batch.getId(),discovery.sourceCount(),discovery.unresolved().size(),targets.size());
+    scopes.counts(batch.getId(),discovery.sourceCount(),0,targets.size());
     scopes.queueCount(batch.getRepriceNo(),targets.size());
-    if (!discovery.unresolved().isEmpty()) contracts.state(batch.getRepriceNo(),"FAILED");
   }
 
   private String write(Object value) {

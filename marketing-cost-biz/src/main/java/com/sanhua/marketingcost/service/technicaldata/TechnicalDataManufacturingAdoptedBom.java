@@ -52,7 +52,7 @@ public class TechnicalDataManufacturingAdoptedBom {
     for (var source : sources) {
       var row = adoptedRow(source, anchors, bySequence, rows);
       // 已采用整支 U9 或整件采购时，原图纸中未采用的下级不再要求重新匹配。
-      if (row == null || Nature.parse(row.getShapeAttr()) == Nature.PURCHASE) continue;
+      if (row == null || Nature.parse(row.getShapeAttr()) == Nature.PURCHASE && source.supplyMode() == null) continue;
       var descendants = rows.stream().filter(child -> child != row && child.getPath().startsWith(row.getPath())).toList();
       var missing = new ArrayList<String>();
       for (var current : rows) {
@@ -73,7 +73,10 @@ public class TechnicalDataManufacturingAdoptedBom {
           child.getUnit(), child.getSortSeq())).toList();
       result.add(new Node(source.getId(), source.getSourceSequence(), source.getParentSourceSequence(),
           source.getSourceName(), source.getDrawingCode(), source.getMaterial(), source.getQty(),
-          source.getReferenceWeight(), source.getReferenceWeightUnit(), row.getMaterialCode(), state, message, existing));
+          source.getReferenceWeight(), source.getReferenceWeightUnit(), row.getMaterialCode(), Nature.parse(row.getShapeAttr()) == Nature.PURCHASE ? State.PURCHASE : state, message, existing,
+          source.supplyMode(), source.getTechnicalItemNo(), source.supplyMode() == null ? null : row.getUnit(),
+          source.supplyMode() != null && source.getResolvedMaterialCode() != null,
+          Nature.parse(row.getShapeAttr()).name(), null));
     }
     if (result.isEmpty() && byPath.values().stream().anyMatch(row -> row.getLevel() > 0
         && Nature.parse(row.getShapeAttr()) == Nature.MANUFACTURE))

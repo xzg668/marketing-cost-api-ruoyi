@@ -19,7 +19,6 @@ class MonthlyRepriceObjectScopeTest {
     var second = candidate(2, "00123", "客户甲");
     var discovery = MonthlyRepriceObjectScope.discover("COMMERCIAL", MONTH, List.of(first, second));
     assertThat(discovery.sourceCount()).isEqualTo(2);
-    assertThat(discovery.unresolved()).isEmpty();
     assertThat(discovery.groups()).hasSize(1);
     var group = discovery.groups().getFirst();
     assertThat(group.sources()).containsExactly(first, second);
@@ -49,16 +48,16 @@ class MonthlyRepriceObjectScopeTest {
     assertThat(MonthlyRepriceObjectScope.discover("COMMERCIAL", MONTH, List.of(header, verified)).groups()).hasSize(2);
   }
 
-  @Test void missingCustomersRemainIndividuallyTraceableAndNeverBecomeOneBlankCustomer() {
+  @Test void missingCustomersAreCostedIndividuallyEvenOnTheSameOa() {
     var missing = new ArrayList<Candidate>();
     for (int i = 1; i <= 3; i++) missing.add(new Candidate(
-        new MonthlyRepriceContract.ObjectIdentity("COMMERCIAL", "OA-" + i, i), i, "P",
-        new ResolvedCustomerKey("OA:OA-" + i, ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK, "客户缺失"),
+        new MonthlyRepriceContract.ObjectIdentity("COMMERCIAL", "OA-1", i), i, "P",
+        new ResolvedCustomerKey("OA:OA-1", ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK, "客户缺失"),
         LocalDateTime.of(2026, 10, 1, 12, 0)));
     var result = MonthlyRepriceObjectScope.discover("COMMERCIAL", MONTH, missing);
-    assertThat(result.groups()).isEmpty();
-    assertThat(result.unresolved()).extracting(row -> row.source().source().oaNo())
-        .containsExactly("OA-1", "OA-2", "OA-3");
+    assertThat(result.groups()).hasSize(3).allSatisfy(group -> assertThat(group.sources()).hasSize(1));
+    assertThat(result.groups()).extracting(group -> group.identity().customerValue())
+        .containsExactly("OA-1/1", "OA-1/2", "OA-1/3");
     assertThat(result.sourceCount()).isEqualTo(3);
   }
 

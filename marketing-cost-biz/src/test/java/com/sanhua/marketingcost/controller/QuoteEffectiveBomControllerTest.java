@@ -15,6 +15,12 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.sanhua.marketingcost.config.GlobalExceptionHandler;
+import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class QuoteEffectiveBomControllerTest {
 
@@ -38,6 +44,15 @@ class QuoteEffectiveBomControllerTest {
     assertThat(result.isSuccess()).isTrue();
     assertThat(result.getData().state()).isEqualTo("DRAFT");
     verify(service).getEffectiveBom("OA-1", 11L);
+  }
+
+  @Test
+  void explicitlyRebuildingWhileRepricingReportsTheBusinessLock() throws Exception {
+    when(service.rebuildPreview("OA-1", 11L)).thenThrow(new QuotationBlocked());
+    MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler())
+        .build().perform(post("/api/v1/quote-requests/OA-1/items/11/effective-bom/rebuild"))
+        .andExpect(status().is(423)).andExpect(jsonPath("$.code").value(423))
+        .andExpect(jsonPath("$.msg").value("当前业务单元正在月度调价，业务总监确认后才能报价"));
   }
 
   @Test

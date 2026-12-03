@@ -27,7 +27,8 @@ public final class MonthlyInquiryPriceSource {
       String supplierMatch,
       BigDecimal price,
       InquiryPriceRepository.Source original,
-      Map<String, Object> calculation) {}
+      Map<String, Object> calculation,
+      String effectivePriceMonth) {}
 
   public record Source(
       Selected selected,
@@ -99,10 +100,8 @@ public final class MonthlyInquiryPriceSource {
         aliases.values().forEach(specifications::addAll);
         var keys = new TreeSet<String>();
         if (!modelFallback) chunk.forEach(code -> keys.add(InquiryNames.normalize(code)));
-        var found =
-            currentMonthOnly==null ? repository.matching(
-                context.businessUnitType(), context.month().toString(), keys, specifications)
-                : repository.matchingPolicy(context.businessUnitType(),context.month().toString(),keys,currentMonthOnly);
+        String targetMonth = context.month().toString();
+        var found = repository.matching(context.businessUnitType(), targetMonth, keys, specifications);
         if (found.isEmpty()) {
           scoped.forEach(request -> problems.put(request, new Problem(Failure.MISSING, "没有匹配的询价")));
           continue;
@@ -192,9 +191,11 @@ public final class MonthlyInquiryPriceSource {
               for (var entry : head.getValue()) {
                 var source = entry.source();
                 var result = effective.get(source.id());
+                boolean carried = !targetMonth.equals(source.sourceMonth());
                 BigDecimal price;
                 Map<String, Object> calculation;
-                if (result == null && source.rule().priceType().equals("固定价")) {
+                if (result == null && source.rule().priceType().equals("固定价")
+                    && !(carried && Boolean.TRUE.equals(currentMonthOnly))) {
                   price = source.rule().originalPrice();
                   calculation = Map.of("priceType", "固定价");
                 } else if (result == null || "WAITING_BASE".equals(result.get("status")))
@@ -216,7 +217,8 @@ public final class MonthlyInquiryPriceSource {
                         entry.supplier().basis(),
                         price,
                         source,
-                        calculation);
+                        calculation,
+                        carried && result != null ? targetMonth : null);
                 if (highest == null || price.compareTo(highest.price()) > 0) highest = selected;
               }
               if (highest != null) prices.put(Long.toString(highest.id()), highest);
@@ -244,7 +246,7 @@ public final class MonthlyInquiryPriceSource {
                     priceCandidates,
                     actualRatios,
                     decisions.get(SupplierPriceSelectionService.scopeKey(scope)),
-                    context.supplierReviews().packagingHighestFallback());
+                    context.supplierReviews());
             if (chosen.review() != null)
               context
                   .supplierReviews()
@@ -325,7 +327,7 @@ public final class MonthlyInquiryPriceSource {
     if (specifications.size() > 1) throw new IllegalArgumentException("型号或图号对应多个物料规格，请确认型号价适用范围");
   }
 
-  private static boolean compatibleUnit(String target, String source) {
+  static boolean compatibleUnit(String target, String source) {
     if (source == null || source.isBlank()) return true;
     return inquiryUnit(target).equals(inquiryUnit(source));
   }
@@ -348,7 +350,9 @@ public final class MonthlyInquiryPriceSource {
       List<InquirySupplierNames.Supplier> catalog,
       String explicit) {
     var result = new LinkedHashMap<String, List<SupplierSource>>();
-    var batches = new HashMap<String, Long>();
+    var newest = new HashMap<String, InquiryPriceRepository.Source>();
+    var priority = Comparator.comparing(InquiryPriceRepository.Source::sourceMonth)
+        .thenComparingLong(InquiryPriceRepository.Source::batchId);
     for (var source : sources) {
       var match = source.rule().supplierCode().isBlank()
           ? InquirySupplierNames.resolve(source.rule().supplierName(), local, catalog)
@@ -360,10 +364,11 @@ public final class MonthlyInquiryPriceSource {
               : match.name().isBlank()
                   ? "EMPTY:" + source.identityKey()
                   : "NAME:" + InquiryNames.normalize(match.name());
-      long previous = batches.getOrDefault(key, 0L);
-      if (source.batchId() < previous) continue;
-      if (source.batchId() > previous) {
-        batches.put(key, source.batchId());
+      var previous = newest.get(key);
+      int order = previous == null ? 1 : priority.compare(source, previous);
+      if (order < 0) continue;
+      if (order > 0) {
+        newest.put(key, source);
         result.put(key, new ArrayList<>());
       }
       result.get(key).add(new SupplierSource(source, match));

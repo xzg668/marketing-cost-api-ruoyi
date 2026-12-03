@@ -95,7 +95,12 @@ public class TechnicalDataDrawingApplicationService {
     var source = drawing == null ? null : sources.selectById(drawing.sourceVersionId());
     // A manufacturing-only assignment still needs the public drawing rows above its node form.
     // Never substitute a live source for a requested/submitted snapshot or another owner's draft.
-    boolean publicSource = drawing == null && versionId == null && selected == null
+    // Reading the owner's current product draft can select another module's version.
+    // The drawing module has no saved snapshot of its own in that case.
+    boolean otherModuleDraft = version != null && "DRAFT".equals(version.getVersionStatus())
+        && scope.module().getCurrentVersionId() == null
+        && Objects.equals(selected, scope.product().getCurrentEditVersionId());
+    boolean publicSource = drawing == null && versionId == null && (selected == null || otherModuleDraft)
         && "DRAWING_SOURCE_AVAILABLE".equals(scope.module().getRequirementReasonCode())
         && "AVAILABLE".equals(scope.module().getSourceAvailability());
     if (publicSource && context.sourceVersionId() != null) {

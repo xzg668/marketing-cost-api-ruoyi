@@ -132,16 +132,8 @@ public class TechnicalDataBomPreviewService {
         rows=TechnicalBomPreparationSource.rows(savedBom.bom(),savedBom.version().getId(),"TB:PREVIEW",c.scanAt());
       } else {
         source="GALLERY";
-        var drawing=drawings.previewRows(c.oaFormItemId(),c.accountingMonth(),c.businessUnitType(),c.priceOrgCode(),
-            currentMake==null?null:manufacturingNodes.preview(currentMake.context(),currentMake.content(),0L));
-        rows=drawing.rows();
-        drawingDetails=drawing.details();
-        drawing.issues().forEach(issue->issues.add(new Issue(issue.sourceSequence(),issue.code(),issue.message())));
+        rows=List.of();
       }
-    }
-    if (rows.isEmpty()) {
-      if(issues.isEmpty()) issues.add(new Issue(null,"BOM_NOT_READY","当前BOM尚未确认或下级未齐，请先核实已有明细"));
-      return result(scope,State.WAITING,source,null,List.of(),confirmed,issues);
     }
     var selected=costingSources.previewPreparationSources(c.oaFormItemId(),c.accountingMonth(),
         complete==null?Set.of("PACKAGE","SOLDER","MANUFACTURING","DRAWING_BOM"):Set.of("PACKAGE"));
@@ -154,6 +146,21 @@ public class TechnicalDataBomPreviewService {
       if(module!=null && Objects.equals(reads.version(value.product(),module,actor,null),value.version().getId())) visible.put(type,value);
       else issues.add(new Issue(type,"PRIVATE_DRAFT","原办理人资料尚未提交，不能读取其私有草稿"));
     });
+    if ("GALLERY".equals(source)) {
+      var savedMake=visible.get("MANUFACTURING");
+      var drawing=currentMake==null && savedMake!=null
+          ? drawings.previewSavedManufacturing(c.oaFormItemId(),c.accountingMonth(),c.businessUnitType(),c.priceOrgCode(),
+              context -> manufacturingNodes.preview(context,savedMake))
+          : drawings.previewRows(c.oaFormItemId(),c.accountingMonth(),c.businessUnitType(),c.priceOrgCode(),
+              currentMake==null?null:manufacturingNodes.preview(currentMake.context(),currentMake.content(),0L));
+      rows=drawing.rows();
+      drawingDetails=drawing.details();
+      drawing.issues().forEach(issue->issues.add(new Issue(issue.sourceSequence(),issue.code(),issue.message())));
+    }
+    if (rows.isEmpty()) {
+      if(issues.isEmpty()) issues.add(new Issue(null,"BOM_NOT_READY","当前BOM尚未确认或下级未齐，请先核实已有明细"));
+      return result(scope,State.WAITING,source,null,List.of(),confirmed,issues);
+    }
     var currentMaterials=new ArrayList<>(materialInputs.materialItems(visible));
     var packageFact=packagingSources.checkRows(c,rows,"CURRENT_BOM:"+json.dataFingerprint(rows.stream()
         .map(row->Arrays.asList(row.getMaterialCode(),row.getParentCode(),row.getPath(),row.getQtyPerParent(),row.getPriceOrgCode())).toList()));
@@ -169,8 +176,11 @@ public class TechnicalDataBomPreviewService {
     if(applicable.contains(TechnicalDataModuleType.SOLDER) && current.solder()!=null && current.solder().issues().isEmpty())
       currentMaterials.addAll(materialInputs.solderMaterials(current.solder().content(),0L));
     rows=contributions.merge(rows,currentMaterials);
-    Map<String,TechnicalManufacturingInputs.Input> manufacture=new LinkedHashMap<>(complete==null
-        ? manufacturing.byParentPath(c.oaFormItemId(),c.accountingMonth(),visible):completeInputs.read(complete,0L));
+    Map<String,TechnicalManufacturingInputs.Input> manufacture;
+    if (complete!=null) manufacture=new LinkedHashMap<>(completeInputs.read(complete,0L));
+    else if (!drawingDetails.isEmpty() && visible.containsKey("MANUFACTURING"))
+      manufacture=new LinkedHashMap<>(manufacturing.byParentPath(c.oaFormItemId(),c.accountingMonth(),visible,drawingDetails));
+    else manufacture=new LinkedHashMap<>(manufacturing.byParentPath(c.oaFormItemId(),c.accountingMonth(),visible));
     if(currentMake!=null && !drawingDetails.isEmpty()) manufacture.putAll(manufacturing.byParentPath(currentMake.content(),0L,drawingDetails));
     // Temporary identities stay in this request. Database identities are retained for real source evidence.
     long temporary=-1;

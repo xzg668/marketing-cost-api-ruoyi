@@ -25,6 +25,10 @@ public class MonthlyPriceFolderParser {
   }
 
   public ParsedFile parse(byte[] bytes, String path, String unit) {
+    return parse(bytes, path, unit, null);
+  }
+
+  public ParsedFile parse(byte[] bytes, String path, String unit, String pricingMonth) {
     String lower = path.toLowerCase(Locale.ROOT);
     String name = lower.substring(lower.lastIndexOf('/') + 1);
     if (name.startsWith("~$") || name.startsWith(".~") || name.startsWith("._") || name.equals(".ds_store"))
@@ -76,7 +80,7 @@ public class MonthlyPriceFolderParser {
       var context = approval.read(bytes, "210");
       var catalogs = new HashMap<String, Set<String>>();
       var parsed = linked.parseWithCatalog(bytes, path, unit,
-          org -> catalogs.computeIfAbsent(org, ignored -> Set.copyOf(identities.findFinanceManagedKeys(unit, org))), context);
+          org -> catalogs.computeIfAbsent(org, ignored -> Set.copyOf(identities.findFinanceManagedKeys(unit, org))), context, pricingMonth);
       return new ParsedFile("LINKED", parsed.rules(), List.of(), parsed.errors().stream()
           .map(e -> new Issue(e.sheet(), e.row(), e.materialCode(), e.message())).toList(),
           parsed.notices(), List.copyOf(present), "按物料主表实际单价公式识别，附表只读取引用");

@@ -102,7 +102,7 @@ public class ElectronicDrawingWorkflowOrchestrator {
         return result(
             context, ElectronicDrawingWorkflowStage.PUBLISHED, "电子图库 BOM 已发布并进入后续核算", true, 0);
       }
-      if (ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))
+      if (context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))
         return publish(context, 0);
       context =
           stage(

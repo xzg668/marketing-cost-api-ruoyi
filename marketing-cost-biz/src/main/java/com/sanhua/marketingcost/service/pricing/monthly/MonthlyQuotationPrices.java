@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
+import com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
 import java.math.BigDecimal;
 import java.util.*;
@@ -76,7 +78,8 @@ public final class MonthlyQuotationPrices {
         || !Objects.equals(context.annualUsage(), expected.annualUsage()))
       throw new IllegalArgumentException("批量取价资料不属于当前客户、产品、月份或取价条件");
     if (!new HashSet<>(items).equals(new HashSet<>(input.demand().items()))) return null;
-    if (items.stream().anyMatch(item -> item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE)) return null;
+    if (items.stream().anyMatch(item -> item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE)
+        || MonthlyDrawingPurchasePrices.hasPurchases(items)) return null;
     if (!input.batch().problems().isEmpty()
         || input.batch().candidates().values().stream().anyMatch(value -> value.selection().monthlyPriceId() == null))
       return null;
@@ -130,6 +133,14 @@ public final class MonthlyQuotationPrices {
     if (stable.size() > MAX_BATCH_OBJECTS)
       throw new IllegalArgumentException("月价读取每批最多 " + MAX_BATCH_OBJECTS + " 个产品对象");
     if (stable.isEmpty()) return List.of();
+    if (!resolveMissing || stable.stream().noneMatch(demand -> MonthlyDrawingPurchasePrices.hasPurchases(demand.items())))
+      return readOrdinaryBatch(stable, resolveMissing);
+    return stable.stream().map(demand -> MonthlyDrawingPurchasePrices.read(demand.items(),
+        items -> readOrdinaryBatch(List.of(new Demand(demand.context(), List.copyOf(items))), resolveMissing).getFirst()))
+        .toList();
+  }
+
+  private List<Batch> readOrdinaryBatch(List<Demand> stable, boolean resolveMissing) {
     var failures = new ArrayList<Map<Item, Problem>>();
     var requested = new ArrayList<Map<Item, List<MonthlyPriceRequest>>>();
     for (var demand : stable) {
@@ -195,6 +206,25 @@ public final class MonthlyQuotationPrices {
 
   /** Reads saved types and household candidates only; ordinary gaps belong to later preparation. */
   public Batch probeHousehold(Context context, Collection<Item> items) {
+    if (!MonthlyDrawingPurchasePrices.hasPurchases(items)) return ordinaryHousehold(context,items);
+    var drawing = items.stream().filter(MonthlyDrawingPurchasePrices::isPurchase).toList();
+    var other = items.stream().filter(item -> !MonthlyDrawingPurchasePrices.isPurchase(item)).toList();
+    var ordinary = ordinaryHousehold(context,other);
+    // Code-priced ordinary parts must stay ordinary even when the same text has a household model price.
+    var purchased = MonthlyDrawingPurchasePrices.read(drawing, batch ->
+        readOrdinaryBatch(List.of(new Demand(context,List.copyOf(batch))),true).getFirst());
+    var values = new LinkedHashMap<>(ordinary.values());
+    values.putAll(purchased.values());
+    var candidates = new LinkedHashMap<>(ordinary.candidates());
+    candidates.putAll(purchased.candidates());
+    var issues = new LinkedHashMap<>(ordinary.problems());
+    purchased.problems().forEach((item,issue) -> {
+      if (issue.reason()!=MonthlyAdoptionRetryPolicy.Failure.MISSING) issues.put(item,issue);
+    });
+    return new Batch(values,issues,candidates);
+  }
+
+  private Batch ordinaryHousehold(Context context, Collection<Item> items) {
     var requests = new LinkedHashMap<Item, List<MonthlyPriceRequest>>();
     var shapeScopes = materialShapes==null ? Map.<Item,String>of() : materialShapes.priceScopes(context,items);
     for (var item : items) {
@@ -237,7 +267,9 @@ public final class MonthlyQuotationPrices {
         var issue = variants.stream().map(problems::get).filter(Objects::nonNull)
             // An inapplicable tax variant must not hide a real source error in the other variant.
             .min(Comparator.comparingInt(problem -> switch (problem.reason()) {
-              case MISSING -> 2;
+              case MISSING -> 3;
+              // A confirmed fee source may have no price on one tax basis while the other awaits selection.
+              case SPECIAL_PRICE_REQUIRED -> item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE ? 2 : 0;
               case INVALID_INPUT -> 1;
               default -> 0;
             })).orElse(new Problem(MonthlyAdoptionRetryPolicy.Failure.MISSING,
@@ -304,8 +336,11 @@ public final class MonthlyQuotationPrices {
     probes.entrySet().removeIf(entry -> {
       var requests = entry.getValue();
       boolean confirmed = hasProcessingFeeRule(requests, rules);
-      if (confirmed) inputs.put(entry.getKey(), requests);
-      return confirmed;
+      if (confirmed) {
+        inputs.put(entry.getKey(), requests);
+        return true;
+      }
+      return useRepriceFeeSource(context, entry.getKey(), requests, rules, inputs);
     });
     if (!resolveMissing || processingFeeReview == null) return;
     processingFeeReview.read(context, probes, rules).forEach((item, review) -> {
@@ -314,6 +349,35 @@ public final class MonthlyQuotationPrices {
       issues.put(item, new Problem(MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED,
           ProcessingFeePriceReview.CONFIRMATION_MESSAGE));
     });
+  }
+
+  private boolean useRepriceFeeSource(Context context, Item item, List<MonthlyPriceRequest> requests,
+      Map<MonthlyPriceRequest, MaterialSpecialPricePolicy> rules, Map<Item, List<MonthlyPriceRequest>> inputs) {
+    if (requests.stream().anyMatch(rules::containsKey)) return false;
+    var choices = new LinkedHashMap<MonthlyPriceRequest, SupplierPriceReviewContext.ProcessingFeePreference>();
+    for (var request : requests) {
+      var preference = context.supplierReviews().repriceProcessingFeeSource(request);
+      if (preference != null) choices.put(request, preference);
+    }
+    if (choices.isEmpty() || specialPolicies.processingFeeDisabled(choices.keySet())
+        || choices.values().stream().map(SupplierPriceReviewContext.ProcessingFeePreference::sourceType).distinct().count() != 1)
+      return false;
+    if (choices.entrySet().stream().anyMatch(entry ->
+        !MaterialShapePriceScope.allows(entry.getKey().conditions().materialShapeScope(), entry.getValue().sourceType())))
+      return false;
+    var pinned = choices.entrySet().stream().map(entry -> {
+      var request = entry.getKey();
+      var preference = entry.getValue();
+      var base = request.conditions().materialShapeScope();
+      String shape = Objects.requireNonNullElse(MaterialShapePriceScope.shape(base), "OUTSOURCE");
+      String revision = MonthlyPriceDocumentCodec.sha256("REPRICE_FEE:" + preference.sourceCostVersionId() + ":" + base);
+      String scope = MaterialShapePriceScope.processingFeeScope(
+          MaterialShapePriceScope.pinned(shape, preference.sourceType(), revision));
+      return new MonthlyPriceRequest(request.family(), request.priceOrgCode(),
+          request.conditions().withMaterialShapeScope(scope), request.priceBasisQuantity(), request.annualUsagePieces());
+    }).toList();
+    inputs.put(item, pinned);
+    return true;
   }
 
   private static boolean hasProcessingFeeRule(List<MonthlyPriceRequest> requests,

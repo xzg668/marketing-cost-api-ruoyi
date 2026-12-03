@@ -20,13 +20,23 @@ public class MonthlyRepriceWorkflowController {
       @RequestBody com.sanhua.marketingcost.dto.MonthlyRepriceUncalculated.RetrySelection selection) {
     return CommonResult.success(service.retry(no,selection));
   }
-  public record Confirmation(long checkedRevision) {}
+  public record Confirmation(Long checkedRevision, Long resultRevision) {
+    public Confirmation(long checkedRevision) { this(checkedRevision, null); }
+
+    public Confirmation {
+      if ((checkedRevision == null) == (resultRevision == null)
+          || (checkedRevision != null && checkedRevision < 0) || (resultRevision != null && resultRevision < 0))
+        throw new IllegalArgumentException("请指定一个有效的调价结果版本");
+    }
+  }
   @PostMapping("/{no}/recheck") @PreAuthorize("@ss.hasAnyRole('ADMIN','BU_DIRECTOR')")
   public CommonResult<MonthlyRepriceWorkflowService.View> recheck(@PathVariable String no) {
     return CommonResult.success(service.recheck(no));
   }
   @PostMapping("/{no}/confirm") @PreAuthorize("@ss.hasAnyRole('ADMIN','BU_DIRECTOR')")
   public CommonResult<MonthlyRepriceWorkflowService.View> confirm(@PathVariable String no,@RequestBody Confirmation request) {
-    return CommonResult.success(service.confirm(no,request.checkedRevision()));
+    return CommonResult.success(request.resultRevision() == null
+        ? service.confirm(no,request.checkedRevision())
+        : service.checkAndConfirm(no,request.resultRevision()));
   }
 }

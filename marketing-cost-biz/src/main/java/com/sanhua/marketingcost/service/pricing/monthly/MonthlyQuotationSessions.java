@@ -65,6 +65,8 @@ public final class MonthlyQuotationSessions implements QuotationPriceSessions {
       var scopedReviews = reviews.oaFormItemId() == null
           ? new com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext(itemId).forOrganization(reviews.priceOrgCode())
           : reviews;
+      if (selected != null)
+        scopedReviews = repriceScope.applyInheritedPrices(request, scopedReviews);
       var annualUsage = selected == null ? null : repriceScope.annualUsage(request);
       if (annualUsage == null) annualUsage = new AnnualUsageInput(item.getAnnualVolume(),
           item.getAnnualVolume() == null ? null : extraFields.selectAnnualVolumeUnit(itemId));

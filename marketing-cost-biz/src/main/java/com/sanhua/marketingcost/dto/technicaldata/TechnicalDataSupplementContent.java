@@ -55,9 +55,15 @@ public final class TechnicalDataSupplementContent {
 
   public record Manufacturing(List<RawMaterial> items,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      ManufacturingEvidence evidence) {
-    public Manufacturing { items = immutable(items); }
+      ManufacturingEvidence evidence,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+      List<DrawingSupply> supplies) {
+    public Manufacturing(List<RawMaterial> items, ManufacturingEvidence evidence) { this(items, evidence, List.of()); }
+    public Manufacturing { items = immutable(items); supplies = supplies == null ? List.of() : List.copyOf(supplies); }
   }
+
+  public record DrawingSupply(Long sourceNodeId, String drawingNo, String name, String mode, String unit,
+      String itemNo, boolean catalogMatched) {}
 
   public record ManufacturingEvidence(Long oaFormItemId, String accountingMonth,
       Long drawingSourceVersionId, String sourceFingerprint, LocalDateTime checkedAt) {}
@@ -65,7 +71,39 @@ public final class TechnicalDataSupplementContent {
   public record ManufacturingNodeEvidence(String parentName, String parentDrawingNo,
       BigDecimal parentQuantity, BigDecimal sourceNetWeight, String sourceNetWeightUnit,
       String rawMaterialName, String rawMaterialSpec, String scrapStatus,
-      List<ManufacturingScrap> scrapMappings) {
+      List<ManufacturingScrap> scrapMappings,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualRaw,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualNetWeight,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualScrap,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String processType,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String rawMaterialModel,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualDrawingNo,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualModel,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String materialBasis) {
+    public ManufacturingNodeEvidence(String name, String drawing, BigDecimal quantity, BigDecimal weight,
+        String weightUnit, String rawName, String spec, String status, List<ManufacturingScrap> mappings,
+        boolean manualRaw, boolean manualNetWeight, boolean manualScrap, String processType,
+        String rawMaterialModel, boolean manualDrawingNo, boolean manualModel) {
+      this(name, drawing, quantity, weight, weightUnit, rawName, spec, status, mappings, manualRaw,
+          manualNetWeight, manualScrap, processType, rawMaterialModel, manualDrawingNo, manualModel, null);
+    }
+    public ManufacturingNodeEvidence(String name, String drawing, BigDecimal quantity, BigDecimal weight,
+        String weightUnit, String rawName, String spec, String status, List<ManufacturingScrap> mappings,
+        boolean manualRaw, boolean manualNetWeight, boolean manualScrap, String processType) {
+      this(name, drawing, quantity, weight, weightUnit, rawName, spec, status, mappings,
+          manualRaw, manualNetWeight, manualScrap, processType, null, false, false);
+    }
+    public ManufacturingNodeEvidence(String name, String drawing, BigDecimal quantity, BigDecimal weight,
+        String weightUnit, String rawName, String spec, String status, List<ManufacturingScrap> mappings,
+        boolean manualRaw, boolean manualNetWeight, boolean manualScrap) {
+      this(name, drawing, quantity, weight, weightUnit, rawName, spec, status, mappings, manualRaw, manualNetWeight, manualScrap, null);
+    }
+    public ManufacturingNodeEvidence(String parentName, String parentDrawingNo, BigDecimal parentQuantity,
+        BigDecimal sourceNetWeight, String sourceNetWeightUnit, String rawMaterialName, String rawMaterialSpec,
+        String scrapStatus, List<ManufacturingScrap> scrapMappings) {
+      this(parentName, parentDrawingNo, parentQuantity, sourceNetWeight, sourceNetWeightUnit, rawMaterialName,
+          rawMaterialSpec, scrapStatus, scrapMappings, false, false, false);
+    }
     public ManufacturingNodeEvidence { scrapMappings = immutable(scrapMappings); }
   }
 

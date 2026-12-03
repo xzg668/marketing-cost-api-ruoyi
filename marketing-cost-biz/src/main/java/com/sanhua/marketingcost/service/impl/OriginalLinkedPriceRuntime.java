@@ -100,8 +100,11 @@ public class OriginalLinkedPriceRuntime {
     try {
       var savedRule = saved == null ? snapshots.read(item) : saved.linkedRule();
       if (savedRule == null) throw new IllegalArgumentException("联动有效价缺少发布时绑定的原稿规则");
-      var inputs = OriginalLinkedRuleCalculator.quotationInputs(calculator, item, savedRule,
-          saved == null ? context(item, pricingMonth, null, oaForm) : saved.context());
+      var financial = saved == null ? context(item, pricingMonth, null, oaForm) : saved.context();
+      if (saved != null && !financial.months().requestedMonth().equals(pricingMonth)
+          && OriginalLinkedFactorPeriod.usesMonthlyPowder(savedRule, pricingMonth))
+        financial = quoteContext(financial, pricingMonth, null, oaForm, false);
+      var inputs = OriginalLinkedRuleCalculator.quotationInputs(calculator, item, savedRule, financial);
       var rule = inputs.rule();
       PriceFactorContext context =
           saved == null

@@ -18,6 +18,10 @@ public class BusinessUnitRepriceLockGuardImpl implements BusinessUnitRepriceLock
     this.control = control;
   }
 
+  @Override public boolean isBlocked(String businessUnit) {
+    return control.blocked(businessUnit);
+  }
+
   @Override public void assertCostRunAllowed(String oaNo) {
     var form = forms.selectOne(Wrappers.<OaForm>lambdaQuery().eq(OaForm::getOaNo, oaNo));
     if (form == null) throw new IllegalArgumentException("报价单不存在");

@@ -18,6 +18,7 @@ import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareWorkbenchRespo
 import com.sanhua.marketingcost.dto.quotecosting.QuoteProductCostRunRequest;
 import com.sanhua.marketingcost.dto.quotecosting.QuoteProductCostRunTaskResponse;
 import com.sanhua.marketingcost.service.BusinessUnitRepriceLockGuard;
+import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked;
 import com.sanhua.marketingcost.service.ProductCostingPipeline;
 import com.sanhua.marketingcost.service.QuoteBatchCostRunService;
 import com.sanhua.marketingcost.service.QuoteCostRunWorkbenchService;
@@ -81,6 +82,8 @@ public class QuoteRequestController {
     try {
       return CommonResult.success(
           quoteBatchCostRunService.submit(oaNo, request, currentUsername()));
+    } catch (QuotationBlocked locked) {
+      throw locked;
     } catch (QuoteIngestException | IllegalArgumentException | IllegalStateException ex) {
       return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), ex.getMessage());
     }
@@ -161,6 +164,8 @@ public class QuoteRequestController {
                   request == null ? null : request.getPeriodMonth(),
                   currentUsername(),
                   false)));
+    } catch (QuotationBlocked locked) {
+      throw locked;
     } catch (QuoteIngestException | IllegalArgumentException | IllegalStateException ex) {
       return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), ex.getMessage());
     }
@@ -214,7 +219,9 @@ public class QuoteRequestController {
       @PathVariable("oaNo") String oaNo,
       @PathVariable("oaFormItemId") Long oaFormItemId) {
     try {
-      return CommonResult.success(quoteCostingWorkbenchService.getWorkbench(oaNo, oaFormItemId));
+      var workbench = quoteCostingWorkbenchService.getWorkbench(oaNo, oaFormItemId);
+      workbench.setQuotationBlockedByReprice(repriceLockGuard.isBlocked(workbench.getHeader().getBusinessUnitType()));
+      return CommonResult.success(workbench);
     } catch (QuoteIngestException | IllegalArgumentException ex) {
       return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), ex.getMessage());
     }

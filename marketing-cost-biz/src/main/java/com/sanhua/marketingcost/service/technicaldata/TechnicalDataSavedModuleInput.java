@@ -79,10 +79,15 @@ final class TechnicalDataSavedModuleInput {
     if (saved.size() != 2 || !input.getUnknownFields().isEmpty()) return false;
     var direct = saved.stream().filter(row -> "DIRECT".equals(row.getLaborType())).map(codec::salaryEvidence).filter(Objects::nonNull).findFirst().orElse(null);
     var indirect = saved.stream().filter(row -> "INDIRECT".equals(row.getLaborType())).map(codec::salaryEvidence).filter(Objects::nonNull).findFirst().orElse(null);
-    return direct != null && indirect != null && indirect.reference() != null
-        && Objects.equals(input.getEntryMode(), direct.upload() == null ? "REFERENCE" : "UPLOAD")
-        && Objects.equals(input.getReferenceMaterialNo(), indirect.reference().materialNo())
-        && Objects.equals(input.getReferenceFingerprint(), indirect.reference().fingerprint())
+    if (direct == null || indirect == null) return false;
+    var reference = indirect.reference();
+    boolean upload = direct.upload() != null;
+    if (!upload && input.getHasIndirectSalary() != null) return false;
+    if (reference == null && !(upload && Boolean.TRUE.equals(indirect.noIndirectSalary()))) return false;
+    return Objects.equals(input.getEntryMode(), upload ? "UPLOAD" : "REFERENCE")
+        && (reference == null) == Boolean.FALSE.equals(input.getHasIndirectSalary())
+        && Objects.equals(input.getReferenceMaterialNo(), reference == null ? null : reference.materialNo())
+        && Objects.equals(input.getReferenceFingerprint(), reference == null ? null : reference.fingerprint())
         && Objects.equals(input.getFileSha256(), direct.upload() == null ? null : direct.upload().fileSha256());
   }
 
@@ -116,7 +121,15 @@ final class TechnicalDataSavedModuleInput {
         && rows(input.getItems(), saved.items(), (row, old) -> row.getUnknownFields().isEmpty()
             && Objects.equals(Objects.toString(row.getParentSourceNodeId(), null), old.parentSourceNodeId())
             && text(row.getRawMaterialNo(), old.rawMaterialNo()) && number(row.getNetLengthMm(), old.netLengthMm())
-            && number(row.getGrossWeightKg(), old.grossWeightKg()));
+            && (row.getRawMaterialDrawingNo() == null || text(row.getRawMaterialDrawingNo(), old.rawMaterialDrawingNo()))
+            && (row.getRawMaterialModel() == null || old.evidence() != null && text(row.getRawMaterialModel(), old.evidence().rawMaterialModel()))
+            && Objects.equals(row.getProcessType(), old.evidence() == null ? null : old.evidence().processType())
+            && number(row.getGrossWeightKg(), old.grossWeightKg())
+            && (row.getNetWeightG() == null || number(row.getNetWeightG(),old.netWeightKg().movePointRight(3)))
+            && (row.getRawUnit() == null || text(row.getRawUnit(),old.unit()))
+            && (row.getNoScrap() == null || !row.getNoScrap() || "NO_SCRAP_CONFIRMED".equals(old.evidence().scrapStatus()))
+            && (row.getScrapMaterialNo() == null || row.getScrapMaterialNo().isBlank()
+                || old.evidence().scrapMappings().stream().anyMatch(scrap -> text(row.getScrapMaterialNo(), scrap.materialNo()))));
   }
 
   private static boolean profile(TechnicalDataProfileUpdateRequest input, QuoteTechDataVersion version,

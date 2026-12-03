@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 
-/** Monthly customer/product membership, separate from the choice of representative source. */
+/** Groups repeated products of an identified customer and costs other OA lines individually. */
 public final class MonthlyRepriceObjectScope {
   private MonthlyRepriceObjectScope() {}
 
@@ -23,8 +23,7 @@ public final class MonthlyRepriceObjectScope {
         throw new IllegalArgumentException("目标月份格式无效");
       productCode = requiredText(productCode, "产品料号", 64);
       customerValue = requiredText(customerValue, "客户身份", 255);
-      if (customerSource == null || customerSource == ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK)
-        throw new IllegalArgumentException("客户身份缺失，不能形成跨 OA 月度对象");
+      Objects.requireNonNull(customerSource, "月度对象身份类型必填");
     }
 
     /** Digest is a lookup aid. Persist and compare the complete identity before accepting a hit. */
@@ -67,12 +66,10 @@ public final class MonthlyRepriceObjectScope {
     }
   }
 
-  public record Unresolved(Candidate source, String reason) {}
-  public record Discovery(int sourceCount, List<Group> groups, List<Unresolved> unresolved) {
+  public record Discovery(int sourceCount, List<Group> groups) {
     public Discovery {
       groups = List.copyOf(groups);
-      unresolved = List.copyOf(unresolved);
-      if (sourceCount != groups.stream().mapToInt(group -> group.sources().size()).sum() + unresolved.size())
+      if (sourceCount != groups.stream().mapToInt(group -> group.sources().size()).sum())
         throw new IllegalArgumentException("原始来源存在遗漏或重复");
     }
   }
@@ -83,7 +80,6 @@ public final class MonthlyRepriceObjectScope {
     Objects.requireNonNull(month);
     candidates = List.copyOf(candidates);
     var groups = new LinkedHashMap<Identity, List<Candidate>>();
-    var unresolved = new ArrayList<Unresolved>();
     var sourceObjects = new HashSet<MonthlyRepriceContract.ObjectIdentity>();
     var sourceVersions = new HashSet<Long>();
     for (var candidate : candidates) {
@@ -91,19 +87,25 @@ public final class MonthlyRepriceObjectScope {
         throw new IllegalArgumentException("发现了其他业务单元的报价来源");
       if (!sourceObjects.add(candidate.source()) || !sourceVersions.add(candidate.costVersionId()))
         throw new IllegalArgumentException("同一 OA 产品行只能保留一份最近成功版本");
-      if (candidate.customer().source() == ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK) {
-        unresolved.add(new Unresolved(candidate, "客户身份缺失，请完善该原报价客户后重试"));
-        continue;
-      }
       groups.computeIfAbsent(identity(unit, month, candidate), ignored -> new ArrayList<>()).add(candidate);
     }
     return new Discovery(candidates.size(), groups.entrySet().stream()
-        .map(entry -> new Group(entry.getKey(), entry.getValue())).toList(), unresolved);
+        .map(entry -> new Group(entry.getKey(), entry.getValue())).toList());
   }
 
   private static Identity identity(String unit, YearMonth month, Candidate candidate) {
-    return new Identity(unit, month, candidate.productCode(), candidate.customer().source(),
-        candidate.customer().value());
+    return identity(unit, month, candidate.productCode(), candidate.customer(), candidate.source());
+  }
+
+  static Identity identity(String unit, YearMonth month, String product, ResolvedCustomerKey customer,
+      MonthlyRepriceContract.ObjectIdentity source) {
+    String value = customer.source() == ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK
+        ? oaLineIdentity(source.oaNo(), source.oaFormItemId()) : customer.value();
+    return new Identity(unit, month, product, customer.source(), value);
+  }
+
+  static String oaLineIdentity(String oaNo, long oaFormItemId) {
+    return oaNo + "/" + oaFormItemId;
   }
 
   private static String requiredText(String value, String label, int maximumLength) {

@@ -14,7 +14,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 
-/** A short read snapshot combines progress, failed customer objects and individually unresolved sources. */
+/** A short read snapshot combines progress, failed products and original sources awaiting admission. */
 @Service
 @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
 public class MonthlyRepriceUncalculatedQuery {
@@ -33,12 +33,13 @@ public class MonthlyRepriceUncalculatedQuery {
     YearMonth.parse(month);
     if(page<1 || page>100000 || size<1 || size>100)throw new IllegalArgumentException("分页范围无效，每页最多100条");
     customer=filter(customer);product=filter(product);status=filter(status);
-    if(status!=null && !Set.of("FAILED","PENDING","RUNNING","WAIT_CUSTOMER","DATA_ISSUE").contains(status))
+    if("WAIT_CUSTOMER".equals(status))status="PENDING_ADMISSION"; // Older clients use this filter for the same stored sources.
+    if(status!=null && !Set.of("FAILED","PENDING","RUNNING","PENDING_ADMISSION","DATA_ISSUE").contains(status))
       throw new IllegalArgumentException("未核算状态无效");
     boolean operator=MonthlyRepriceContractService.canOperate(unit);
     boolean review=operator || permissions.hasAnyPermi("price:monthly-reprice:review","price:monthly-reprice:operate","price:monthly-reprice:confirm");
     var batch=query.month(unit,month,review);
-    if(batch==null)return new Page(null,month,new Statistics(0,0,0,0,0,0,0,0,0),operator,0,List.of(),List.of());
+    if(batch==null)return new Page(null,month,new Statistics(0,0,0,0,0,0,0,0,0,0),operator,0,List.of(),List.of());
     var criteria=new MonthlyRepriceUncalculatedMapper.Query(batch.getId(),customer,product,status,(page-1)*size,size);
     long total=query.count(criteria);var items=query.page(criteria);
     var sourceIds=items.stream().filter(i->"SOURCE".equals(i.kind())).map(i->Long.toString(i.id())).toList();
@@ -48,11 +49,13 @@ public class MonthlyRepriceUncalculatedQuery {
     for(var item:items) {
       var attempt=attempts.get(item.id());
       boolean source="SOURCE".equals(item.kind());
+      boolean pendingAdmission="PENDING_ADMISSION".equals(item.status());
       String reason=item.reason();
-      if(source && attempt!=null && "WAIT_CUSTOMER".equals(item.status()))reason=attempt.reason();
+      if(pendingAdmission && attempt!=null && attempt.reason()!=null
+          && attempt.reason().startsWith("同料号、同客户正在核算"))reason=attempt.reason();
       if(reason==null || reason.isBlank())reason=switch(item.status()) {case "RUNNING"->"正在核算，请稍候";case "PENDING"->"已在核算队列中";default->"核算未完成，请检查资料";};
       boolean retry=operator
-          && (("FAILED".equals(item.status()) && item.resultId()!=null) || "WAIT_CUSTOMER".equals(item.status()));
+          && (("FAILED".equals(item.status()) && item.resultId()!=null) || pendingAdmission);
       rows.add(new Row(item.kind(),item.id(),item.resultId(),item.repriceNo(),item.pricingMonth(),item.productCode(),item.customer(),
           item.oaNo(),item.oaFormItemId(),item.sourceVersionId(),item.sourceCount(),item.status(),item.reasonCode(),reason,
           materials(item.diagnostics()),source && attempt!=null?attempt.retryCount():item.retryCount(),

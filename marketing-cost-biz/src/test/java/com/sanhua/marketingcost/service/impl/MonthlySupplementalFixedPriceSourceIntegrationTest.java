@@ -103,6 +103,46 @@ class MonthlySupplementalFixedPriceSourceIntegrationTest {
     }
     return new Fixture(task,product,priceModule,personal,effective,flow,List.copyOf(codes));
   }
+  @Test void effectiveDrawingPurchaseAndFeeWithoutU9HaveIndependentPricesAndManualScrapRetainsItsUnit() {
+    var fixture = fixed(3, false);
+    var supplies = List.of(new DrawingSupply(1L,"D-1","膜片","PURCHASE","件","P-01",false),
+        new DrawingSupply(2L,"D-1","膜片","OUTSOURCE","件","P-01",false));
+    var evidence = new ManufacturingNodeEvidence("膜片","D-1",BigDecimal.ONE,null,null,"板料",null,"MATCHED",
+        List.of(new ManufacturingScrap("S-01","废料","千克")),true,false,true);
+    var raw = new RawMaterial("RAW","2",5L,"DRAW-F:P-01","R-01",null,null,BigDecimal.ONE,"千克",null,
+        null,null,evidence);
+    var manufacturing = new Manufacturing(List.of(raw),null,supplies);
+    var demands = TechnicalDataDrawingPriceInputs.from(manufacturing).stream().filter(row -> !row.code().equals("R-01")).toList();
+    var entries = new ArrayList<PriceItem>();
+    var requests = new LinkedHashSet<MonthlyPriceRequest>();
+    for (int i=0; i<demands.size(); i++) {
+      var demand = demands.get(i);
+      var original = fixture.materials().get(i);
+      var price = BigDecimal.valueOf(10-i*3L);
+      entries.add(new PriceItem("ROW"+i,demand.code(),"210",demand.unit(),"CNY","FIXED",price,null,null,null,
+          null,null,null,demand.specification(),demand.name()));
+      jdbc.update("UPDATE lp_quote_tech_price_claim SET material_code=?,price_unit=? WHERE material_code=?",demand.code(),demand.unit(),original);
+      jdbc.update("UPDATE lp_price_fixed_item SET material_code=?,spec_model=?,technical_item_key=?,unit=?,fixed_price=? WHERE material_code=?",
+          demand.code(),demand.specification(),"ROW"+i,demand.unit(),price,original);
+      requests.add(new MonthlyPriceRequest(new MonthlyPriceFamilyKey(context().month(),"COMMERCIAL",demand.code(),demand.specification(),
+          demand.unit(),"CNY",TaxBasis.EXCLUDED,null),"210",NonCuConditions.empty(),BigDecimal.ONE));
+    }
+    for (long id : List.of(fixture.personal(),fixture.effective())) {
+      jdbc.update("UPDATE lp_quote_tech_data_version SET manufacturing_json=? WHERE id=?",content.manufacturingJson(manufacturing),id);
+      reseal(id,content.pricesJson(new Prices(entries)));
+    }
+    var selected = source.read(context(), requests);
+    assertThat(selected.problems()).isEmpty();
+    for (var request : requests) assertThat(selected.values().get(request).selection().fact().price())
+        .isEqualByComparingTo(entries.stream().filter(e -> e.materialNo().equals(request.materialCode())).findFirst().orElseThrow().unitPrice());
+    var purchase = requests.iterator().next();
+    var wrongUnit = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(context().month(),"COMMERCIAL",purchase.materialCode(),
+        purchase.family().specification(),"公斤","CNY",TaxBasis.EXCLUDED,null),"210",NonCuConditions.empty(),BigDecimal.ONE);
+    assertThat(source.read(context(),Set.of(wrongUnit)).values()).isEmpty();
+    jdbc.update("UPDATE lp_quote_tech_product SET effective_version_id=NULL WHERE id=?",fixture.product());
+    assertThat(source.read(context(), requests).values()).isEmpty();
+  }
+
   @Test void anotherOrganizationProbeDoesNotTurnAnEditablePriceGapIntoAnInvalidSource() {
     var fixture=fixed(1,false);
     jdbc.update("UPDATE lp_quote_tech_task SET task_status='IN_PROGRESS' WHERE id=?",fixture.task());

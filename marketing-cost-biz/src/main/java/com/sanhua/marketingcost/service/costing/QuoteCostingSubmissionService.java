@@ -11,15 +11,17 @@ import org.springframework.stereotype.Service;
 public class QuoteCostingSubmissionService {
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.technicaldata.AcceptedBarePackaging acceptedPackages;
+  private final com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval;
   private final JdbcTemplate jdbc;
   private final TechnicalDataOaWorkflowRepository workflows;
   private final OaMessageCodec codec;
 
   public QuoteCostingSubmissionService(JdbcTemplate jdbc, TechnicalDataOaWorkflowRepository workflows,
-      OaMessageCodec codec) {
+      OaMessageCodec codec, com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval) {
     this.jdbc = jdbc;
     this.workflows = workflows;
     this.codec = codec;
+    this.drawingApproval = drawingApproval;
   }
 
   public boolean hasPendingSubmissions(long formId) {
@@ -104,6 +106,7 @@ public class QuoteCostingSubmissionService {
   }
 
   public void requireAccepted(long formId, Long itemId) {
+    drawingApproval.requireForPublication(formId, itemId);
     requireSubmitted(formId, itemId);
     // 明确退回失败仍可使用原结果；发送中/回执未知时不能同时推动成本提交流程。
     if (Boolean.TRUE.equals(jdbc.queryForObject("""

@@ -107,6 +107,37 @@ class MonthlyPreparationFinanceProjectionTest {
     assertThat(source.getInputSnapshotJson()).isEqualTo(original);
   }
 
+  @Test void boardProjectionUsesTheQuotationP0AndRevalidatesItBeforeCostSave() {
+    var request = request("BOARD", "220");
+    var ruleCalculation = Map.of("context", Map.of("financial", Map.of("scope",
+        Map.of("priceOrgCode", "220", "businessUnitType", "COMMERCIAL"))),
+        "factorBindings", Map.of("copper", Map.of("canonicalKey", "AVG|1#CU")));
+    var source = Map.of("sourceKind", "LINKED",
+        "source", Map.of("calculationJson", codec.unwrap(codec.encode(ruleCalculation))));
+    var fact = PriceFact.normal(d("10"), SourceEvidence.ofJson(codec.unwrap(codec.encode(source))), Set.of());
+    var selected = new Selection(1L, new MonthlyPriceCoverage(Set.of("220"), QuantityInterval.all(),
+        ConditionDomain.any()), fact);
+    var captured = inputs("P/BOARD", Map.of(request, selected), List.of(new Use("P/BOARD", request, d("2.5"))));
+    var oa = item("BOARD", MonthlyPreparationPrice.KIND, "2.5", "15");
+    oa.setPriceOrgCode("220");
+    oa.setMonthlyPriceId(1L);
+    oa.setMonthlyPricingType("NORMAL");
+    oa.setInputSnapshotJson(codec.encode(MonthlyPreparationPrice.of(
+        new QuotationPriceSession.Value(request, selected, d("11"), d("15")), "P/BOARD", d("2.5"))
+        .withInputs(captured)));
+    var finance = projection.project(oa);
+    assertThat(finance.getUnitPrice()).isEqualByComparingTo("11");
+    assertThat(finance.getAmount()).isEqualByComparingTo("27.5");
+    var validation = new MonthlyPreparationValidation(json, codec);
+    var pair = new MonthlyPriceScenarios.Pair(1L, fact.evidence().sha256(), d("11"), d("15"), "{}");
+    validation.validate(finance, true, captured.plan(), Map.of(1L, pair), "P/BOARD");
+    validation.validate(oa, false, captured.plan(), Map.of(1L, pair), "P/BOARD");
+    var changed = new MonthlyPriceScenarios.Pair(1L, fact.evidence().sha256(), d("12"), d("15"), "{}");
+    assertThatThrownBy(() -> validation.validate(finance, true, captured.plan(), Map.of(1L, changed), "P/BOARD"))
+        .hasMessageContaining("准备 P0");
+    assertThat(selected.fact().price()).isEqualByComparingTo("10");
+  }
+
   @Test void manufacturingCaptureExcludesSeparatelyPricedDescendantFee() {
     var source = make();
     var original = evidence.read(source);

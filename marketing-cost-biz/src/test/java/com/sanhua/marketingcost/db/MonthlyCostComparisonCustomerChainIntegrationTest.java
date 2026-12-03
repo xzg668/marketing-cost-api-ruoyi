@@ -54,7 +54,7 @@ class MonthlyCostComparisonCustomerChainIntegrationTest extends MonthlyRepriceCo
       var protectedVersions=jdbc.queryForList("SELECT * FROM lp_quote_cost_run_version ORDER BY id");
       jdbc.update("UPDATE oa_form SET customer=NULL WHERE id=?",sources.get(4).form());
       jdbc.update("UPDATE lp_price_fixed_item SET fixed_price=NULL WHERE material_code=?",sources.get(2).material());
-      var next=contracts.enqueue(unit,current);assertThat(next.getSourceCount()).isEqualTo(5);assertThat(next.getTotalCount()).isEqualTo(3);
+      var next=contracts.enqueue(unit,current);assertThat(next.getSourceCount()).isEqualTo(5);assertThat(next.getTotalCount()).isEqualTo(4);
       Long failed=null;
       for(var task:repriceMapper.tasks(next.getRepriceNo())) {
         var claimed=claimTask(next.getRepriceNo(),task.getId());
@@ -70,7 +70,14 @@ class MonthlyCostComparisonCustomerChainIntegrationTest extends MonthlyRepriceCo
       assertThat(a.baseline().amounts()).isEqualTo(a.comparison().amounts());assertThat(a.change()).isEqualTo(Change.UNCHANGED);
       var e=page.comparison().products().stream().filter(p->"E".equals(p.identity().customerValue())).findFirst().orElseThrow();
       assertThat(e.baseline()).isNotNull();assertThat(e.comparison()).isNull();assertThat(e.comparisonState().status()).isEqualTo("FAILED");
-      assertThat(page.comparison().products().stream().filter(p->!p.identity().matched()).count()).isEqualTo(1);
+      assertThat(page.comparison().products().stream().filter(p->"OA_NUMBER_FALLBACK".equals(p.identity().customerSource())))
+          .singleElement().satisfies(p->{
+            assertThat(p.identity().customerValue()).isNull();
+            assertThat(p.baselineState()).isNull();
+            assertThat(p.comparisonState().oaNo()).isEqualTo(sources.get(4).oa());
+            assertThat(p.comparison()).isNotNull();
+            assertThat(p.change()).isEqualTo(Change.MONTH_MISSING);
+          });
       var evidence=java.nio.file.Path.of(System.getProperty("reprice.test.evidence"));
       try(var export=exports.export(request)){java.nio.file.Files.copy(export.path(),evidence.resolve("before-repair.xlsx"));}
       assertThat(failed).isNotNull();

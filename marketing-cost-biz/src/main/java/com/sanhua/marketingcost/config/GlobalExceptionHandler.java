@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.config;
 
 import cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -139,6 +140,12 @@ public class GlobalExceptionHandler {
                 ex.oaFormItemId(), ex.accountingMonth(), ex.errorCode());
         return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(),
                 ex.errorCode() + ": " + ex.getMessage());
+    }
+
+    @ExceptionHandler(QuotationBlocked.class)
+    @ResponseStatus(HttpStatus.LOCKED)
+    public CommonResult<Void> handleQuotationBlocked(QuotationBlocked ex) {
+        return CommonResult.error(HttpStatus.LOCKED.value(), ex.getMessage());
     }
 
     @ExceptionHandler(Exception.class)

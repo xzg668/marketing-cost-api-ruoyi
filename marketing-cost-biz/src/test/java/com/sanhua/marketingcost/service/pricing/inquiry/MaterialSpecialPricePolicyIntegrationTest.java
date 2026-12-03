@@ -49,7 +49,8 @@ class MaterialSpecialPricePolicyIntegrationTest {
     var withdrawalSql = new ClassPathResource("db/V399__individual_price_withdrawal.sql")
         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
     for (String line : withdrawalSql.lines().toList()) {
-      if (line.startsWith("ALTER TABLE ") && line.contains("row_voided")) db.jdbc.execute(line);
+      if (line.startsWith("ALTER TABLE ") && line.contains("row_voided")
+          && !line.startsWith("ALTER TABLE lp_inquiry_rule ")) db.jdbc.execute(line);
     }
     db.jdbc.execute("""
         CREATE TABLE ods_sy_v_mm_material_order_price_cg05_df(
@@ -177,12 +178,176 @@ class MaterialSpecialPricePolicyIntegrationTest {
     assertThat(prices.readByIds("COMMERCIAL",Set.of(old.monthlyPriceId())).get(old.monthlyPriceId())).isEqualTo(old);
     assertThat(prices.resolveCandidates(context("2026-12"),Set.of(request(code,"2026-12"))).problems().values()).anySatisfy(problem->assertThat(problem.message()).contains("2026-12"));
   }
-  @Test void currentMonthMustBeImportedIndependentlyForEachMaterial()throws Exception {
-    String code="339950198";rule(code,"CURRENT_MONTH");publish("2026-10",code,"9");
-    var request=request(code,"2026-11");
-    assertThat(prices.resolveCandidates(context("2026-11"),Set.of(request)).problems()).containsKey(request);
-    publish("2026-11",code,"23.45");
-    assertThat(prices.resolveCandidates(context("2026-11"),Set.of(request)).values().get(request).selection().fact().price()).isEqualByComparingTo("23.45");
+
+  @Test void confirmedFixedFeeReportsSupplierReviewAcrossTaxVariantsAndNeverFallsBackToOrder() {
+    String code = "201305439";
+    db.jdbc.update("""
+        INSERT INTO lp_price_fixed_item(material_code,business_unit_type,org_code,source_type,supplier_code,
+          supplier_name,fixed_price,tax_included,pricing_month,source_system,unit,spec_model,effective_from,effective_to,remark,created_at,updated_at)
+        VALUES(?,'COMMERCIAL','210','PURCHASE_FIXED','S000108','供应商一',28.74,0,'','SRM','只','VPF100-009001',
+          '2026-07-01','2027-06-30','固定价GDJGCG05202606050005',NOW(),NOW()),
+          (?,'COMMERCIAL','210','PURCHASE_FIXED','S001285','供应商二',23,0,'','SRM','只','VPF100-009001',
+          '2026-11-01','2027-05-01','固定价GDJGCG05202611160008',NOW(),NOW())
+        """, code, code);
+    db.jdbc.update("""
+        INSERT INTO ods_sy_v_mm_material_order_price_cg05_df VALUES(477,'浙江三花商用制冷有限公司',
+          ?,'VPF100-009001','S000108','供应商一','只',19.9115,NULL,NULL,'DDJGCG05202609090006','2026-11-25')
+        """, code);
+    var reader = new MonthlyQuotationPrices(prices, mock(HouseholdMonthlyPriceSource.class,
+        withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
+    ReflectionTestUtils.setField(reader, "specialPolicies", policies);
+    var item = new MonthlyQuotationPrices.Item(code, "210", "只", "VPF100-009001", null, null,
+        NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
+    var decemberContext = context("2026-12");
+    var previousRequest = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(decemberContext.month(), "COMMERCIAL",
+        code, "VPF100-009001", "只", "CNY", TaxBasis.EXCLUDED, null), "210", NonCuConditions.empty(), BigDecimal.ONE);
+    var inheritedReviews = new SupplierPriceReviewContext(1L).withRepriceProcessingFeeSources(Map.of(
+        SupplierPriceReviewContext.ProcessingFeeScope.of(previousRequest),
+        new SupplierPriceReviewContext.ProcessingFeePreference(99L, "FIXED")));
+    var inheritedContext = new Context("COMMERCIAL", decemberContext.oaNo(), 1L, "TOP", decemberContext.month(),
+        decemberContext.priceAsOfTime(), "test", "210", inheritedReviews, null);
+    var inherited = reader.read(inheritedContext, List.of(item)).problems().get(item);
+    assertThat(inherited.reason()).isEqualTo(Failure.WAITING);
+    assertThat(inherited.message()).contains("SRM固定价", "供货比率");
+    db.jdbc.update("""
+        INSERT INTO lp_material_price_type(business_unit_type,period,price_org_code,material_code,
+          material_name,price_type,priority,special_rule,price_refresh_mode,price_usage,rule_enabled)
+        VALUES('COMMERCIAL',NULL,'210',?,'电机','FIXED',1,2,'LATEST_VALID','OUTSOURCE_PROCESS_FEE',1)
+        """, code);
+    var november = reader.read(context("2026-11"), List.of(item));
+    assertThat(november.values().get(item).candidate().selection().fact().price()).isEqualByComparingTo("28.74");
+    var december = reader.read(context("2026-12"), List.of(item));
+    assertThat(december.values()).isEmpty();
+    var issue = december.problems().get(item);
+    assertThat(issue.reason()).isEqualTo(Failure.WAITING);
+    assertThat(issue.message()).contains("SRM固定价", "供货比率").doesNotContain("缺少已确认", "没有适用");
+    db.jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?", code);
+    var missing = reader.read(context("2026-12"), List.of(item));
+    assertThat(missing.values()).isEmpty();
+    assertThat(missing.problems().get(item).reason()).isEqualTo(Failure.SPECIAL_PRICE_REQUIRED);
+    assertThat(missing.problems().get(item).message()).contains("缺少已确认的适用SRM固定价");
+  }
+
+  @Test void repriceInheritsFeeSourceAndReadsTheTargetMonthAmount() {
+    String code = "REPRICE-FEE-CHOICE";
+    db.jdbc.update("""
+        INSERT INTO lp_price_fixed_item(material_code,business_unit_type,org_code,source_type,supplier_code,
+          supplier_name,fixed_price,tax_included,pricing_month,source_system,unit,effective_from,effective_to,
+          remark,created_at,updated_at)
+        VALUES(?,'COMMERCIAL','210','PURCHASE_FIXED','S002074','电镀厂',35,0,'','SRM','只',
+          '2026-12-01','2026-12-31','固定价GDJGCG05202611250006',NOW(),NOW())
+        """, code);
+    db.jdbc.update("""
+        INSERT INTO ods_sy_v_mm_material_order_price_cg05_df VALUES(476,'浙江三花商用制冷有限公司',
+          ?,'阀座电镀','S002074','电镀厂','只',15,NULL,NULL,'DDJGCG05202611250006','2026-11-25')
+        """, code);
+    var quotation = new MonthlyQuotationPrices(prices, mock(HouseholdMonthlyPriceSource.class,
+        withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
+    ReflectionTestUtils.setField(quotation, "specialPolicies", policies);
+    ReflectionTestUtils.setField(quotation, "processingFeeReview", new ProcessingFeePriceReview(fixed, ods, codec));
+    var fee = new MonthlyQuotationPrices.Item(code, "210", "只", null, TaxBasis.EXCLUDED, null,
+        NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
+    var ordinary = context("2026-12");
+    assertThat(quotation.read(ordinary, List.of(fee)).problems().get(fee).reason())
+        .isEqualTo(Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED);
+    var reviews = new SupplierPriceReviewContext(ordinary.oaFormItemId()).withRepriceProcessingFeeSources(Map.of(
+        SupplierPriceReviewContext.ProcessingFeeScope.of(request(code, "2026-12")),
+        new SupplierPriceReviewContext.ProcessingFeePreference(99L, "FIXED")));
+    var monthly = new Context(ordinary.businessUnitType(), ordinary.oaNo(), ordinary.oaFormItemId(),
+        ordinary.productCode(), ordinary.month(), ordinary.priceAsOfTime(), ordinary.actor(),
+        ordinary.consumerOrg(), reviews, ordinary.annualUsage());
+    var fresh = quotation.read(monthly, List.of(fee));
+    assertThat(fresh.problems()).isEmpty();
+    var selected = fresh.values().get(fee).candidate().selection();
+    assertThat(selected.fact().price()).isEqualByComparingTo("35");
+    assertThat(selected.fact().evidence().json()).contains("\"sourceKind\":\"PURCHASE_FIXED\"",
+        "\"repriceProcessingFeeSource\":{\"sourceCostVersionId\":99,\"sourceType\":\"FIXED\"}");
+    db.jdbc.update("UPDATE lp_price_fixed_item SET effective_to='2026-12-02' WHERE material_code=?", code);
+    assertThat(quotation.read(monthly, List.of(fee)).problems().get(fee).message())
+        .contains("原结账来源SRM固定价在目标月没有适用价格");
+    var legacyReviews = new SupplierPriceReviewContext(ordinary.oaFormItemId()).withRepriceProcessingFeeSources(Map.of(
+        SupplierPriceReviewContext.ProcessingFeeScope.of(request(code, "2026-12")),
+        new SupplierPriceReviewContext.ProcessingFeePreference(98L, "FIXED", true)));
+    var legacyMonthly = new Context(ordinary.businessUnitType(), ordinary.oaNo(), ordinary.oaFormItemId(),
+        ordinary.productCode(), ordinary.month(), ordinary.priceAsOfTime(), ordinary.actor(),
+        ordinary.consumerOrg(), legacyReviews, ordinary.annualUsage());
+    var legacy = quotation.read(legacyMonthly, List.of(fee));
+    assertThat(legacy.problems()).isEmpty();
+    var legacyPrice = legacy.values().get(fee).candidate().selection().fact();
+    assertThat(legacyPrice.price()).isEqualByComparingTo("35");
+    assertThat(legacyPrice.evidence().json()).contains("\"legacyFixedPriceFallback\":true");
+    db.jdbc.update("UPDATE lp_price_fixed_item SET effective_from='2027-01-01' WHERE material_code=?", code);
+    assertThat(quotation.read(legacyMonthly, List.of(fee)).problems()).containsKey(fee);
+    db.jdbc.update("UPDATE lp_price_fixed_item SET effective_from='2026-12-01' WHERE material_code=?", code);
+    db.jdbc.update("UPDATE lp_price_fixed_item SET effective_to='2026-12-31' WHERE material_code=?", code);
+    db.jdbc.update("""
+        INSERT INTO lp_material_price_type(business_unit_type,period,price_org_code,material_code,
+          material_name,price_type,priority,special_rule,price_refresh_mode,price_usage,rule_enabled)
+        VALUES('COMMERCIAL',NULL,'210',?,'阀座','ORDER',1,2,'LATEST_VALID','OUTSOURCE_PROCESS_FEE',1)
+        """, code);
+    assertThat(quotation.read(monthly, List.of(fee)).values().get(fee).candidate().selection().fact().price())
+        .isEqualByComparingTo("15");
+    db.jdbc.update("UPDATE lp_material_price_type SET rule_enabled=0 WHERE material_code=?", code);
+    assertThat(quotation.read(monthly, List.of(fee)).problems().get(fee).reason())
+        .isEqualTo(Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED);
+  }
+  @Test void currentMonthNeedsAnEffectiveInquiryBeforeFirstCosting()throws Exception {
+    String code="339950198";rule(code,"CURRENT_MONTH");publish("2032-01",code,"9");
+    var request=request(code,"2032-02");
+    assertThat(prices.resolveCandidates(context("2032-02"),Set.of(request)).problems()).containsKey(request);
+    publish("2032-02",code,"23.45");
+    assertThat(prices.resolveCandidates(context("2032-02"),Set.of(request)).values().get(request).selection().fact().price()).isEqualByComparingTo("23.45");
+  }
+
+  @Test void refreshedInquiryMergesNineOverlapsOneCarriedFormulaAndOneNewRow() throws Exception {
+    String prior = "2031-11", target = "2031-12";
+    String carried = "MONTHLY-INQUIRY-LINKED";
+    db.publishFinance(prior, "CU_90000");
+    var original = InquiryWorkbookParserTest.edit(book -> {
+      var sheet = book.getSheetAt(0);
+      sheet.getRow(1).getCell(0).setCellValue(carried);
+      var price = sheet.getRow(1).getCell(21);
+      price.setCellFormula("((Y1*0.15+Y2*0.1+Y3*0.75*1.05)*1.02+0.1+L2)*K2/1000/1.13");
+      price.setCellValue(66.24497719995264);
+    });
+    var previous = db.importFile(prior, original);
+    rule(carried, "CURRENT_MONTH");
+    var oldRequest = request(carried, prior);
+    var old = adopt(oldRequest, prices.resolveCandidates(context(prior), Set.of(oldRequest))
+        .values().get(oldRequest).selection());
+    var oldRows = new ArrayList<String[]>();
+    var newRows = new ArrayList<String[]>();
+    for (int index = 1; index <= 9; index++) {
+      String code = "MONTHLY-INQUIRY-OVERLAP-" + index;
+      oldRows.add(MonthlyInquiryPriceIntegrationTest.fixed(code, "", "", "10"));
+      newRows.add(MonthlyInquiryPriceIntegrationTest.fixed(code, "", "", "12"));
+    }
+    newRows.add(MonthlyInquiryPriceIntegrationTest.fixed("MONTHLY-INQUIRY-NEW", "", "", "15"));
+    db.importFile(prior, MonthlyInquiryPriceIntegrationTest.fixedRows(oldRows.toArray(String[][]::new)));
+    db.publishFinance(target, "CU_100000");
+    db.importFile(target, MonthlyInquiryPriceIntegrationTest.fixedRows(newRows.toArray(String[][]::new)));
+    // A correction to the older month arrives after the target workbook.
+    publish(prior, "MONTHLY-INQUIRY-OVERLAP-1", "999");
+    db.refresh.refresh("COMMERCIAL", target, "MONTHLY_REPRICE", "director");
+    var sourceRows = db.prices(target).stream()
+        .filter(row -> row.source().rule().materialCode().startsWith("MONTHLY-INQUIRY-")).toList();
+    assertThat(sourceRows).hasSize(11);
+    assertThat(sourceRows.stream().filter(row -> row.source().rule().materialCode().contains("OVERLAP")))
+        .hasSize(9).allSatisfy(row -> {
+          assertThat(row.source().sourceMonth()).isEqualTo(target);
+          assertThat(row.price()).isEqualByComparingTo("12");
+        });
+    var targetRequest = request(carried, target);
+    var refreshed = prices.resolveCandidates(context(target), Set.of(targetRequest));
+    assertThat(refreshed.problems()).isEmpty();
+    var selected = refreshed.values().get(targetRequest).selection();
+    assertThat(selected.fact().price()).isNotEqualByComparingTo(old.fact().price());
+    assertThat(selected.fact().evidence().json()).contains("\"financeMonth\":\"2031-12\"",
+        "\"effectivePriceMonth\":\"2031-12\"", "\"sourceMonth\":\"2031-11\"");
+    var adopted = adopt(targetRequest, selected);
+    assertThat(prices.lookup(Set.of(targetRequest)).values().get(targetRequest)).isEqualTo(adopted);
+    assertThat(prices.readByIds("COMMERCIAL", Set.of(old.monthlyPriceId()))).containsValue(old);
+    assertThat(db.service.original("COMMERCIAL", previous.batchId()).bytes()).isEqualTo(original);
   }
   @Test void carryForwardUsesCurrentMonthThenLatestHistoricalMonthAndNeverAFutureMonth()throws Exception {
     String code="SPECIAL-CARRY";rule(code,"LATEST_VALID");publish("2026-10",code,"10");publish("2026-11",code,"11");publish("2026-09",code,"99");publish("2027-01",code,"999");

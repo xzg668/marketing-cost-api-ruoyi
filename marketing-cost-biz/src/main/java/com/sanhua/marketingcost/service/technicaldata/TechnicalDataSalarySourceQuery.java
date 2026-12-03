@@ -63,8 +63,9 @@ public class TechnicalDataSalarySourceQuery {
     var masters = materials.selectByLatestBatchAndCodes(codes, null, materialOrg(task));
     return codes.stream().map(code -> {
       var issues = new ArrayList<String>();
-      var direct = "UPLOAD".equals(entryMode) ? null : item(rows, code, "DIRECT", year, issues);
-      var indirect = item(rows, code, "INDIRECT", year, issues);
+      boolean upload = "UPLOAD".equals(entryMode);
+      var direct = upload ? null : item(rows, code, "DIRECT", year, true, issues);
+      var indirect = item(rows, code, "INDIRECT", year, upload, issues);
       var found = masters.stream().filter(row -> code.equalsIgnoreCase(row.getMaterialCode())).toList();
       if (found.size() > 1) issues.add("参考成品存在多个有效料品档案，请核实公共资料");
       var master = found.size() == 1 ? found.getFirst() : null;
@@ -76,10 +77,11 @@ public class TechnicalDataSalarySourceQuery {
   }
 
   private TechnicalDataSalaryCmsSource.Item item(List<CmsCostSourceEffective> sources, String code,
-      String laborType, int year, List<String> issues) {
+      String laborType, int year, boolean required, List<String> issues) {
     var rows = sources.stream().filter(row -> code.equalsIgnoreCase(row.getParentCode())
         && ("SALARY_" + laborType).equals(row.getSourceType())).toList();
     String label = "DIRECT".equals(laborType) ? "直接人工工资" : "辅助人员工资";
+    if (rows.isEmpty() && !required) return null;
     if (rows.size() != 1) {
       issues.add(rows.isEmpty() ? "参考成品缺少" + label : "参考成品的" + label + "存在重复生效来源");
       return null;

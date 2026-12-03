@@ -67,10 +67,20 @@ public class TechnicalBomPreparationSource {
 
   @Transactional
   public QuoteBomMonthlySnapshot snapshot(Long itemId,String month,String businessUnit,String organization,String customer,String packageMethod) {
+    return resolveSnapshot(itemId, month, businessUnit, organization, customer, packageMethod, true);
+  }
+
+  @Transactional(readOnly = true)
+  public QuoteBomMonthlySnapshot existingSnapshot(Long itemId,String month,String businessUnit,String organization,String customer,String packageMethod) {
+    return resolveSnapshot(itemId, month, businessUnit, organization, customer, packageMethod, false);
+  }
+
+  private QuoteBomMonthlySnapshot resolveSnapshot(Long itemId,String month,String businessUnit,String organization,String customer,String packageMethod,boolean prepare) {
     var product=repository.findActiveProduct(itemId,month).orElse(null); if(product==null) return null;
     var task=repository.findTask(product.getTaskId()).orElseThrow();
     var context=contexts.read(task,product).context();
     var current=saved.read(context); if(current==null) return null;
+    if (!prepare && !submitted(product,current)) return null;
     if(!Objects.equals(businessUnit,context.businessUnitType())||!Objects.equals(organization,context.priceOrgCode()))
       throw new IllegalArgumentException("完整BOM组织与本次核算不一致");
     var available=absence.read(context);
@@ -82,7 +92,7 @@ public class TechnicalBomPreparationSource {
     Long versionId=approvals.requireSource(context,owner).version().getId();
     String batch="TB:"+versionId+":"+current.fingerprint().substring(0,32);
     String status="SUCCESS";
-    items.selectForCostingWrite(itemId);
+    if (prepare) items.selectForCostingWrite(itemId);
     var found=snapshots.selectList(Wrappers.<QuoteBomMonthlySnapshot>lambdaQuery()
         .eq(QuoteBomMonthlySnapshot::getSourceOaFormItemId,itemId).eq(QuoteBomMonthlySnapshot::getCostPeriodMonth,month)
         .eq(QuoteBomMonthlySnapshot::getPriceOrgCode,organization).eq(QuoteBomMonthlySnapshot::getBusinessUnitType,businessUnit)
@@ -95,6 +105,7 @@ public class TechnicalBomPreparationSource {
         throw new IllegalStateException("完整技术BOM快照不完整，请核实保存依据");
       return found.getFirst();
     }
+    if (!prepare) return null;
     var now=LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var rows=rows(current.bom(),versionId,batch,now);
     var result=new QuoteBomMonthlySnapshot(); result.setProductCode(context.productCode()); result.setPriceOrgCode(organization);

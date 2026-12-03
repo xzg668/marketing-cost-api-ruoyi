@@ -34,32 +34,46 @@ public final class OriginalLinkedRuleCalculator {
   /** Restore proven bindings in memory and retain the exact adopted financial result. */
   public static QuotationInputs quotationInputs(OriginalLinkedRuleCalculator calculator,
       PriceLinkedItem item, Rule saved, PriceFactorContext context) {
-    if (calculator.sources == null || item.getSourceUploadBatchId() == null)
+    String month = context.months().requestedMonth();
+    Rule rule = OriginalLinkedFactorPeriod.forMonth(saved, month);
+    if (rule != saved && calculator.finance != null && rule.factors().values().stream()
+        .anyMatch(input -> !context.financial().factors().containsKey(input.canonicalKey())))
+      return calculator.quotationInputsForMonth(item, rule, calculator.completeContext(context));
+    return calculator.quotationInputsForMonth(item, rule, context);
+  }
+
+  private QuotationInputs quotationInputsForMonth(PriceLinkedItem item, Rule saved, PriceFactorContext context) {
+    if (sources == null || item.getSourceUploadBatchId() == null)
       return new QuotationInputs(saved, context);
-    return calculator.restoreQuotationInputs(item, saved, context);
+    return restoreQuotationInputs(item, saved, context);
   }
 
   private QuotationInputs restoreQuotationInputs(PriceLinkedItem item, Rule saved, PriceFactorContext context) {
-    Rule restored = sources.restoreQuotationFactors(item, saved);
+    String month = context.months().requestedMonth();
+    Rule restored = OriginalLinkedFactorPeriod.usesMonthlyPowder(saved, month)
+        ? sources.restoreQuotationFactors(item, saved, month) : sources.restoreQuotationFactors(item, saved);
     if (restored == saved) return new QuotationInputs(saved, context);
     var captured = context.financial();
     if (restored.factors().values().stream().anyMatch(factor -> !captured.factors().containsKey(factor.canonicalKey()))) {
-      var scope = captured.scope();
-      var full = finance.readCaptured(captured.batchId(), captured.revision(), scope.businessUnitType(),
-          scope.priceOrgCode(), scope.priceMonth(), scope.schemeCode(), scope.condition());
-      for (var entry : captured.factors().entrySet()) {
-        var prior = entry.getValue();
-        var source = full.required(entry.getKey());
-        if (!java.util.Objects.equals(source.monthlyPriceId(), prior.monthlyPriceId())
-            || source.price().compareTo(prior.price()) != 0 || !source.unit().equals(prior.unit())
-            || source.taxIncluded() != prior.taxIncluded())
-          throw new IllegalArgumentException("保存的财务因素与原发布不一致：" + entry.getKey());
-      }
-      var restoredContext = new PriceFactorContext(context.materialCode(), context.months(), full,
-          context.customerCopperPricePerTon(), context.boardInputs(), context.customerZincPricePerTon(), context.customerMaterialPrices());
-      return checkedQuotationInputs(saved, restored, context, restoredContext);
+      return checkedQuotationInputs(saved, restored, context, completeContext(context));
     }
     return checkedQuotationInputs(saved, restored, context, context);
+  }
+
+  private PriceFactorContext completeContext(PriceFactorContext context) {
+    var captured = context.financial();
+    var scope = captured.scope();
+    var full = finance.readCaptured(captured.batchId(), captured.revision(), scope.businessUnitType(),
+        scope.priceOrgCode(), scope.priceMonth(), scope.schemeCode(), scope.condition());
+    for (var entry : captured.factors().entrySet()) {
+      var prior = entry.getValue();
+      var source = full.required(entry.getKey());
+      if (!java.util.Objects.equals(source.monthlyPriceId(), prior.monthlyPriceId())
+          || source.price().compareTo(prior.price()) != 0 || !source.unit().equals(prior.unit())
+          || source.taxIncluded() != prior.taxIncluded())
+        throw new IllegalArgumentException("保存的财务因素与原发布不一致：" + entry.getKey());
+    }
+    return context.withFinancialSnapshot(full);
   }
 
   private QuotationInputs checkedQuotationInputs(Rule saved, Rule restored, PriceFactorContext before,
@@ -72,6 +86,13 @@ public final class OriginalLinkedRuleCalculator {
   }
 
   public Result calculate(Rule rule, PriceFactorContext context) {
+    return calculate(rule, context, (key, unit) -> context.requiredPrice(key, unit, true));
+  }
+
+  /** Evaluate the same original rule when quotation factors come from two organizations. */
+  public Result calculate(Rule rule, PriceFactorContext context,
+      java.util.function.BiFunction<String, com.sanhua.marketingcost.service.pricing.FactorPriceUnit, BigDecimal> factorPrice) {
+    rule = OriginalLinkedFactorPeriod.forMonth(rule, context.months().requestedMonth());
     var identity = rule.identity();
     var scope = context.financial().scope();
     if (!identity.materialCode().equals(context.materialCode())
@@ -85,7 +106,7 @@ public final class OriginalLinkedRuleCalculator {
           .forEach(
               (variable, factor) ->
                   inputs.put(
-                      variable, context.requiredPrice(factor.canonicalKey(), factor.unit(), true)));
+                      variable, factorPrice.apply(factor.canonicalKey(), factor.unit())));
       BigDecimal sourceResult = ExpressionEvaluator.evaluate(rule.compiled().expression(), inputs);
       if (sourceResult == null) throw new IllegalArgumentException("公式计算结果为空");
       BigDecimal priceExcludingTax =

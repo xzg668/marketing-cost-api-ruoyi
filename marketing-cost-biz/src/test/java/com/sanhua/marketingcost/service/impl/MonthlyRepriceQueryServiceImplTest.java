@@ -292,7 +292,7 @@ class MonthlyRepriceQueryServiceImplTest {
     org.mockito.Mockito.verify(resultMapper).pageSources(1001L, 11L, null, 429496729200L, 200);
     result.setReuseBatchId(1002L);
     assertThatThrownBy(() -> service.pageSources("MRP-001", 11L, 1, 20))
-        .hasMessageContaining("固定客户身份");
+        .hasMessageContaining("原报价身份");
   }
 
   @Test void sourceReadUsesExistingUnitAndPublicationPermissions() {
@@ -317,7 +317,7 @@ class MonthlyRepriceQueryServiceImplTest {
     result.setContractVersion(2);
     assertThatThrownBy(() -> service.listCostItems("MRP-001", 11L)).hasMessageContaining("不支持");
     result.setContractVersion(1); result.setCustomerIdentitySource(null); batch.setScopeVersion(1);
-    assertThatThrownBy(() -> service.listCostItems("MRP-001", 11L)).hasMessageContaining("固定客户身份");
+    assertThatThrownBy(() -> service.listCostItems("MRP-001", 11L)).hasMessageContaining("原报价身份");
     org.mockito.Mockito.verifyNoInteractions(partItemMapper, costItemMapper, savedCosts);
   }
 

@@ -171,15 +171,20 @@ public class MonthlyCostComparisonExcel {
         else cell.setCellValue(number.doubleValue());
       } else if(value instanceof LocalDateTime date)cell.setCellValue(date);
       else if(value!=null)cell.setCellValue(value.toString());
-      if(total && col.key().equals("oa") && (!product.identity().matched()
+      if(total && col.key().equals("oa") && (product.identity().byOriginalOaLine() || !product.identity().matched()
           || product.baseline()==null || product.comparison()==null)) {
         var details=new StringBuilder();
-        if(!product.identity().matched())details.append("客户身份缺失，无法匹配\n");
+        if(product.identity().byOriginalOaLine())details.append("按原 OA 产品行配对\n");
+        else if(!product.identity().matched())details.append("客户身份缺失，无法匹配\n");
         else details.append("客户：").append(product.identity().customerValue()).append('\n');
         for(var state:new MonthlyCostComparisonScope.Selected[]{product.baselineState(),product.comparisonState()}) {
-          if(state!=null)details.append(state.pricingMonth()).append("：").append(status(state.status()))
-              .append("；采用OA：").append(state.oaNo()).append("；来源数：").append(state.sourceCount())
-              .append(state.reason()==null?"":"；"+state.reason()).append('\n');
+          if(state!=null) {
+            details.append(state.pricingMonth()).append("：").append(status(state.status()))
+                .append("；采用OA：").append(state.oaNo());
+            if(product.identity().byOriginalOaLine())details.append(" / ").append(state.oaFormItemId());
+            details.append("；来源数：").append(state.sourceCount())
+                .append(state.reason()==null?"":"；"+state.reason()).append('\n');
+          }
         }
         comment(cell,details.toString());
       }
@@ -206,7 +211,7 @@ public class MonthlyCostComparisonExcel {
   }
   private static String status(String value){return switch(value){
     case "SUCCESS"->"已核算";case "FAILED"->"核算失败";case "PENDING"->"等待核算";case "RUNNING"->"正在核算";
-    case "WAIT_CUSTOMER"->"客户待完善";case "DATA_ISSUE"->"资料异常";default->value;};}
+    case "PENDING_ADMISSION"->"待补入调价";case "WAIT_CUSTOMER"->"客户待完善";case "DATA_ISSUE"->"资料异常";default->value;};}
   private Object monthValue(Object source,String key) {
     if(source==null)return null;
     Map<Metric,BigDecimal> amounts;String unit,property,wage,unapproved;LocalDateTime completed;BigDecimal cu,loss;

@@ -12,7 +12,6 @@ import com.sanhua.marketingcost.service.ProductCostingPipeline;
 import com.sanhua.marketingcost.service.QuoteBatchCostRunService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingProductQuery;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataGapStatusQuery;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -128,7 +127,6 @@ public class QuoteCostingPreparationService {
       throw new IllegalArgumentException("所选产品不属于当前报价单");
     }
     Long itemId = request.itemId();
-    var selectedItems = itemId == null ? items : List.of(itemId);
     access.requireCosting(formId);
     if (itemId == null) {
       repriceLock.assertCostRunAllowed(oaNo);
@@ -149,32 +147,23 @@ public class QuoteCostingPreparationService {
       lifecycle.prepareSubmittedMaterials(formId, itemId);
       technicalSubmissions.beginReview(formId, actorId, itemId);
     });
-    List<ProductCostingResult> checks = new ArrayList<>();
-    for (long selectedItemId : selectedItems) {
-      checks.add(pipeline.prepare(new ProductCostingRequest(oaNo, selectedItemId, month, operatorName, request.force())));
-    }
-    if (checks.stream().anyMatch(check -> !"READY".equals(check.getPipelineStatus()))) {
+    var command = new ProductCostingRequest(oaNo, itemId, month, operatorName, request.force());
+    var checkResult = pipeline.prepare(command);
+    List<ProductCostingResult> checks = List.of(checkResult);
+    if (!"READY".equals(checkResult.getPipelineStatus())) {
       var current = state(oaNo, itemId);
-      long failed =
-          checks.stream().filter(check -> "FAILED".equals(check.getPipelineStatus())).count();
-      String message =
-          failed > 0
-              ? failed + " 个产品检查发生系统错误，请重试核算；具体原因见产品检查结果"
-              : itemId == null ? "整单资料尚未齐全，请处理缺口；需补录的产品可到补录工作台分派" : "本产品资料尚未齐全，请处理缺口；需补录时可到补录工作台分派";
+      boolean failed = "FAILED".equals(checkResult.getPipelineStatus());
+      String message = failed ? "1 个产品检查发生系统错误，请重试核算；具体原因见产品检查结果"
+          : "本产品资料尚未齐全，请处理缺口；需补录时可到补录工作台分派";
+      var technical = checkResult.getTechnicalDataCheck();
       return new Outcome(
           new State(
               formId,
-              failed > 0 ? "FAILED" : "WAITING_INPUT",
+              failed ? "FAILED" : "WAITING_INPUT",
               current.oaState(),
               current.canCost(),
-              current.hasSupplement()
-                  || checks.stream()
-                      .anyMatch(
-                          check ->
-                              check.getTechnicalDataCheck() != null
-                                  && check.getTechnicalDataCheck().modules().stream()
-                                      .anyMatch(module -> module.required())),
-              selectedItems.size(),
+              current.hasSupplement() || (technical != null && technical.modules().stream().anyMatch(module -> module.required())),
+              1,
               message, current.supplements()),
           checks,
           null,
@@ -186,19 +175,15 @@ public class QuoteCostingPreparationService {
       if (!items.equals(activeItems(formId)) || !scope.equals(access.costingScope(formId))) {
         throw new IllegalArgumentException("整单需求或报价员办理状态已变化，请重新检查");
       }
-      var currentContexts = checks.stream().map(check -> contexts.resolve(
-          new ProductCostingRequest(oaNo, check.getOaFormItemId(), month, operatorName, false))).toList();
-      var currentRevisions = contexts.resolveRevisions(currentContexts);
-      for (var check : checks) {
-        if (!Objects.equals(check.getSourceRevision(), currentRevisions.get(check.getOaFormItemId()))) {
-          throw new IllegalArgumentException("产品 " + check.getProductCode() + " 的核算资料已变化，请重新检查");
-        }
+      var currentRevisions = contexts.resolveRevisions(List.of(contexts.resolve(command)));
+      if (!Objects.equals(checkResult.getSourceRevision(), currentRevisions.get(itemId))) {
+        throw new IllegalArgumentException("产品 " + checkResult.getProductCode() + " 的核算资料已变化，请重新检查");
       }
       technicalSubmissions.accept(formId, actorId, itemId);
     });
     access.requireCostPublication(formId, itemId);
     return new Outcome(state(oaNo, itemId), checks, null,
-        pipeline.execute(new ProductCostingRequest(oaNo, itemId, month, operatorName, request.force())));
+        pipeline.execute(command.afterPreparation(checkResult.getSourceRevision())));
   }
 
   /** 队列沿用单品完整审核链；其他产品待提交不阻断本产品。 */

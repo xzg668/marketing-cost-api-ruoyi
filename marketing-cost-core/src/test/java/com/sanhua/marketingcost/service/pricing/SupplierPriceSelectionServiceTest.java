@@ -11,6 +11,7 @@ import com.sanhua.marketingcost.mapper.SupplierSupplyRatioMapper;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -21,6 +22,46 @@ class SupplierPriceSelectionServiceTest {
   private final SupplierPriceSelectionService service = new SupplierPriceSelectionService(ratios, decisions);
   private final SupplierPriceScope scope = new SupplierPriceScope("COMMERCIAL", "SAME-PRICE", 1L,
       "2026-10", LocalDate.of(2026, 10, 26), "210", "201350006", "FIXED");
+
+  @Test void repricingSelectsTheHighestEligibleCurrentPriceWhenRatiosCannotDecide() {
+    var candidates = List.of(candidate("A", "10"), candidate("B", "20"), candidate("C", "99"));
+    var history = new SupplierPriceReviewContext(1L).withRepriceHighestPriceScopes(Set.of(scope));
+    var inherited = service.selectPrepared(scope, candidates, List.of(ratio("C", "0")), null, history);
+    assertThat(inherited.rule()).isEqualTo("REPRICE_FALLBACK_HIGH");
+    assertThat(inherited.candidate().supplierCode()).isEqualTo("B");
+    assertThat(inherited.candidate().unitPrice()).isEqualByComparingTo("20");
+    assertThat(inherited.review()).isNull();
+  }
+
+  @Test void repricingHistoryPreservesCurrentRatioAndExplicitImportWait() {
+    var candidates = List.of(candidate("A", "10"), candidate("B", "20"));
+    var history = new SupplierPriceReviewContext(1L).withRepriceHighestPriceScopes(Set.of(scope));
+    var ratioSelection = service.selectPrepared(scope, candidates, List.of(ratio("A", ".8")), null, history);
+    assertThat(ratioSelection.rule()).isEqualTo("RATIO_MAX");
+    assertThat(ratioSelection.candidate().supplierCode()).isEqualTo("A");
+    var waiting = new SupplierPriceDecision();
+    waiting.setScopeKey(SupplierPriceSelectionService.scopeKey(scope));
+    waiting.setDecision("WAIT_IMPORT");
+    var waitingSelection = service.selectPrepared(scope, candidates, List.of(), waiting, history);
+    assertThat(waitingSelection.candidate()).isNull();
+    assertThat(waitingSelection.rule()).isEqualTo("WAIT_IMPORT");
+  }
+
+  @Test void repricingHistoryDoesNotAuthorizeOtherSupplierScopes() {
+    var candidates = List.of(candidate("A", "10"), candidate("B", "20"));
+    var history = new SupplierPriceReviewContext(1L).withRepriceHighestPriceScopes(Set.of(scope));
+    var unrelated = List.of(
+        new SupplierPriceScope("COMMERCIAL", "SAME-PRICE", 1L, "2026-10", scope.pricingDate(), "210", "722000045", "FIXED"),
+        new SupplierPriceScope("COMMERCIAL", "SAME-PRICE", 1L, "2026-10", scope.pricingDate(), "220", scope.materialCode(), "FIXED"),
+        new SupplierPriceScope("COMMERCIAL", "SAME-PRICE", 1L, "2026-10", scope.pricingDate(), "210", scope.materialCode(), "LINKED"),
+        new SupplierPriceScope("COMMERCIAL", "SAME-PRICE", 2L, "2026-10", scope.pricingDate(), "210", scope.materialCode(), "FIXED"));
+    for (var other : unrelated) {
+      var result = service.selectPrepared(other, candidates, List.of(), null, history);
+      assertThat(result.candidate()).isNull();
+      assertThat(result.rule()).isEqualTo("PENDING");
+    }
+    assertThat(service.selectPrepared(scope, candidates, List.of(), null).rule()).isEqualTo("PENDING");
+  }
 
   @Test void configuredHighestUsesBothDirectAndPreparedSelectionWithoutManualDecision() {
     var configured = ratio("A", "0.1");

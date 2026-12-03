@@ -51,6 +51,21 @@ class TechnicalDataMaterialPriceQueryTest {
     assertThat(result.getFirst().unitPrice()).isNull();
   }
 
+  @Test void manualRawAndScrapKeepTheirEnteredIdentifiersAndUnitsWithoutMaterialMaster() throws Exception {
+    var content = new ObjectMapper().readValue("""
+        {"items":[{"rawMaterialNo":"RAW","unit":"KG","evidence":{"manualRaw":true,"rawMaterialSpec":"卷料",
+        "manualScrap":true,"scrapStatus":"MATCHED","scrapMappings":[{"materialNo":"SCRAP","unit":"KG"}]}}]}
+        """, Manufacturing.class);
+    when(prices.calculateDrawingUnitPrice(anyString(),eq("KG"),anyString(),eq("2026-09"),any(),eq("OA"),eq("COMMERCIAL"),any(),any()))
+        .thenReturn(MakePartMaterialPriceResolveResult.miss("RAW", "MISSING_PRICE", "待补价格", null));
+    assertThat(query.check(context, content)).extracting(TechnicalDataMaterialPriceQuery.PriceRequirement::status)
+        .containsExactly("MISSING_PRICE", "MISSING_PRICE");
+    verify(prices).calculateDrawingUnitPrice(eq("RAW"),eq("KG"),eq("卷料"),any(),any(),any(),any(),any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.MATERIAL));
+    verify(prices).calculateDrawingUnitPrice(eq("SCRAP"),eq("KG"),any(),any(),any(),any(),any(),any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.SCRAP));
+  }
+
   @Test void solderUsesTheTaskOrganizationRatherThanTheLoginBusinessUnit() {
     var task = new QuoteTechTask();
     task.setOaNo("OA"); task.setBusinessUnitType("COMMERCIAL"); task.setApplicableOrgCode("220");

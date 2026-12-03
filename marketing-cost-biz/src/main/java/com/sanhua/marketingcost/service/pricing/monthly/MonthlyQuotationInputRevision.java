@@ -37,6 +37,8 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
   private final MonthlyBomSnapshotDetailService snapshots;
   private final BomCostingRowMapper costingRows;
   private final MonthlyQuotationPrices quotationPrices;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader financeFactors;
 
   public MonthlyQuotationInputRevision(PricePrepareItemMapper preparations,
       QuoteEffectiveBomNodeMapper nodes, QuoteCostingWorkspaceService workspaces,
@@ -100,6 +102,19 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
       canonical.add(MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED.name());
     }
     var customer = CustomerMaterialPrices.fromQuotation(form);
+    var boardRequest = observedRequests.stream().filter(request ->
+        BoardLinkedQuotationFactors.isBoard(request.family().businessUnitType(), request.priceOrgCode())
+            && !request.materialCode().isBlank()).findFirst();
+    if (boardRequest.isPresent()
+        && saved.values().stream().anyMatch(selection -> BoardLinkedQuotationFactors.applies(codec, selection))) {
+      canonical.add(BoardLinkedQuotationFactors.VERSION);
+      try {
+        var market = BoardLinkedQuotationFactors.commercial(financeFactors, month, boardRequest.get().materialCode());
+        canonical.add("BOARD_COMMERCIAL:" + market.batchId() + ":" + market.revision());
+      } catch (com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.MissingPublicationException missing) {
+        canonical.add("BOARD_COMMERCIAL:UNPUBLISHED");
+      }
+    }
     if (!customer.isEmpty()
         && saved.values().stream().anyMatch(this::mayNeedQuotationBinding))
       canonical.add(OriginalLinkedPublicationSource.QUOTATION_FACTOR_REVISION);

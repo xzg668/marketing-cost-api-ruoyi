@@ -358,11 +358,20 @@ public class MonthlyRepriceQueryServiceImpl implements MonthlyRepriceQueryServic
         || !Objects.equals(batch.getRepriceNo(), result.getRepriceNo())
         || !Objects.equals(batch.getBusinessUnitType(), result.getBusinessUnitType())
         || !Objects.equals(batch.getPricingMonth(), result.getPricingMonth())
-        || !("VERIFIED_CUSTOMER_CODE".equals(result.getCustomerIdentitySource())
-            || "OA_HEADER_CUSTOMER".equals(result.getCustomerIdentitySource()))
         || !StringUtils.hasText(result.getCustomerIdentityValue())
-        || result.getMergedSourceCount() == null || result.getMergedSourceCount() < 1)
-      throw new IllegalStateException("月度结果的固定客户身份不完整或与批次不一致");
+        || result.getMergedSourceCount() == null || result.getMergedSourceCount() < 1
+        || !validResultIdentity(result))
+      throw new IllegalStateException("月度结果的原报价身份不完整或与批次不一致");
+  }
+
+  private boolean validResultIdentity(MonthlyRepriceResult result) {
+    return switch (Objects.toString(result.getCustomerIdentitySource(), "")) {
+      case "VERIFIED_CUSTOMER_CODE", "OA_HEADER_CUSTOMER" -> true;
+      case "OA_NUMBER_FALLBACK" -> result.getOaNo() != null && result.getOaFormItemId() != null
+          && result.getMergedSourceCount() == 1
+          && result.getCustomerIdentityValue().equals(result.getOaNo() + "/" + result.getOaFormItemId());
+      default -> false;
+    };
   }
 
   private MonthlyRepriceBatch findBatch(String repriceNo) {

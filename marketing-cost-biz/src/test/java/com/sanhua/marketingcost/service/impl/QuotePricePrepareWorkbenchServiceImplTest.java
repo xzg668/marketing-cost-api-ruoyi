@@ -189,6 +189,35 @@ class QuotePricePrepareWorkbenchServiceImplTest {
   }
 
   @Test
+  void successfulCostingPreparationDoesNotReopenThePagePriceDocuments() {
+    prepareConfirmedScope();
+    String oa = "OA-WORKBENCH";
+    String oaPrepareNo = "PPR-OA-WORKBENCH";
+    var generatedOa = generated(oaPrepareNo, "OA_LOCKED");
+    var generatedFinance = generated("PPR-FIN-WORKBENCH", "FINANCE_QUOTE_BASE");
+    when(pricePrepareService.generateForWorkbench(any(), org.mockito.ArgumentMatchers.isNull()))
+        .thenReturn(generatedOa);
+    when(financePricePrepareService.generateFromOa(oaPrepareNo)).thenReturn(
+        new FinancePricePrepareGenerateResult(oaPrepareNo, generatedFinance.getPrepareNo(),
+            "SCG-WORKBENCH", null, null, generatedFinance, null));
+    when(inputRevisions.bind(oa, 101L, CURRENT_MONTH, oaPrepareNo, generatedFinance.getPrepareNo()))
+        .thenReturn("CURRENT-REVISION");
+    var readiness = PricePrepareReadinessResult.ready(oaPrepareNo, CURRENT_MONTH, "SUCCESS");
+    readiness.setSourceRevision("CURRENT-REVISION");
+    when(pricePrepareReadinessService.check(oa, 101L, "TOP-WORKBENCH", CURRENT_MONTH)).thenReturn(readiness);
+    var request = new QuotePricePrepareGenerateRequest();
+    request.setPeriodMonth(CURRENT_MONTH);
+
+    var result = service.generateForCosting(oa, 101L, request);
+
+    org.assertj.core.api.Assertions.assertThat(result.getSourceRevision()).isEqualTo("CURRENT-REVISION");
+    org.assertj.core.api.Assertions.assertThat(result.getReadiness()).isSameAs(readiness);
+    org.assertj.core.api.Assertions.assertThat(result.getFinanceGeneratedResult()).isSameAs(generatedFinance);
+    org.mockito.Mockito.verifyNoInteractions(pricePrepareQueryService);
+    verify(financePricePrepareService, org.mockito.Mockito.never()).loadPreparedFromOa(any());
+  }
+
+  @Test
   @DisplayName("价格源预检查走纯计算接口且不生成任何正式场景")
   void sourceCheckUsesTemporaryOaPreviewOnly() {
     prepareConfirmedScope();

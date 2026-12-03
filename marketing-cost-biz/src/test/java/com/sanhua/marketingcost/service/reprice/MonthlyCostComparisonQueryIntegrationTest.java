@@ -27,13 +27,14 @@ class MonthlyCostComparisonQueryIntegrationTest {
     jdbc.execute("CREATE TABLE oa_form_item(id BIGINT PRIMARY KEY,oa_form_id BIGINT,business_unit_type VARCHAR(32))");
     jdbc.execute("CREATE TABLE lp_quote_tech_data_version(id BIGINT PRIMARY KEY)");jdbc.execute("CREATE TABLE lp_material_monthly_price(id BIGINT PRIMARY KEY)");
     new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/pre-v348-schema.sql"),new ClassPathResource("db/V348__monthly_reprice_1130_contract.sql"),new ClassPathResource("db/V361__monthly_reprice_reuse_contract.sql"),new ClassPathResource("db/V363__monthly_reprice_partial_publication.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/month-close-schema.sql")).execute(ds);
     var config=new com.baomidou.mybatisplus.core.MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);config.addMapper(MonthlyCostComparisonMapper.class);
     var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setConfiguration(config);factory.setDataSource(ds);
     mapper=new SqlSessionTemplate(factory.getObject()).getMapper(MonthlyCostComparisonMapper.class);
   }
   @AfterAll static void stop(){if(!Boolean.getBoolean("mpp.mysql.retain"))MYSQL.stop();}
   @BeforeEach void clear(){
-    for(var table:List.of("lp_cost_run_part_item","lp_cost_run_cost_item","lp_quote_cost_run_version","lp_monthly_reprice_batch","oa_form_item","oa_form")) jdbc.update("DELETE FROM "+table);
+    for(var table:List.of("lp_quote_month_close_item","lp_quote_month_close","lp_cost_run_part_item","lp_cost_run_cost_item","lp_quote_cost_run_version","lp_monthly_reprice_batch","oa_form_item","oa_form")) jdbc.update("DELETE FROM "+table);
   }
   static Scope scope(String unit,boolean review,int page,int size){return new Scope(unit,"2025-12","2026-03",null,null,null,review,(page-1)*size,size);}
   static long version(String unit,String oa,long item,String month,String status,String finished,String owner,boolean complete){
@@ -60,6 +61,20 @@ class MonthlyCostComparisonQueryIntegrationTest {
     var next=version("COMMERCIAL","OA",1,"2026-03","CONFIRMED","2026-03-15",null,true);
     assertThat(mapper.pageSelections(scope("COMMERCIAL",true,1,20))).extracting(Selected::versionId).containsExactly(tied,next);
     assertThat(mapper.coverage(scope("COMMERCIAL",true,1,20))).extracting(MonthlyCostComparisonMapper.Coverage::objects).containsExactly(1L,1L);
+  }
+  @Test void comparisonAndExportReadTheCostVersionLockedAtClosing() {
+    var locked = version("COMMERCIAL", "OA", 1, "2025-12", "HISTORY", "2025-12-10", null, true);
+    var newer = version("COMMERCIAL", "OA", 1, "2025-12", "SUCCESS", "2025-12-20", null, true);
+    var next = version("COMMERCIAL", "OA", 1, "2026-03", "SUCCESS", "2026-03-10", null, true);
+    jdbc.update("INSERT INTO lp_quote_month_close(id,period_month) VALUES(1,'2025-12')");
+    jdbc.update("INSERT INTO lp_quote_month_close_item VALUES(1,1,'OA',?)", locked);
+    var selection = scope("COMMERCIAL", true, 1, 20);
+    assertThat(mapper.pageSelections(selection)).extracting(Selected::versionId).containsExactly(locked, next);
+    var exported = new ArrayList<Selected>();
+    mapper.exportSelections(selection, row -> exported.add(row.getResultObject()));
+    assertThat(exported).extracting(Selected::versionId).containsExactly(locked, next);
+    jdbc.update("UPDATE lp_quote_month_close SET revoked_at=NOW() WHERE id=1");
+    assertThat(mapper.pageSelections(selection)).extracting(Selected::versionId).containsExactly(newer, next);
   }
   @Test void missingSavedCustomerIdentityKeepsEachMonthIndependentInsteadOfGuessingFromCurrentOa(){
     for(long item:List.of(1L,2L,3L)){

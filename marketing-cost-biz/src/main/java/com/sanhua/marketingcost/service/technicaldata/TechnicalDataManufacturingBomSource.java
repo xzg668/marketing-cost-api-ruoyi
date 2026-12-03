@@ -57,23 +57,40 @@ public class TechnicalDataManufacturingBomSource {
     var result = new ArrayList<ManufacturingRawNode>();
     for (var reused : drawingReuse.read(context)) {
       var input = reused.input();
-      var matches = materials.selectByLatestBatchAndCodes(Set.of(input.rawMaterialNo()), null, context.materialOrgCode());
-      if (matches.size() != 1 || !Objects.equals(matches.getFirst().getUnit(), input.unit()))
-        throw invalid("复用原材料的料品或采购单位已变化，请重新核实");
-      var raw = matches.getFirst();
-      var material = new MaterialSnapshot(raw.getMaterialCode(), raw.getMaterialName(), raw.getMaterialSpec(),
-          raw.getMaterialModel(), raw.getDrawingNo(), raw.getShapeAttr(), raw.getMainCategoryCode(),
-          raw.getProductionCategory(), raw.getCostElement(), raw.getUnit());
+      MaterialSnapshot material;
+      if (input.evidence() != null && "SPEC".equals(input.evidence().materialBasis())) {
+        material = manualMaterial(input);
+      } else {
+        var matches = materials.selectByLatestBatchAndCodes(Set.of(input.rawMaterialNo()), null, context.materialOrgCode());
+        if (matches.size() != 1 || !Objects.equals(matches.getFirst().getUnit(), input.unit()))
+          throw invalid("复用原材料的料品或采购单位已变化，请重新核实");
+        var raw = matches.getFirst();
+        material = new MaterialSnapshot(raw.getMaterialCode(), raw.getMaterialName(), raw.getMaterialSpec(),
+            raw.getMaterialModel(), raw.getDrawingNo(), raw.getShapeAttr(), raw.getMainCategoryCode(),
+            raw.getProductionCategory(), raw.getCostElement(), raw.getUnit());
+      }
       result.add(new ManufacturingRawNode(reused.technicalVersionId(), reused.itemKey(), reused.nodeId(),
           input.parentMaterialNo(), material, input.quantityPerParent()));
     }
     return List.copyOf(result);
   }
 
+  private MaterialSnapshot manualMaterial(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial row) {
+    return new MaterialSnapshot(row.rawMaterialNo(), row.evidence().rawMaterialName(), row.evidence().rawMaterialSpec(),
+        row.evidence().rawMaterialModel(), row.rawMaterialDrawingNo(), "采购件", null, "TECH_RAW", null, row.unit());
+  }
+
   private ElectronicDrawingHybridBomException invalid(String message) {
     return new ElectronicDrawingHybridBomException(
         ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE, message);
   }
+  public List<ManufacturingRawNode> preview(ElectronicDrawingWorkContext context, TechnicalDataCostingSources.Source saved) {
+    var content = codec.manufacturing(saved.version());
+    var issues = TechnicalDataManufacturingRules.validate(content, saved.product());
+    if (!issues.isEmpty()) throw invalid(String.join("；", issues));
+    return preview(context,content,saved.version().getId());
+  }
+
   public List<ManufacturingRawNode> preview(ElectronicDrawingWorkContext context,
       com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing content,Long versionId) {
     if(!Objects.equals(content.evidence().drawingSourceVersionId(),context.sourceVersionId()))
@@ -83,6 +100,12 @@ public class TechnicalDataManufacturingBomSource {
       var found =
           materials.selectByLatestBatchAndCodes(
               Set.of(row.rawMaterialNo()), null, context.materialOrgCode());
+      if (found.isEmpty() && row.evidence().manualRaw()) {
+        var material = manualMaterial(row);
+        result.add(new ManufacturingRawNode(versionId, row.itemKey(), Long.valueOf(row.parentSourceNodeId()),
+            row.parentMaterialNo(), material, row.quantityPerParent()));
+        continue;
+      }
       if (found.size() != 1 || !Objects.equals(found.getFirst().getUnit(), row.unit()))
         throw invalid("原材料料品或采购单位已变化，请重新核实");
       MaterialMasterRaw raw = found.getFirst();
@@ -91,8 +114,10 @@ public class TechnicalDataManufacturingBomSource {
               raw.getMaterialCode(),
               raw.getMaterialName(),
               raw.getMaterialSpec(),
-              raw.getMaterialModel(),
-              raw.getDrawingNo(),
+              (raw.getMaterialModel() == null || raw.getMaterialModel().isBlank()) && row.evidence().manualModel()
+                  ? row.evidence().rawMaterialModel() : raw.getMaterialModel(),
+              (raw.getDrawingNo() == null || raw.getDrawingNo().isBlank()) && row.evidence().manualDrawingNo()
+                  ? row.rawMaterialDrawingNo() : raw.getDrawingNo(),
               raw.getShapeAttr(),
               raw.getMainCategoryCode(),
               raw.getProductionCategory(),

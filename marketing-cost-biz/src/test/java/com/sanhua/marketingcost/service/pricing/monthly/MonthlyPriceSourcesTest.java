@@ -286,6 +286,21 @@ class MonthlyPriceSourcesTest {
     var request=request("order");when(ods.orders(any(),anySet())).thenReturn(found(request,"ODS_ORDER"));
     assertThat(read(Set.of(request)).values()).containsKey(request);verifyNoInteractions(inquiries);
   }
+  @Test void declaredDrawingScrapOnlyTriesEffectiveTechnicalPriceAfterOriginalSourcesAreExhausted() {
+    var request = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(context.month(),"COMMERCIAL","S-01",
+        "图库补录废料 · S-01","KG","CNY",TaxBasis.EXCLUDED,null),"210",NonCuConditions.empty(),BigDecimal.ONE);
+    when(supplemental.read(eq(context),eq(Set.of(request)))).thenReturn(found(request,"TECH_FIXED"));
+    assertThat(sources.resolveScrap(context,Set.of(request),ignored -> null).values()).containsKey(request);
+    var calls = inOrder(inquiries,supplemental);
+    calls.verify(inquiries,times(2)).read(eq(context),anySet());
+    calls.verify(supplemental).read(eq(context),eq(Set.of(request)));
+
+    clearInvocations(supplemental);
+    when(inquiries.read(eq(context),anySet())).thenReturn(new Candidates(Map.of(),Map.of(request,new Problem(Failure.WAITING,"待财务"))));
+    assertThat(sources.resolveScrap(context,Set.of(request),ignored -> null).problems().get(request).reason()).isEqualTo(Failure.WAITING);
+    verifyNoInteractions(supplemental);
+  }
+
   @Test void missingScrapDependencyMayUseInquiryButInvalidScrapCannotBeHidden() {
     var request=request("scrap-inquiry");when(inquiries.read(any(),anySet())).thenReturn(found(request,"INQUIRY"));
     assertThat(sources.resolveScrap(context,Set.of(request),ignored->{throw new AssertionError();}).values()).containsKey(request);

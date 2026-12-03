@@ -22,11 +22,9 @@ final class MonthlyRepriceScopeRepair {
       QuoteBomContextResolver customers,ObjectMapper json) {
     this.scopes=scopes;this.contracts=contracts;this.customers=customers;this.json=json;
   }
-  Changes repair(MonthlyRepriceBatch batch,List<Long> ids,String actor) {
-    if(ids.isEmpty())return new Changes(0,0,0,0);
-    var rows=scopes.selectedSources(batch.getId(),ids);
-    if(rows.size()!=ids.size())throw new IllegalArgumentException("所选原报价不属于该调价批次");
+  Changes repair(MonthlyRepriceBatch batch,List<MonthlyRepriceScopeMapper.SavedSource> rows,String actor) {
     var pending=rows.stream().filter(s->s.objectId()==null).toList();
+    if(pending.isEmpty())return new Changes(0,0,0,0);
     var saved=new LinkedHashMap<Long,SourceSnapshot>();
     for(var row:pending) {
       if(!"MISSING_CUSTOMER".equals(row.issue()) || row.snapshot()==null)
@@ -41,16 +39,13 @@ final class MonthlyRepriceScopeRepair {
     var groups=new LinkedHashMap<MonthlyRepriceObjectScope.Identity,List<MonthlyRepriceScopeMapper.SavedSource>>();
     for(var row:pending) {
       var s=saved.get(row.id());var current=forms.get(s.form().getId());
-      if(current==null || !Objects.equals(current.getOaNo(),s.form().getOaNo())
-          || !Objects.equals(current.getBusinessUnitType(),batch.getBusinessUnitType()))
-        throw new IllegalStateException("待修正客户的原报价身份已变化");
-      s.form().setCustomer(current.getCustomer()); // No other mutable OA inputs may replace the accepted snapshot.
+      if(current!=null && Objects.equals(current.getOaNo(),s.form().getOaNo())
+          && Objects.equals(current.getBusinessUnitType(),batch.getBusinessUnitType()))
+        s.form().setCustomer(current.getCustomer()); // Reuse only the customer label from the same OA.
       var customer=customers.resolveCustomer(s.form(),null);
-      if(customer.source()==ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK) {
-        audit(batch,row,actor,Map.of(),"仍缺少客户资料，请完善原报价客户后再次核算");continue;
-      }
-      var identity=new MonthlyRepriceObjectScope.Identity(batch.getBusinessUnitType(),YearMonth.parse(batch.getPricingMonth()),
-          s.version().getProductCode(),customer.source(),customer.value());
+      var source=new MonthlyRepriceContract.ObjectIdentity(batch.getBusinessUnitType(),row.oaNo(),row.itemId());
+      var identity=MonthlyRepriceObjectScope.identity(batch.getBusinessUnitType(),YearMonth.parse(batch.getPricingMonth()),
+          s.version().getProductCode(),customer,source);
       groups.computeIfAbsent(identity,k->new ArrayList<>()).add(row);
     }
     int resolved=0,added=0,successDelta=0,failedDelta=0;
@@ -93,7 +88,9 @@ final class MonthlyRepriceScopeRepair {
           throw new IllegalStateException("原报价来源归并发生冲突");
         var after=new LinkedHashMap<String,Object>();after.put("objectId",existing.getId());
         after.put("selectedSourceVersionId",winner.version().getId());after.put("previousCostVersionId",previousCost);
-        audit(batch,row,actor,after,"客户资料已补齐，按该客户最新成功OA资料归并；既有保存成本版本保留");resolved++;
+        String reason=identity.customerSource()==ResolvedCustomerKey.Source.OA_NUMBER_FALLBACK
+            ? "按原 OA 产品行单独加入核算" : "按同客户同产品归并后加入核算";
+        audit(batch,row,actor,after,reason);resolved++;
       }
     }
     if(resolved>0) {

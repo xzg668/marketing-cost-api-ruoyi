@@ -560,6 +560,8 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     MakePartWeightResult weight;
     if (technical != null
         && technical.material().rawMaterialNo().equals(child.getChildMaterialNo())) {
+      String selectedType = technical.material().evidence().processType();
+      if (selectedType != null) processType = MakePartProcessTypeResult.of(selectedType, STATUS_OK, "技术补录加工方式");
       var input =
           com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingRules
               .calculationInput(technical.material());
@@ -594,8 +596,13 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
                     parent.getOaFormItemId()))
             : plan.scenarioContext;
     parentScenario = parentScenario.forOrganization(parent.getPriceOrgCode());
-    MakePartMaterialPriceResolveResult rawPrice =
-        resolveMaterialPrice(
+    var savedEvidence = technical != null && technical.material().rawMaterialNo().equals(child.getChildMaterialNo())
+        ? technical.material().evidence() : null;
+    MakePartMaterialPriceResolveResult rawPrice = savedEvidence != null && savedEvidence.manualRaw()
+        ? priceResolveService.calculateDrawingUnitPrice(child.getChildMaterialNo(), technical.material().unit(),
+            savedEvidence.rawMaterialSpec(), period, priceAsOfTime, parent.getOaNo(), businessUnitType, parentScenario,
+            MakePartMaterialPriceResolveService.Purpose.MATERIAL)
+        : resolveMaterialPrice(
             child.getChildMaterialNo(),
             period,
             quoteDate,
@@ -614,6 +621,15 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
               period, quoteDate, businessUnitType, requireChildNetWeight, quotedWeight);
     }
     List<MaterialScrapRef> scraps = plan.scraps(child.getChildMaterialNo());
+    boolean savedNoScrap = savedEvidence != null && savedEvidence.manualScrap()
+        && "NO_SCRAP_CONFIRMED".equals(savedEvidence.scrapStatus());
+    if (savedEvidence != null && savedEvidence.manualScrap()) {
+      scraps = savedEvidence.scrapMappings().stream().map(mapping -> {
+        var ref = new MaterialScrapRef();
+        ref.setScrapCode(mapping.materialNo()); ref.setScrapName(mapping.name()); ref.setScrapUnit(mapping.unit());
+        return ref;
+      }).toList();
+    }
     if (scraps.isEmpty()) {
       MakePartPriceCalcRow row =
           childBaseRow(
@@ -629,13 +645,13 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       NoScrapConfirmResponse noScrapConfirmation =
           noScrapConfirmationService.findEffective(
               child.getChildMaterialNo(), period, businessUnitType);
-      if (noScrapConfirmation != null) {
+      if (savedNoScrap || noScrapConfirmation != null) {
         row.setScrapCode("");
         row.setScrapName("人工确认无废料");
         row.setScrapPriceType("人工确认无废料");
         row.setScrapUnitPrice(BigDecimal.ZERO);
         row.setNoScrapConfirmed(true);
-        row.setNoScrapConfirmationId(noScrapConfirmation.getId());
+        row.setNoScrapConfirmationId(savedNoScrap ? null : noScrapConfirmation.getId());
         String weightStatus = weight.getStatus();
         if (com.sanhua.marketingcost.service.MakePartConsumption.nonWeightRaw(row)
             && row.getQtyPerParent() != null && row.getQtyPerParent().signum() >= 0) {
@@ -653,7 +669,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
           row.setRemark(appendRemark(row.getRemark(), "人工确认无废料：毛重按本件净重加0g废料重反算"));
         }
         row.setStatus(firstNonOk(processType.getStatus(), weightStatus, priceSourceError(rawPrice, "RAW")));
-        row.setRemark(appendRemark(row.getRemark(), noScrapRemark(noScrapConfirmation)));
+        row.setRemark(appendRemark(row.getRemark(), savedNoScrap ? "本单技术补录确认无废料" : noScrapRemark(noScrapConfirmation)));
         return List.of(row);
       }
       row.setStatus(firstNonOk(processType.getStatus(), weight.getStatus(), priceSourceError(rawPrice, "RAW")));
@@ -667,8 +683,11 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     }
     List<MakePartPriceCalcRow> rows = new ArrayList<>();
     for (MaterialScrapRef scrap : scraps) {
-      MakePartMaterialPriceResolveResult scrapPrice =
-          resolveMaterialPrice(
+      MakePartMaterialPriceResolveResult scrapPrice = savedEvidence != null && savedEvidence.manualScrap()
+          ? priceResolveService.calculateDrawingUnitPrice(scrap.getScrapCode(), "KG",
+              com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.getScrapCode()),
+              period, priceAsOfTime, parent.getOaNo(), businessUnitType, parentScenario, MakePartMaterialPriceResolveService.Purpose.SCRAP)
+          : resolveMaterialPrice(
               scrap.getScrapCode(),
               period,
               quoteDate,
@@ -699,7 +718,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       }
       if (technical != null
           && !ScrapPriceCalculationEvidence.isScrap(row.getScrapInputSnapshotJson())) {
-        var converted = pricePerKg(row.getScrapUnitPrice(), row.getScrapInputSnapshotJson(), scrap.getScrapUnit());
+        var converted = pricePerKg(row.getScrapUnitPrice(), row.getScrapInputSnapshotJson(), savedEvidence != null && savedEvidence.manualScrap() ? "KG" : scrap.getScrapUnit());
         row.setScrapUnitPrice(converted.price());
         row.setScrapInputSnapshotJson(converted.evidence());
       }
@@ -759,13 +778,14 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     }
     if (technical != null) {
       row.setDrawingNo(technical.material().evidence().parentDrawingNo());
-      if (!ScrapPriceCalculationEvidence.isScrap(row.getRawInputSnapshotJson())) {
+      boolean blank = MakePartProcessTypePolicy.PROCESS_TYPE_BLANK.equals(technical.material().evidence().processType());
+      if (!blank && !ScrapPriceCalculationEvidence.isScrap(row.getRawInputSnapshotJson())) {
         var converted = pricePerKg(row.getRawUnitPrice(), row.getRawInputSnapshotJson(), technical.material().unit());
         row.setRawUnitPrice(converted.price());
         row.setRawInputSnapshotJson(converted.evidence());
       }
-      row.setStockUnit("kg");
-      row.setQtyPerParent(technical.material().grossWeightKg());
+      row.setStockUnit(blank ? technical.material().unit() : "kg");
+      row.setQtyPerParent(blank ? BigDecimal.ONE : technical.material().grossWeightKg());
     }
     row.setOutsourceFee(BigDecimal.ZERO);
     row.setRemark(appendRemark(processType.getRemark(), weight.getRemark()));

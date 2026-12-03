@@ -59,7 +59,7 @@ public class TechnicalBomContextQuery {
     return quoteTarget(itemId, accountingMonth, actor);
   }
 
-  private Target quoteTarget(Long itemId, String accountingMonth, TechnicalDataActor actor) {
+  Target quoteTarget(Long itemId, String accountingMonth, TechnicalDataActor actor) {
     try { YearMonth.parse(accountingMonth); }
     catch (RuntimeException error) { throw new IllegalArgumentException("核算月份应为 YYYY-MM"); }
     var item = itemId == null ? null : items.selectById(itemId);

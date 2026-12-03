@@ -72,7 +72,8 @@ public class TechnicalDataPricePreviewService {
           Set.of("PENDING","WAIT_IMPORT").contains(review.status())
           && Objects.equals(input.materialCode(),review.scope().materialCode())
           && Objects.equals(input.organization(),review.scope().orgCode()));
-      String status=value!=null?"AVAILABLE":ratio?"WAIT_FINANCE_RATIO":problem.reason()==MonthlyAdoptionRetryPolicy.Failure.MISSING
+      String status=value!=null?"AVAILABLE":problem.reason()==MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED
+          ?"WAIT_FINANCE_SOURCE":ratio?"WAIT_FINANCE_RATIO":problem.reason()==MonthlyAdoptionRetryPolicy.Failure.MISSING
           ?"MISSING":problem.reason()==MonthlyAdoptionRetryPolicy.Failure.WAITING?"WAIT_APPROVAL":"ERROR";
       var entryIdentity=new ArrayList<Object>(Arrays.asList(input.materialCode(),input.organization(),scope.identity().businessUnit(),input.unit(),"CNY"));
       if(input.materialCode()==null || input.materialCode().isBlank()) entryIdentity.add(input.specification());

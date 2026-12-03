@@ -59,6 +59,10 @@ public class TechnicalDataManufacturingPrices {
     String status = !missing ? "NOT_REQUIRED" : price.getCurrentVersionId() == null ? "PENDING"
         : savedPricesComplete(price, checked) ? "READY" : "EDITING";
     String reason = missing ? "原材料或对应废料缺少可用价格，请继续补价" : "已保存原材料及对应废料无需补价";
+    if (checked.items().stream().flatMap(item -> item.roles().stream())
+        .anyMatch(role -> "DRAWING_PURCHASE".equals(role) || "OUTSOURCE_PROCESS_FEE".equals(role))) {
+      reason = missing ? "图库用料、采购件或委外加工费缺价，请在价格补录填写对应项" : "本次图库用料、采购件及委外加工费无需补价";
+    }
     if (modules.refreshManufacturingPrice(price.getId(), price.getRowVersion(), missing, status, REASON,
         reason, checked.fingerprint(), now, unassigned ? null : actor.userId(), unassigned ? null : actor.name()) != 1) {
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "价格补录状态已变化，请刷新后重试");
