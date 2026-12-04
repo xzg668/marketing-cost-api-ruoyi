@@ -47,6 +47,7 @@ public class QuoteMonthCloseService {
       rs.getString("spec"), rs.getObject("version_id", Long.class), rs.getString("version_no"),
       rs.getBigDecimal("amount"), date(rs.getTimestamp("completed_at")));
 
+  private final com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteService firstQuotes;
   private final JdbcTemplate jdbc;
   private final QuotePricingPeriod periods;
   private final QuoteMonthCloseLocks locks;
@@ -55,7 +56,8 @@ public class QuoteMonthCloseService {
 
   public QuoteMonthCloseService(JdbcTemplate jdbc, QuotePricingPeriod periods,
       QuoteMonthCloseLocks locks, MonthlyQuotationControl quotationControl,
-      PlatformTransactionManager manager) {
+      PlatformTransactionManager manager, com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteService firstQuotes) {
+    this.firstQuotes = firstQuotes;
     this.jdbc = jdbc;
     this.periods = periods;
     this.locks = locks;
@@ -126,6 +128,7 @@ public class QuoteMonthCloseService {
         statement.setString(9, row.model());
         statement.setString(10, row.spec());
       });
+      firstQuotes.freeze(close.id());
       return close;
     }));
   }

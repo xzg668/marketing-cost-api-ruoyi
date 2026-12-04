@@ -35,6 +35,11 @@ class HouseholdInquiryWorkbookParserTest {
     assertThat(repeated.cells()).anyMatch(cell->cell.cell().equals("D124") && cell.value().equals("3"));
     assertThat(repeated.cells()).anyMatch(cell->cell.cell().equals("D127") && cell.value().equals("1"));
     var row=parsed.rows().stream().filter(value->"208200575".equals(value.materialCode())).findFirst().orElseThrow();
+    assertThat(HouseholdInquiryService.exportWeights(row).getFirst().weights())
+        .containsEntry("copperWeight","57.4").containsEntry("zincWeight","0.8")
+        .containsEntry("stainlessWeight","66.1").containsEntry("silverWeight","0").doesNotContainKey("aluminumWeight");
+    assertThat(HouseholdInquiryService.exportWeights(repeated)).extracting(HouseholdInquiryService.ExportWeights::sourceRow)
+        .containsExactly(124,127);
     assertThat(row.unitPrice()).isEqualTo("18.9343");
     assertThat(row.householdRate()).isEqualTo("0.085");
     assertThat(row.financialReference().get("F").value()).isEqualTo("57.4");
@@ -133,12 +138,56 @@ class HouseholdInquiryWorkbookParserTest {
     source.close();sheet.getRow(2).getCell(4).setCellFormula("1+1");
     assertThat(parse(book).errors()).singleElement().satisfies(e -> assertThat(e.column()).isEqualTo("E"));
   }
-  @Test void titleHeadersAndWorksheetMustAllMatchTheExplicitSchema() throws Exception {
-    var renamed=workbook();renamed.setSheetName(0,"other");assertThat(parse(renamed).errors()).isEmpty();
-    var ambiguous=workbook();ambiguous.cloneSheet(0);assertThatThrownBy(() -> parse(ambiguous)).hasMessageContaining("仅有一个");
-    var title=workbook();title.getSheetAt(0).getRow(0).getCell(1).setCellValue("unrelated");assertThatThrownBy(() -> parse(title)).hasMessageContaining("标题");
-    var header=workbook();header.getSheetAt(0).getRow(1).getCell(13).setCellValue("两项费用比例");assertThatThrownBy(() -> parse(header)).hasMessageContaining("N2");
+  @Test void validTemplateHeadersIdentifyTheSheetEvenAfterRenamingOrReplacingTheTitle() throws Exception {
+    var book = workbook();
+    book.setSheetName(0, "采购确认稿");
+    book.getSheetAt(0).getRow(0).getCell(1).setCellValue("本月报价");
+    book.getSheetAt(0).getRow(1).getCell(13).setCellValue("两项费用比例");
+    book.createSheet("明细表2").createRow(0).createCell(0).setCellValue("料号");
+    var parsed = parse(book);
+    assertThat(parsed.errors()).isEmpty();
+    assertThat(parsed.worksheetName()).isEqualTo("采购确认稿");
+    assertThat(parsed.rows().getFirst().householdRate()).isEqualTo("0.085");
   }
+
+  @Test void ambiguousOriginalOrBrokenFinancialHeadersReportTheProblem() throws Exception {
+    var ambiguous = workbook();
+    ambiguous.cloneSheet(0);
+    assertThatThrownBy(() -> parse(ambiguous)).hasMessageContaining("仅有一个");
+    var wrong = workbook();
+    wrong.getSheetAt(0).getRow(1).getCell(5).setCellValue("铜重（千克）");
+    assertThatThrownBy(() -> parse(wrong)).hasMessageContaining("F2").hasMessageContaining("铜重（克）");
+    var duplicateRate = workbook();
+    duplicateRate.getSheetAt(0).getRow(1).createCell(20).setCellValue("两项费用比例");
+    assertThatThrownBy(() -> parse(duplicateRate)).hasMessageContaining("两项费用比例");
+  }
+
+  @Test void namedSummarySheetReadsFirstDataRowAndRetainsOriginalCoordinates() throws Exception {
+    var book=workbook();
+    var sheet=book.getSheetAt(0);
+    book.setSheetName(0,"十二月家用汇总");
+    sheet.shiftRows(1,2,-1);
+    sheet.getRow(0).getCell(13).setCellValue("两项费用比例");
+    var parsed=parse(book);
+    assertThat(parsed.errors()).isEmpty();
+    assertThat(parsed.rows()).singleElement().satisfies(row -> {
+      assertThat(row.sourceRows()).containsExactly(2);
+      assertThat(row.unitPrice()).isEqualTo("20.9853");
+      assertThat(row.householdRate()).isEqualTo("0.085");
+    });
+  }
+  @Test void modelRepeatedInMaterialColumnUsesSpecificationKeyAndKeepsTheOriginalCell() throws Exception {
+    var book=workbook();
+    var row=book.getSheetAt(0).getRow(2);
+    row.getCell(0).setCellValue(" SPEC ");
+    var result=parse(book);
+    assertThat(result.errors()).isEmpty();
+    var parsed=result.rows().getFirst();
+    assertThat(parsed.materialCode()).isNull();
+    assertThat(parsed.matchKey()).isEqualTo(HouseholdInquiryKey.of(null,"SPEC"));
+    assertThat(parsed.cells()).anyMatch(cell -> cell.cell().equals("A3") && cell.value().equals(" SPEC "));
+  }
+
   @Test void blankRowsAreSkippedAndAnEmptyWorkbookCannotPublish() throws Exception {
     var book=workbook();book.getSheetAt(0).createRow(3);assertThat(parse(book).errors()).isEmpty();
     book=workbook();book.getSheetAt(0).removeRow(book.getSheetAt(0).getRow(2));assertThat(parse(book).errors()).isNotEmpty();

@@ -155,6 +155,22 @@ class OaPersonDirectoryRepositoryIntegrationTest {
   }
 
   @Test
+  void aQuotationRolePreventsTechnicalAssignmentAndOaEditingEvenWithAnOldDirectoryMapping() {
+    synchronize(employee("U1", "E001", "技术员"));
+    long user = repository.findActiveByEmployeeNo("E001").userId();
+    for (String role : List.of("bu_staff", "bu_director")) {
+      jdbc.update("INSERT INTO sys_role(role_id,role_key,status,del_flag) VALUES(77,?,'0','0')", role);
+      jdbc.update("INSERT INTO sys_user_role(user_id,role_id) VALUES(?,77)", user);
+      assertThat(repository.search("E001", 10)).isEmpty();
+      assertThat(repository.findActiveBySystemUserId(user)).isNull();
+      assertThat(repository.findActiveByEmployeeNo("E001")).isNull();
+      jdbc.update("DELETE FROM sys_user_role WHERE user_id=? AND role_id=77", user);
+      jdbc.update("DELETE FROM sys_role WHERE role_id=77");
+    }
+    assertThat(repository.findActiveByEmployeeNo("E001").userId()).isEqualTo(user);
+  }
+
+  @Test
   void repeatedEmployeeKeepsDirectoryAndSystemIdentityWhenOaIdChanges() {
     synchronize(employee("U1", "E001", "张三"));
     Long userId = repository.findActiveByEmployeeNo("E001").userId();

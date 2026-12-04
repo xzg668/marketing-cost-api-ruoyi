@@ -67,7 +67,11 @@ public interface MonthlyRepriceContractMapper {
       @Param("from") LocalDateTime from, @Param("until") LocalDateTime until);
 
   record Target(String key,QuoteCostRunVersion version,long batchId,String customerSource,
-      String customerValue,int mergedCount,String packageMethod,String request) {
+      String customerValue,int mergedCount,String packageMethod,String request,long financeFirstVersionId) {
+    public Target(String key,QuoteCostRunVersion version,long batchId,String customerSource,String customerValue,
+        int mergedCount,String packageMethod,String request) {
+      this(key,version,batchId,customerSource,customerValue,mergedCount,packageMethod,request,0);
+    }
     public String customerName() {
       return "OA_NUMBER_FALLBACK".equals(customerSource) ? null : customerValue;
     }
@@ -85,11 +89,12 @@ public interface MonthlyRepriceContractMapper {
   @Insert("""
       <script>INSERT INTO lp_monthly_reprice_result(reprice_no,pricing_month,business_unit_type,oa_no,
         oa_form_item_id,product_code,calc_object_key,source_cost_version_id,calc_status,contract_version,
-        reuse_batch_id,customer_identity_source,customer_identity_value,merged_source_count,customer_name,package_method) VALUES
+        reuse_batch_id,customer_identity_source,customer_identity_value,merged_source_count,customer_name,package_method,
+        finance_first_version_id) VALUES
       <foreach collection="targets" item="t" separator=",">
         (#{no},#{month},#{t.version.businessUnitType},#{t.version.oaNo},#{t.version.oaFormItemId},
         #{t.version.productCode},#{t.key},#{t.version.id},'PENDING',1,
-        #{t.batchId},#{t.customerSource},#{t.customerValue},#{t.mergedCount},#{t.customerName},#{t.packageMethod})
+        #{t.batchId},#{t.customerSource},#{t.customerValue},#{t.mergedCount},#{t.customerName},#{t.packageMethod},#{t.financeFirstVersionId})
       </foreach></script>
       """)
   void objectsBatch(@Param("no") String no,@Param("month") String month,@Param("targets") List<Target> targets);

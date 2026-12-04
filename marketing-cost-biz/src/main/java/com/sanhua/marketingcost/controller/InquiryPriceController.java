@@ -86,6 +86,15 @@ public class InquiryPriceController {
     return CommonResult.success(service.current(unit(), priceMonth, search, page, size, model));
   }
 
+  @GetMapping("/export")
+  @PreAuthorize("@ss.hasPermi('price:inquiry:list')")
+  public CommonResult<InquiryPriceService.Page<InquiryPriceService.ExportRow>> export(
+      @RequestParam String priceMonth, @RequestParam(required = false) String search,
+      @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "100") int size,
+      @RequestParam(required = false) String model) {
+    return CommonResult.success(service.exportRows(unit(), priceMonth, search, page, size, model));
+  }
+
   @GetMapping("/history")
   @PreAuthorize("@ss.hasPermi('price:inquiry:query')")
   public CommonResult<InquiryPriceService.Page<Map<String, Object>>> history(

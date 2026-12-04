@@ -22,7 +22,7 @@ class TechnicalBomPreviewContextTest {
   final OaFormMapper forms = mock(OaFormMapper.class);
   final QuoteBomContextResolver organizations = mock(QuoteBomContextResolver.class);
   final TechnicalBomContextQuery query = new TechnicalBomContextQuery(items, forms, organizations);
-  final TechnicalDataActor admin = new TechnicalDataActor(1L, "admin", Set.of("ROLE_admin"));
+  final TechnicalDataActor admin = new TechnicalDataActor(1L, "admin", Set.of("ROLE_admin"), null, "admin");
 
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 

@@ -15,7 +15,11 @@ public record TechnicalDataActor(
     Long userId,
     String name,
     Set<String> authorities,
-    Long scopedFormId) {
+    Long scopedFormId,
+    String username) {
+  public TechnicalDataActor(Long userId, String name, Set<String> authorities, Long scopedFormId) {
+    this(userId, name, authorities, scopedFormId, null);
+  }
   public TechnicalDataActor(Long userId, String name, Set<String> authorities) {
     this(userId, name, authorities, null);
   }
@@ -36,10 +40,15 @@ public record TechnicalDataActor(
   }
 
   public boolean admin() {
-    Set<String> values = normalizedAuthorities();
-    return values.contains("*:*:*")
-        || values.contains("technical:data:admin:operate")
-        || values.contains("role_admin");
+    return !oaSession() && "admin".equalsIgnoreCase(username) && hasDirect("ROLE_admin");
+  }
+
+  private boolean quotationRole() {
+    return hasDirect("ROLE_bu_staff") || hasDirect("ROLE_bu_director");
+  }
+
+  static boolean isQuotationRole(String roleKey) {
+    return "bu_staff".equalsIgnoreCase(roleKey) || "bu_director".equalsIgnoreCase(roleKey);
   }
 
   public boolean technician() {
@@ -132,7 +141,7 @@ public record TechnicalDataActor(
   }
 
   public List<String> assignedModules(QuoteTechTask task, Collection<QuoteTechModule> modules) {
-    if (userId == null) return List.of();
+    if (userId == null || !admin() && quotationRole()) return List.of();
     if (canFillUnassigned(task) || admin() && !oaSession()) return modules.stream().filter(module -> canEditModule(task, module))
         .map(QuoteTechModule::getModuleType).toList();
     return modules.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())
@@ -150,7 +159,7 @@ public record TechnicalDataActor(
   }
 
   public boolean canEdit() {
-    return userId != null && (admin() || has("technical:data:task:edit"));
+    return userId != null && (admin() || !quotationRole() && hasDirect("technical:data:task:edit"));
   }
 
   private Set<String> normalizedAuthorities() {

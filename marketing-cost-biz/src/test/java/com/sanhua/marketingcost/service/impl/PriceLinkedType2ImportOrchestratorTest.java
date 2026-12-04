@@ -35,6 +35,30 @@ class PriceLinkedType2ImportOrchestratorTest {
   }
 
   @Test
+  void financeManagedCopperBindsItsIdentityWithoutAnImportedMonthlyPrice() {
+    var support = new PriceLinkedType2ImportTestSupport();
+    var source = support.copper();
+    var row = new com.sanhua.marketingcost.dto.FactorMonthlyPriceUpsertResult.RowResult();
+    row.setSourceSheetName(source.getSourceSheetName());
+    row.setSourceRowNumber(source.getSourceRowNumber());
+    row.setFactorIdentityId(191L);
+    var result = new com.sanhua.marketingcost.dto.FactorMonthlyPriceUpsertResult();
+    result.getRows().add(row);
+    org.mockito.Mockito.doReturn(result).when(support.factorUpsertService)
+        .upsert(any(), anyString(), anyString(), anyString(), any(), anyString());
+
+    var response = support.orchestrator.confirm(confirmedCommand(support));
+
+    assertThat(response.getLinkedCreatedCount()).isOne();
+    assertThat(response.getAutoBindingCount()).isOne();
+    assertThat(support.savedRequests).singleElement().satisfies(saved -> {
+      assertThat(saved.getFactorMonthlyPriceIds()).isEmpty();
+      assertThat(saved.getFormulaConversion().getFactorReplacements()).singleElement()
+          .satisfies(binding -> assertThat(binding.factorIdentityId()).isEqualTo(191L));
+    });
+  }
+
+  @Test
   @DisplayName("全部成功时依次写因素月价、联动价版本、绑定和快照")
   void importsCompleteType2Workbook() {
     PriceLinkedType2ImportTestSupport support = new PriceLinkedType2ImportTestSupport();

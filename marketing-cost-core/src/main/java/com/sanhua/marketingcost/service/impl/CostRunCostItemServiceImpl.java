@@ -398,7 +398,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   }
 
   record InputDimensions(int year, String unit, String organization, String model,
-      String sourceDivision, String accountingMonth, CostRunFeeQuery.ThreeExpense threeExpense) {}
+      String sourceDivision, String accountingMonth, ThreeExpenseMatchContext threeExpense) {}
 
   InputDimensions inputDimensions(CostRunContext context) {
     var selected = Objects.requireNonNull(context.getQuotationInput(), "批量准备缺少选定OA资料");
@@ -406,11 +406,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     String organization = requiredMaterialOrganizationCode(context.getMaterialOrganizationCode());
     var resolved = resolveCostSourceContext(selected.form(), List.of(selected.item()),
         context.getProductCode(), context, organization);
-    var match = resolved.threeExpenseMatchContext;
-    var three = match == null || StringUtils.hasText(match.missingReason) ? null
-        : new CostRunFeeQuery.ThreeExpense(match.periodYear, match.productCategory, match.productLine, resolved.businessUnitType);
     return new InputDimensions(resolved.costYear, resolved.businessUnitType, organization,
-        resolved.productModel, resolved.sourceBusinessDivision, resolved.accountingPeriodMonth, three);
+        resolved.productModel, resolved.sourceBusinessDivision, resolved.accountingPeriodMonth, resolved.threeExpenseMatchContext);
   }
 
   List<CostRunFeeQuery.Department> departmentRequests(String productCode, InputDimensions scope,
@@ -1696,21 +1693,19 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     if (!StringUtils.hasText(businessUnitType)) {
       return new ThreeExpenseLookup(null, "三项费用未命中：businessUnitType 缺失");
     }
-    List<ThreeExpenseRate> candidates = context.prepared != null
-        ? context.prepared.fees().require(new CostRunFeeQuery.ThreeExpense(
-            match.periodYear, match.productCategory, match.productLine, businessUnitType), ThreeExpenseRate.class)
-        : threeExpenseRateMapper.selectList(
+    ThreeExpenseRate matched;
+    if (context.prepared != null) {
+      matched = context.prepared.fees().one(match.selection(businessUnitType), ThreeExpenseRate.class);
+    } else {
+      List<ThreeExpenseRate> candidates = threeExpenseRateMapper.selectList(
             Wrappers.lambdaQuery(ThreeExpenseRate.class)
                 .eq(ThreeExpenseRate::getBusinessUnitType, businessUnitType)
                 .eq(ThreeExpenseRate::getPeriodYear, match.periodYear)
                 .eq(ThreeExpenseRate::getProductCategory, match.productCategory)
                 .eq(ThreeExpenseRate::getProductLine, match.productLine)
                 .orderByDesc(ThreeExpenseRate::getId));
-    if (candidates == null || candidates.isEmpty()) {
-      return new ThreeExpenseLookup(null, threeExpenseMissRemark(match));
+      matched = candidates == null ? null : matchThreeExpenseRateCandidate(match, candidates);
     }
-
-    ThreeExpenseRate matched = matchThreeExpenseRateCandidate(match, candidates);
     if (matched != null) {
       return new ThreeExpenseLookup(matched, null);
     }
@@ -2863,6 +2858,12 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   }
 
   static class ThreeExpenseMatchContext {
+    CostRunFeeQuery.ThreeExpenseSelection selection(String unit) {
+      return new CostRunFeeQuery.ThreeExpenseSelection(
+          new CostRunFeeQuery.ThreeExpense(periodYear, productCategory, productLine, unit),
+          sourceDepartment, sourceOffice, commercialOverseasFlag, homeApplianceSalesModeFlag,
+          matchedDepartment, specialApplicantDepartment);
+    }
     final Integer periodYear;
     final String oaNo;
     final String productCategory;

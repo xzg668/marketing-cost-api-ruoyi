@@ -26,7 +26,7 @@ public class TechnicalDataReadPolicy {
       if (actor.canFillUnassigned(task)) return true;
     }
     return (
-      actor != null && actor.userId() != null &&
+      actor != null && actor.canEdit() &&
       !actor.canViewSupplementOverview() &&
       Objects.equals(module.getAssigneeUserId(), actor.userId())
     );

@@ -94,6 +94,8 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
   @Autowired(required = false)
   private com.sanhua.marketingcost.service.QuoteMonthCloseLocks monthCloseLocks;
 
+  private final org.springframework.context.ApplicationEventPublisher events;
+
   @Autowired
   public QuoteCostRunWorkbenchServiceImpl(
       OaFormMapper oaFormMapper,
@@ -109,7 +111,8 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
       CostInputRevisionService inputRevisionService,
       com.sanhua.marketingcost.service.jjb.JjbReadService sheetReader,
       com.sanhua.marketingcost.service.JjbExportService sheetExporter,
-      QuotePricingPeriod pricingPeriods) {
+      QuotePricingPeriod pricingPeriods, org.springframework.context.ApplicationEventPublisher events) {
+    this.events = events;
     this.pricingPeriods = pricingPeriods;
     this.sheetExporter = sheetExporter;
     this.sheetReader = sheetReader;
@@ -308,6 +311,8 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
     markConfirmedCostRun(scope, version.getId(), now);
     markWorkspaceSuccess(
         workspace, version.getId(), inputFingerprint, sourceRevision, dataQuality, now);
+
+    events.publishEvent(new com.sanhua.marketingcost.service.reprice.report.OrdinaryCostSaved(version.getId()));
 
     version.setVersionNo(versionNo);
     version.setStatus(STATUS_SUCCESS);

@@ -14,9 +14,11 @@ import org.springframework.stereotype.Component;
 public class MonthlyCostComparisonProjection {
   private final MonthlyCostComparisonSalary salaries;
   public MonthlyCostComparisonProjection(MonthlyCostComparisonSalary salaries){this.salaries=salaries;}
-  public Panel project(MonthlyCostComparisonInputs.Loaded input) {
+  public ProductMonth product(MonthlyCostComparisonInputs.Loaded input) {
+    return product(input,null);
+  }
+  public ProductMonth product(MonthlyCostComparisonInputs.Loaded input,java.util.function.Consumer<String> missingEvidence) {
     var saved=input.saved();var v=saved.version();
-    var object=new ObjectIdentity(v.getBusinessUnitType(),v.getOaNo(),v.getOaFormItemId());
     var parent=parent(input);var costs=new HashMap<String,CostRunCostItem>();
     for(var cost:saved.costs()) if(Arrays.stream(Metric.values()).anyMatch(m->m.name().equals(cost.getCostCode()))
         || "ADJUSTED_MANUFACTURE_COST".equals(cost.getCostCode())) {
@@ -26,15 +28,27 @@ public class MonthlyCostComparisonProjection {
     for(var metric:Metric.values()) amounts.put(metric,costs.containsKey(metric.name())?costs.get(metric.name()).getAmount():null);
     var calc=saved.snapshot()==null?null:saved.snapshot().calculation();
     var technical=calc==null?null:calc.technicalInput();
-    var salary=salaries.read(v.getProductCode(),technical,input.traces(),input.salarySources());
+    MonthlyCostComparisonSalary.Evidence salary;
+    try {salary=salaries.read(v.getProductCode(),technical,input.traces(),input.salarySources());}
+    catch(IllegalStateException ex) {
+      if(missingEvidence==null) throw ex;
+      missingEvidence.accept(ex.getMessage());
+      salary=new MonthlyCostComparisonSalary.Evidence(null,null);
+    }
     var loss=costs.get("LOSS");var adjusted=costs.get("ADJUSTED_MANUFACTURE_COST");
     String property=technical==null?null:technical.productProperty();
     if(property==null && adjusted!=null && adjusted.getRemark()!=null) {
       var match=java.util.regex.Pattern.compile("(?:^|[；;])属性=([^；;]+)").matcher(adjusted.getRemark());
       if(match.find() && !"null".equals(match.group(1))) property=match.group(1);
     }
-    var product=new ProductMonth(v.getId(),parent,v.getTrialFinishedAt(),v.getFinanceCuPrice(),amounts,
+    return new ProductMonth(v.getId(),parent,v.getTrialFinishedAt(),v.getFinanceCuPrice(),amounts,
         property,loss==null?null:loss.getRate(),salary.source(),salary.unapproved());
+  }
+  public Panel project(MonthlyCostComparisonInputs.Loaded input) {
+    var saved=input.saved();var v=saved.version();
+    var object=new ObjectIdentity(v.getBusinessUnitType(),v.getOaNo(),v.getOaFormItemId());
+    var product=product(input);
+    var calc=saved.snapshot()==null?null:saved.snapshot().calculation();
     var rows=new ArrayList<Line>();
     if(calc!=null) {
       var byPreparation=new HashMap<Long,CostRunPartItem>();

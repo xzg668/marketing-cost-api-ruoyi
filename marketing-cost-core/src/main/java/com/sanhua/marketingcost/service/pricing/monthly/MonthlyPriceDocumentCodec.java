@@ -165,7 +165,7 @@ public final class MonthlyPriceDocumentCodec {
       if (rows==null || !rows.isArray() || rows.isEmpty()) throw new IllegalArgumentException("Source row coordinates required");
       var seen=new java.util.HashSet<Integer>();
       for (var row : rows) {
-        if (!row.isIntegralNumber() || !row.canConvertToInt() || row.intValue()<3 || !seen.add(row.intValue())) {
+        if (!row.isIntegralNumber() || !row.canConvertToInt() || row.intValue()<2 || !seen.add(row.intValue())) {
           throw new IllegalArgumentException("Invalid source worksheet row coordinate");
         }
       }

@@ -64,6 +64,14 @@ public class OaPersonDirectoryRepository {
     return new SyncResult(batchId, snapshot.people().size(), selectable, snapshot.missingDepartments());
   }
 
+  // 即使仍有旧的人员目录映射，报价岗位也不能成为技术办理人。
+  private static final String EXCLUDE_QUOTATION_ROLES = """
+       AND NOT EXISTS (
+           SELECT 1 FROM sys_user_role ur JOIN sys_role r ON r.role_id=ur.role_id
+            WHERE ur.user_id=u.user_id AND r.status='0' AND r.del_flag='0'
+              AND LOWER(r.role_key) IN ('bu_staff','bu_director'))
+      """;
+
   public List<OaPersonDirectoryOption> search(String keyword, int requestedLimit) {
     int limit = Math.max(1, Math.min(requestedLimit, 100));
     String normalized = keyword == null ? "" : keyword.trim();
@@ -92,7 +100,7 @@ public class OaPersonDirectoryRepository {
           JOIN sys_user u ON u.user_id=d.system_user_id AND u.status='0' AND u.del_flag='0'
          WHERE d.source_system=? AND d.environment=?
            AND d.active_flag=1 AND d.selectable_flag=1
-        """ + keywordClause + """
+        """ + EXCLUDE_QUOTATION_ROLES + keywordClause + """
          ORDER BY d.target_department_paths,d.person_name,d.employee_no
          LIMIT ?
         """, (row, rowNum) -> new OaPersonDirectoryOption(
@@ -118,8 +126,7 @@ public class OaPersonDirectoryRepository {
           FROM lp_oa_person_directory d
           JOIN sys_user u ON u.user_id=d.system_user_id AND u.status='0' AND u.del_flag='0'
          WHERE d.source_system=? AND d.environment=? AND d.active_flag=1 AND d.selectable_flag=1
-           AND
-        """ + predicate + " LIMIT 2",
+        """ + EXCLUDE_QUOTATION_ROLES + " AND " + predicate + " LIMIT 2",
         (row, rowNum) -> new OaPersonDirectoryIdentity(
             row.getLong("system_user_id"), row.getString("employee_no")),
         properties.getSourceSystem(), properties.getEnvironment(), value);

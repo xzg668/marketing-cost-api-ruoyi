@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.pricing.household;
 
+import static com.sanhua.marketingcost.service.pricing.household.HouseholdInquirySheetHeader.normalize;
+
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.PriceFact;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.SourceEvidence;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAttachmentStore;
@@ -19,7 +21,6 @@ public class HouseholdInquiryWorkbookParser {
   public static final int MAX_BYTES=10*1024*1024;
   private static final int MAX_ROWS=10_000;
   private static final Set<Integer> INPUT_COLUMNS=Set.of(0,1,2,4);
-  private static final Map<Integer,String> REQUIRED=Map.of(0,"料号",1,"名称",2,"规格",4,"报价总成本（含两项费用、不含运费）");
 
   public record Issue(int excelRow,String column,String message) {}
   public record Duplicate(String materialCode,int excelRow,int firstExcelRow) {}
@@ -29,8 +30,17 @@ public class HouseholdInquiryWorkbookParser {
       String householdRate,Map<String,ReferenceValue> financialReference,Map<String,String> inputFormulas) {
     public BusinessRow { financialReference=Collections.unmodifiableMap(new LinkedHashMap<>(financialReference));inputFormulas=Map.copyOf(inputFormulas); }
   }
+  public record ExportOrigin(String sheet, Long versionId, boolean weightsOnly) {}
   public record SourceRow(List<Integer> sourceRows,String materialCode,String materialName,String specification,
-      String unitPrice,String householdRate,String rateEncoding,List<CellEvidence> cells,Map<String,ReferenceValue> financialReference) {
+      String unitPrice,String householdRate,String rateEncoding,List<CellEvidence> cells,Map<String,ReferenceValue> financialReference,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ExportOrigin exportOrigin) {
+    public SourceRow(List<Integer> sourceRows,String materialCode,String materialName,String specification,
+        String unitPrice,String householdRate,String rateEncoding,List<CellEvidence> cells,Map<String,ReferenceValue> financialReference) {
+      this(sourceRows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,cells,financialReference,null);
+    }
+    SourceRow fromExport(ExportOrigin origin) {
+      return new SourceRow(sourceRows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,cells,financialReference,origin);
+    }
     public SourceRow { sourceRows=List.copyOf(sourceRows);cells=List.copyOf(cells);financialReference=Collections.unmodifiableMap(new LinkedHashMap<>(financialReference)); }
     public BigDecimal copperGrams() { return weight("F","铜重（克）"); }
     public BigDecimal zincGrams() { return weight("G","锌重（克）"); }
@@ -50,11 +60,11 @@ public class HouseholdInquiryWorkbookParser {
       }
       return new BusinessRow(materialCode,materialName,specification,unitPrice,householdRate,financialReference,formulas);
     }
-    SourceRow merge(int row) { var rows=new ArrayList<>(sourceRows);rows.add(row);return new SourceRow(rows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,cells,financialReference); }
+    SourceRow merge(int row) { var rows=new ArrayList<>(sourceRows);rows.add(row);return new SourceRow(rows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,cells,financialReference,exportOrigin); }
     SourceRow merge(SourceRow other) {
       var rows=new ArrayList<>(sourceRows);rows.addAll(other.sourceRows());
       var originalCells=new ArrayList<>(cells);originalCells.addAll(other.cells());
-      return new SourceRow(rows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,originalCells,financialReference);
+      return new SourceRow(rows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,originalCells,financialReference,exportOrigin);
     }
     boolean samePricing(SourceRow other) {
       return Objects.equals(materialName,other.materialName()) && Objects.equals(specification,other.specification())
@@ -74,44 +84,74 @@ public class HouseholdInquiryWorkbookParser {
     var rows=new LinkedHashMap<String,SourceRow>();var errors=new ArrayList<Issue>();var duplicates=new ArrayList<Duplicate>();
     String worksheet;
     try(var book=WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
-      var matches=new ArrayList<Sheet>();
-      for(var candidate:book) if("明细表2".equals(label(cell(candidate.getRow(0),1)))) matches.add(candidate);
-      if(matches.size()!=1) throw new IllegalArgumentException("须有且仅有一个标题为「明细表2」的家用询价工作表");
-      var sheet=matches.getFirst();worksheet=sheet.getSheetName();
-      for(var required:REQUIRED.entrySet()) {
-        if(!required.getValue().equals(normalize(label(cell(sheet.getRow(1),required.getKey()))))) {
-          throw new IllegalArgumentException("指定工作表"+CellReference.convertNumToColString(required.getKey())+"2表头应为「"+required.getValue()+"」");
+      var manifest = exportManifest(book);
+      var detailHeaders = HouseholdInquirySheetHeader.find(book);
+      if (detailHeaders.size() > 1 && manifest == null)
+        throw new IllegalArgumentException("普通原稿须有且仅有一个符合模板表头的明细工作表，本次识别到：" +
+            String.join("、", detailHeaders.stream().map(h -> h.row().getSheet().getSheetName()).toList()));
+      var firstHeader = detailHeaders.getFirst().row();
+      worksheet = firstHeader.getSheet().getSheetName();
+      int firstSourceRow = firstHeader.getRowNum() + 2;
+      int totalRows = 0;
+      for (var detail : detailHeaders) {
+        Row header = detail.row();
+        var sheet = header.getSheet();
+        if (sheet.getLastRowNum() - header.getRowNum() > MAX_ROWS) throw new IllegalArgumentException("家用询价最多支持10000行");
+        for (int index = header.getRowNum() + 1; index <= sheet.getLastRowNum(); index++) {
+          var row = sheet.getRow(index);
+          if (blank(row)) continue;
+          if (++totalRows > MAX_ROWS) throw new IllegalArgumentException("家用询价最多支持10000行");
+          try {
+            var parsed=read(row,header,detail.rateColumn());
+            if (manifest != null) {
+              // 页签可以改名。用料号或型号认回导出的版本，另存本次原件的实际页签名供再次导出。
+              var version = manifest.get(parsed.matchKey());
+              parsed = parsed.fromExport(new ExportOrigin(sheet.getSheetName(),
+                  version == null ? null : version.id(), version != null && version.weightsOnly()));
+            }
+            var previous=rows.putIfAbsent(parsed.matchKey(),parsed);
+            if(previous!=null) {
+              if(Objects.equals(previous.exportOrigin(),parsed.exportOrigin()) && (parsed.materialCode()==null?previous.samePricing(parsed):previous.businessRow().equals(parsed.businessRow()))) {
+                rows.put(parsed.matchKey(),parsed.materialCode()==null?previous.merge(parsed):previous.merge(index+1));duplicates.add(new Duplicate(parsed.materialCode(),index+1,previous.sourceRows().getFirst()));
+              } else errors.add(new Issue(index+1,parsed.materialCode()==null?"C":"A","料号或型号/规格与第"+previous.sourceRows().getFirst()+"行重复，但价格、重量或参考内容不同"));
+            }
+          } catch(RowFailure failure) { errors.add(new Issue(index+1,failure.column,failure.getMessage())); }
         }
       }
-      int rateColumn=rateColumn(sheet.getRow(1));
-      if(sheet.getLastRowNum()>MAX_ROWS+1) throw new IllegalArgumentException("家用询价最多支持10000行");
-      for(int index=2;index<=sheet.getLastRowNum();index++) {
-        var row=sheet.getRow(index);if(blank(row)) continue;
-        try {
-          var parsed=read(row,sheet.getRow(1),rateColumn);var previous=rows.putIfAbsent(parsed.matchKey(),parsed);
-          if(previous!=null) {
-            if(parsed.materialCode()==null?previous.samePricing(parsed):previous.businessRow().equals(parsed.businessRow())) {
-              rows.put(parsed.matchKey(),parsed.materialCode()==null?previous.merge(parsed):previous.merge(index+1));duplicates.add(new Duplicate(parsed.materialCode(),index+1,previous.sourceRows().getFirst()));
-            } else errors.add(new Issue(index+1,parsed.materialCode()==null?"C":"A","料号或型号/规格与第"+previous.sourceRows().getFirst()+"行重复，但价格、重量或参考内容不同"));
-          }
-        } catch(RowFailure failure) { errors.add(new Issue(index+1,failure.column,failure.getMessage())); }
-      }
+      if(rows.isEmpty()&&errors.isEmpty()) errors.add(new Issue(firstSourceRow,"A","文件没有有效询价行"));
     } catch(IOException failure) { throw new IllegalArgumentException("无法读取家用询价工作簿",failure); }
-    if(rows.isEmpty()&&errors.isEmpty()) errors.add(new Issue(3,"A","文件没有有效询价行"));
     return new WorkbookData(name,TechnicalDataAttachmentStore.sha256(bytes),List.copyOf(rows.values()),errors,duplicates,worksheet);
   }
 
-  private static int rateColumn(Row header) {
-    var matches=new ArrayList<Integer>();
-    for(int i=0;header!=null && i<header.getLastCellNum();i++)
-      if("两项费用比例%".equals(normalize(label(cell(header,i)))))matches.add(i);
-    if(matches.size()!=1)throw new IllegalArgumentException("表头必须且只能有一列「两项费用比例%」（旧格式N2、新格式M2）");
-    return matches.getFirst();
+  private record ExportVersion(long id, boolean weightsOnly) {}
+
+  private static Map<String,ExportVersion> exportManifest(Workbook book) {
+    Sheet index = null;
+    for (Sheet sheet : book) {
+      if (!"家用询价导出 V1".equals(label(cell(sheet.getRow(0),0)))) continue;
+      if (index != null) throw new IllegalArgumentException("家用询价导出索引重复，请重新导出");
+      index = sheet;
+    }
+    if (index == null) return null;
+    if(index.getLastRowNum()>MAX_ROWS) throw new IllegalArgumentException("家用询价导出索引超过10000行");
+    var result=new HashMap<String,ExportVersion>();
+    for(int i=1;i<=index.getLastRowNum();i++) {
+      var row=index.getRow(i);
+      if(blank(row)) continue;
+      String code=label(cell(row,1)), spec=label(cell(row,2)), id=label(cell(row,3));
+      String mode=label(cell(row,4));
+      if(!id.matches("[1-9][0-9]{0,17}") || !Set.of("ORIGINAL","WEIGHTS").contains(mode))
+        throw new IllegalArgumentException("家用询价导出索引无效，请重新导出");
+      var key=HouseholdInquiryKey.of(code.isBlank() || HouseholdInquiryKey.isRepeatedModel(code, spec) ? null : code,spec);
+      if(result.putIfAbsent(key,new ExportVersion(Long.parseLong(id),"WEIGHTS".equals(mode)))!=null)
+        throw new IllegalArgumentException("家用询价导出索引存在重复来源，请重新导出");
+    }
+    return result;
   }
 
   private SourceRow read(Row row,Row header,int rateColumn) {
-    String material=material(cell(row,0));
     String name=text(cell(row,1),"B",255),specification=text(cell(row,2),"C",512);
+    String material=material(cell(row,0), specification);
     if(material==null && specification==null)throw new RowFailure("A/C","没有料号时必须提供型号或规格");
     String rateLetter=CellReference.convertNumToColString(rateColumn);
     BigDecimal price=number(cell(row,4),"E"),rate=number(cell(row,rateColumn),rateLetter,true);
@@ -125,8 +165,6 @@ public class HouseholdInquiryWorkbookParser {
     } catch(ArithmeticException failure) { throw new RowFailure(rateLetter,"两项费用率超出可保存的十进制范围"); }
     validate(price,rate,rateLetter);
     for(int column:new int[]{5,6}) {
-      String expected=column==5?"铜重（克）":"锌重（克）";
-      if(!expected.equals(normalize(label(cell(header,column)))))throw new RowFailure(CellReference.convertNumToColString(column),"重量表头应为"+expected);
       Cell weight=cell(row,column);
       if(weight!=null && effectiveType(weight)!=CellType.BLANK && !(effectiveType(weight)==CellType.STRING && weight.getStringCellValue().isBlank())) {
         var value=number(weight,CellReference.convertNumToColString(column));
@@ -155,7 +193,7 @@ public class HouseholdInquiryWorkbookParser {
     try { PriceFact.household(BigDecimal.ZERO,rate,SourceEvidence.ofJson("{\"validation\":true}")); }
     catch(IllegalArgumentException|ArithmeticException error) { throw new RowFailure(rateLetter,"两项费用率必须非负并可无损保存为18位、12小数"); }
   }
-  private static String material(Cell cell) {
+  private static String material(Cell cell, String specification) {
     if(cell==null || cell.getCellType()==CellType.BLANK || cell.getCellType()==CellType.ERROR && cell.getErrorCellValue()==FormulaError.NA.getCode())return null;
     String result;
     if(cell.getCellType()==CellType.STRING) result=cell.getStringCellValue().strip();
@@ -166,7 +204,7 @@ public class HouseholdInquiryWorkbookParser {
       if(format.matches("0{1,64}")) result="0".repeat(Math.max(0,format.length()-result.length()))+result;
       else if(!"General".equalsIgnoreCase(format)&&!"@".equals(format)) throw new RowFailure("A","无法可靠还原数值料号格式，请使用文本料号");
     } else throw new RowFailure("A","料号必须为文本或精确整数，不能使用公式");
-    if(result.isBlank() || Set.of("#N/A","N/A","NA").contains(result.toUpperCase(Locale.ROOT)))return null;
+    if(result.isBlank() || HouseholdInquiryKey.isRepeatedModel(result, specification) || Set.of("#N/A","N/A","NA").contains(result.toUpperCase(Locale.ROOT)))return null;
     if(result.length()>64) throw new RowFailure("A","料号不能超过64字符");return result;
   }
   private static BigDecimal number(Cell cell,String column) { return number(cell,column,false); }
@@ -206,7 +244,6 @@ public class HouseholdInquiryWorkbookParser {
   private static CellType effectiveType(Cell cell) { return cell==null?CellType.BLANK:cell.getCellType()==CellType.FORMULA?cell.getCachedFormulaResultType():cell.getCellType(); }
   private static Cell cell(Row row,int column) { return row==null?null:row.getCell(column); }
   private static String label(Cell cell) { return cell!=null&&cell.getCellType()==CellType.STRING?cell.getStringCellValue():""; }
-  private static String normalize(String value) { return value.replaceAll("\\s+", ""); }
   private static String plain(BigDecimal value) { return value.signum()==0?"0":value.stripTrailingZeros().toPlainString(); }
   private static boolean blank(Row row) {
     if(row==null) return true;for(Cell c:row) if(c.getCellType()!=CellType.BLANK && !(c.getCellType()==CellType.STRING&&c.getStringCellValue().isBlank())) return false;return true;

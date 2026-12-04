@@ -130,6 +130,19 @@ class CostRunPublicInputPreparationIntegrationTest {
     }
     assertThat(statements() - before).as("prepared original fee calculation must not reread sources").isZero();
     assertThat(actual).usingRecursiveComparison().isEqualTo(original);
+    var selectedRules=new java.util.HashSet<Long>();
+    for (var input:prepared) {
+      var selections=input.resolvedFacts().get("fees").findValues("kind").stream()
+          .filter(v->v.asText().equals("ThreeExpenseSelection")).count();
+      assertThat(selections).as("每笔报价都须记录实际采用的三项费用行").isOne();
+      for (var fact:input.resolvedFacts().get("fees")) {
+        if ("ThreeExpenseSelection".equals(fact.path("kind").asText())) {
+          assertThat(fact.path("rows").size()).isEqualTo(1);
+          selectedRules.add(fact.path("rows").get(0).get("id").asLong());
+        }
+      }
+    }
+    assertThat(selectedRules).as("16 笔报价分属两套取费条件").hasSize(2);
     assertThat(amount(actual.get(0), "TOTAL")).isNotNull().isPositive();
     assertThat(amount(actual.get(0), "MGMT_EXP")).isNotEqualByComparingTo(amount(actual.get(1), "MGMT_EXP"));
     assertThat(batchSql).isPositive().isLessThan(serialSql / 4);

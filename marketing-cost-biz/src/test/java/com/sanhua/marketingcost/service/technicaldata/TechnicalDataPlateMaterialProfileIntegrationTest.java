@@ -243,7 +243,7 @@ class TechnicalDataPlateMaterialProfileIntegrationTest extends BomMapperTestBase
     }
     for (var actor : List.of(
         new TechnicalDataActor(102L, "其他技术员", TECH.authorities()),
-        new TechnicalDataActor(1L, "管理员", Set.of("technical:data:admin:operate")))) {
+        new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "technical:data:admin:operate"), null, "admin"))) {
       assertCode(sendPatch(manual, request(initial, "水水316L"), actor), 403, null);
       assertThat(state(manual)).isEqualTo(before);
     }

@@ -36,8 +36,15 @@ public class MonthlyRepriceScopeRegistration {
 
   public void register(MonthlyRepriceBatch batch, List<QuoteCostRunVersion> versions) {
     requireTransaction();
+    var originals=versions.stream().map(QuoteCostRunVersion::getId).collect(java.util.stream.Collectors.toSet());
+    var admittedItems=versions.stream().map(QuoteCostRunVersion::getOaFormItemId).collect(java.util.stream.Collectors.toSet());
+    var firsts=new HashSet<Long>();
+    var all=new ArrayList<>(versions);
+    for(var first:scopes.frozenFirsts(batch.getBusinessUnitType(),batch.getGoLiveMonth(),batch.getPricingMonth())) {
+      if(admittedItems.contains(first.getOaFormItemId()) && firsts.add(first.getId()) && !originals.contains(first.getId())) all.add(first);
+    }
     var items = new HashMap<Long,OaFormItem>();
-    chunks(versions.stream().map(QuoteCostRunVersion::getOaFormItemId).distinct().toList(),
+    chunks(all.stream().map(QuoteCostRunVersion::getOaFormItemId).distinct().toList(),
         ids -> scopes.items(ids).forEach(i -> items.put(i.getId(),i)));
     var forms = new HashMap<Long,OaForm>();
     chunks(items.values().stream().map(OaFormItem::getOaFormId).distinct().toList(),
@@ -49,7 +56,7 @@ public class MonthlyRepriceScopeRegistration {
       annualUnits.put(value.itemId(),value.unit());
     }));
     var snapshots=new ArrayList<SourceSnapshot>();
-    for (var v:versions) {
+    for (var v:all) {
       var item=items.get(v.getOaFormItemId());
       var form=item==null ? null : forms.get(item.getOaFormId());
       if (form==null || !Objects.equals(form.getOaNo(),v.getOaNo())
@@ -60,7 +67,7 @@ public class MonthlyRepriceScopeRegistration {
       snapshots.add(new SourceSnapshot(v,form,item,
           new com.sanhua.marketingcost.service.pricing.monthly.AnnualUsageInput(item.getAnnualVolume(),annualUnits.get(item.getId()))));
     }
-    persist(batch,snapshots);
+    persist(batch,snapshots,originals,firsts);
   }
 
   MonthlyRepriceScopeRepair.Changes registerPendingSources(MonthlyRepriceBatch batch,RetrySelection selection,String actor) {
@@ -73,20 +80,23 @@ public class MonthlyRepriceScopeRegistration {
     return new MonthlyRepriceScopeRepair(scopes,contracts,customers,json).repair(batch,rows,actor);
   }
 
-  private void persist(MonthlyRepriceBatch batch,List<SourceSnapshot> snapshots) {
+  private void persist(MonthlyRepriceBatch batch,List<SourceSnapshot> snapshots,Set<Long> originals,Set<Long> firsts) {
     var byVersion=new HashMap<Long,SourceSnapshot>();
     var candidates=new ArrayList<MonthlyRepriceObjectScope.Candidate>();
+    var historicalFirsts=new ArrayList<MonthlyRepriceObjectScope.Candidate>();
     for (var s:snapshots) {
       var v=s.version();
       byVersion.put(v.getId(),s);
-      candidates.add(new MonthlyRepriceObjectScope.Candidate(
+      var destination=originals.contains(v.getId()) ? candidates : historicalFirsts;
+      destination.add(new MonthlyRepriceObjectScope.Candidate(
           new MonthlyRepriceContract.ObjectIdentity(v.getBusinessUnitType(),v.getOaNo(),v.getOaFormItemId()),
           v.getId(),v.getProductCode(),customers.resolveCustomer(s.form(),null),v.getTrialFinishedAt()));
     }
-    var discovery=MonthlyRepriceObjectScope.discover(batch.getBusinessUnitType(),YearMonth.parse(batch.getPricingMonth()),candidates);
+    var planned=MonthlyFirstQuoteTargets.select(batch.getBusinessUnitType(),YearMonth.parse(batch.getPricingMonth()),candidates,historicalFirsts,firsts);
     var targets=new ArrayList<MonthlyRepriceContractMapper.Target>();
-    var sourceKeys=new HashMap<Long,String>();
-    for (var group:discovery.groups()) {
+    var owners=new HashMap<Long,MonthlyRepriceContractMapper.Target>();
+    for (var plannedTarget:planned) {
+      var group=plannedTarget.group();
       var selected=byVersion.get(group.selected().costVersionId());
       // This is a local relation id; full identity uniqueness is enforced independently in MySQL.
       var key="CUSTOMER-"+UUID.randomUUID();
@@ -95,10 +105,12 @@ public class MonthlyRepriceScopeRegistration {
       request.put("sourceCostVersionId",selected.version().getId());
       request.put("customerIdentity",group.identity());
       request.put("selectedInput",new SelectedInput(selected.form(),selected.item(),selected.annualUsage()));
-      targets.add(new MonthlyRepriceContractMapper.Target(key,selected.version(),batch.getId(),
+      long firstVersion=plannedTarget.separateFirst() ? selected.version().getId() : 0L;
+      var target=new MonthlyRepriceContractMapper.Target(key,selected.version(),batch.getId(),
           group.identity().customerSource().name(),group.identity().customerValue(),group.sources().size(),
-          selected.item().getPackageMethod(),write(request)));
-      group.sources().forEach(s -> sourceKeys.put(s.costVersionId(),key));
+          selected.item().getPackageMethod(),write(request),firstVersion);
+      targets.add(target);
+      group.sources().forEach(s -> owners.put(s.costVersionId(),target));
     }
     chunks(targets, chunk -> {
       contracts.tasksBatch(batch.getRepriceNo(),batch.getPricingMonth(),chunk);
@@ -108,14 +120,15 @@ public class MonthlyRepriceScopeRegistration {
     scopes.objects(batch.getId()).forEach(o -> objectIds.put(o.calcObjectKey(),o.id()));
     var rows=new ArrayList<MonthlyRepriceScopeMapper.SourceRow>();
     for (var s:snapshots) {
-      var v=s.version(); var key=sourceKeys.get(v.getId());
-      long id=Objects.requireNonNull(objectIds.get(key),"月度对象未保存");
+      var v=s.version();
+      var owner=Objects.requireNonNull(owners.get(v.getId()),"原报价缺少月度核算对象");
+      long id=Objects.requireNonNull(objectIds.get(owner.key()),"月度对象未保存");
       rows.add(new MonthlyRepriceScopeMapper.SourceRow(v.getId(),id,v.getOaNo(),v.getOaFormItemId(),
-          null,write(s)));
+          null,write(s),owner.financeFirstVersionId()));
     }
     chunks(rows, chunk -> scopes.sources(batch.getId(),chunk));
-    scopes.counts(batch.getId(),discovery.sourceCount(),0,targets.size());
-    scopes.queueCount(batch.getRepriceNo(),targets.size());
+    scopes.counts(batch.getId(),snapshots.size(),0,planned.size());
+    scopes.queueCount(batch.getRepriceNo(),planned.size());
   }
 
   private String write(Object value) {

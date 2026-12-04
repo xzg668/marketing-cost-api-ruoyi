@@ -20,23 +20,33 @@ class MonthlyCostComparisonCustomerScopeQueryIntegrationTest {
   static final MySQLContainer<?> MYSQL=new MySQLContainer<>(DockerImageName.parse(System.getProperty("mpp.mysql.image","mysql:8.4")).asCompatibleSubstituteFor("mysql"))
       .withLabel("sales-cost.task",System.getProperty("mpp.mysql.task","monthly-reprice-reuse-20261105-r02")).withReuse(Boolean.getBoolean("mpp.mysql.retain")).withConfigurationOverride("monthly-pricing/mysql").withDatabaseName("comparison_query").withUsername("root").withPassword("query-only-test");
   static JdbcTemplate jdbc;static MonthlyCostComparisonMapper mapper;
+  static com.sanhua.marketingcost.mapper.MonthlyRepriceContractMapper contracts;
+  static com.sanhua.marketingcost.mapper.MonthlyRepriceScopeMapper scopes;
   @BeforeAll static void setup() throws Exception {
     MYSQL.start();var properties=new Properties();properties.setProperty("connectionCollation","utf8mb4_unicode_ci");
     var ds=new DriverManagerDataSource(MYSQL.getJdbcUrl(),MYSQL.getUsername(),MYSQL.getPassword());ds.setConnectionProperties(properties);jdbc=new JdbcTemplate(ds);
     assertThat(jdbc.queryForObject("SELECT @@version",String.class)).startsWith(System.getProperty("mpp.mysql.expected-version","8.4"));
-    jdbc.execute("CREATE TABLE oa_form(id BIGINT PRIMARY KEY,oa_no VARCHAR(64),business_unit_type VARCHAR(32))");
-    jdbc.execute("CREATE TABLE oa_form_item(id BIGINT PRIMARY KEY,oa_form_id BIGINT,business_unit_type VARCHAR(32))");
+    jdbc.execute("CREATE TABLE oa_form(id BIGINT PRIMARY KEY,oa_no VARCHAR(64),business_unit_type VARCHAR(32),customer VARCHAR(255),expense_product_category VARCHAR(128),copper_price DECIMAL(12,3))");
+    jdbc.execute("CREATE TABLE oa_form_item(id BIGINT PRIMARY KEY,oa_form_id BIGINT,business_unit_type VARCHAR(32),material_no VARCHAR(64))");
+    jdbc.execute("CREATE TABLE lp_oa_form_item_extra_field(oa_form_item_id BIGINT,field_code VARCHAR(64),field_value VARCHAR(32))");
     jdbc.execute("CREATE TABLE lp_quote_tech_data_version(id BIGINT PRIMARY KEY)");jdbc.execute("CREATE TABLE lp_material_monthly_price(id BIGINT PRIMARY KEY)");
     new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/pre-v348-schema.sql"),new ClassPathResource("db/V348__monthly_reprice_1130_contract.sql"),new ClassPathResource("db/V361__monthly_reprice_reuse_contract.sql"),new ClassPathResource("db/V363__monthly_reprice_partial_publication.sql")).execute(ds);
     new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/month-close-schema.sql")).execute(ds);
     new ResourceDatabasePopulator(new ClassPathResource("db/V404__monthly_reprice_oa_line_fallback.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("db/V406__monthly_first_quote.sql")).execute(ds);
+    for(int repeat=0;repeat<2;repeat++) new ResourceDatabasePopulator(new ClassPathResource("db/V407__monthly_first_quote_target_scope.sql")).execute(ds);
     var config=new com.baomidou.mybatisplus.core.MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);config.addMapper(MonthlyCostComparisonMapper.class);
+    config.addMapper(com.sanhua.marketingcost.mapper.MonthlyRepriceContractMapper.class);
+    config.addMapper(com.sanhua.marketingcost.mapper.MonthlyRepriceScopeMapper.class);
     var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setConfiguration(config);factory.setDataSource(ds);
-    mapper=new SqlSessionTemplate(factory.getObject()).getMapper(MonthlyCostComparisonMapper.class);
+    var session=new SqlSessionTemplate(factory.getObject());
+    mapper=session.getMapper(MonthlyCostComparisonMapper.class);
+    contracts=session.getMapper(com.sanhua.marketingcost.mapper.MonthlyRepriceContractMapper.class);
+    scopes=session.getMapper(com.sanhua.marketingcost.mapper.MonthlyRepriceScopeMapper.class);
   }
   @AfterAll static void stop(){if(!Boolean.getBoolean("mpp.mysql.retain"))MYSQL.stop();}
   @BeforeEach void clear(){
-    for(var table:List.of("lp_monthly_reprice_source","lp_monthly_reprice_result","lp_monthly_reprice_compute_group","lp_quote_month_close_item","lp_quote_month_close","lp_cost_run_task","lp_cost_run_part_item","lp_cost_run_cost_item","lp_quote_cost_run_version","lp_monthly_reprice_batch","oa_form_item","oa_form")) jdbc.update("DELETE FROM "+table);
+    for(var table:List.of("lp_monthly_first_quote","lp_monthly_reprice_source","lp_monthly_reprice_result","lp_monthly_reprice_compute_group","lp_quote_month_close_item","lp_quote_month_close","lp_cost_run_task","lp_cost_run_batch","lp_cost_run_part_item","lp_cost_run_cost_item","lp_quote_cost_run_version","lp_monthly_reprice_batch","oa_form_item","oa_form")) jdbc.update("DELETE FROM "+table);
   }
   static Scope scope(String unit,boolean review,int page,int size){return new Scope(unit,"2025-12","2026-03",null,null,null,review,(page-1)*size,size);}
   static long version(String unit,String oa,long item,String month,String status,String finished,String owner,boolean complete){
@@ -91,6 +101,207 @@ class MonthlyCostComparisonCustomerScopeQueryIntegrationTest {
       assertThat(mapper.countHistoricalSources(empty,1)).isZero();
       assertThat(mapper.historicalSources(empty,1)).isEmpty();
     }
+  }
+  @Test void financialComparisonKeepsTheBaselineFirstQuoteOnBothSides() {
+    long september=reportFirst("2026-09","OA-SEP",240,9);
+    long october=reportFirst("2026-10","OA-OCT",260,10);
+    customerMonth("2026-12","OA-SEP",240,"customer-1",true);
+    customerMonth("2026-12","OA-OCT",260,"customer-2",true);
+    long decA=bindReportTarget("OA-SEP",240,september);
+    long decB=bindReportTarget("OA-OCT",260,october);
+    jdbc.update("UPDATE lp_quote_cost_run_version SET total_cost=8.900171 WHERE id=?",decA);
+    jdbc.update("UPDATE lp_quote_cost_run_version SET total_cost=9.821 WHERE id=?",decB);
+    var query=new com.sanhua.marketingcost.service.reprice.report.FinancialReportSources(jdbc);
+    var a=query.page(new Scope("COMMERCIAL","2026-09","2026-12",null,null,null,false,0,10));
+    var b=query.page(new Scope("COMMERCIAL","2026-10","2026-12",null,null,null,false,0,10));
+    assertThat(a).singleElement().satisfies(row -> {
+      assertThat(row.oaNo()).isEqualTo("OA-SEP");
+      assertThat(row.baselineVersionId()).isEqualTo(september);
+      assertThat(row.comparisonVersionId()).isEqualTo(decA);
+      assertThat(row.firstQuotedAt().toLocalDate().toString()).isEqualTo("2026-09-10");
+    });
+    assertThat(b).singleElement().satisfies(row -> {
+      assertThat(row.oaNo()).isEqualTo("OA-OCT");
+      assertThat(row.baselineVersionId()).isEqualTo(october);
+      assertThat(row.comparisonVersionId()).isEqualTo(decB);
+      assertThat(row.firstQuotedAt().toLocalDate().toString()).isEqualTo("2026-10-10");
+    });
+    assertThat(query.page(new Scope("HOUSEHOLD","2026-09","2026-12",null,null,null,true,0,10))).isEmpty();
+  }
+
+  private static long reportFirst(String month,String oa,long item,long closeId) {
+    long original=version("COMMERCIAL",oa,item,month,"SUCCESS",month+"-10",null,true);
+    jdbc.update("INSERT INTO lp_quote_month_close(id,period_month) VALUES(?,?)",closeId,month);
+    jdbc.update("INSERT INTO lp_quote_month_close_item VALUES(?,?,?,?)",closeId,item,oa,original);
+    jdbc.update("""
+        INSERT INTO lp_monthly_first_quote(business_unit_type,period_month,product_code,close_revision,
+          first_oa_no,first_item_id,first_version_id,first_quoted_at,effective_version_id,effective_at)
+        VALUES('COMMERCIAL',?,'00001',?,?,?,?,?,?,?)
+        """,month,closeId,oa,item,original,month+"-10",original,month+"-10");
+    return original;
+  }
+
+  @Test void nextRepriceMustGiveEachMonthlyFirstQuoteItsOwnEligibleCostInput() {
+    long first=reportFirst("2026-11","QA-NOV-FIRST",8101,11);
+    long later=version("COMMERCIAL","QA-NOV-LATER",8102,"2026-11","SUCCESS","2026-11-25",null,true);
+    jdbc.update("INSERT INTO lp_quote_month_close_item VALUES(11,8102,'QA-NOV-LATER',?)",later);
+    jdbc.update("UPDATE oa_form_item SET material_no='00001' WHERE id IN (8101,8102)");
+    jdbc.update("UPDATE oa_form SET customer='同一验收客户',expense_product_category=IF(id=8101,'类别A','类别B'),copper_price=IF(id=8101,90000,120000)");
+    jdbc.update("""
+        INSERT INTO lp_cost_run_cost_item(oa_no,product_code,cost_run_version_id,cost_code,cost_name,rate,amount)
+        VALUES('QA-NOV-FIRST','00001',?,'SALES_EXP','营业费用',0.25,25),
+        ('QA-NOV-LATER','00001',?,'SALES_EXP','营业费用',0.07,7)
+        """,first,later);
+    jdbc.update("UPDATE lp_quote_cost_run_version SET cost_item_count=2 WHERE id IN (?,?)",first,later);
+    var tx=new org.springframework.transaction.support.TransactionTemplate(
+        new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+    tx.executeWithoutResult(status -> {
+      contracts.reserve("QA-DEC","COMMERCIAL","2026-12","2026-09","fixture");
+      var batch=contracts.month("COMMERCIAL","2026-12");
+      var sources=contracts.cumulativeSources("COMMERCIAL",java.time.LocalDateTime.parse("2026-09-01T00:00"),
+          java.time.LocalDateTime.parse("2027-01-01T00:00"));
+      assertThat(sources).extracting(com.sanhua.marketingcost.entity.QuoteCostRunVersion::getId)
+          .containsExactlyInAnyOrder(first,later);
+      contracts.queue("QA-DEC","COMMERCIAL","2026-12","fixture",0);
+      new MonthlyRepriceScopeRegistration(scopes,contracts,
+          new com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver(null,null),
+          new com.fasterxml.jackson.databind.ObjectMapper()).register(batch,sources);
+    });
+    var sources=jdbc.queryForList("SELECT oa_no FROM lp_monthly_reprice_source ORDER BY oa_no",String.class);
+    assertThat(sources).containsExactly("QA-NOV-FIRST","QA-NOV-LATER");
+    var tasks=jdbc.queryForList("""
+        SELECT CONCAT(oa_no,'/',oa_form_item_id,'/',JSON_UNQUOTE(JSON_EXTRACT(request_snapshot_json,'$.sourceCostVersionId')))
+        FROM lp_cost_run_task WHERE batch_no='QA-DEC' ORDER BY oa_no
+        """,String.class);
+    assertThat(tasks).as("首报营业费率 25%%，后单 7%%，实际登记的核算来源 %s",tasks)
+        .containsExactly("QA-NOV-FIRST/8101/"+first,"QA-NOV-LATER/8102/"+later);
+  }
+
+  @Test void repeatedOaLineInTwoClosedMonthsKeepsBothEffectiveSourceVersions() {
+    long september=reportFirst("2026-09","SAME-OA",8201,9);
+    long october=reportFirst("2026-10","SAME-OA",8201,10);
+    jdbc.update("UPDATE oa_form_item SET material_no='00001' WHERE id=8201");
+    var tx=new org.springframework.transaction.support.TransactionTemplate(
+        new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+    tx.executeWithoutResult(status -> {
+      contracts.reserve("QA-DEC","COMMERCIAL","2026-12","2026-09","fixture");
+      contracts.queue("QA-DEC","COMMERCIAL","2026-12","fixture",0);
+      var batch=contracts.month("COMMERCIAL","2026-12");
+      var ordinary=contracts.cumulativeSources("COMMERCIAL",java.time.LocalDateTime.parse("2026-09-01T00:00"),
+          java.time.LocalDateTime.parse("2027-01-01T00:00"));
+      assertThat(ordinary).extracting(com.sanhua.marketingcost.entity.QuoteCostRunVersion::getId).containsExactly(october);
+      new MonthlyRepriceScopeRegistration(scopes,contracts,
+          new com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver(null,null),
+          new com.fasterxml.jackson.databind.ObjectMapper()).register(batch,ordinary);
+    });
+    var binds=jdbc.queryForList("""
+        SELECT s.source_cost_version_id FROM lp_monthly_reprice_source s JOIN lp_monthly_reprice_result r
+          ON s.object_id=r.id AND s.batch_id=r.reuse_batch_id AND r.source_cost_version_id=s.source_cost_version_id
+        JOIN lp_cost_run_task t ON t.calc_object_key=r.calc_object_key AND t.source_no=r.reprice_no
+          AND t.oa_form_item_id=s.oa_form_item_id AND BINARY t.oa_no=BINARY s.oa_no
+        WHERE s.oa_no='SAME-OA' AND s.oa_form_item_id=8201 ORDER BY s.source_cost_version_id
+        """,Long.class);
+    assertThat(binds).containsExactly(september,october);
+  }
+
+  @Test void financialSourcesRejectAnotherOaAndKeepPartialPublicationAndOldTasksScoped() {
+    var query=new com.sanhua.marketingcost.service.reprice.report.FinancialReportSources(jdbc);
+    long original=reportFirst("2026-09","A",501,9);
+    long other=version("COMMERCIAL","B",502,"2026-09","SUCCESS","2026-09-22",null,true);
+    customerMonth("2026-12","B",502,"同一客户",true);
+    long current=bindReportTarget("B",502,other);
+    jdbc.update("""
+        INSERT INTO lp_monthly_reprice_source(batch_id,object_id,source_cost_version_id,oa_no,oa_form_item_id)
+        SELECT batch_id,object_id,?,'A',501 FROM lp_monthly_reprice_source WHERE source_cost_version_id=?
+        """,original,other);
+    var publicView=new Scope("COMMERCIAL","2026-09","2026-12",null,null,null,false,0,10);
+    var row=query.page(publicView).getFirst();
+    assertThat(row.baselineVersionId()).isEqualTo(original);
+    assertThat(row.comparisonVersionId()).isNull();
+    assertThat(row.comparisonState()).isEqualTo("SOURCE_MISMATCH");
+    assertThat(query.count(publicView)).isEqualTo(1);
+    assertThat(query.page(new Scope("COMMERCIAL","2026-09","2026-12","B",null,null,false,0,10))).isEmpty();
+    assertThat(current).isNotEqualTo(original);
+
+    owner("LEGACY-A","COMMERCIAL","2026-10","CONFIRMED");
+    long legacy=version("COMMERCIAL","A",501,"2026-10","SUCCESS","2026-10-15","LEGACY-A",true);
+    capturedTask("LEGACY-A",legacy,original,"同一客户","A",501);
+    jdbc.update("UPDATE lp_cost_run_task SET pricing_month='2026-10' WHERE source_no='LEGACY-A'");
+    var old=new Scope("COMMERCIAL","2026-09","2026-10",null,null,null,false,0,10);
+    assertThat(query.page(old).getFirst().comparisonVersionId()).isEqualTo(legacy);
+    jdbc.update("UPDATE lp_cost_run_task SET request_snapshot_json=JSON_OBJECT('sourceCostVersionId',?) WHERE source_no='LEGACY-A'",other);
+    assertThat(query.page(old).getFirst().comparisonVersionId()).isNull();
+    jdbc.update("UPDATE lp_monthly_reprice_result SET published_cost_version_id=NULL,published_source_cost_version_id=NULL,cost_run_version_id=NULL,calc_status='PENDING'");
+    jdbc.update("UPDATE lp_cost_run_task SET status='FAILED',cost_run_version_id=NULL WHERE pricing_month='2026-12'");
+    assertThat(query.page(publicView).getFirst().comparisonState()).isEqualTo("SOURCE_MISMATCH");
+    assertThat(query.page(publicView).getFirst().comparisonVersionId()).isNull();
+  }
+
+  @Test void financialPublicViewPinsLastPublicationWhileReviewReadsOnlyItsOwnSuccessfulTask() {
+    var query=new com.sanhua.marketingcost.service.reprice.report.FinancialReportSources(jdbc);
+    long source=reportFirst("2026-11","A",601,11);
+    customerMonth("2026-12","A",601,"客户",true);
+    long published=bindReportTarget("A",601,source);
+    long later=version("COMMERCIAL","A",601,"2026-12","SUCCESS","2026-12-20","CUSTOMER-2026-12",true);
+    jdbc.update("UPDATE lp_monthly_reprice_result SET cost_run_version_id=? WHERE oa_form_item_id=601",later);
+    jdbc.update("UPDATE lp_cost_run_task SET cost_run_version_id=? WHERE oa_form_item_id=601",later);
+    var pub=new Scope("COMMERCIAL","2026-11","2026-12",null,null,null,false,0,5);
+    var review=new Scope("COMMERCIAL","2026-11","2026-12",null,null,null,true,0,5);
+    assertThat(query.page(pub).getFirst().comparisonVersionId()).isEqualTo(published);
+    assertThat(query.page(review).getFirst().comparisonVersionId()).isEqualTo(later);
+    jdbc.update("UPDATE lp_monthly_reprice_result SET published_cost_version_id=NULL,published_source_cost_version_id=NULL");
+    assertThat(query.page(pub).getFirst().comparisonState()).isEqualTo("UNPUBLISHED");
+    assertThat(query.page(pub).getFirst().comparisonVersionId()).isNull();
+    jdbc.update("DELETE FROM lp_cost_run_part_item WHERE cost_run_version_id=?",later);
+    assertThat(query.page(review).getFirst().comparisonState()).isEqualTo("DATA_ISSUE");
+    assertThat(query.page(review).getFirst().comparisonVersionId()).isNull();
+  }
+
+  @Test void financialComparisonIncludesTargetOnlyMaterialsAndKeepsAnUncalculatedBase() {
+    var query=new com.sanhua.marketingcost.service.reprice.report.FinancialReportSources(jdbc);
+    long left=reportFirst("2026-11","OLD",701,11);
+    long added=reportFirst("2026-12","NEW",702,12);
+    jdbc.update("UPDATE lp_monthly_first_quote SET product_code='00002' WHERE first_item_id=702");
+    jdbc.update("UPDATE lp_quote_cost_run_version SET product_code='00002' WHERE id=?",added);
+    var scope=new Scope("COMMERCIAL","2026-11","2026-12",null,null,null,false,0,1);
+    assertThat(query.count(scope)).isEqualTo(2);
+    var base=query.page(scope).getFirst();
+    assertThat(base.baselineVersionId()).isEqualTo(left);
+    assertThat(base.comparisonState()).isEqualTo("NOT_CALCULATED");
+    var newRow=query.page(new Scope("COMMERCIAL","2026-11","2026-12",null,null,null,false,1,1)).getFirst();
+    assertThat(newRow.baselineVersionId()).isNull();
+    assertThat(newRow.comparisonVersionId()).isEqualTo(added);
+    assertThat(newRow.oaNo()).isEqualTo("NEW");
+  }
+
+  @Test void unconfirmedCostsArePreviewOnlyAndHiddenQuoteScopesReturnNoRows() throws Exception {
+    var query=new com.sanhua.marketingcost.service.reprice.report.FinancialReportSources(jdbc);
+    long first=reportFirst("2026-11","A",801,11);
+    customerMonth("2026-12","A",801,"C",true);
+    long result=bindReportTarget("A",801,first);
+    jdbc.update("UPDATE lp_monthly_reprice_batch SET status='WAIT_CONFIRM',confirmed_at=NULL,confirmed_by=NULL,published_revision=NULL");
+    var pub=new Scope("COMMERCIAL","2026-11","2026-12",null,null,null,false,0,5);
+    var review=new Scope("COMMERCIAL","2026-11","2026-12",null,null,null,true,0,5);
+    assertThat(query.page(pub).getFirst().comparisonState()).isEqualTo("UNPUBLISHED");
+    assertThat(query.page(pub).getFirst().comparisonVersionId()).isNull();
+    assertThat(query.page(review).getFirst().comparisonVersionId()).isEqualTo(result);
+    var policy=org.mockito.Mockito.mock(com.sanhua.marketingcost.security.QuoteVisibilityPolicy.class);
+    org.mockito.Mockito.when(policy.resolve(org.mockito.ArgumentMatchers.any())).thenReturn(com.sanhua.marketingcost.security.QuoteVisibilityContext.Scope.NONE);
+    String url="/api/v1/monthly-reprice/1130/comparison/finance";
+    var req=new org.springframework.mock.web.MockHttpServletRequest("GET",url);
+    req.setServletPath(url);
+    new com.sanhua.marketingcost.security.QuoteVisibilityFilter(policy).doFilter(req,
+        new org.springframework.mock.web.MockHttpServletResponse(),(ignored,res)->{
+          assertThat(query.page(review)).isEmpty();
+          assertThat(query.count(pub)).isZero();
+        });
+  }
+
+  private static long bindReportTarget(String oa,long item,long original) {
+    jdbc.update("UPDATE lp_monthly_reprice_source SET source_cost_version_id=? WHERE oa_no=? AND oa_form_item_id=?",original,oa,item);
+    jdbc.update("UPDATE lp_monthly_reprice_result SET source_cost_version_id=?,published_cost_version_id=cost_run_version_id,published_source_cost_version_id=? WHERE oa_no=? AND oa_form_item_id=?",original,original,oa,item);
+    jdbc.update("UPDATE lp_monthly_reprice_batch SET published_revision=1 WHERE reprice_no='CUSTOMER-2026-12'");
+    return jdbc.queryForObject("SELECT cost_run_version_id FROM lp_monthly_reprice_result WHERE oa_no=? AND oa_form_item_id=?",Long.class,oa,item);
   }
   @Test void sameProductAndCustomerPairsAcrossDifferentRepresentativeOasBeforePagination() {
     customerMonth("2025-12","OA-OLD",1,"Customer-A",true);

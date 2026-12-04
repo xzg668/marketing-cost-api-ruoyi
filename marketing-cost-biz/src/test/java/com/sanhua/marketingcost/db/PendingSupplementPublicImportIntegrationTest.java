@@ -45,7 +45,7 @@ class PendingSupplementPublicImportIntegrationTest extends OriginalPricingIntegr
   @Autowired protected TechnicalDataTaskApplicationService tasks;
   protected String oaNo, material, month;
   protected long itemId;
-  protected static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",java.util.Set.of("*:*:*"));
+  protected static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",java.util.Set.of("ROLE_admin", "*:*:*"), null, "admin");
 
   @DynamicPropertySource static void activeMonth(DynamicPropertyRegistry registry) {
     registry.add("monthly.reprice.go-live-months.COMMERCIAL",

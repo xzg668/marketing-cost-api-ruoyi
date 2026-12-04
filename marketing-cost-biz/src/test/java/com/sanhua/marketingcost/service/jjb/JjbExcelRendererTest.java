@@ -25,6 +25,7 @@ public class JjbExcelRendererTest {
     new JjbExcelRenderer().write(value, bytes);
     try (var book = new XSSFWorkbook(new ByteArrayInputStream(bytes.toByteArray()))) {
       var sheet = book.getSheetAt(0);
+      assertThat(sheet.getRow(4).getCell(0).getStringCellValue()).isEqualTo("父件编码");
       assertThat(sheet.getRow(5).getCell(14).getStringCellValue()).isEqualTo("加工费");
       var fee = sheet.getRow(6).getCell(14);
       assertThat(fee.getNumericCellValue()).isEqualTo(8.5);

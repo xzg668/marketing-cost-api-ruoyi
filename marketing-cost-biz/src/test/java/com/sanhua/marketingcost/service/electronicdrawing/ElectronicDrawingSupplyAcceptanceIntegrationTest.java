@@ -29,7 +29,11 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
   static QuoteCostingSubmissionService costing;
   static final String MONTH="2026-12";
   static final List<String> schema = List.of(
-      "lp_electronic_drawing_source_node(id BIGINT,supplement_version_id BIGINT,match_status VARCHAR(40),technical_item_no VARCHAR(128),drawing_code VARCHAR(128),resolved_material_code VARCHAR(64))",
+      "lp_electronic_drawing_source_node(id BIGINT,supplement_version_id BIGINT,match_status VARCHAR(40),technical_item_no VARCHAR(128),drawing_code VARCHAR(128),resolved_material_code VARCHAR(64),corrected_from_source_node_id BIGINT,"
+          + "source_row_no INT,source_sequence VARCHAR(32),parent_source_sequence VARCHAR(32),source_name VARCHAR(100),qty DECIMAL(15,8),quantity_unit VARCHAR(16),material VARCHAR(100),"
+          + "importance_class VARCHAR(16),hsf_risk_class VARCHAR(16),reference_weight DECIMAL(15,8),reference_weight_unit VARCHAR(16),source_remark VARCHAR(100))",
+      "lp_quote_bom_supplement_version(id BIGINT PRIMARY KEY,reused_from_version_id BIGINT,oa_form_item_id BIGINT,period_month CHAR(7),preparation_id BIGINT,"
+          + "material_org_code VARCHAR(30),quote_product_code VARCHAR(64),electronic_drawing_no VARCHAR(64),version_status VARCHAR(16),active_flag INT,drawing_result_id BIGINT,composition_fingerprint VARCHAR(64))",
       "oa_form(id BIGINT,business_unit_type VARCHAR(32))",
       "lp_quote_bom_preparation_record(oa_form_id BIGINT,oa_form_item_id BIGINT,cost_period_month CHAR(7),electronic_source_version_id BIGINT,active_flag INT)",
       "lp_quote_tech_task(id BIGINT,oa_form_id BIGINT,oa_form_item_id BIGINT,accounting_month CHAR(7),active_flag INT,task_status VARCHAR(32),source_system VARCHAR(40),assignee_user_id BIGINT,oa_flow_id BIGINT,oa_dispatch_message_id BIGINT,oa_assignment_version INT,external_task_id VARCHAR(30),external_task_status VARCHAR(20),applicable_org_code VARCHAR(12), business_unit_type VARCHAR(32))",
@@ -59,7 +63,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
   @BeforeEach void fixture() {
     for (String table : schema) jdbc.update("DELETE FROM " + table.substring(0,table.indexOf('(')));
     jdbc.update("INSERT INTO oa_form VALUES(1,'COMMERCIAL')");
-    jdbc.update("INSERT INTO lp_electronic_drawing_source_node VALUES(81,80,'TECH_OUTSOURCE','OLD-P','PRINT',NULL)");
+    jdbc.update("INSERT INTO lp_electronic_drawing_source_node(id,supplement_version_id,match_status,technical_item_no,drawing_code,resolved_material_code) VALUES(81,80,'TECH_OUTSOURCE','OLD-P','PRINT',NULL)");
     jdbc.update("INSERT INTO lp_quote_bom_preparation_record VALUES(1,2,?,80,1)",MONTH);
     jdbc.update("INSERT INTO lp_quote_tech_task VALUES(3,1,2,?,1,'SUBMITTED','OA',9,10,11,1,'T-7','ACTIVE','210','COMMERCIAL')",MONTH);
     jdbc.update("INSERT INTO lp_quote_tech_product VALUES(4,3,2,?,1,'SUBMITTED',6)",MONTH);
@@ -150,6 +154,34 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     assertThat(top().status()).isEqualTo("PENDING");
     assertThatThrownBy(()->approval.requireForPublication(1L,2L)).hasMessageContaining("尚未提交生效");
   }
+  @Test void identicalRechecksKeepTheSubmittedSourceOnlyAcrossCompleteCopiesOfThisProduct() {
+    jdbc.update("UPDATE lp_quote_tech_task SET source_system='QUOTE_ADMIN_DIRECT',oa_flow_id=NULL,oa_dispatch_message_id=NULL,"
+        + "oa_assignment_version=0,external_task_id=NULL,external_task_status=NULL");
+    jdbc.update("DELETE FROM lp_quote_tech_oa_recipient");
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=1,source_sequence='S1' WHERE id=81");
+    jdbc.update("""
+        INSERT INTO lp_quote_bom_supplement_version VALUES
+        (80,NULL,2,?,7,'COMMERCIAL','PART','PRINT','APPROVED',1,1,'composition'),
+        (90,80,2,?,7,'COMMERCIAL','PART','PRINT','APPROVED',1,2,'composition'),
+        (100,90,2,?,7,'COMMERCIAL','PART','PRINT','APPROVED',1,3,'composition')
+        """,MONTH,MONTH,MONTH);
+    jdbc.update("""
+        INSERT INTO lp_electronic_drawing_source_node
+        (id,supplement_version_id,match_status,technical_item_no,drawing_code,qty,source_sequence,corrected_from_source_node_id)
+        VALUES(91,90,'TECH_OUTSOURCE','OLD-P','PRINT',1,'S1',81),(101,100,'TECH_OUTSOURCE','OLD-P','PRINT',1,'S1',91)
+        """);
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("ACCEPTED");
+    for (String change : List.of("qty=2","technical_item_no='CHANGED'","match_status='TECH_PURCHASE'",
+        "corrected_from_source_node_id=NULL")) {
+      jdbc.update("UPDATE lp_electronic_drawing_source_node SET " + change + " WHERE id=91");
+      assertThat(approval.status(2L, MONTH, 100L)).as(change).isEqualTo("EDITING");
+      jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=1,technical_item_no='OLD-P',"
+          + "match_status='TECH_OUTSOURCE',corrected_from_source_node_id=81 WHERE id=91");
+    }
+    jdbc.update("UPDATE lp_quote_bom_supplement_version SET oa_form_item_id=99 WHERE id=90");
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("EDITING");
+  }
+
   @Test void historicalMonthUnmarkedSourcesAndOtherProductsKeepOriginalScope() {
     assertThatCode(()->approval.requireForPublication(1L,99L)).doesNotThrowAnyException();
     jdbc.update("UPDATE lp_quote_bom_preparation_record SET cost_period_month='2026-11'");

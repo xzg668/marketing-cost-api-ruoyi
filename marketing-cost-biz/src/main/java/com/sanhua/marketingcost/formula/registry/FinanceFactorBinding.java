@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.formula.registry;
 
 import com.sanhua.marketingcost.entity.FactorIdentity;
+import com.sanhua.marketingcost.entity.PriceVariableBinding;
 import com.sanhua.marketingcost.service.FactorCanonicalKeyService;
 import java.util.Map;
 import org.springframework.util.StringUtils;
@@ -8,6 +9,13 @@ import org.springframework.util.StringUtils;
 /** Shared financial binding policy; accepts an already captured identity and performs no I/O. */
 public final class FinanceFactorBinding {
   private FinanceFactorBinding() {}
+
+  static boolean importedIdentity(String token, PriceVariableBinding binding) {
+    return binding != null && "TYPE2_IMPORT".equals(binding.getSource())
+        && binding.getFactorIdentityId() != null
+        && token.equals("factor_identity_" + binding.getFactorIdentityId())
+        && token.equals(binding.getTokenName()) && token.equals(binding.getFactorCode());
+  }
 
   public static Long identityId(Map<String, ?> binding) {
     Object id = binding.get("factorIdentityId");

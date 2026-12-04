@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.entity.monthly.HouseholdInquiryPriceRow;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.monthly.MonthlyPriceStorageMapper;
 import com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryModels.*;
+import com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryKey;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
 import java.math.BigDecimal;
@@ -58,21 +59,26 @@ public final class HouseholdMonthlyPriceSource {
     for(var request:requests){if(!request.family().businessUnitType().equals(context.businessUnitType()) || !request.family().month().equals(context.month()))throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"Household source scope differs from request");codes.add(request.materialCode());}
     var rows=new HashMap<String,HouseholdInquiryPriceRow>();
     for(var row:storage.asOfMonth(context.businessUnitType(),codes,context.month()))if(rows.putIfAbsent(row.getMaterialCode(),row)!=null)throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.PERSISTENCE_INCOMPLETE,"Multiple current household versions");
-    var missing=requests.stream().filter(request->request.family().specificationOnly() && !rows.containsKey(request.materialCode())).toList();
-    var terms=new LinkedHashMap<MonthlyPriceRequest,Set<String>>();
-    missing.forEach(request->terms.put(request,Set.of(request.family().specification())));
-    var keys=new TreeSet<String>();terms.values().forEach(values->values.forEach(value->keys.add(com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryKey.of(null,value))));
-    var fallback=storage.asOfKeys(context.businessUnitType(),keys,context.month());
+    var modelKeys = new HashMap<MonthlyPriceRequest, String>();
+    for (var request : requests) {
+      String specification = request.family().specification();
+      if (HouseholdInquiryKey.isRepeatedModel(request.materialCode(), specification)
+          || request.family().specificationOnly() && !rows.containsKey(request.materialCode())) {
+        modelKeys.put(request, HouseholdInquiryKey.of(null, specification));
+      }
+    }
+    var byModel = storage.asOfKeys(context.businessUnitType(), modelKeys.values(), context.month()).stream()
+        .collect(java.util.stream.Collectors.groupingBy(HouseholdInquiryPriceRow::getMatchKey));
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();var facts=new HashMap<Long,PriceFact>();
-    var bareSources = allowBareMatch ? bareSources(context, requests, rows, problems)
+    var bareSources = allowBareMatch ? bareSources(context, requests, rows, modelKeys.keySet(), problems)
         : Map.<MonthlyPriceRequest, HouseholdInquiryPriceRow>of();
     for(var request:requests){
-      var selected=rows.get(request.materialCode());
+      var selected=modelKeys.containsKey(request) ? null : rows.get(request.materialCode());
       if(selected!=null && !request.matchesSpecification(selected.getSpecification()))selected=null;
       Match match = null;
       if(selected==null) {
-        if(request.family().specificationOnly()) {
-          var matches=fallback.stream().filter(value->value.getMaterialCode()==null && terms.getOrDefault(request,Set.of()).contains(value.getSpecification())).toList();
+        if(modelKeys.containsKey(request)) {
+          var matches = byModel.getOrDefault(modelKeys.get(request), List.of());
           if(matches.size()>1) {
             problems.put(request,new Problem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"家用询价规格匹配到多个来源，请明确匹配："+matches.stream().map(HouseholdInquiryPriceRow::getSpecification).toList()));continue;
           }
@@ -102,10 +108,10 @@ public final class HouseholdMonthlyPriceSource {
 
   private Map<MonthlyPriceRequest, HouseholdInquiryPriceRow> bareSources(Context context,
       Set<MonthlyPriceRequest> requests, Map<String, HouseholdInquiryPriceRow> direct,
-      Map<MonthlyPriceRequest, Problem> problems) {
+      Set<MonthlyPriceRequest> modelRequests, Map<MonthlyPriceRequest, Problem> problems) {
     if (monthly == null) return Map.of();
     var groups = new TreeMap<String, List<MonthlyPriceRequest>>();
-    requests.stream().filter(request -> !request.family().specificationOnly()
+    requests.stream().filter(request -> !modelRequests.contains(request) && !request.family().specificationOnly()
         && request.family().requestedSupplierCode() == null && !direct.containsKey(request.materialCode()))
         .forEach(request -> groups.computeIfAbsent(request.priceOrgCode(), ignored -> new ArrayList<>()).add(request));
     var winners = new HashMap<MonthlyPriceRequest, MonthlyPriceStorageMapper.HouseholdBareInquiry>();

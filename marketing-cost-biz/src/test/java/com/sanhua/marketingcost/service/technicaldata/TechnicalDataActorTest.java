@@ -9,8 +9,27 @@ import com.sanhua.marketingcost.entity.QuoteTechModule;
 import org.junit.jupiter.api.Test;
 
 class TechnicalDataActorTest {
+  @Test void quotationRolesMayCoordinateButCannotFillEvenWithWildcardOrAnEditPermission() {
+    var task = new QuoteTechTask();
+    task.setActiveFlag(1);
+    task.setTaskStatus("UNASSIGNED");
+    var salary = new QuoteTechModule();
+    salary.setModuleType("SALARY");
+    salary.setRequiredFlag(1);
+    salary.setModuleStatus("PENDING");
+    for (var role : List.of("ROLE_bu_staff", "ROLE_bu_director")) {
+      var actor = new TechnicalDataActor(85L, "报价用户", Set.of(role, "*:*:*",
+          "technical:data:admin:operate", "technical:data:task:edit"));
+      assertThat(actor.canPublish()).isTrue();
+      assertThat(actor.admin()).isFalse();
+      assertThat(actor.canFillUnassigned(task)).isFalse();
+      assertThat(actor.canEditModule(task, salary)).isFalse();
+      assertThat(actor.canEdit()).isFalse();
+    }
+  }
+
   @Test void adminCanMaintainAssignedSalaryWithoutGrantingOtherModulesOrFrozenEdits() {
-    var admin = actor("*:*:*");
+    var admin = admin();
     var task = new QuoteTechTask(); task.setTaskStatus("PENDING"); task.setActiveFlag(1); task.setAssigneeUserId(101L);
     task.setOaAssignmentVersion(1); task.setExternalTaskStatus("PUBLISHED");
     var salary = new QuoteTechModule(); salary.setModuleType("SALARY"); salary.setRequiredFlag(1);
@@ -24,7 +43,7 @@ class TechnicalDataActorTest {
     salary.setModuleType("MANUFACTURING"); assertThat(admin.canEditModule(task, salary)).isFalse();
   }
   @Test void adminCanOnlyEditUnassignedProductsWithoutAnyOaDispatch() {
-    var admin = actor("*:*:*");
+    var admin = admin();
     var task = new QuoteTechTask(); task.setTaskStatus("UNASSIGNED"); task.setActiveFlag(1);
     var module = new QuoteTechModule(); module.setModuleType("MANUFACTURING");
     module.setRequiredFlag(1); module.setModuleStatus("PENDING");
@@ -60,7 +79,7 @@ class TechnicalDataActorTest {
     TechnicalDataActor technician = actor("technical:data:task:list");
     TechnicalDataActor approver = actor("technical:data:oa:approve");
     TechnicalDataActor publisher = actor("ingest:quote:cost-run:execute");
-    TechnicalDataActor admin = actor("technical:data:admin:operate");
+    TechnicalDataActor admin = admin();
 
     assertThat(technician.canReadTasks()).isTrue();
     assertThat(technician.technician()).isTrue();
@@ -71,6 +90,18 @@ class TechnicalDataActorTest {
     assertThat(admin.admin()).isTrue();
     assertThat(admin.canReadTasks()).isTrue();
     assertThat(admin.hasDirect("technical:data:oa:approve")).isFalse();
+  }
+
+  @Test void emergencyEntryUsesTheAuthenticatedAccountAndRole() {
+    assertThat(admin().admin()).isTrue();
+    assertThat(new TechnicalDataActor(85L, "admin", Set.of("ROLE_admin"), null, "other").admin()).isFalse();
+    assertThat(new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"), null, "admin").admin()).isFalse();
+    assertThat(new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin"), 41L, "admin").admin()).isFalse();
+    assertThat(actor("technical:data:admin:operate").admin()).isFalse();
+  }
+
+  private TechnicalDataActor admin() {
+    return new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
   }
 
   private TechnicalDataActor actor(String authority) {

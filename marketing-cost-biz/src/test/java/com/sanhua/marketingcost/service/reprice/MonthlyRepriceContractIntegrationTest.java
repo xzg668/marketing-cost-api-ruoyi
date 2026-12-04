@@ -109,6 +109,8 @@ class MonthlyRepriceContractIntegrationTest {
     new ResourceDatabasePopulator(new ClassPathResource("db/V363__monthly_reprice_partial_publication.sql")).execute(ds);
     new ResourceDatabasePopulator(new ClassPathResource("db/V404__monthly_reprice_oa_line_fallback.sql")).execute(ds);
     new ResourceDatabasePopulator(new ClassPathResource("monthly-reprice/month-close-schema.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("db/V406__monthly_first_quote.sql")).execute(ds);
+    for(int repeat=0;repeat<2;repeat++) new ResourceDatabasePopulator(new ClassPathResource("db/V407__monthly_first_quote_target_scope.sql")).execute(ds);
     var config = new com.baomidou.mybatisplus.core.MybatisConfiguration();
     config.setMapUnderscoreToCamelCase(true);
     var pagination = new com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor();

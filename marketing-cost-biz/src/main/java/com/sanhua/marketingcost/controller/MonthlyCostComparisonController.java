@@ -33,13 +33,18 @@ public class MonthlyCostComparisonController {
       jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
     var request=new MonthlyCostComparisonService.Request(baselineMonth,comparisonMonth,metrics(metrics),oaNo,itemId,productCode,1,100);
     try(var file=exports.export(request)) {
+      send(file,response);
+    }
+  }
+
+  static void send(com.sanhua.marketingcost.service.reprice.MonthlyCostComparisonExportService.Download file,
+      jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
       response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       response.setCharacterEncoding("UTF-8");
       response.setHeader("Content-Disposition","attachment; filename*=UTF-8''"+
           java.net.URLEncoder.encode(file.filename(),java.nio.charset.StandardCharsets.UTF_8).replace("+","%20"));
       response.setContentLengthLong(java.nio.file.Files.size(file.path()));
       java.nio.file.Files.copy(file.path(),response.getOutputStream());
-    }
   }
   @GetMapping("/versions/{versionId}/sources")
   @PreAuthorize(MonthlyRepriceQueryController.QUERY_PERMISSION)
@@ -47,7 +52,7 @@ public class MonthlyCostComparisonController {
       @PathVariable long versionId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize) {
     return CommonResult.success(service.historicalSources(versionId,page,pageSize));
   }
-  private static List<MonthlyCostComparison.Metric> metrics(String selection) {
+  static List<MonthlyCostComparison.Metric> metrics(String selection) {
     return selection==null?null:"NONE".equals(selection)?List.of():java.util.Arrays.stream(selection.split(","))
         .map(String::trim).map(MonthlyCostComparison.Metric::valueOf).toList();
   }

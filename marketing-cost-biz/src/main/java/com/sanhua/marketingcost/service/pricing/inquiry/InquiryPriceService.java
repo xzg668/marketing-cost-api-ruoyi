@@ -138,6 +138,31 @@ public final class InquiryPriceService {
     return new Page<>(List.copyOf(current), sources.size());
   }
 
+  public record ExportRow(InquiryPriceRepository.Source source, List<InquiryWorkbookParser.Weight> rangeWeights) {}
+
+  public Page<ExportRow> exportRows(String unit, String month, String search, int page, int size, String model) {
+    var current = current(unit, month, search, page, size, model);
+    var batches = new HashMap<Long, Map<InquiryWorkbookParser.RangeRow, InquiryWorkbookParser.Weight>>();
+    var rows = new ArrayList<ExportRow>();
+    for (var entry : current.records()) {
+      var source = entry.source();
+      var rule = source.rule();
+      var weights = new ArrayList<InquiryWorkbookParser.Weight>();
+      if (rule.range() != null && rule.range().bands().size() > 1) {
+        var original = batches.computeIfAbsent(source.batchId(), id ->
+            InquiryWorkbookParser.originalRangeWeights(repository.original(unit, id).bytes()));
+        var key = InquiryWorkbookParser.identity(rule.materialCode(), rule.specification(), rule.supplierCode(), rule.supplierName());
+        for (var band : rule.range().bands()) {
+          var weight = original.get(new InquiryWorkbookParser.RangeRow(key, band.lower(), band.sourceRow()));
+          if (weight == null) throw new IllegalArgumentException("无法对应询价原稿区间行，请下载原件核对");
+          weights.add(weight);
+        }
+      }
+      rows.add(new ExportRow(source, weights));
+    }
+    return new Page<>(rows, current.total());
+  }
+
   public Page<Map<String, Object>> history(String unit, int page, int size) {
     unit(unit);
     pagination(page, size);

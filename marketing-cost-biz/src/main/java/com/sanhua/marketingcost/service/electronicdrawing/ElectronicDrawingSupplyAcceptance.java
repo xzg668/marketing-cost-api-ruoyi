@@ -24,10 +24,23 @@ public class ElectronicDrawingSupplyAcceptance {
     this.period = period;
   }
 
-  private record Decision(String state, Long formId, Long workflowId, Long applied, String documentId) {}
+  private record Decision(String state, Long formId, Long workflowId, Long applied, String documentId, Long declaredVersionId) {}
 
   public String status(Long itemId, String month, Long sourceId) {
     if (sourceId == null) return null;
+    var decision = declaration(itemId, month, sourceId);
+    if (decision == null) return null;
+    if ("EDITING".equals(decision.state()) && decision.declaredVersionId() != null
+        && sourceId > decision.declaredVersionId()
+        && unchangedCopies(itemId, month, sourceId, decision.declaredVersionId())) {
+      var original = declaration(itemId, month, decision.declaredVersionId());
+      if (original != null) decision = original;
+    }
+    if (!"CHECK_NOTICE".equals(decision.state())) return decision.state();
+    return matchesCostingNotice(decision) ? "ACCEPTED" : "WAIT_APPROVAL";
+  }
+
+  private Decision declaration(Long itemId, String month, Long sourceId) {
     var decisions = jdbc.query("""
         SELECT CASE
           WHEN m.id IS NULL OR v.id IS NULL OR e.id IS NULL OR e.content_fingerprint IS NULL
@@ -61,7 +74,8 @@ public class ElectronicDrawingSupplyAcceptance {
             AND JSON_CONTAINS(s.module_types_json,JSON_QUOTE('MANUFACTURING'))
             AND r.todo_status IN ('SUBMITTED','DONE','RETURN_PENDING') AND s.source_form_version=d.source_version
             AND w.sync_error IS NULL AND w.form_version=d.source_version AND w.state IN ('COSTING','RECOSTING','COMPLETED') THEN 'CHECK_NOTICE'
-          ELSE 'WAIT_APPROVAL' END state,t.oa_form_id,w.id,w.applied_version,d.external_document_id
+          ELSE 'WAIT_APPROVAL' END state,t.oa_form_id,w.id,w.applied_version,d.external_document_id,
+          CAST(JSON_UNQUOTE(JSON_EXTRACT(e.manufacturing_json,'$.evidence.drawingSourceVersionId')) AS UNSIGNED)
         FROM (SELECT DISTINCT supplement_version_id FROM lp_electronic_drawing_source_node WHERE supplement_version_id=?
           AND match_status IN ('TECH_PURCHASE','TECH_MANUFACTURE','TECH_OUTSOURCE')) n
         LEFT JOIN lp_quote_tech_product p ON p.oa_form_item_id=? AND p.accounting_month=? AND p.active_flag=1
@@ -78,12 +92,50 @@ public class ElectronicDrawingSupplyAcceptance {
         LEFT JOIN lp_oa_workflow_state w ON w.source_system=d.source_system AND w.environment=d.environment
           AND w.workflow_request_id=d.external_document_id
         """, (rs,i) -> new Decision(rs.getString(1),rs.getObject(2,Long.class),rs.getObject(3,Long.class),
-        rs.getObject(4,Long.class),rs.getString(5)), sourceId, itemId, month);
+        rs.getObject(4,Long.class),rs.getString(5),rs.getObject(6,Long.class)), sourceId, itemId, month);
     if (decisions.isEmpty()) return null;
     if (decisions.size()!=1) throw new IllegalStateException("本产品的图库补录来源不唯一");
-    var decision = decisions.getFirst();
-    if (!"CHECK_NOTICE".equals(decision.state())) return decision.state();
-    return matchesCostingNotice(decision) ? "ACCEPTED" : "WAIT_APPROVAL";
+    return decisions.getFirst();
+  }
+
+  // Rechecking an identical drawing creates new node IDs. Only follow approved copies of
+  // this product in this month when every source row and its pricing choices still match.
+  private boolean unchangedCopies(Long itemId, String month, long current, long declared) {
+    while (current > declared) {
+      var previous = jdbc.queryForList("""
+          SELECT parent.id FROM lp_quote_bom_supplement_version child
+          JOIN lp_quote_bom_supplement_version parent ON parent.id=child.reused_from_version_id AND parent.id<child.id
+          WHERE child.id=? AND child.oa_form_item_id=? AND child.period_month=?
+            AND parent.oa_form_item_id=child.oa_form_item_id AND parent.period_month=child.period_month
+            AND child.preparation_id=parent.preparation_id AND BINARY child.material_org_code=BINARY parent.material_org_code
+            AND BINARY child.quote_product_code=BINARY parent.quote_product_code
+            AND BINARY child.electronic_drawing_no=BINARY parent.electronic_drawing_no
+            AND child.version_status='APPROVED' AND parent.version_status='APPROVED'
+            AND child.active_flag=1 AND parent.active_flag=1
+            AND child.drawing_result_id IS NOT NULL AND parent.drawing_result_id IS NOT NULL
+            AND child.drawing_result_id<>parent.drawing_result_id
+            AND child.composition_fingerprint=parent.composition_fingerprint
+            AND (SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=parent.id)
+                =(SELECT COUNT(DISTINCT corrected_from_source_node_id) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=child.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM lp_electronic_drawing_source_node b
+              LEFT JOIN lp_electronic_drawing_source_node a ON a.id=b.corrected_from_source_node_id
+              WHERE b.supplement_version_id=child.id AND (a.id IS NULL OR a.supplement_version_id<>parent.id OR NOT (
+                (b.source_row_no,BINARY b.source_sequence,BINARY b.parent_source_sequence,BINARY b.drawing_code,
+                 BINARY b.source_name,b.qty,BINARY b.quantity_unit,BINARY b.material,BINARY b.importance_class,
+                 BINARY b.hsf_risk_class,b.reference_weight,BINARY b.reference_weight_unit,BINARY b.source_remark,
+                 BINARY b.match_status,BINARY b.technical_item_no,BINARY b.resolved_material_code)
+                <=> (a.source_row_no,BINARY a.source_sequence,BINARY a.parent_source_sequence,BINARY a.drawing_code,
+                 BINARY a.source_name,a.qty,BINARY a.quantity_unit,BINARY a.material,BINARY a.importance_class,
+                 BINARY a.hsf_risk_class,a.reference_weight,BINARY a.reference_weight_unit,BINARY a.source_remark,
+                 BINARY a.match_status,BINARY a.technical_item_no,BINARY a.resolved_material_code))))
+            AND (SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=child.id)
+                =(SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=parent.id)
+          """, Long.class, current, itemId, month);
+      if (previous.isEmpty()) return false;
+      current = previous.getFirst();
+    }
+    return current == declared;
   }
 
   private boolean matchesCostingNotice(Decision decision) {

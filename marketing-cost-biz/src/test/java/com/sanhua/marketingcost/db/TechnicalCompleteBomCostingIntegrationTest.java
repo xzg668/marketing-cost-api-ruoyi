@@ -61,7 +61,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   @Autowired PriceLinkedItemMapper linkedPrices;
   @Autowired com.sanhua.marketingcost.service.financefactor.FinanceFactorPublicationService financeFactors;
   @Autowired QuoteEffectiveBomCostingService formalBoms;
-  static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("*:*:*"));
+  static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin", "*:*:*"), null, "admin");
   String code, sample, material, month, costingCode; boolean missingCode; long item,form,task,product;
 
   @BeforeEach void fixture() { createFixture(false); }

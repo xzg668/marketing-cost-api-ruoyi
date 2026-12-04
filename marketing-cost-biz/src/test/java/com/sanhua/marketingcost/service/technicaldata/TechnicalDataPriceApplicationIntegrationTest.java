@@ -62,7 +62,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   }
 
   @Test void specificationOnlyPricesKeepSeparateClaimsAndPublishActualBlankCodeSpecification() {
-    var admin=new TechnicalDataActor(1L,"管理员",Set.of("*:*:*"));
+    var admin=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin", "*:*:*"), null, "admin");
     var task=repository.findProduct(productId).orElseThrow().getTaskId();
     jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?",task);
     jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?",productId);
@@ -98,7 +98,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   }
 
   @Test void adminDirectSavePublishesValidatedFixedPriceWithoutOaSubmission() {
-    var admin = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
+    var admin = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
     var taskId = repository.findProduct(productId).orElseThrow().getTaskId();
     jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?", taskId);
     jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?", productId);

@@ -75,13 +75,15 @@ public class HouseholdInquiryService {
       var previous=current.get(row.matchKey());
       String pricing=fingerprint(new PricingIdentity(row.materialCode(),row.unitPrice(),row.householdRate(),row.copperGrams(),row.zincGrams(),context));
       String record=fingerprints.get(row.matchKey());
-      var action=previous==null?Action.CREATE:!"VOIDED".equals(previous.getBatchStatus())&&record.equals(previous.getRecordFingerprint())?Action.UNCHANGED:Action.NEW_VERSION;
+      if(row.exportOrigin()!=null && row.exportOrigin().versionId()!=null && previous!=null && "VOIDED".equals(previous.getBatchStatus()))
+        throw fail("EXPORT_OUTDATED",409,"导出的来源已作废，请重新导出后追加新行");
+      var action=previous==null?Action.CREATE:!"VOIDED".equals(previous.getBatchStatus())&&(record.equals(previous.getRecordFingerprint()) || unchangedExport(row,previous,sourceMonth))?Action.UNCHANGED:Action.NEW_VERSION;
       rows.add(new PlannedRow(row,previous==null?null:previous.getId(),action,
           action==Action.NEW_VERSION&&historical.contains(row.matchKey()+"/"+record),
           previous==null||!pricing.equals(previous.getPricingFingerprint()),pricing,record));
     }
     var warnings=new ArrayList<String>();
-    warnings.add("有料号优先按料号匹配；无料号按型号/规格匹配。按所选月份取最近有效询价；未重新导入的月份沿用原询价，铜锌差异使用核算月份商用基价。");
+    warnings.add("料号为空或与型号/规格相同时，按型号/规格匹配。其余按料号匹配。按所选月份取最近有效询价；未重新导入的月份沿用原询价，铜锌差异使用核算月份商用基价。");
     var content=new PreviewContent(workbook,sourceMonth,"OPERATOR_INPUT",context,rows,warnings);
     var batch=new HouseholdInquiryBatchRow();batch.setBusinessUnitType(unit);batch.setPreviewId(UUID.randomUUID().toString());
     batch.setPublishRequestId(UUID.randomUUID().toString());batch.setPreviewFingerprint(previewFingerprint(unit,actor,content));
@@ -195,10 +197,98 @@ public class HouseholdInquiryService {
     return current(unit, material, sourceMonth, page, size, null);
   }
   public PricePage current(String unit,String material,String sourceMonth,int page,int size,String model) {
-    model=PriceModelSearch.normalize(model);
-    scope(unit);pagination(page,size);material=optionalSearch(material);
-    if(sourceMonth!=null)month(sourceMonth);
-    return new PricePage(queries.page(unit,material,sourceMonth,size,(page-1)*size,model).stream().map(this::view).toList(),queries.count(unit,material,sourceMonth,model),page,size);
+    var selected = selectedPage(unit, material, sourceMonth, page, size, model);
+    return new PricePage(selected.rows().stream().map(this::view).toList(), selected.total(), page, size);
+  }
+
+  private record SelectedPage(List<HouseholdInquiryPriceRow> rows, long total) {}
+  public record ExportWeights(int sourceRow, Map<String, String> weights) {}
+  public record ExportSource(PriceView price, List<ExportWeights> originalRows, String worksheetName) {}
+  public record ExportPage(List<ExportSource> rows, long total) {}
+
+  private SelectedPage selectedPage(String unit, String material, String sourceMonth, int page, int size, String model) {
+    scope(unit);
+    pagination(page, size);
+    material = optionalSearch(material);
+    model = PriceModelSearch.normalize(model);
+    if (sourceMonth != null) month(sourceMonth);
+    return new SelectedPage(queries.page(unit, material, sourceMonth, size, (page - 1) * size, model),
+        queries.count(unit, material, sourceMonth, model));
+  }
+
+  public ExportPage exportPage(String unit, String material, String sourceMonth, int page, int size, String model) {
+    var selected = selectedPage(unit, material, sourceMonth, page, size, model);
+    var rows = selected.rows().stream().map(row -> {
+      var evidence = codec.decode(row.getReferenceJson(), StoredEvidence.class);
+      var source = evidence.source();
+      return new ExportSource(view(row), exportWeights(source), source.exportOrigin() == null ? null : source.exportOrigin().sheet());
+    }).toList();
+    return new ExportPage(rows, selected.total());
+  }
+
+  private static final Map<String, String> WEIGHT_HEADERS = Map.ofEntries(
+      Map.entry("铜重(克)", "copperWeight"), Map.entry("锌重(克)", "zincWeight"),
+      Map.entry("不锈钢重(克)", "stainlessWeight"), Map.entry("铝重(克)", "aluminumWeight"),
+      Map.entry("304不锈钢重(克)", "stainless304Weight"), Map.entry("316L不锈钢重(克)", "stainless316LWeight"),
+      Map.entry("碳钢重(克)", "carbonSteelWeight"), Map.entry("碳钢(克)", "carbonSteelWeight"),
+      Map.entry("白银重(克)", "silverWeight"), Map.entry("白银(克)", "silverWeight"));
+
+  static List<ExportWeights> exportWeights(HouseholdInquiryWorkbookParser.SourceRow source) {
+    var cells = new HashMap<String, HouseholdInquiryWorkbookParser.CellEvidence>();
+    source.cells().forEach(cell -> cells.put(cell.cell(), cell));
+    var weights = new ArrayList<ExportWeights>();
+    for (int row : source.sourceRows()) {
+      var values = new LinkedHashMap<String, String>();
+      for (var entry : source.financialReference().entrySet()) {
+        var reference = entry.getValue();
+        String header = java.text.Normalizer.normalize(Objects.toString(reference.header(), ""), java.text.Normalizer.Form.NFKC)
+            .replaceAll("[\\s\\p{Z}]+", "");
+        String field = WEIGHT_HEADERS.get(header);
+        if (field == null) continue;
+        var cell = cells.get(entry.getKey() + row);
+        // Equal coded duplicate rows store one shared reference. Model-only duplicates retain individual cells.
+        String value = cell != null ? cell.value() : (source.materialCode() != null || row == source.sourceRows().getFirst()
+            ? reference.value() : null);
+        if (value != null && !value.isBlank()) values.put(field, value);
+      }
+      weights.add(new ExportWeights(row, Map.copyOf(values)));
+    }
+    return List.copyOf(weights);
+  }
+  private boolean unchangedExport(HouseholdInquiryWorkbookParser.SourceRow row, HouseholdInquiryPriceRow current, String month) {
+    var origin=row.exportOrigin();
+    if(origin==null || origin.versionId()==null) return false;
+    if(!origin.versionId().equals(current.getId()) || month.compareTo(current.getSourceMonth())<0)
+      throw fail("EXPORT_OUTDATED",409,"导出的来源版本已变化或晚于导入月份，请按目标月份重新导出并核对");
+    var saved=read(current.getReferenceJson(),StoredEvidence.class).source();
+    if(!row.samePricing(saved)) return false;
+    if(origin.weightsOnly()) return weightValues(row).equals(weightValues(saved));
+    return row.businessRow().equals(saved.businessRow()) && referenceRows(row).equals(referenceRows(saved));
+  }
+
+  private static List<Map<String,String>> weightValues(HouseholdInquiryWorkbookParser.SourceRow source) {
+    return exportWeights(source).stream().map(line->{
+      Map<String,String> values=new TreeMap<>();
+      line.weights().forEach((key,value)->{
+        try {values.put(key,new BigDecimal(value.strip()).stripTrailingZeros().toPlainString());}
+        catch(NumberFormatException ignored) {values.put(key,value);}
+      });
+      return values;
+    }).toList();
+  }
+
+  // Model-only duplicates can share a price while their original financial detail differs.
+  private static List<Map<String,List<String>>> referenceRows(HouseholdInquiryWorkbookParser.SourceRow source) {
+    var rows=new LinkedHashMap<Integer,Map<String,List<String>>>();
+    for(var cell:source.cells()) {
+      var address=new org.apache.poi.ss.util.CellReference(cell.cell());
+      if(!source.financialReference().containsKey(org.apache.poi.ss.util.CellReference.convertNumToColString(address.getCol()))) continue;
+      if(cell.value()==null && cell.formula()==null) continue;
+      rows.computeIfAbsent(address.getRow(),ignored->new TreeMap<>()).put(
+          org.apache.poi.ss.util.CellReference.convertNumToColString(address.getCol()),
+          Arrays.asList(cell.type(),cell.value(),cell.formula(),cell.cachedType()));
+    }
+    return List.copyOf(rows.values());
   }
   public PricePage history(String unit,String material,int page,int size) {
     scope(unit);pagination(page,size);material=optionalMaterial(material);

@@ -20,8 +20,12 @@ class MonthlyRepriceInputProjectionTest {
       MonthlyQuotationCosting.MaterialInputs materials, QuoteCostRunVersion version) {}
   final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
   final MonthlyBomSnapshotDetailService boms = mock(MonthlyBomSnapshotDetailService.class);
+  final CostRunFeeQuery.Rule septemberRule = new CostRunFeeQuery.Rule("CMS_AUX_UPLIFT_RATE","2026-09","COMMERCIAL");
+  final CostRunFeeQuery.Rule octoberRule = new CostRunFeeQuery.Rule("CMS_AUX_UPLIFT_RATE","2026-10","COMMERCIAL");
   final CostRunPreparedInputs.Catalog catalog = new CostRunPreparedInputs.Catalog(Map.of(
-      new CostRunFeeQuery.OtherExpense("P"),List.of(),new CostRunFeeQuery.OtherExpense("UNRELATED"),List.of()));
+      new CostRunFeeQuery.OtherExpense("P"),List.of(),new CostRunFeeQuery.OtherExpense("UNRELATED"),List.of(),
+      septemberRule,List.of(new CostRunFeeSources.RuleFact(14L,new BigDecimal("0.01"))),
+      octoberRule,List.of(new CostRunFeeSources.RuleFact(18L,new BigDecimal("0.02")))));
   final MonthlyRepriceInputProjection projection = new MonthlyRepriceInputProjection(json,
       new MonthlyPriceDocumentCodec(json),boms);
 
@@ -70,6 +74,18 @@ class MonthlyRepriceInputProjectionTest {
         amended.financialAmount(),amended.customerAmount(),amended.financialInputs().replace("\"rawUnitPrice\":2","\"rawUnitPrice\":3"),amended.customerInputs());
     var changed = new MonthlyQuotationCosting.MaterialInputs(original.materials().plan(),List.of(),Map.of(),List.of(altered),Map.of());
     assertThat(a.sameInputs(capture(new Fixture(original.calculation(),original.resolved(),changed,original.version())))).isFalse();
+  }
+
+  @Test void historicalOaMonthSeparatesCostsWhenTheEngineActuallyUsesDifferentMonthlyRules() {
+    when(boms.load(anyLong())).thenReturn(List.of());
+    var september=fixture(1,"1","2","10",null);
+    var october=fixture(2,"1","2","10",null);
+    september.calculation().input().form().setAccountingPeriodMonth("2026-09");
+    october.calculation().input().form().setAccountingPeriodMonth("2026-10");
+    assertThat(capture(september).sameInputs(capture(october))).isTrue();
+    september.resolved().context().getPreparedInputs().fees().one(septemberRule,CostRunFeeSources.RuleFact.class);
+    october.resolved().context().getPreparedInputs().fees().one(octoberRule,CostRunFeeSources.RuleFact.class);
+    assertThat(capture(september).sameInputs(capture(october))).isFalse();
   }
 
   @Test void publicInputEvidenceContainsOnlyTheConsumersActualQueriesAndIsDefensive() {

@@ -37,7 +37,7 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
   @Autowired JdbcTemplate jdbc;
   @Autowired ObjectMapper json;
   @MockBean TechnicalDataSourceCheckService sources;
-  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L,"管理员",java.util.Set.of("*:*:*"));
+  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L,"管理员",java.util.Set.of("ROLE_admin", "*:*:*"), null, "admin");
   private String oaNo;
   private long itemId;
 

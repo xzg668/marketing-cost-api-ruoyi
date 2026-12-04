@@ -24,7 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @org.springframework.test.context.TestPropertySource(properties="quote.technical-data.attachments-root=${java.io.tmpdir}/technical-bom-flow-${random.uuid}")
 @Tag("integration")
 class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
-  private static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("*:*:*"));
+  private static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin", "*:*:*"), null, "admin");
   @Autowired TechnicalBomApplicationService service;
   @Autowired TechnicalBomWorkbook workbooks;
   @Autowired QuoteTechnicalDataPersistenceService persistence;

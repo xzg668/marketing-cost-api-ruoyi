@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.dto.CostRunContext;
 import com.sanhua.marketingcost.dto.CostRunFeeQuery;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.ProductProperty;
+import com.sanhua.marketingcost.entity.ThreeExpenseRate;
 import com.sanhua.marketingcost.service.CostBusinessRuleProvider;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
 import com.sanhua.marketingcost.service.NetLossRateQuery;
@@ -82,7 +83,6 @@ public final class CostRunPublicInputPreparation {
     var materialFacts = new CostRunPreparedInputs.Catalog(facts);
     var departments = new ArrayList<CostRunFeeQuery.Department>();
     var manufacture = new ArrayList<CostRunFeeQuery.Manufacture>();
-    var three = new ArrayList<CostRunFeeQuery.ThreeExpense>();
     var other = new ArrayList<CostRunFeeQuery.OtherExpense>();
     var properties = new ArrayList<CostRunFeeQuery.Property>();
     var rules = new ArrayList<CostRunFeeQuery.Rule>();
@@ -96,7 +96,6 @@ public final class CostRunPublicInputPreparation {
       String product = context.getProductCode().trim();
       departments.addAll(costing.departmentRequests(product, scope, materialFacts));
       manufacture.addAll(costing.manufactureRequests(product, request.materialCodes(), scope, materialFacts));
-      if (scope.threeExpense() != null) three.add(scope.threeExpense());
       other.add(new CostRunFeeQuery.OtherExpense(product));
       var master = materialFacts.one(new CostRunFeeQuery.Material(product, scope.organization()), MaterialMasterRaw.class);
       String propertyCode = com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients
@@ -115,7 +114,7 @@ public final class CostRunPublicInputPreparation {
     }
     load(facts, departments, fees::readDepartment);
     load(facts, manufacture, fees::readManufacture);
-    load(facts, three, fees::readThreeExpense);
+    loadThreeExpenseSelections(facts, dimensions);
     load(facts, other, fees::readOtherExpense);
     load(facts, properties, fees::readProperty);
     load(facts, rules, fees::readRule);
@@ -146,6 +145,24 @@ public final class CostRunPublicInputPreparation {
           catalog, lossFacts.get(i), propertyYear, ruleMonths.get(i)));
     }
     return List.copyOf(result);
+  }
+
+  private void loadThreeExpenseSelections(Map<Object,List<?>> facts,
+      List<CostRunCostItemServiceImpl.InputDimensions> dimensions) {
+    var selections = new LinkedHashMap<CostRunFeeQuery.ThreeExpenseSelection,CostRunCostItemServiceImpl.ThreeExpenseMatchContext>();
+    for (var dimension : dimensions) {
+      var match = dimension.threeExpense();
+      if (match != null && !StringUtils.hasText(match.missingReason))
+        selections.putIfAbsent(match.selection(dimension.unit()),match);
+    }
+    var scopes = selections.keySet().stream().map(CostRunFeeQuery.ThreeExpenseSelection::scope).distinct().toList();
+    var loaded = fees.readThreeExpense(scopes);
+    var candidates = new LinkedHashMap<CostRunFeeQuery.ThreeExpense,List<ThreeExpenseRate>>();
+    for (int i=0; i<scopes.size(); i++) candidates.put(scopes.get(i),loaded.get(i));
+    selections.forEach((key,match) -> {
+      var chosen = costing.matchThreeExpenseRateCandidate(match,candidates.get(key.scope()));
+      facts.put(key,chosen == null ? List.of() : List.of(chosen));
+    });
   }
 
   private static <Q, T> void load(Map<Object, List<?>> facts, List<Q> requests,

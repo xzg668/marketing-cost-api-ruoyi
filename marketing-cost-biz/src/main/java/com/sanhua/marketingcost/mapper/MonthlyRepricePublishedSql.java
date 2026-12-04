@@ -7,7 +7,7 @@ final class MonthlyRepricePublishedSql {
   static final String SOURCE_ID=" CASE WHEN b.published_revision IS NULL THEN r.source_cost_version_id ELSE r.published_source_cost_version_id END ";
   static final String RESULTS="""
       SELECT r.id,r.reprice_no,r.pricing_month,r.business_unit_type,r.product_code,r.customer_name,r.calc_object_key,
-        r.contract_version,r.reuse_batch_id,r.customer_identity_source,r.customer_identity_value,r.merged_source_count,
+        r.contract_version,r.reuse_batch_id,r.customer_identity_source,r.customer_identity_value,r.merged_source_count,r.finance_first_version_id,
         r.published_cost_version_id,r.published_source_cost_version_id,r.created_at,
         CASE WHEN r.contract_version=1 THEN COALESCE(v.oa_no,r.oa_no) ELSE r.oa_no END oa_no,
         CASE WHEN r.contract_version=1 THEN COALESCE(v.oa_form_item_id,r.oa_form_item_id) ELSE r.oa_form_item_id END oa_form_item_id,

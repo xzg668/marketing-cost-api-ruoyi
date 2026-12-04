@@ -82,7 +82,7 @@ public class JjbExcelRenderer {
         {"OA单号", null, null, "报价员", null, "申请部门", null, "申请处室", null, "不锈钢-316L\n（元/吨）", null, "电解铜\n（元/吨）", null, "电解铝\n（元/吨）", null},
         {"客户名称", null, null, "客户编号", null, "是否通过海外\n仓库发终端客户", null, "销售价格\n是否联动", null, "不锈钢-304\n（元/吨）", null, "电解锌\n（元/吨）", null, "/", null},
         {"父件名称", null, null, "父件型号", null, "业务类型", null, "事业部", null, "美国柜装黄铜\n（元/公斤）", null, "H65黄铜边料\n（元/公斤）", null, "/", null},
-        {"一级编码", null, null, "父件规格", null, "裸品码", null, "客户Cu\n（元/公斤）", null, "白银", null, "黄金", null, "/", null}
+        {"父件编码", null, null, "父件规格", null, "裸品码", null, "客户Cu\n（元/公斤）", null, "白银", null, "黄金", null, "/", null}
       };
       var h = m.header();
       for (int r = 1; r <= 4; r++) {

@@ -48,6 +48,10 @@ class HouseholdInquiryPublicationIntegrationTest {
       assertThat(applied.getExitCode()).withFailMessage(applied.getStderr()).isZero();
     }
 
+    var withdrawal = new ClassPathResource("db/V399__individual_price_withdrawal.sql").getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    jdbc.execute(withdrawal.lines().filter(line -> line.startsWith("ALTER TABLE lp_household_inquiry_price ")).findFirst().orElseThrow());
+    for (String statement : withdrawal.split("\\$\\$"))
+      if(statement.strip().startsWith("DROP TRIGGER") || statement.strip().startsWith("CREATE TRIGGER")) jdbc.execute(statement.strip());
     var config=new org.apache.ibatis.session.Configuration();mappedConfiguration=config;config.setMapUnderscoreToCamelCase(true);config.addMapper(HouseholdInquiryQueryMapper.class);config.addMapper(HouseholdInquiryStorageMapper.class);
     var factory=new SqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);var sql=new SqlSessionTemplate(factory.getObject());
     var json=new ObjectMapper();var codec=new MonthlyPriceDocumentCodec(json);queries=sql.getMapper(HouseholdInquiryQueryMapper.class);
@@ -67,6 +71,74 @@ class HouseholdInquiryPublicationIntegrationTest {
   static PublishResult publish(Preview p){return service.publish("COMMERCIAL","finance",request(p));}
   static String material(){return "001Ab-"+UUID.randomUUID().toString().substring(0,8);}
   static void failure(Runnable call,String code){assertThatThrownBy(call::run).isInstanceOfSatisfying(HouseholdInquiryFailure.class,e->assertThat(e.code()).isEqualTo(code));}
+
+  @Test void firstSummaryDataRowCanBePublishedAndTracedBackToRowTwo() throws Exception {
+    var book = HouseholdInquiryWorkbookParserTest.workbook();
+    book.setSheetName(0, "明细表2");
+    var sheet = book.getSheetAt(0);
+    sheet.shiftRows(1, 2, -1);
+    sheet.getRow(0).getCell(13).setCellValue("两项费用比例");
+    String model = "MODEL-" + UUID.randomUUID();
+    sheet.getRow(1).getCell(0).setCellValue(model);
+    sheet.getRow(1).getCell(2).setCellValue(model);
+    var preview = service.preview("COMMERCIAL", "test", HouseholdInquiryWorkbookParserTest.bytes(book), "汇总.xls", "2026-12");
+    var published = service.publish("COMMERCIAL", "test",
+        new PublishRequest(preview.previewId(), preview.publishRequestId(), preview.previewFingerprint()));
+    var source = service.financial("COMMERCIAL", published.rows().getFirst().versionId()).evidence().source();
+    assertThat(source.sourceRows()).containsExactly(2);
+    assertThat(source.materialCode()).isNull();
+    assertThat(source.specification()).isEqualTo(model);
+  }
+
+  @Test void exportedOriginalCanAppendAcrossMonthsAndStaleFileCannotRepublishVoidedSource() throws Exception {
+    var code=material();
+    var first=publish(preview(code,"20.9853000000000")).rows().getFirst();
+    var book=HouseholdInquiryWorkbookParserTest.workbook();var sheet=book.getSheetAt(0);
+    sheet.getRow(2).getCell(0).setCellValue(code);
+    var index=book.createSheet("询价导出索引");
+    index.createRow(0).createCell(0).setCellValue("家用询价导出 V1");
+    var entry=index.createRow(1);entry.createCell(0).setCellValue(sheet.getSheetName());
+    entry.createCell(1).setCellValue(code);entry.createCell(3).setCellValue(Long.toString(first.versionId()));
+    entry.createCell(4).setCellValue("ORIGINAL");
+    var next=sheet.createRow(3);next.createCell(0).setCellValue(material());next.createCell(4).setCellValue("23");
+    next.createCell(13).setCellValue(8.5);
+    var bytes=HouseholdInquiryWorkbookParserTest.bytes(book);
+    var preview=service.preview("COMMERCIAL","finance",bytes,"追加.xls","2026-11");
+    assertThat(preview.content().workbook().errors()).isEmpty();
+    assertThat(publish(preview).newVersions()).isEqualTo(1);
+    service.voidRow("COMMERCIAL","finance",first.versionId());
+    failure(()->service.preview("COMMERCIAL","finance",bytes,"追加.xls","2026-11"),"EXPORT_OUTDATED");
+  }
+
+  @Test void editedExportAfterTabRenameUpdatesOneVersionAndKeepsItsStaleVersionCheck() throws Exception {
+    String code = material();
+    var first = publish(preview(code,"12")).rows().getFirst();
+    var book = HouseholdInquiryWorkbookParserTest.workbook();
+    var sheet = book.getSheetAt(0);
+    sheet.getRow(2).getCell(0).setCellValue(code);
+    sheet.getRow(2).getCell(4).setCellValue("15.25");
+    var index = book.createSheet("系统索引");
+    index.createRow(0).createCell(0).setCellValue("家用询价导出 V1");
+    var entry = index.createRow(1);
+    entry.createCell(0).setCellValue(sheet.getSheetName());
+    entry.createCell(1).setCellValue(code);
+    entry.createCell(3).setCellValue(Long.toString(first.versionId()));
+    entry.createCell(4).setCellValue("ORIGINAL");
+    book.setSheetName(0,"总监修改稿");
+    sheet.getRow(0).getCell(1).setCellValue("报价复核");
+    var edited = HouseholdInquiryWorkbookParserTest.bytes(book);
+    var preview = service.preview("COMMERCIAL","finance",edited,"调价.xls","2026-10");
+    var origin = preview.content().workbook().rows().getFirst().exportOrigin();
+    assertThat(origin.versionId()).isEqualTo(first.versionId());
+    assertThat(origin.sheet()).isEqualTo("总监修改稿");
+    var stored = publish(preview);
+    assertThat(stored.newVersions()).isEqualTo(1);
+    assertThat(service.price("COMMERCIAL",stored.rows().getFirst().versionId()).unitPrice()).isEqualTo("15.25");
+    assertThat(service.price("COMMERCIAL",first.versionId()).unitPrice()).isEqualTo("12");
+    assertThat(publish(service.preview("COMMERCIAL","finance",edited,"调价.xls","2026-10")).newVersions()).isZero();
+    publish(preview(code,"16"));
+    failure(() -> service.preview("COMMERCIAL","finance",edited,"调价.xls","2026-10"),"EXPORT_OUTDATED");
+  }
 
   @Test void voidStopsCurrentAndCarriedVersionKeepsArchiveAndAllowsReimport() throws Exception {
     String code=material();

@@ -14,7 +14,7 @@ class QuoteVisibilityContextTest {
   @AfterEach void clear() { QuoteVisibilityContext.clear(); }
   @Test void requestScopeCannotEscapeThroughTechnicalAdminPermission() {
     QuoteVisibilityContext.bind(QuoteVisibilityContext.Scope.PLATE, id -> id == 20);
-    var actor = new TechnicalDataActor(11L,"报价员",Set.of("technical:data:admin:operate"));
+    var actor = new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin","technical:data:admin:operate"),null,"admin");
     var task = new QuoteTechTask();task.setOaFormId(6L);task.setActiveFlag(1);task.setTaskStatus("UNASSIGNED");
     assertThat(actor.admin()).isTrue();
     assertThat(actor.canReadTask(task)).isFalse();

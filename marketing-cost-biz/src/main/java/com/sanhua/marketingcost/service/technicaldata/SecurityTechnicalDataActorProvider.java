@@ -37,7 +37,7 @@ public class SecurityTechnicalDataActorProvider implements TechnicalDataActorPro
         .map(authority -> authority.getAuthority())
         .collect(Collectors.toUnmodifiableSet());
     return new TechnicalDataActor(
-        user.getUserId(), name, authorities);
+        user.getUserId(), name, authorities, null, user.getUserName());
   }
 
   private SysUser resolveUser(Authentication authentication) {

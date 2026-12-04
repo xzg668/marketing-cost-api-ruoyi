@@ -39,14 +39,14 @@ public class TechnicalDataTaskController {
   private final TechnicalDataWorkflowService workflowService;
   @Autowired private com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave adminDirect;
 
-  @PreAuthorize("@ss.hasPermi('technical:data:admin:operate')")
+  @PreAuthorize("@ss.hasRole('admin')")
   @PostMapping("/quote-items/{itemId}/admin-entry")
   public CommonResult<TechnicalDataTaskResponse> startAdminEntry(@PathVariable Long itemId,
       @RequestParam String accountingMonth) {
     return execute(() -> applicationService.startAdminEntry(itemId, accountingMonth, actorProvider.current()));
   }
 
-  @PreAuthorize("@ss.hasPermi('technical:data:admin:operate')")
+  @PreAuthorize("@ss.hasRole('admin')")
   @PostMapping("/tasks/{taskId}/admin-direct-save")
   public CommonResult<com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave.Result> adminDirectSave(
       @PathVariable long taskId,

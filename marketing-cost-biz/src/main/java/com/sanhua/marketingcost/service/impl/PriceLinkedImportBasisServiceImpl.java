@@ -56,7 +56,10 @@ public class PriceLinkedImportBasisServiceImpl implements PriceLinkedImportBasis
     PriceLinkedItem next = buildVersion(validated);
     PriceLinkedItem current = repository.findCurrentVersion(next);
 
-    if (isSameType2Version(current, next)) {
+    if (isSameType2Version(current, next)
+        && (!"TECH_SUPPLEMENTAL".equals(next.getSourceKind())
+            || com.sanhua.marketingcost.service.technicaldata.TechnicalPriceCorrectionImportService
+                .canReuse(current, repository::findUploadBatchById))) {
       return new PriceLinkedImportBasisSaveResult(
           PriceLinkedImportBasisSaveResult.ACTION_DUPLICATE_SKIPPED,
           current.getId(),

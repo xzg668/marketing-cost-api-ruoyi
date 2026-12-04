@@ -145,6 +145,9 @@ public final class PreparedFormulaInputs {
         visiting.add(code);
         try {
           if (placeholderRegistry.isKnown(code)) visitRowBinding(code);
+          else if (!definitions.containsKey(code) && code.startsWith("factor_identity_")
+              && FinanceFactorBinding.importedIdentity(code, bindingsByRule.getOrDefault(rule.getId(), Map.of()).get(code)))
+            visitBoundIdentity(bindingsByRule.get(rule.getId()).get(code));
           else visitDefinition(code);
           variables.add(code);
         } finally {
@@ -158,9 +161,7 @@ public final class PreparedFormulaInputs {
             .map(current::get).filter(Objects::nonNull).findFirst()
             .orElseThrow(() -> new IllegalArgumentException("公式行级变量未绑定：" + code));
         if (binding.getFactorIdentityId() != null) {
-          financial = true;
-          identities.add(binding.getFactorIdentityId());
-          financialBindings.add(Map.of("factorIdentityId",binding.getFactorIdentityId()));
+          visitBoundIdentity(binding);
         } else {
           String dependency = binding.getFactorCode();
           // The registry requires this exact registered code before following a row binding.
@@ -168,6 +169,12 @@ public final class PreparedFormulaInputs {
             throw new IllegalArgumentException("公式行级绑定变量未定义：" + dependency);
           visit(dependency);
         }
+      }
+
+      private void visitBoundIdentity(PriceVariableBinding binding) {
+        financial = true;
+        identities.add(binding.getFactorIdentityId());
+        financialBindings.add(Map.of("factorIdentityId", binding.getFactorIdentityId()));
       }
 
       private void visitDefinition(String code) {

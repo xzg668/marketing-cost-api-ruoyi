@@ -160,6 +160,12 @@ public class FactorVariableRegistryImpl implements FactorVariableRegistry {
     try {
       PriceVariable variable = lookup(code, ctx);
       if (variable == null) {
+        if (code.startsWith("factor_identity_") && ctx.getLinkedItem() != null
+            && ctx.getLinkedItem().getId() != null) {
+          var binding = currentBindings(ctx, ctx.getLinkedItem().getId()).get(code);
+          if (FinanceFactorBinding.importedIdentity(code, binding))
+            return putAndReturn(cache, code, resolveBoundIdentity(code, binding, ctx));
+        }
         log.debug("FactorVariableRegistry 未找到变量定义: code={}", code);
         return putAndReturn(cache, code, Optional.empty());
       }
@@ -478,10 +484,7 @@ public class FactorVariableRegistryImpl implements FactorVariableRegistry {
               + "检查 Spring 装配或单测 fixture");
     }
     Long itemId = item.getId();
-    Map<String, PriceVariableBinding> bindings =
-        ctx.getPreparedInputs() == null
-            ? ctx.bindings.computeIfAbsent(itemId, this::loadBindings)
-            : ctx.getPreparedInputs().calculationBindings(itemId);
+    Map<String, PriceVariableBinding> bindings = currentBindings(ctx, itemId);
     List<String> candidateTokenNames = (ctx.getPreparedInputs() == null ? rowLocalPlaceholderRegistry
         : ctx.getPreparedInputs().placeholders()).tokenNames().get(code);
     if (candidateTokenNames == null || candidateTokenNames.isEmpty()) {
@@ -510,18 +513,7 @@ public class FactorVariableRegistryImpl implements FactorVariableRegistry {
                   + "联动价格明细中配置变量绑定。",
               itemId, code, candidateTokenNames));
     }
-    if (hit.getFactorIdentityId() != null) {
-      var bound = new PriceVariable();
-      bound.setVariableCode(code);
-      Map<String, Object> identity = new HashMap<>();
-      identity.put("factorIdentityId", hit.getFactorIdentityId());
-      if (hit.getFactorMonthlyPriceId() != null)
-        identity.put("factorMonthlyPriceId", hit.getFactorMonthlyPriceId());
-      ctx.getUsedDefinitions().put(code, Map.of("kind", KIND_FINANCE, "params", identity));
-      var resolved = resolveFinance(bound, identity, ctx);
-      resolved.ifPresent(value -> ctx.getPrimitiveInputs().put(code, value));
-      return resolved;
-    }
+    if (hit.getFactorIdentityId() != null) return resolveBoundIdentity(code, hit, ctx);
 
     String factorCode = hit.getFactorCode();
     if (factorCode == null || factorCode.isBlank()) {
@@ -559,6 +551,24 @@ public class FactorVariableRegistryImpl implements FactorVariableRegistry {
    * 从 DB 加载某联动行的全部当前生效 binding，键为 token_name。 同一 (linked_item_id, token_name) 理论上 UNIQUE（V34 表约束），故
    * put 安全。
    */
+  private Map<String, PriceVariableBinding> currentBindings(VariableContext ctx, Long itemId) {
+    return ctx.getPreparedInputs() == null ? ctx.bindings.computeIfAbsent(itemId, this::loadBindings)
+        : ctx.getPreparedInputs().calculationBindings(itemId);
+  }
+
+  private Optional<BigDecimal> resolveBoundIdentity(String code, PriceVariableBinding hit, VariableContext ctx) {
+    var bound = new PriceVariable();
+    bound.setVariableCode(code);
+    Map<String, Object> identity = new HashMap<>();
+    identity.put("factorIdentityId", hit.getFactorIdentityId());
+    if (hit.getFactorMonthlyPriceId() != null)
+      identity.put("factorMonthlyPriceId", hit.getFactorMonthlyPriceId());
+    ctx.getUsedDefinitions().put(code, Map.of("kind", KIND_FINANCE, "params", identity));
+    var resolved = resolveFinance(bound, identity, ctx);
+    resolved.ifPresent(value -> ctx.getPrimitiveInputs().put(code, value));
+    return resolved;
+  }
+
   private Map<String, PriceVariableBinding> loadBindings(Long linkedItemId) {
     List<PriceVariableBinding> rows =
         priceVariableBindingMapper.findCurrentByLinkedItemId(linkedItemId);

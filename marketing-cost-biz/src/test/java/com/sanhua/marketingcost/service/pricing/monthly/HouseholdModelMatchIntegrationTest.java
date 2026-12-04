@@ -15,8 +15,7 @@ import org.junit.jupiter.api.*;
 @Tag("integration")
 class HouseholdModelMatchIntegrationTest {
   @BeforeAll static void start() throws Exception {
-    database();
-    jdbc.execute("CREATE TABLE IF NOT EXISTS lp_material_master_raw(id BIGINT PRIMARY KEY AUTO_INCREMENT,material_code VARCHAR(64),organization_code VARCHAR(32),active_flag INT,material_model VARCHAR(255),material_spec VARCHAR(512))");
+    HouseholdMonthlyDifferenceIntegrationTest.start();
   }
   @AfterAll static void finish(){stop();}
   static long inquiry(String material,String specification,String month,String price)throws Exception {
@@ -79,11 +78,25 @@ class HouseholdModelMatchIntegrationTest {
     assertThat(candidate(specificationRequest(month,spec)).fact().price()).isEqualByComparingTo("21");
     assertThat(household.read(context("COMMERCIAL",month,"210"),Set.of(requestFor(material,month,"210",null))).values()).isEmpty();
   }
+  @Test void repeatedModelInBothSourceAndRequestUsesSpecificationForLinkedPricing() throws Exception {
+    String model = "MODEL-" + UUID.randomUUID(), month = "2074-12";
+    finance(month, 1, "90", "22");
+    inquiry(model, model, month, "18.9343");
+    var request = requestFor(model, month, "210", model);
+    var plan = adopt(request);
+    var selected = plan.selections().get(request);
+    var snapshot = codec.decode(codec.wrap(selected.fact().evidence().json()), HouseholdMonthlyPriceSource.Snapshot.class);
+    assertThat(snapshot.match().kind()).isEqualTo("SPECIFICATION");
+    assertThat(snapshot.source().evidence().source().materialCode()).isNull();
+    var customer = new CustomerMaterialPrices(d("120000"), d("28000"), null, null, null, null, "联动");
+    var pair = MonthlyScenarioTestSupport.create(null).calculateMaterials(plan.selections(), customer, Map.of()).get(selected.monthlyPriceId());
+    assertThat(pair.customerPrice()).isEqualByComparingTo("20.462441592920353982");
+  }
   @Test void savedSpecificationPriceReplaysCustomerCopperAndZincDifference() throws Exception {
     String spec="COST-"+UUID.randomUUID(),month="2073-11";finance(month,1,"90","22");inquiry(null,spec,month,"18.9343");
     var request=specificationRequest(month,spec);var adopted=adopt(request);var selection=adopted.selections().get(request);
     var restored=operation.readByIds("COMMERCIAL",Set.of(selection.monthlyPriceId())).get(selection.monthlyPriceId());
-    var pair=MonthlyScenarioTestSupport.create(null).calculateMaterials(Map.of(request,restored),CustomerMaterialPrices.copperAndZinc(new BigDecimal("120000"),new BigDecimal("28000")),Map.of()).get(selection.monthlyPriceId());
+    var pair=MonthlyScenarioTestSupport.create(null).calculateMaterials(Map.of(request,restored),new CustomerMaterialPrices(d("120000"),d("28000"),null,null,null,null,"联动"),Map.of()).get(selection.monthlyPriceId());
     assertThat(pair.financialPrice()).isEqualByComparingTo("18.9343");
     assertThat(pair.customerPrice()).isEqualByComparingTo("20.462441592920353982");
     assertThat(restored).isEqualTo(selection);

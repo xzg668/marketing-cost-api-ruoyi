@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 import com.sanhua.marketingcost.dto.technicaldata.*;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem;
 import com.sanhua.marketingcost.entity.*;
+import com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
@@ -12,6 +13,8 @@ import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.*;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,8 +39,10 @@ public class TechnicalPriceCorrectionService {
   private final TechnicalDataPriceOwnership ownership;
   private final TechnicalDataOaWorkflowRepository workflow;
   private final MakePartMaterialPriceResolveService prices;
-  @org.springframework.beans.factory.annotation.Autowired
-  private TechnicalDataSpecificationPrices specificationPrices;
+  private final TechnicalDataSpecificationPrices specificationPrices;
+  private final TechnicalDataActorProvider actors;
+  private final OaWorkflowAccessPolicy quotationAccess;
+  private final TechnicalDataPricePublication publications;
 
   public TechnicalPriceCorrectionService(
       QuoteTechnicalDataRepository technical,
@@ -47,7 +52,10 @@ public class TechnicalPriceCorrectionService {
       TechnicalDataVersionContentCodec codec,
       TechnicalDataPriceOwnership ownership,
       TechnicalDataOaWorkflowRepository workflow,
-      MakePartMaterialPriceResolveService prices) {
+      MakePartMaterialPriceResolveService prices,
+      TechnicalDataSpecificationPrices specificationPrices,
+      TechnicalDataActorProvider actors,
+      OaWorkflowAccessPolicy quotationAccess, TechnicalDataPricePublication publications) {
     this.technical = technical;
     this.modules = modules;
     this.forms = forms;
@@ -56,6 +64,10 @@ public class TechnicalPriceCorrectionService {
     this.ownership = ownership;
     this.workflow = workflow;
     this.prices = prices;
+    this.specificationPrices = specificationPrices;
+    this.actors = actors;
+    this.quotationAccess = quotationAccess;
+    this.publications = publications;
   }
 
   @Transactional(readOnly = true)
@@ -65,6 +77,8 @@ public class TechnicalPriceCorrectionService {
     var pending = new ArrayList<TechnicalPriceCorrection.Item>();
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var scenario = PricePrepareScenarioContext.oaLocked(itemId, scope.task().getApplicableOrgCode());
+    var drawingInputs = drawingInputs(scope);
+    Map<String, TechnicalDataPricePublicationStatus> statuses = null;
     for (var row : scope.items()) {
       if(row.materialNo()==null || row.materialNo().isBlank()) {
         var read=specificationPrices.read(scope.task(),scope.product(),List.of(new TechnicalDataSpecificationPrices.Input(row.specification(),row.unit(),java.math.BigDecimal.ONE)));
@@ -72,8 +86,13 @@ public class TechnicalPriceCorrectionService {
         pending.add(new TechnicalPriceCorrection.Item(row.itemKey(),row.specification(),"TECH_PRICE_CORRECTION_REQUIRED",read.problems().values().iterator().next().message()));
         continue;
       }
-      var price =
-          prices.calculateMaterialUnitPrice(
+      var drawing = drawingInputs.stream().filter(input -> input.matches(row.materialNo(), row.unit()))
+          .findFirst().orElse(null);
+      var price = drawing != null
+          ? prices.calculateDrawingUnitPrice(drawing.code(), drawing.unit(), drawing.specification(),
+              month, now, oaNo, scope.businessUnit(), scenario,
+              MakePartMaterialPriceResolveService.Purpose.valueOf(drawing.purpose().name()))
+          : prices.calculateMaterialUnitPrice(
               row.materialNo(),
               month,
               now.toLocalDate(),
@@ -86,15 +105,23 @@ public class TechnicalPriceCorrectionService {
       if ("OK".equals(price.getStatus())
           && price.getUnitPrice() != null
           && price.getUnitPrice().signum() > 0) continue;
+      if (statuses == null) {
+        statuses = new HashMap<>();
+        for (var status : publications.statuses(scope.version())) statuses.put(status.itemKey(), status);
+      }
+      var publication = statuses.get(row.itemKey());
+      String reason = publication != null && Set.of("WAIT_FINANCE", "FAILED", "UNPUBLISHED").contains(publication.status())
+          ? publication.message() : price.getRemark();
       pending.add(
           new TechnicalPriceCorrection.Item(
               row.itemKey(),
               row.materialNo(),
               "TECH_PRICE_CORRECTION_REQUIRED",
-              Objects.toString(price.getRemark(), "补录联动公式尚未形成可用价格")));
+              Objects.toString(reason, "补录联动公式尚未形成可用价格")));
     }
-    var flow =
-        scope.task().getOaFlowId() == null ? null : workflow.findFlow(scope.task().getOaFlowId());
+    var auth = SecurityContextHolder.getContext().getAuthentication();
+    boolean canDownload = !pending.isEmpty() && auth != null && auth.isAuthenticated()
+        && !(auth instanceof AnonymousAuthenticationToken) && mayHandle(scope, actors.current());
     return new TechnicalPriceCorrection(
         oaNo,
         itemId,
@@ -102,7 +129,7 @@ public class TechnicalPriceCorrectionService {
         scope.businessUnit(),
         scope.version().getId(),
         scope.version().getContentFingerprint(),
-        !pending.isEmpty() && flow != null && flow.financeReady(),
+        canDownload,
         List.copyOf(pending));
   }
 
@@ -119,19 +146,42 @@ public class TechnicalPriceCorrectionService {
         scope(context.oaNo(), context.oaFormItemId(), month, context.technicalVersionId(), lock);
     if (scope == null || !Objects.equals(scope.businessUnit(), businessUnit))
       throw new IllegalArgumentException("补录版本、月份或业务单元与本次报价不一致");
-    if (actor == null
-        || actor.oaSession()
-        || !(actor.admin() || actor.has("ingest:quote:cost-run:execute")))
-      throw new IllegalArgumentException("无权处理本报价的公式修正");
-    if (!actor.admin()
-        && !Objects.equals(BusinessUnitContext.getCurrentBusinessUnitType(), businessUnit))
-      throw new IllegalArgumentException("不能处理其他业务单元的补录公式");
-    var flow = workflow.findFlow(scope.task().getOaFlowId());
-    if (flow == null
-        || !flow.financeReady()
-        || !(actor.admin() || Objects.equals(actor.userId(), flow.financeUserId())))
-      throw new IllegalArgumentException("当前不是本单 OA 财务办理节点或办理人");
+    if (!mayHandle(scope, actor))
+      throw new IllegalArgumentException("无权处理本报价的公式修正，请核对业务单元、核算状态及财务办理人");
     return scope;
+  }
+
+  private boolean mayHandle(Scope scope, TechnicalDataActor actor) {
+    if (actor == null || actor.oaSession() || actor.userId() == null
+        || !(actor.admin() || actor.has("ingest:quote:cost-run:execute"))
+        || !actor.admin() && !Objects.equals(BusinessUnitContext.getCurrentBusinessUnitType(), scope.businessUnit()))
+      return false;
+    var task = scope.task();
+    if (task.getOaFlowId() != null) {
+      var flow = workflow.findFlow(task.getOaFlowId());
+      return flow != null && flow.financeReady()
+          && (actor.admin() || Objects.equals(actor.userId(), flow.financeUserId()));
+    }
+    if (!TechnicalDataAdminDirectSave.isPublished(task)
+        || !Objects.equals(scope.product().getEffectiveVersionId(), scope.version().getId())) return false;
+    try {
+      quotationAccess.requireCosting(task.getOaFormId());
+      return true;
+    } catch (IllegalArgumentException unavailable) {
+      return false;
+    }
+  }
+
+  private List<TechnicalDataDrawingPriceInputs> drawingInputs(Scope scope) {
+    if (scope.items().isEmpty()) return List.of();
+    var effectiveId = scope.product().getEffectiveVersionId();
+    if (effectiveId == null) return List.of();
+    var version = Objects.equals(effectiveId, scope.version().getId())
+        ? scope.version() : technical.findVersion(effectiveId).orElseThrow();
+    if (!Objects.equals(version.getProductId(), scope.product().getId())
+        || !TechnicalDataSubmissionState.submitted(version.getVersionStatus()))
+      throw new IllegalArgumentException("图库计价依据与本产品生效版本不一致");
+    return TechnicalDataDrawingPriceInputs.from(codec.manufacturing(version));
   }
 
   private Scope scope(String oaNo, Long itemId, String month, Long versionId, boolean lock) {

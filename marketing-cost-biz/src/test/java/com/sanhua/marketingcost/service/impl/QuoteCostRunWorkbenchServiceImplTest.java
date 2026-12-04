@@ -92,6 +92,8 @@ class QuoteCostRunWorkbenchServiceImplTest {
     TableInfoHelper.initTableInfo(assistant, CostRunCostItem.class);
   }
 
+  private final java.util.List<Object> publishedEvents = new java.util.ArrayList<>();
+
   @BeforeEach
   void setUp() {
     authenticate("COMMERCIAL");
@@ -140,7 +142,7 @@ class QuoteCostRunWorkbenchServiceImplTest {
             readinessService,
             versionNoGenerator,
             cuAdjustmentCalcService,
-            workspaceService, null, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            workspaceService, null, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(), publishedEvents::add);
   }
 
   @AfterEach
@@ -195,6 +197,7 @@ class QuoteCostRunWorkbenchServiceImplTest {
 
     var response =
         service.runToSuccess("OA-001", 101L, new QuoteCostRunTrialRequest(), "pipeline-user");
+    assertThat(publishedEvents).containsExactly(new com.sanhua.marketingcost.service.reprice.report.OrdinaryCostSaved(88));
 
     assertThat(response.getCurrentDisplayVersion().getStatus()).isEqualTo("SUCCESS");
     assertThat(response.getCurrentDisplayVersion().getVersionNo()).isEqualTo("COST-AUTO-V1");
@@ -365,7 +368,7 @@ class QuoteCostRunWorkbenchServiceImplTest {
             versionNoGenerator,
             cuAdjustmentCalcService,
             workspaceService,
-            inputRevisionService, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            inputRevisionService, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(), event -> {});
     QuoteCostRunVersion version = version(90L, "RUNNING-3", "RUNNING", "TOP-A");
     stubCalculation(version, "123.450000");
     when(inputRevisionService.currentRevision(
@@ -401,7 +404,7 @@ class QuoteCostRunWorkbenchServiceImplTest {
             versionNoGenerator,
             cuAdjustmentCalcService,
             workspaceService,
-            revisions, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            revisions, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(), event -> {});
     stubCalculation(version(90L, "RUNNING-3", "RUNNING", "TOP-A"), "123.450000");
     var prepared = PricePrepareReadinessResult.ready("PPR-1", CURRENT_PERIOD, "SUCCESS");
     prepared.setSourceRevision("prepared-input");
@@ -435,6 +438,7 @@ class QuoteCostRunWorkbenchServiceImplTest {
     verify(oaFormItemMapper, never()).update(eq(null), any(Wrapper.class));
     verify(oaFormMapper, never()).update(eq(null), any(Wrapper.class));
     verify(workspaceService, never()).update(any(QuoteCostingWorkspace.class), any(Integer.class));
+    assertThat(publishedEvents).isEmpty();
   }
 
   @Test

@@ -31,7 +31,7 @@ class TechnicalDataNetLossApplicationIntegrationTest extends BomMapperTestBase {
   private static final String MISSING_RATE_MESSAGE = "未取到净损失率，无法计算成本。请补齐净损失率后重新核算。";
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
-  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
+  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
   @Autowired TechnicalDataNetLossApplicationService service;
   @Autowired QuoteTechnicalDataPersistenceService persistence;
   @Autowired QuoteTechnicalDataRepository repository;

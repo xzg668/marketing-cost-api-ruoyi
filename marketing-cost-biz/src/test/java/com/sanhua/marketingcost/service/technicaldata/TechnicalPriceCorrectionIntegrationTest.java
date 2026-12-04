@@ -35,6 +35,7 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
   @Autowired QuoteTechnicalDataRepository repository;
   @Autowired TechnicalDataParticipantVersions versions;
   @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @Autowired org.apache.ibatis.session.SqlSession sqlSession;
   @Autowired OaFormMapper forms;
   @Autowired OaFormItemMapper items;
   @Autowired MaterialMasterRawMapper materials;
@@ -506,9 +507,34 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
   }
 
   @Test
+  void directPublicationNeedsTheCurrentEffectiveVersionAndQuotationAuthority() throws Exception {
+    jdbc.update("""
+        UPDATE lp_quote_tech_task SET oa_flow_id=NULL, task_status='SUBMITTED',
+        source_system='QUOTE_ADMIN_DIRECT', oa_assignment_version=0 WHERE id=?
+        """, taskId);
+    var context = new TechnicalPriceImportContext(key, itemId, versionId);
+    var quoter = new TechnicalDataActor(99L, "本单报价员", Set.of("ingest:quote:cost-run:execute"));
+    when(actors.current()).thenReturn(quoter);
+    assertThat(corrections.get(key, itemId, "2026-09").canDownload()).isTrue();
+    assertThat(corrections.require(context, "2026-09", "COMMERCIAL", quoter, true).items()).hasSize(1);
+    assertThatThrownBy(() -> corrections.require(context, "2026-09", "COMMERCIAL", WANG, true))
+        .hasMessageContaining("无权");
+    assertThatThrownBy(() -> corrections.require(context, "2026-09", "HOUSEHOLD", ADMIN, false))
+        .hasMessageContaining("业务单元");
+    assertThatThrownBy(() -> corrections.require(new TechnicalPriceImportContext(key, itemId, versionId + 1),
+        "2026-09", "COMMERCIAL", ADMIN, false)).hasMessageContaining("版本");
+    jdbc.update("UPDATE lp_quote_tech_product SET effective_version_id=NULL WHERE id=?", productId);
+    sqlSession.clearCache();
+    assertThat(corrections.get(key, itemId, "2026-09").canDownload()).isFalse();
+    assertThatThrownBy(() -> corrections.require(context, "2026-09", "COMMERCIAL", ADMIN, true))
+        .hasMessageContaining("无权");
+  }
+
+  @Test
   void actorFinanceAndMonthCannotBeBypassed() throws Exception {
     byte[] file = edited("12", null, null);
     when(actors.current()).thenReturn(WANG);
+    assertThat(corrections.get(key, itemId, "2026-09").canDownload()).isFalse();
     assertThatThrownBy(() -> imports.preview(command(file, null))).hasMessageContaining("无权");
     when(actors.current()).thenReturn(ADMIN);
     when(workflow.findFlow(flowId)).thenReturn(null);

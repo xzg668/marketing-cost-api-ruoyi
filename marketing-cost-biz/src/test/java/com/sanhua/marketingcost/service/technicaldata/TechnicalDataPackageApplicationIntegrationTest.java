@@ -30,7 +30,7 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
 
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
-  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
+  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
   @Autowired private TechnicalDataPackageApplicationService service;
   @Autowired private TechnicalDataPackageSourceQuery sources;
   @Autowired private QuoteTechnicalDataPersistenceService persistence;

@@ -65,7 +65,7 @@ class QuoteMonthCloseIntegrationTest {
           oa_no VARCHAR(128) COLLATE utf8mb4_0900_ai_ci,version_no VARCHAR(48),
           final_quote_amount DECIMAL(20,6),total_cost DECIMAL(20,6),
           confirmed_at DATETIME,trial_finished_at DATETIME,created_at DATETIME,business_unit_type VARCHAR(32),
-          pricing_month CHAR(7),reprice_no VARCHAR(64),status VARCHAR(24))
+          pricing_month CHAR(7),reprice_no VARCHAR(64),status VARCHAR(24),product_code VARCHAR(128))
         """);
     jdbc.execute("CREATE TABLE lp_quote_costing_workspace(oa_form_item_id BIGINT,period_month CHAR(7))");
     jdbc.execute("""
@@ -89,6 +89,8 @@ class QuoteMonthCloseIntegrationTest {
         """);
     new ResourceDatabasePopulator(new ClassPathResource("db/V392__quote_month_close.sql")).execute(database);
     new ResourceDatabasePopulator(new ClassPathResource("db/V393__quote_month_close_revocation.sql")).execute(database);
+    for (int i = 0; i < 2; i++) new ResourceDatabasePopulator(
+        new ClassPathResource("db/V406__monthly_first_quote.sql")).execute(database);
   }
 
   @AfterAll
@@ -98,7 +100,7 @@ class QuoteMonthCloseIntegrationTest {
 
   @BeforeEach
   void seed() {
-    for (String table : List.of("lp_quote_month_close_item", "lp_quote_month_close", "lp_quote_cost_run_version",
+    for (String table : List.of("lp_monthly_first_quote", "lp_quote_month_close_item", "lp_quote_month_close", "lp_quote_cost_run_version",
         "oa_form_item", "oa_form", "lp_cost_run_task", "lp_quote_costing_workspace")) {
       jdbc.update("DELETE FROM " + table);
     }
@@ -133,6 +135,107 @@ class QuoteMonthCloseIntegrationTest {
   @AfterEach
   void logout() {
     SecurityContextHolder.clearContext();
+  }
+
+  @Test
+  void registersOnlyAfterARealQuoteTransactionCommits() {
+    try (var app = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+      app.register(ReportTransactions.class);
+      app.registerBean("transactionManager", org.springframework.transaction.PlatformTransactionManager.class,
+          () -> new DataSourceTransactionManager(database));
+      app.registerBean(com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteService.class,
+          QuoteMonthCloseIntegrationTest::firstQuotes);
+      app.refresh();
+      var transaction = new org.springframework.transaction.support.TransactionTemplate(
+          app.getBean(org.springframework.transaction.PlatformTransactionManager.class));
+      var event = new com.sanhua.marketingcost.service.reprice.report.OrdinaryCostSaved(102);
+      transaction.executeWithoutResult(tx -> {
+        app.publishEvent(event);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_first_quote", Integer.class)).isZero();
+        tx.setRollbackOnly();
+      });
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_first_quote",Integer.class)).isZero();
+      transaction.executeWithoutResult(tx -> app.publishEvent(event));
+      assertThat(candidate("2026-11")).isEqualTo("008/11/101/102");
+    }
+  }
+
+  @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+  @org.springframework.transaction.annotation.EnableTransactionManagement
+  static class ReportTransactions {}
+
+  @Test
+  void recordsOnlyOrdinarySuccessAndKeepsFirstAndLatestAsSeparateVersions() {
+    var reports = firstQuotes();
+    reports.recordSuccess(103);
+    reports.recordSuccess(104);
+    reports.recordSuccess(108);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_first_quote", Integer.class)).isZero();
+    reports.recordSuccess(106);
+    reports.recordSuccess(105);
+    reports.recordSuccess(102);
+    reports.recordSuccess(101);
+    reports.recordSuccess(107);
+    assertThat(candidate("2026-11")).isEqualTo("008/11/101/102");
+    assertThat(candidate("2026-10")).isEqualTo("009/13/107/107");
+    var repo = new com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteRepository(jdbc);
+    assertThat(repo.relatedOrders("COMMERCIAL", "2026-11", "200001", 0)).containsExactly("008","009");
+    var close = service("ENABLED").confirm("2026-11","director");
+    assertThat(repo.relatedOrders("COMMERCIAL", "2026-11", "200001", close.id())).containsExactly("008","009");
+    jdbc.update("DELETE FROM lp_monthly_first_quote WHERE close_revision=?",close.id());
+    reports.freeze(close.id());
+    reports.freeze(close.id());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_first_quote WHERE close_revision=?",Integer.class,close.id()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void simultaneousNotificationsAndRolledBackRegistrationCannotMoveTheWinner() throws Exception {
+    var transaction = new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(database));
+    transaction.executeWithoutResult(tx -> { firstQuotes().recordSuccess(106); tx.setRollbackOnly(); });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_monthly_first_quote", Integer.class)).isZero();
+    var start = new CountDownLatch(1);
+    try (var threads = Executors.newFixedThreadPool(6)) {
+      var futures = java.util.stream.Stream.of(101L,105L,106L,102L,106L,101L).map(id -> threads.submit(() -> {
+        start.await();
+        transaction.executeWithoutResult(tx -> firstQuotes().recordSuccess(id));
+        return true;
+      })).toList();
+      start.countDown();
+      for (var future : futures) assertThat(future.get(15,TimeUnit.SECONDS)).isTrue();
+    }
+    assertThat(candidate("2026-11")).isEqualTo("008/11/101/102");
+  }
+
+  private static String candidate(String month) {
+    return jdbc.queryForObject("""
+        SELECT CONCAT(first_oa_no,'/',first_item_id,'/',first_version_id,'/',effective_version_id)
+        FROM lp_monthly_first_quote WHERE business_unit_type='COMMERCIAL' AND period_month=?
+        AND product_code='200001' AND close_revision=0
+        """,String.class,month);
+  }
+
+  @Test
+  void financialFirstQuoteFreezesOriginalTimeAndEffectiveVersionAcrossRevocation() {
+    jdbc.update("UPDATE lp_quote_cost_run_version SET trial_finished_at='2026-12-01 08:00:00' WHERE id IN(101,105,106)");
+    jdbc.update("UPDATE lp_quote_cost_run_version SET confirmed_at='2026-12-01 08:00:01' WHERE id=101");
+    jdbc.update("UPDATE lp_quote_cost_run_version SET trial_finished_at='2026-12-02 08:00:00' WHERE id=102");
+    var service = service("ENABLED");
+    var original = service.confirm("2026-11", "director");
+    String sources = """
+        SELECT CONCAT(first_oa_no,'/',first_item_id,'/',first_version_id,'/',effective_version_id,'/',first_quoted_at)
+        FROM lp_monthly_first_quote WHERE business_unit_type='COMMERCIAL' AND period_month='2026-11'
+          AND product_code='200001' AND close_revision=?
+        """;
+    assertThat(jdbc.queryForObject(sources, String.class, original.id()))
+        .isEqualTo("008/11/101/102/2026-12-01 08:00:00.000000");
+    service.revoke(original.id(), "2026-11", "重新选取有效成本", "director");
+    save(120, 13, "009", "2026-11", 111, null, "SUCCESS");
+    jdbc.update("UPDATE lp_quote_cost_run_version SET trial_finished_at='2026-11-28 09:00:00' WHERE id=120");
+    var replacement = service.confirm("2026-11", "director");
+    assertThat(jdbc.queryForObject(sources, String.class, replacement.id()))
+        .isEqualTo("009/13/120/106/2026-11-28 09:00:00.000000");
+    assertThat(jdbc.queryForObject(sources, String.class, original.id())).startsWith("008/11/101/102/");
   }
 
   @Test
@@ -304,15 +407,20 @@ class QuoteMonthCloseIntegrationTest {
 
   private QuoteMonthCloseService service(String mode) {
     return new QuoteMonthCloseService(jdbc, unit -> ACTIVE.get(), new QuoteMonthCloseLocks(jdbc, mode),
-        control, new DataSourceTransactionManager(database));
+        control, new DataSourceTransactionManager(database), firstQuotes());
+  }
+
+  private static com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteService firstQuotes() {
+    return new com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteService(
+        new com.sanhua.marketingcost.service.reprice.report.MonthlyFirstQuoteRepository(jdbc));
   }
 
   private static void save(long id, long item, String oa, String month, int amount,
       String reprice, String status) {
     jdbc.update("""
         INSERT INTO lp_quote_cost_run_version VALUES(?,?,?,CONCAT('V',?),?,?,NULL,NULL,
-          '2026-11-05 12:00:00','COMMERCIAL',?,?,?)
-        """, id, item, oa, id, amount, amount, month, reprice, status);
+          '2026-11-05 12:00:00','COMMERCIAL',?,?,?,(SELECT material_no FROM oa_form_item WHERE id=?))
+        """, id, item, oa, id, amount, amount, month, reprice, status, item);
   }
 
   private static void login(String unit) {

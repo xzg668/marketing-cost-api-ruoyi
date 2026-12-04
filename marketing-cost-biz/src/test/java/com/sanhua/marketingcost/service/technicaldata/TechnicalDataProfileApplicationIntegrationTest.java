@@ -28,7 +28,7 @@ class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
 
   private static final java.util.concurrent.atomic.AtomicLong IDS = new java.util.concurrent.atomic.AtomicLong(9_770_000);
   private static final TechnicalDataActor TECH = actor(101L, "王工", "technical:data:task:list", "technical:data:task:edit");
-  private static final TechnicalDataActor ADMIN = actor(1L, "管理员", "technical:data:admin:operate");
+  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "technical:data:admin:operate"), null, "admin");
   @Autowired private TechnicalDataTaskApplicationService tasks;
   @Autowired private TechnicalDataProfileApplicationService profiles;
   @Autowired private TechnicalDataSubmissionValidationService validation;

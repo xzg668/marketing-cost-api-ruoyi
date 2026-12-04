@@ -8,6 +8,17 @@ import org.apache.ibatis.annotations.*;
 @Mapper
 public interface MonthlyRepriceScopeMapper {
   @Select("""
+      SELECT v.id,v.oa_no,v.oa_form_item_id,v.product_code,v.business_unit_type,v.pricing_month,v.trial_finished_at
+      FROM lp_monthly_first_quote q JOIN lp_quote_month_close c ON c.id=q.close_revision AND c.active_period_month=q.period_month
+      JOIN lp_quote_cost_run_version v ON v.id=q.effective_version_id AND v.oa_form_item_id=q.first_item_id
+        AND BINARY v.oa_no=BINARY q.first_oa_no AND BINARY v.product_code=BINARY q.product_code
+        AND v.business_unit_type=q.business_unit_type AND v.pricing_month=q.period_month
+      WHERE q.business_unit_type=#{unit} AND q.period_month>=#{from} AND q.period_month<#{month}
+      ORDER BY q.period_month,q.product_code
+      """)
+  List<QuoteCostRunVersion> frozenFirsts(@Param("unit") String unit,@Param("from") String from,@Param("month") String month);
+
+  @Select("""
       <script>SELECT i.* FROM oa_form_item i WHERE i.id IN
       <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach></script>
       """)
@@ -31,12 +42,17 @@ public interface MonthlyRepriceScopeMapper {
   @Select("SELECT id,calc_object_key FROM lp_monthly_reprice_result WHERE reuse_batch_id=#{batchId}")
   List<ObjectRow> objects(long batchId);
 
-  record SourceRow(long versionId, Long objectId, String oaNo, long itemId, String issue, String snapshot) {}
+  record SourceRow(long versionId, Long objectId, String oaNo, long itemId, String issue, String snapshot,
+      long financeFirstVersionId) {
+    public SourceRow(long versionId,Long objectId,String oaNo,long itemId,String issue,String snapshot) {
+      this(versionId,objectId,oaNo,itemId,issue,snapshot,0);
+    }
+  }
   @Insert("""
       <script>INSERT INTO lp_monthly_reprice_source(batch_id,object_id,source_cost_version_id,
-        oa_no,oa_form_item_id,issue_code,source_snapshot_json) VALUES
+        oa_no,oa_form_item_id,issue_code,source_snapshot_json,finance_first_version_id) VALUES
       <foreach collection="rows" item="s" separator=",">
-        (#{batch},#{s.objectId},#{s.versionId},#{s.oaNo},#{s.itemId},#{s.issue},#{s.snapshot})
+        (#{batch},#{s.objectId},#{s.versionId},#{s.oaNo},#{s.itemId},#{s.issue},#{s.snapshot},#{s.financeFirstVersionId})
       </foreach>
       ON DUPLICATE KEY UPDATE object_id=VALUES(object_id),issue_code=VALUES(issue_code),
         source_snapshot_json=VALUES(source_snapshot_json)</script>
@@ -62,7 +78,7 @@ public interface MonthlyRepriceScopeMapper {
 
   @Select("""
       SELECT * FROM lp_monthly_reprice_result WHERE reuse_batch_id=#{batch}
-        AND product_code=#{product} AND customer_identity_source=#{source} AND customer_identity_value=#{customer}
+        AND finance_first_version_id=0 AND product_code=#{product} AND customer_identity_source=#{source} AND customer_identity_value=#{customer}
         AND BINARY product_code=BINARY #{product} AND BINARY customer_identity_source=BINARY #{source}
         AND BINARY customer_identity_value=BINARY #{customer}
       """)

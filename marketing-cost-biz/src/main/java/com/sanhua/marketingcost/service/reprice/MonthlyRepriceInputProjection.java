@@ -91,9 +91,14 @@ public final class MonthlyRepriceInputProjection {
 
     var manufacturing = json.createObjectNode();
     manufacturing.set("ordinary",json.valueToTree(resolved.inputs()));
-    manufacturing.set("publicSources",Objects.requireNonNull(context.getPreparedInputs(),"调价复用缺少已解析公共资料").resolvedFacts());
+    var publicSources = (ObjectNode) Objects.requireNonNull(context.getPreparedInputs(),
+        "调价复用缺少已解析公共资料").resolvedFacts();
+    // The original period selects business rules. Every rule actually queried, including a
+    // fallback, already has its own lookup period and adopted rows in the consumer's fee facts.
+    publicSources.remove("ruleMonth");
+    manufacturing.set("publicSources",publicSources);
     var form = object(calculation.input().form());
-    manufacturing.set("quotationConditions",pick(form,"processCode","applicantUnit","accountingPeriodMonth",
+    manufacturing.set("quotationConditions",pick(form,"processCode","applicantUnit",
         "sourceSystem","sourceCompany","sourceBusinessDivision","applicantDept","applicantOffice",
         "expenseProductCategory","overseasSalesMode"));
     sections.put(MonthlyRepriceInputDocument.Section.MANUFACTURING,manufacturing.toString());
@@ -109,7 +114,7 @@ public final class MonthlyRepriceInputProjection {
     copper.set("householdCustomerPrices",json.valueToTree(materials.householdCustomerPrices()));
     sections.put(MonthlyRepriceInputDocument.Section.COPPER_SCENARIOS,copper.toString());
     sections.put(MonthlyRepriceInputDocument.Section.POLICIES,
-        object(Map.of("projectionVersion",3,"algorithm",MonthlyProductCost.ALGORITHM_VERSION,
+        object(Map.of("projectionVersion",4,"algorithm",MonthlyProductCost.ALGORITHM_VERSION,
             "materialPriceProjection",customerPrices.quotationVersion(),
             "fees",ProductFeeContract.POLICY_VERSION,"priceAsOf",calculation.priceAsOfTime())).toString());
     return MonthlyRepriceInputDocument.capture(new MonthlyRepriceInputDocument.Scope(context.getBusinessUnitType(),

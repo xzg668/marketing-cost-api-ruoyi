@@ -28,7 +28,7 @@ class HouseholdInquiryControllerTest {
   @BeforeEach void setup(){context=new AnnotationConfigApplicationContext(Config.class);service=context.getBean(HouseholdInquiryService.class);mvc=MockMvcBuilders.standaloneSetup(context.getBean(HouseholdInquiryController.class)).setControllerAdvice(new GlobalExceptionHandler()).build();}
   @AfterEach void cleanup(){SecurityContextHolder.clearContext();context.close();}
   UsernamePasswordAuthenticationToken login(String permission){var auth=new UsernamePasswordAuthenticationToken("finance",null,List.of(new SimpleGrantedAuthority(permission)));auth.setDetails(Map.of("businessUnitType","COMMERCIAL"));SecurityContextHolder.getContext().setAuthentication(auth);return auth;}
-  @ParameterizedTest @ValueSource(strings={"","/history?materialCode=001Ab","/12","/12/financial-reference","/12/original","/imports/12","/imports/12/original","/import-previews/preview-id"})
+  @ParameterizedTest @ValueSource(strings={"","/export","/history?materialCode=001Ab","/12","/12/financial-reference","/12/original","/imports/12","/imports/12/original","/import-previews/preview-id"})
   void everyReadEndpointEnforcesItsActualMethodSecurity(String path) throws Exception {
     var auth=login("unrelated");mvc.perform(get(BASE+path).principal(auth)).andExpect(status().isForbidden());verifyNoInteractions(service);
   }

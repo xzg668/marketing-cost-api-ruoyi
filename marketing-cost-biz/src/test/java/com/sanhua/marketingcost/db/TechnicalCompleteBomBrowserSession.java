@@ -41,10 +41,10 @@ class TechnicalCompleteBomBrowserSession extends TechnicalCompleteBomCostingInte
       replacement.put("replacementModel",model);
       cases.add(replacement);
     } else cases.add(scenario("REFERENCE","12"));
-    String username="bom_"+UUID.randomUUID().toString().substring(0,8),password=UUID.randomUUID().toString();
-    jdbc.update("INSERT INTO sys_user(user_name,nick_name,password,business_unit_type,status,del_flag,create_by,create_time,update_by,update_time) VALUES(?,'BOM补录验收',?,'COMMERCIAL','0','0','TEST',NOW(),'TEST',NOW())",username,new BCryptPasswordEncoder().encode(password));
+    String username="admin",password=UUID.randomUUID().toString();
+    jdbc.update("INSERT INTO sys_user(user_name,nick_name,password,business_unit_type,status,del_flag,create_by,create_time,update_by,update_time) VALUES(?,'BOM补录验收',?,'COMMERCIAL','0','0','TEST',NOW(),'TEST',NOW()) ON DUPLICATE KEY UPDATE password=VALUES(password),status='0',del_flag='0'",username,new BCryptPasswordEncoder().encode(password));
     long user=jdbc.queryForObject("SELECT user_id FROM sys_user WHERE user_name=?",Long.class,username);
-    jdbc.update("INSERT INTO sys_user_role(user_id,role_id) VALUES(?,1)",user);
+    jdbc.update("INSERT IGNORE INTO sys_user_role(user_id,role_id) VALUES(?,1)",user);
     var json=new ObjectMapper();
     Files.createFile(state,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
     Files.writeString(state,json.writeValueAsString(Map.of("apiPort",port,"cases",cases,"month",month,

@@ -23,7 +23,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Scope discovery and costing remain separate; supplied sources are verified against saved versions.
  */
 @Service
-public class MonthlyRepriceContractService {
+public class MonthlyRepriceContractService implements org.springframework.context.ApplicationEventPublisherAware {
+  private org.springframework.context.ApplicationEventPublisher events=ignored->{};
+  @Override public void setApplicationEventPublisher(org.springframework.context.ApplicationEventPublisher publisher) {
+    events=publisher;
+  }
   private final MonthlyRepriceContractMapper mapper;
   private final MonthlyRepriceScopeRegistration scopes;
   private final com.sanhua.marketingcost.mapper.MonthlyRepricePublicationMapper publications;
@@ -181,6 +185,7 @@ public class MonthlyRepriceContractService {
           : batch.getSuccessCount()+1==batch.getTotalCount() ? State.CHECKING : State.RUNNING;
       progress(no,next,1,0);
       syncQueue(no);
+      events.publishEvent(new com.sanhua.marketingcost.service.reprice.report.FinanceReportWarmup.Repriced(batch.getBusinessUnitType(),versionId));
     });
   }
 

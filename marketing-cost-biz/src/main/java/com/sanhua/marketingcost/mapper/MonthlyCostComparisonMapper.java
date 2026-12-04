@@ -166,7 +166,7 @@ public interface MonthlyCostComparisonMapper {
             WHEN t.status='SUCCESS' AND v.id IS NULL THEN '保存成本不完整或归属不一致' ELSE t.error_message END reason,
           v.trial_finished_at completed_at,2 priority,0 closed_version
         FROM lp_monthly_reprice_batch b JOIN result_views r ON r.reuse_batch_id=b.id
-          AND r.contract_version=1 AND r.customer_identity_source IS NOT NULL
+          AND r.contract_version=1 AND r.customer_identity_source IS NOT NULL AND r.finance_first_version_id=0
         LEFT JOIN oa_line_pairs pair ON pair.result_id=r.id
         LEFT JOIN lp_cost_run_task t ON t.batch_no=b.reprice_no AND t.calc_object_key=r.calc_object_key
           AND BINARY t.batch_no=BINARY b.reprice_no AND BINARY t.source_no=BINARY b.reprice_no AND t.scene='MONTHLY_REPRICE'
@@ -268,7 +268,8 @@ public interface MonthlyCostComparisonMapper {
   @Select("""
       <script>SELECT id,oa_no,oa_form_item_id,product_code,business_unit_type,pricing_month,trial_finished_at,cost_run_no,
         algorithm_version,fee_policy_version,part_item_count,cost_item_count,finance_material_cost,total_cost,
-        cu_material_adjustment,final_quote_amount,finance_cu_price,reprice_no
+        cu_material_adjustment,final_quote_amount,finance_cu_price,reprice_no,
+        status,version_no,data_quality_status,confirmed_by,oa_cu_price,oa_material_cost
       FROM lp_quote_cost_run_version WHERE id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
       ORDER BY pricing_month,id</script>

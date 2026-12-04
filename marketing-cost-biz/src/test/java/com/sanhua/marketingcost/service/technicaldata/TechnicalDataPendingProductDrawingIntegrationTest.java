@@ -25,7 +25,7 @@ class TechnicalDataPendingProductDrawingIntegrationTest extends OriginalPricingI
   @Autowired QuoteTechTaskMapper taskMapper;
   @Autowired QuoteTechProductMapper productMapper;
   @Autowired QuoteTechModuleMapper moduleMapper;
-  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", java.util.Set.of("*:*:*"));
+  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", java.util.Set.of("ROLE_admin", "*:*:*"), null, "admin");
   @Autowired JdbcTemplate jdbc;
   @Autowired ObjectMapper json;
   @Autowired TechnicalDataPendingProductQuery pending;

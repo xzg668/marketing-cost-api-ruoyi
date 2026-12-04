@@ -92,6 +92,7 @@ public class MonthlyCostComparisonService {
     return new Page(comparison,page,size,total,warnings.stream().distinct().toList());
   }
   private static boolean missingPaths(Panel panel){return panel.lines().stream().anyMatch(line->line.key().unmatchedKey()!=null);}
+  public Scope financeScope(Request request) { return query(request).scope(); }
   private Query query(Request request) {
     Objects.requireNonNull(request);
     var a=month(request.baselineMonth());var b=month(request.comparisonMonth());

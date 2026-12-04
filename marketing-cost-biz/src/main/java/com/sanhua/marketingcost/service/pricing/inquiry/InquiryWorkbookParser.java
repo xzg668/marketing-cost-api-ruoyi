@@ -186,11 +186,42 @@ public final class InquiryWorkbookParser {
     }
   }
 
+  public record Weight(String gross, String net) {}
+
+  record RangeRow(String identity, BigDecimal lower, int sourceRow) {
+    RangeRow { lower = lower.stripTrailingZeros(); }
+  }
+
+  static String identity(String material, String specification, String supplierCode, String supplierName) {
+    return InquiryNames.normalize(material.isBlank() ? "SPEC:" + specification : "CODE:" + material)
+        + "\u0000" + InquiryNames.normalize(supplierCode.isBlank() ? supplierName : "CODE:" + supplierCode);
+  }
+
+  // Historical merged rules retain each band's row and lower bound, but only the first row's fields.
+  static Map<RangeRow, Weight> originalRangeWeights(byte[] bytes) {
+    try (var book = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+      var result = new HashMap<RangeRow, Weight>();
+      for (var header : headers(book)) {
+        for (var row : header.sheet()) {
+          if (row.getRowNum() <= header.row()
+              || !"区间价".equals(InquiryNames.normalize(text(cell(row, header, "价格类型"))))) continue;
+          String key = identity(text(cell(row, header, "料号")), text(cell(row, header, "规格型号")),
+              text(cell(row, header, "供应商代码")), text(cell(row, header, "供方名称")));
+          var address = new RangeRow(key, decimal(cell(row, header, "区间下限")), row.getRowNum() + 1);
+          var weight = new Weight(text(cell(row, header, "毛重(克)")), text(cell(row, header, "净重(克)")));
+          if (result.put(address, weight) != null) throw new IllegalArgumentException("询价原稿区间行重复");
+        }
+      }
+      return result;
+    } catch (java.io.IOException invalid) {
+      throw new IllegalArgumentException("无法读取询价原稿重量", invalid);
+    }
+  }
+
   private static List<Rule> mergeRanges(List<Rule> rows) {
     var groups = new LinkedHashMap<String, List<Rule>>();
     for (var row : rows) {
-      String identity = InquiryNames.normalize(row.materialCode().isBlank() ? "SPEC:" + row.specification() : "CODE:" + row.materialCode())
-          + "\u0000" + InquiryNames.normalize(row.supplierCode().isBlank() ? row.supplierName() : "CODE:" + row.supplierCode());
+      String identity = identity(row.materialCode(), row.specification(), row.supplierCode(), row.supplierName());
       groups.computeIfAbsent(identity, ignored -> new ArrayList<>()).add(row);
     }
     var result = new ArrayList<Rule>();

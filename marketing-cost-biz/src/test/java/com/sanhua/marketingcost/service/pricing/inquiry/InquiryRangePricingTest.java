@@ -30,6 +30,27 @@ class InquiryRangePricingTest {
     assertThat(rule.range().price(new BigDecimal("120000"))).isEqualByComparingTo("3");
     assertThatThrownBy(()->rule.range().price(new BigDecimal("89999"))).hasMessageContaining("未命中");
   }
+  @Test void mergedBandsReadWeightsFromTheirOwnArchivedRows() throws Exception {
+    var bytes = workbook("原稿型号", "2", "3");
+    try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(bytes));
+         var out = new ByteArrayOutputStream()) {
+      var sheet = book.getSheetAt(0);
+      sheet.getRow(0).createCell(13).setCellValue("毛重（克）");
+      sheet.getRow(0).createCell(14).setCellValue("净重（克）");
+      sheet.getRow(1).createCell(13).setCellValue(10.4);
+      sheet.getRow(1).createCell(14).setCellValue(0);
+      sheet.getRow(2).createCell(14).setCellValue(8.75);
+      book.write(out);
+      var weights = InquiryWorkbookParser.originalRangeWeights(out.toByteArray());
+      var key = InquiryWorkbookParser.identity("", "原稿型号", "", "");
+      assertThat(weights).hasSize(2)
+          .containsEntry(new InquiryWorkbookParser.RangeRow(key, new BigDecimal("90000.0"), 2),
+              new InquiryWorkbookParser.Weight("10.4", "0"))
+          .containsEntry(new InquiryWorkbookParser.RangeRow(key, new BigDecimal("100000"), 3),
+              new InquiryWorkbookParser.Weight("", "8.75"));
+    }
+  }
+
   @Test void rejectOverlapNegativeAndMissingBoundsRatherThanTakingHighestPrice() {
     assertThatThrownBy(()->new InquiryRangePricing("AVG|1#CU","元/吨",List.of(
       new InquiryRangePricing.Band(new BigDecimal("90"),new BigDecimal("101"),BigDecimal.ONE,2),

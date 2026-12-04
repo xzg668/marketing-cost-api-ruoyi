@@ -1859,6 +1859,7 @@ public class PriceLinkedItemServiceImpl implements PriceLinkedItemService {
             ? findCurrentLinkedVersion(pricingMonth, businessUnitType, row)
             : technicalPriceImport.current(plan.scope().version().getId(), technicalRow.itemKey());
     if (existing != null
+        && (plan == null || technicalPriceImport.canReuse(existing))
         && sameLinkedFormulaVersion(existing, row, normalizedFormula)
         && (plan == null
             || Objects.equals(trim(existing.getSupplierCode()), trim(row.getSupplierCode()))

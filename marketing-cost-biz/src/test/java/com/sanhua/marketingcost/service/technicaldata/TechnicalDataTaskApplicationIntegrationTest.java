@@ -31,7 +31,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 @DisplayName("TW-01 批量分派的产品隔离与并发唯一性（真实 MySQL）")
 class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegrationTestBase {
   private static final AtomicLong IDS = new AtomicLong(8_100_000);
-  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("*:*:*"));
+  private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
   @Autowired private TechnicalDataTaskApplicationService service;
   @Autowired private TechnicalDataProfileApplicationService profiles;
   @Autowired private JdbcTemplate jdbc;

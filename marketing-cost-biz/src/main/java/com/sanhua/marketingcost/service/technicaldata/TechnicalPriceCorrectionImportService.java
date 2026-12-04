@@ -47,6 +47,20 @@ public class TechnicalPriceCorrectionImportService {
             .last("LIMIT 1"));
   }
 
+  public boolean canReuse(PriceLinkedItem source) {
+    return canReuse(source, batches::selectById);
+  }
+
+  public static boolean canReuse(PriceLinkedItem source,
+      java.util.function.Function<Long, FactorUploadBatch> findBatch) {
+    if (!"AVAILABLE".equals(source.getTechnicalPublicationStatus()) || source.getSourceUploadBatchId() == null)
+      return false;
+    var origin = findBatch.apply(source.getSourceUploadBatchId());
+    return origin != null && "TECH_PRICE_CORRECTION".equals(origin.getImportPurpose())
+        && Objects.equals(source.getBusinessUnitType(), origin.getBusinessUnitType())
+        && Set.of("SUCCESS", "PARTIAL").contains(Objects.toString(origin.getStatus(), ""));
+  }
+
   public void identify(
       PriceLinkedItem candidate,
       TechnicalPriceCorrectionWorkbook.Plan plan,

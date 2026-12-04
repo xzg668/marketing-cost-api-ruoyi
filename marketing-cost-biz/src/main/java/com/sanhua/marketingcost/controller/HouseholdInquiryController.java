@@ -48,6 +48,15 @@ public class HouseholdInquiryController {
   @PreAuthorize("@ss.hasPermi('price:household-inquiry:list')")
   public CommonResult<PricePage> current(@RequestParam(required=false) String materialCode,@RequestParam(required=false) String sourceMonth,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,@RequestParam(required=false) String model) { return CommonResult.success(service.current(unit(),materialCode,sourceMonth,page,size,model)); }
 
+  @GetMapping("/export")
+  @PreAuthorize("@ss.hasPermi('price:household-inquiry:list')")
+  public CommonResult<HouseholdInquiryService.ExportPage> export(
+      @RequestParam(required=false) String materialCode, @RequestParam(required=false) String sourceMonth,
+      @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="100") int size,
+      @RequestParam(required=false) String model) {
+    return CommonResult.success(service.exportPage(unit(), materialCode, sourceMonth, page, size, model));
+  }
+
   @GetMapping("/history")
   @PreAuthorize("@ss.hasPermi('price:household-inquiry:query')")
   public CommonResult<PricePage> history(@RequestParam String materialCode,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size) { return CommonResult.success(service.history(unit(),materialCode,page,size)); }

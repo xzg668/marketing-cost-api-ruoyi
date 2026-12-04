@@ -11,6 +11,10 @@ public final class CostRunFeeQuery {
     public Manufacture { businessUnitType = optionalUnit(businessUnitType); }
   }
   public record ThreeExpense(int year, String productCategory, String productLine, String businessUnitType) {}
+  /** All normalized dimensions used to select one row from the annual three-expense table. */
+  public record ThreeExpenseSelection(ThreeExpense scope, String department, String office,
+      String commercialOverseasFlag, String householdSalesMode, String matchedDepartment,
+      String specialDepartment) {}
   public record OtherExpense(String productCode) {}
   public record Property(Integer year, String productCode, String businessUnitType) {
     public Property { businessUnitType = optionalUnit(businessUnitType); }

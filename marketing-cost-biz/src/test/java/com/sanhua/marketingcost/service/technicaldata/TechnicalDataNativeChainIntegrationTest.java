@@ -29,7 +29,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Tag("integration")
 class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegrationTestBase {
   private static final AtomicLong IDS=new AtomicLong(9_510_000);
-  protected static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"报价员",Set.of("*:*:*"));
+  protected static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"报价员",Set.of("ROLE_admin", "*:*:*"), null, "admin");
   protected static final TechnicalDataActor DING=new TechnicalDataActor(101L,"丁云龙",Set.of("technical:data:task:list","technical:data:task:edit"));
   private static final TechnicalDataActor PAN=new TechnicalDataActor(102L,"潘晓红",DING.authorities());
   @Autowired JdbcTemplate jdbc;

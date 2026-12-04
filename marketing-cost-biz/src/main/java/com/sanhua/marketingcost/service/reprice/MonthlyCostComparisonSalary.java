@@ -12,6 +12,20 @@ import org.springframework.stereotype.Component;
 @Component
 public class MonthlyCostComparisonSalary {
   public record Evidence(String source,String unapproved) {}
+  public static Evidence savedComposition(String product,
+      List<com.sanhua.marketingcost.service.costing.MonthlyProductCost.OrdinaryDetail> details) {
+    var labels=new TreeSet<String>();boolean referenced=false;
+    for(var d:details) {
+      if(!"DIRECT_LABOR".equals(d.costCode()) || d.composition()==null) continue;
+      for(var s:d.composition().sources()) {
+        if(!("cms_workshop_labor_raw".equals(s.table()) || "cms_product_subject_cost_raw".equals(s.table())
+            || "cms_plan_cost_raw".equals(s.table())) || s.parentCode()==null || s.parentCode().isBlank()) continue;
+        boolean own=product.equals(s.parentCode());
+        labels.add(own?"CMS":"CMS参考料号 "+s.parentCode());referenced|=!own;
+      }
+    }
+    return new Evidence(labels.isEmpty()?null:String.join("；",labels),referenced?"直接人工工资":null);
+  }
   private final ObjectMapper json;
   public MonthlyCostComparisonSalary(ObjectMapper json){this.json=json;}
   public Evidence read(String product,EffectiveTechnicalDataInput technical,List<CostRunTraceSnapshot> traces,

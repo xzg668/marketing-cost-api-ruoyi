@@ -167,7 +167,7 @@ public class PriceLinkedType2ImportOrchestratorImpl
     List<PriceLinkedType2FormulaFactorBinding> actualBindings =
         actualFactorBindings(eligibleFactors.getFactorRows(), factorResult.getRows());
     Map<Long, Long> monthlyPriceIds = factorResult.getRows().stream()
-        .filter(row -> row.getFactorIdentityId() != null)
+        .filter(row -> row.getFactorIdentityId() != null && row.getFactorMonthlyPriceId() != null)
         .collect(Collectors.toMap(
             FactorMonthlyPriceUpsertResult.RowResult::getFactorIdentityId,
             FactorMonthlyPriceUpsertResult.RowResult::getFactorMonthlyPriceId,
