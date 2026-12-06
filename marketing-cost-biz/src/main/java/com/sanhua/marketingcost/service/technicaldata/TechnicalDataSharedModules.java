@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 产品模块只有一个办理来源；其他报价复用这个来源，不再分派第二位办理人。 */
 @Service
 public class TechnicalDataSharedModules {
+  public static final String REQUESTED_PRODUCT_FEES = "JJB_PRODUCT_FEES_REQUESTED";
   private final TechnicalDataSharedModuleRepository repository;
 
   public TechnicalDataSharedModules(TechnicalDataSharedModuleRepository repository) { this.repository = repository; }
@@ -22,6 +23,10 @@ public class TechnicalDataSharedModules {
     if ("PRICE".equals(type)) throw new IllegalArgumentException("价格必须按缺价料号占用，不能按成品模块占用");
     var current = repository.module(productId, type);
     if (current == null) throw conflict("产品缺少补录模块：" + type);
+    if ("PROFILE".equals(type)) {
+      var requested = requestedFees(current.quoteItemId(), current.accountingMonth());
+      if (requested != null && requested.moduleId() == current.moduleId()) return;
+    }
     String identity = identity(current.materialNo(), current.quoteItemId());
     long ownerId = repository.lockOrInsert(identity, type, current.moduleId());
     var existing = repository.existing(identity, type);
@@ -31,6 +36,11 @@ public class TechnicalDataSharedModules {
       throw occupied(existing.getFirst(), type);
     }
     if (ownerId == current.moduleId()) return;
+    if (repository.isRequestedFeeClaim(ownerId)) {
+      // 这个旧占用在模块仍为空时创建。转作本行费用后不再占用同料号的公共属性。
+      repository.transfer(identity, type, ownerId, current.moduleId());
+      return;
+    }
     var owner = repository.find(identity, type);
     if (owner == null) throw conflict("原补录来源不存在，请核对资料");
     if (canRelease(owner)) {
@@ -38,6 +48,25 @@ public class TechnicalDataSharedModules {
       return;
     }
     throw occupied(owner, type);
+  }
+
+  public boolean isRequestedFeeProduct(com.sanhua.marketingcost.entity.QuoteTechProduct product) {
+    if (product.getOaFormItemId() == null || product.getId() == null) return false;
+    var owner = requestedFees(product.getOaFormItemId(), product.getAccountingMonth());
+    return owner != null && owner.productId() == product.getId();
+  }
+
+  public static boolean isRequestedFeeModule(com.sanhua.marketingcost.entity.QuoteTechModule module) {
+    return module != null && "PROFILE".equals(module.getModuleType())
+        && REQUESTED_PRODUCT_FEES.equals(module.getRequirementReasonCode());
+  }
+
+  public TechnicalDataSharedModuleRepository.Owner requestedFees(long itemId, String month) {
+    return repository.requestedFees(itemId, month);
+  }
+
+  public TechnicalDataSharedModuleRepository.Owner effectiveRequestedFees(long itemId, String month) {
+    return repository.effectiveRequestedFees(itemId, month);
   }
 
   @Transactional(readOnly = true)

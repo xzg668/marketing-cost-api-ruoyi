@@ -7,11 +7,14 @@ import static org.mockito.Mockito.*;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ElectronicDrawingBomScopeTest {
   private final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
@@ -20,6 +23,85 @@ class ElectronicDrawingBomScopeTest {
   private final ElectronicDrawingWorkContext context = new ElectronicDrawingWorkContext(11L, 2, 21L, 31L,
       10L, 11L, "TASK", "OA", "TOP", null, null, null, null, null, "FULL_BOM", "2026-10",
       "210", "COMMERCIAL", "COMMERCIAL", "210", true, true, "EDITING", "MATERIALS_MATCHED", null, null, null);
+
+  @Test void restoresMissingWeightFromLatestU9IssueOncePerCodeAndKeepsExplicitInputs() {
+    var usage = mock(ElectronicDrawingU9UsageMapper.class);
+    var catalog = material("332010053", "采购件");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(catalog));
+    when(usage.latestUsageGrams(eq("332010053"), eq("210"), any())).thenReturn(new BigDecimal("0.134"));
+    var first = node(1, "332010053", null);
+    first.setReferenceWeight(null);
+    first.setQty(new BigDecimal("2"));
+    var second = node(2, "332010053", null);
+    second.setReferenceWeight(BigDecimal.ZERO);
+    var explicit = node(3, "332010053", null);
+    explicit.setReferenceWeight(null);
+    explicit.setQuantityUnit("kg");
+    var drawn = node(4, "332010053", null);
+    var plan = ElectronicDrawingTestScope.create(materials, u9, usage)
+        .inspect(context, List.of(first, second, explicit, drawn), LocalDate.of(2026, 12, 1));
+    assertThat(plan.nodes().get(0).referenceWeight()).isEqualByComparingTo("0.134");
+    assertThat(plan.nodes().get(0).quantity()).isEqualByComparingTo("2");
+    assertThat(plan.nodes().get(0).referenceWeightUnit()).isEqualTo("g");
+    assertThat(plan.nodes().get(1).referenceWeight()).isEqualByComparingTo("0.134");
+    assertThat(plan.nodes().get(2).referenceWeight()).isNull();
+    assertThat(plan.nodes().get(2).quantityUnit()).isEqualTo("kg");
+    assertThat(plan.nodes().get(3).referenceWeight()).isEqualByComparingTo("10");
+    assertThat(first.getReferenceWeight()).isNull();
+    verify(usage).latestUsageGrams(eq("332010053"), eq("210"), any());
+  }
+
+  @Test void latestPinUsageScalesByAllFourDrawingOccurrences() {
+    var usage = mock(ElectronicDrawingU9UsageMapper.class);
+    var base = material("201850157", "制造件");
+    base.setUnit("只");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(
+        base, material("1145000300486", "采购件")));
+    when(usage.latestUsageGrams(eq("1145000300486"), eq("210"), any())).thenReturn(new BigDecimal("0.130"));
+    var pin = node(2, "1145000300486", "1");
+    pin.setQty(new BigDecimal("4"));
+    pin.setReferenceWeight(null);
+    var plan = ElectronicDrawingTestScope.create(materials, u9, usage)
+        .inspect(context, List.of(node(1, "201850157", null), pin), LocalDate.of(2026, 12, 5));
+    var used = plan.nodes().get(1);
+    assertThat(used.quantity()).isEqualByComparingTo("4");
+    assertThat(ElectronicDrawingHybridBomAssembler.electronicQuantity(used)).isEqualByComparingTo("0.000520");
+  }
+
+  @Test void onlyNamedUnresolvedResinsUseTheTwoModelsBeforeEquals() {
+    var row = node(1, null, null);
+    row.setDrawingCode("/"); row.setSourceName("环氧树脂");
+    row.setMaterial("EP119-B：EP119-\nA＝图纸说明");
+    assertThat(ElectronicDrawingRecipe.models(row)).containsExactly("EP119-B", "EP119-A");
+    row.setMaterial("EP119-B:EP119-A");
+    assertThat(ElectronicDrawingRecipe.models(row)).containsExactly("EP119-B", "EP119-A");
+    row.setSourceName("环氧密封圈");
+    assertThat(ElectronicDrawingRecipe.models(row)).isEmpty();
+    row.setSourceName("环氧"); row.setResolvedMaterialCode("CORRECTED");
+    assertThat(ElectronicDrawingRecipe.models(row)).isEmpty();
+  }
+
+  @Test void savedRecipeHasOneVirtualGroupAndOnlyItsTwoActualPurchaseLeaves() {
+    var parent = node(1, null, null);
+    parent.setDrawingCode("/"); parent.setSourceName("环氧"); parent.setMaterial("EP119-B:EP119-A=25%"); parent.setMatchStatus("AMBIGUOUS");
+    parent.setQty(new BigDecimal("2"));
+    var b = node(2, "301300031", "1"); b.setDrawingCode("EP119-B"); b.setSourceSequence("RECIPE:1:1");
+    b.setQty(new BigDecimal("0.012")); b.setQuantityUnit("kg"); b.setMatchStatus("TECH_PURCHASE");
+    var a = node(3, "301300030", "1"); a.setDrawingCode("EP119-A"); a.setSourceSequence("RECIPE:1:2");
+    a.setQty(new BigDecimal("0.037")); a.setQuantityUnit("kg"); a.setMatchStatus("TECH_PURCHASE");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(
+        material("301300031", "采购件"), material("301300030", "采购件")));
+    var plan = scope.inspect(context, List.of(parent, b, a), LocalDate.of(2026, 10, 1));
+    assertThat(plan.pendingIds()).isEmpty();
+    assertThat(plan.nodes()).hasSize(3);
+    assertThat(plan.nodes().getFirst().material().shapeAttr()).isEqualTo("虚拟件");
+    var top = new ElectronicDrawingHybridBomAssembler.MaterialSnapshot("TOP", null, null, null, "ROOT", "制造件", null, null, null, "件");
+    var built = new ElectronicDrawingHybridBomAssembler(u9, mock(com.sanhua.marketingcost.service.PackageComponentIdentifyService.class)).assemble(new ElectronicDrawingHybridBomAssembler.AssembleCommand(
+        "OA", 11L, top, "2026-10", "210", "COMMERCIAL", "COMMERCIAL", "主制造", LocalDate.of(2026,10,1), plan.nodes(), List.of()));
+    assertThat(built.nodes()).filteredOn(row -> "采购件".equals(row.shapeAttr())).hasSize(2)
+        .extracting(row -> row.qtyPerTop().stripTrailingZeros()).containsExactly(new BigDecimal("0.024"), new BigDecimal("0.074"));
+    verifyNoInteractions(u9);
+  }
 
   @Test void unmatchedStructureFollowsDrawingChildrenWithoutInventingU9Code() {
     var parent = node(1, null, null);
@@ -42,9 +124,9 @@ class ElectronicDrawingBomScopeTest {
     verifyNoInteractions(u9);
   }
 
-  @Test void drawingChildrenStillRequireMatchingEvenWhenParentHasU9() {
+  @Test void drawingChildrenStillRequireMatchingWhenU9DoesNotHaveThePackagingPair() {
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(material("M", "制造件")));
-    lenient().when(u9.query(any())).thenReturn(SubBomResult.available("M", "210", "COMMERCIAL", List.of(
+    when(u9.query(any())).thenReturn(SubBomResult.available("M", "210", "COMMERCIAL", List.of(
         new U9Node("RAW", null, 1L, null, "RAW", "铜棒", null, null, null, "采购件", null, null, null,
             "主制造", "1", BigDecimal.ONE, BigDecimal.ONE, "kg", 1))));
     var result = scope.inspect(context, List.of(node(1, "M", null), node(2, null, "1")), LocalDate.of(2026, 10, 1));
@@ -52,14 +134,16 @@ class ElectronicDrawingBomScopeTest {
     assertThat(result.nodes()).hasSize(1);
     assertThat(result.branches().get(1L).state()).isEqualTo(ElectronicDrawingBomScope.State.DRAWING_READY);
     assertThat(result.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.SUPPLY_NEEDED);
-    verifyNoInteractions(u9);
+    verify(u9).query(any());
   }
 
-  @Test void drawingStructureWinsAndOnlyManufacturedDrawingLeavesQueryU9() {
+  @Test void drawingStructureRemainsWhenParentHasNoU9AndItsManufacturedLeafCanExpand() {
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(
         material("SWITCH", "制造件"), material("DIAPHRAGM", "制造件"), material("PLATE", "采购件")));
     when(u9.query(any())).thenAnswer(call -> {
       SubBomQuery request = call.getArgument(0);
+      if ("SWITCH".equals(request.parentMaterialCode()))
+        return SubBomResult.failure(Status.NOT_FOUND, "SWITCH", null);
       assertThat(request.parentMaterialCode()).isEqualTo("DIAPHRAGM");
       return SubBomResult.available("DIAPHRAGM", "210", "COMMERCIAL", List.of(
           new U9Node("RAW", null, 1L, null, "301240123", "不锈钢带", null, null, null, "采购件",
@@ -73,7 +157,7 @@ class ElectronicDrawingBomScopeTest {
     assertThat(result.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.U9_READY);
     assertThat(result.nodes().get(1).quantity()).isEqualByComparingTo("7");
     assertThat(result.branches().get(3L).state()).isEqualTo(ElectronicDrawingBomScope.State.PURCHASE);
-    verify(u9, times(1)).query(any());
+    verify(u9, times(2)).query(any());
   }
 
   @Test void purchaseStopsUnmatchedChildrenAndTimeoutDoesNotBecomeRawSupplement() {
@@ -86,6 +170,53 @@ class ElectronicDrawingBomScopeTest {
     assertThat(result.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.EXCLUDED);
     assertThat(result.branches().get(3L).state()).isEqualTo(ElectronicDrawingBomScope.State.ERROR);
     verify(u9, times(1)).query(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void matchedManufacturingParentUsesSingleU9PartAndSkipsPackagingAndDrawingChildren(boolean manufacturedChild) {
+    var parent = material("1079900030443", "制造件");
+    parent.setUnit("只");
+    var packaging = material("9830000029241", "虚拟");
+    packaging.setMainCategoryCode("151551519");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenAnswer(call -> {
+      java.util.Collection<String> codes = call.getArgument(0);
+      return List.of(parent, material("1079000300394", "采购件"), packaging).stream()
+          .filter(row -> codes.contains(row.getMaterialCode())).toList();
+    });
+    var u9Rows = new java.util.ArrayList<>(List.of(
+        u9Child("203259905", null, manufacturedChild ? "制造件" : "采购件", BigDecimal.ONE),
+        u9Child("9830000029241", null, "虚拟", new BigDecimal("312")),
+        u9Child("PACKAGE-DETAIL", "9830000029241", "采购件", BigDecimal.ONE)));
+    if (manufacturedChild) u9Rows.add(u9Child("RAW", "203259905", "采购件", new BigDecimal("2")));
+    when(u9.query(any())).thenReturn(SubBomResult.available("1079900030443", "210", "COMMERCIAL", u9Rows));
+    var result = scope.inspect(context, List.of(
+        node(1, "1079900030443", null), node(2, "1079000300394", "1"), node(3, null, "1")),
+        LocalDate.of(2026, 12, 1));
+
+    assertThat(result.pendingIds()).isEmpty();
+    assertThat(result.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.EXCLUDED);
+    assertThat(result.branches().get(3L).state()).isEqualTo(ElectronicDrawingBomScope.State.EXCLUDED);
+    var expectedChildren = manufacturedChild ? List.of("203259905", "RAW") : List.of("203259905");
+    assertThat(result.branches().get(1L).subBom().nodes()).extracting(U9Node::materialCode)
+        .containsExactlyElementsOf(expectedChildren);
+    var top = new ElectronicDrawingHybridBomAssembler.MaterialSnapshot(
+        "TOP", null, null, null, "ROOT", null, null, null, null, null);
+    var command = new ElectronicDrawingHybridBomAssembler.AssembleCommand(
+        "OA", 11L, top, "2026-10", "210", "COMMERCIAL", "COMMERCIAL", null,
+        LocalDate.of(2026, 12, 1), result.nodes(), List.of());
+    var assembler = new ElectronicDrawingHybridBomAssembler(u9, mock(com.sanhua.marketingcost.service.PackageComponentIdentifyService.class));
+    var built = assembler.assemble(command).nodes();
+    assertThat(built.subList(2, built.size())).extracting(ElectronicDrawingHybridBomAssembler.Node::materialCode)
+        .containsExactlyElementsOf(expectedChildren);
+    assertThat(assembler.preview(command).bom().nodes().getLast().qtyPerTop())
+        .isEqualByComparingTo(manufacturedChild ? "0.5" : "1");
+    verify(u9, times(1)).query(any());
+  }
+
+  private U9Node u9Child(String code, String parent, String shape, BigDecimal base) {
+    return new U9Node(code, parent, 1L, null, code, code, null, null, null, shape, null, null, null,
+        "主制造", "F001", BigDecimal.ONE, base, "只", 1);
   }
 
   private ElectronicDrawingSourceNode node(long id, String code, String parent) {

@@ -283,14 +283,14 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id IN (SELECT id FROM lp_quote_tech_product WHERE task_id IN (?,?)) AND version_status='DRAFT'",Long.class,f.taskIds().get(0),f.taskIds().get(1))).isEqualTo(2);
     var before=views.detail(f.taskIds().getFirst(),ADMIN);
     assertThat(before.taskStatus()).isEqualTo("PENDING");
-    assertThat(before.products().getFirst().profile().unitToolingFee()).isNull();
-    // admin can read the shared draft identity for salary maintenance; PROFILE content stays private.
+    assertThat(before.products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
     assertThat(before.products().getFirst().currentEditVersionId())
         .isEqualTo(repository.findProducts(f.taskIds().getFirst()).getFirst().getCurrentEditVersionId());
     assertThatThrownBy(() -> save(f.taskIds().getFirst(),ADMIN,"99")).hasMessageContaining("未分派给本人");
     var product=repository.findProducts(f.taskIds().getFirst()).getFirst();
     var module=repository.findModules(product.getId()).stream().filter(row -> "PROFILE".equals(row.getModuleType())).findFirst().orElseThrow();
-    assertThatThrownBy(() -> readPolicy.version(product,module,ADMIN,product.getCurrentEditVersionId())).hasMessageContaining("只能查看");
+    assertThat(readPolicy.version(product,module,ADMIN,product.getCurrentEditVersionId())).isEqualTo(product.getCurrentEditVersionId());
+    assertThatThrownBy(() -> readPolicy.version(product,module,PAN,product.getCurrentEditVersionId())).hasMessageContaining("只能查看");
     var req=request(f.formId(),DING);
     var result=documents.submit(f.formId(),req,DING);
     assertThat(result.status()).isEqualTo("SUCCESS");
@@ -648,7 +648,8 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     saveRate(task,"0.9");
     assertThat(jdbc.queryForObject("SELECT version_status FROM lp_quote_tech_data_version WHERE id=?",String.class,oldProfile)).isEqualTo("SUBMITTED");
     save(task,DING,"9.99");
-    assertThat(views.detail(task,ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
+    assertThat(views.detail(task,ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("9.99");
+    assertThat(jdbc.queryForObject("SELECT product_fees_json FROM lp_quote_tech_data_version WHERE id=?",String.class,oldProfile)).contains("2.5");
     assertThat(documents.workbench(f.formId(),DING).canSubmit()).isTrue();
     var resubmit=documents.submit(f.formId(),request(f.formId(),DING),DING);
     assertThat(resubmit.status()).isEqualTo("SUCCESS");

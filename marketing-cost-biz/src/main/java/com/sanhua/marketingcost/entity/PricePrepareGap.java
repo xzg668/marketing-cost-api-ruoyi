@@ -68,6 +68,14 @@ public class PricePrepareGap {
   @TableField(exist = false)
   private String displayAction;
 
+  /** 第四步只读展示，取当次检查的料品组织和缺口子件。 */
+  public record FinanceMaterial(String organization, String model, String specification, String material, String unit,
+      String category, String reason) {}
+
+  @TableField(exist = false)
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private FinanceMaterial financeMaterial;
+
   @TableField(exist = false)
   private Boolean canConfirmNoScrap;
 

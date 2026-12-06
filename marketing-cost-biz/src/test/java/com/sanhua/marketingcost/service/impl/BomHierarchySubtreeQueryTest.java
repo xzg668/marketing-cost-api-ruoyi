@@ -143,8 +143,8 @@ class BomHierarchySubtreeQueryTest {
     for (var row : a) row.setBuildBatchId("BUILD");
     for (var row : b) row.setBuildBatchId("BUILD");
     var mapper = mock(BomRawHierarchyMapper.class);
-    when(mapper.selectList(any(Wrapper.class)))
-        .thenReturn(List.of(a.get(1), b.get(1)), a, b);
+    when(mapper.selectBareSubtreeSources("210", "MAKE", DATE)).thenReturn(List.of(a.get(1), b.get(1)));
+    when(mapper.selectList(any(Wrapper.class))).thenReturn(a, b);
     var body = BareProductBomSubtree.read(mapper, "MAKE", "210", DATE);
     assertThat(body).extracting(BomRawHierarchy::getMaterialCode).containsExactly("MAKE", "SUB", "RAW");
     assertThat(body.getLast().getQtyPerTop()).isEqualByComparingTo("0.5");
@@ -152,7 +152,7 @@ class BomHierarchySubtreeQueryTest {
     assertThat(a.get(1).getBomVersion()).isEqualTo("F001");
 
     b.get(2).setQtyPerParent(BigDecimal.TEN);
-    when(mapper.selectList(any(Wrapper.class))).thenReturn(List.of(a.get(1), b.get(1)), a, b);
+    when(mapper.selectList(any(Wrapper.class))).thenReturn(a, b);
     assertThatThrownBy(() -> BareProductBomSubtree.read(mapper, "MAKE", "210", DATE))
         .hasMessageContaining("不同的有效主制造 BOM");
   }

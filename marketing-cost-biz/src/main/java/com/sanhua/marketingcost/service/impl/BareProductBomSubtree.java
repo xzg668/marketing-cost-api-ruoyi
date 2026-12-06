@@ -14,10 +14,7 @@ public final class BareProductBomSubtree {
 
   public static List<BomRawHierarchy> read(BomRawHierarchyMapper mapper, String material,
       String priceOrg, LocalDate date) {
-    var matches = mapper.selectList(scope(priceOrg, date)
-        .eq(BomRawHierarchy::getMaterialCode, material)
-        .gt(BomRawHierarchy::getLevel, 0)
-        .orderByAsc(BomRawHierarchy::getTopProductCode, BomRawHierarchy::getPath, BomRawHierarchy::getId));
+    var matches = mapper.selectBareSubtreeSources(priceOrg, material, date);
     var sources = matches.stream().map(r -> new Source(r.getTopProductCode(), r.getBuildBatchId()))
         .distinct().toList();
     List<BomRawHierarchy> selected = List.of();

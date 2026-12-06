@@ -159,6 +159,19 @@ class MonthlyProductCostTest {
     assertThatThrownBy(()->MonthlyProductCost.calculate(plan,zero(List.of(parent,child)),null))
         .hasMessageContaining("材料成本重复计入").hasMessageContaining("MAKE").hasMessageContaining("B");
   }
+  @Test void scopedFeesKeepTheirOwnVersionEvenWhenProductPropertyHasAnotherOwner() {
+    var fees = technical(List.of(d("2"), d("0"), d("0"), d("0"))).productFees();
+    var sources = List.of(new EffectiveTechnicalDataInput.ModuleSource("PROFILE", 1L, 20L, 19L, "attributes"),
+        new EffectiveTechnicalDataInput.ModuleSource("PRODUCT_FEES", 2L, 30L, 29L, "fees"));
+    var input = new EffectiveTechnicalDataInput(1L, 20L, 1, "2026-12",
+        EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION, "capture", LocalDateTime.of(2026,12,5,0,0),
+        false,false,false,null,null,null,List.of(),List.of(),List.of(),fees,null,"标准品",sources,List.of());
+    var result = MonthlyProductCost.calculate(new MonthlyAdoptionPlan(Map.of(), List.of(), Set.of()), zero(List.of()), input);
+    assertThat(input.sourceVersionId("PROFILE")).isEqualTo(20L);
+    assertThat(result.fees()).allSatisfy(fee -> assertThat(fee.profileVersionId()).isEqualTo(30L));
+    assertThat(result.productFeeTotal()).isEqualByComparingTo("2");
+  }
+
   @Test void emptyFeesRemainNullAndFinalProfileAmountsAreNeitherUpliftedNorDistributed() {
     var plan=new MonthlyAdoptionPlan(Map.of(),List.of(),Set.of());
     var blank=MonthlyProductCost.calculate(plan,zero(List.of()),null);

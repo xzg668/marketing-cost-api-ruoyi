@@ -173,6 +173,20 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
       @Param("materialCode") String materialCode, @Param("model") String model,
       @Param("specification") String specification, @Param("organizationCode") String organizationCode);
 
+  /** 配方中的标识可以是采购料号、型号或完整规格；限定当前组织，不按品名联想。 */
+  @Select("""
+      <script>
+      SELECT * FROM lp_material_master_raw WHERE organization_code=#{organizationCode} AND active_flag=1
+        AND shape_attr IN ('采购件','采购','PURCHASE')
+        AND <foreach collection="models" item="model" open="(" separator=" OR " close=")">
+          (material_code=#{model} OR TRIM(material_model)=#{model} OR TRIM(material_spec)=#{model})
+        </foreach>
+      ORDER BY material_code
+      </script>
+      """)
+  List<MaterialMasterRaw> selectDrawingRecipeCandidates(@Param("models") Collection<String> models,
+      @Param("organizationCode") String organizationCode);
+
   /** 明细代号就是图号；不跨字段降级，不截断结果后判断唯一性。 */
   @Select({
       "<script>",

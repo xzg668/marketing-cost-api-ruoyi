@@ -45,6 +45,38 @@ class TechnicalDataManufacturingSourceQueryTest {
     when(versions.selectById(31L)).thenReturn(version);
   }
 
+  @Test void storedAmbiguousRecipesUseExactModelsAndSpecsWithoutInventingComponentQuantities() {
+    var polyurethane = node(1, null, null);
+    polyurethane.setDrawingCode("/"); polyurethane.setSourceName("聚氨酯");
+    polyurethane.setMaterial("UF-110-1AC:UF- 110BC=50%");
+    polyurethane.setMatchStatus("AMBIGUOUS");
+    var epoxy = node(2, null, null);
+    epoxy.setDrawingCode("/"); epoxy.setSourceName("环氧");
+    epoxy.setMaterial("ＥＰ１１９－Ｂ：EP119-\\nA＝25％");
+    var a = material("301300203"); a.setMaterialModel("UF-110-1AC");
+    var b = material("741300023"); b.setMaterialSpec("UF-110BC");
+    var c = material("301300031"); c.setMaterialSpec("EP119-B");
+    var alternate = material("ALT"); alternate.setMaterialModel("EP119-B");
+    var nameOnly = material("X"); nameOnly.setMaterialName("EP119-A");
+    when(sources.findByVersionId(31L)).thenReturn(List.of(polyurethane, epoxy));
+    when(materials.selectDrawingRecipeCandidates(List.of("UF-110-1AC", "UF-110BC", "EP119-B", "EP119-A"), "COMMERCIAL"))
+        .thenReturn(List.of(a, b, c, alternate, nameOnly));
+    var source = query.inspect(context);
+    assertThat(source.nodes()).extracting(row -> row.state().name()).containsExactly("RECIPE_NEEDED", "RECIPE_NEEDED");
+    var components = source.nodes().getFirst().recipeComponents();
+    assertThat(components).extracting(row -> row.materialNo()).containsExactly("301300203", "741300023");
+    assertThat(components).allMatch(row -> row.quantityPerParent() == null);
+    var second = source.nodes().getLast().recipeComponents();
+    assertThat(second).extracting(row -> row.model()).containsExactly("EP119-B", "EP119-A");
+    assertThat(second).allMatch(row -> row.materialNo() == null);
+    assertThat(second.getFirst().candidates()).hasSize(2);
+    assertThat(second.getLast().candidates()).isEmpty();
+    assertThat(source.hasMissing()).isTrue();
+    assertThat(source.hasUnresolved()).isTrue();
+    assertThat(polyurethane.getMaterial()).isEqualTo("UF-110-1AC:UF- 110BC=50%");
+    verifyNoInteractions(u9);
+  }
+
   @Test void existingMissingAndUnmatchedUseActualNodesAndQueryDuplicateMaterialsOnce() {
     when(sources.findByVersionId(31L)).thenReturn(List.of(node(1, "A", null), node(2, "B", null), node(3, null, null), node(4, "B", null)));
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(material("A"), material("B")));
@@ -82,7 +114,7 @@ class TechnicalDataManufacturingSourceQueryTest {
     assertThat(query.inspect(context).nodes().getFirst().state().name()).isEqualTo("MISSING_RAW");
   }
 
-  @Test void drawingChildrenRemainPendingAndCannotBeSkippedUsingParentU9() {
+  @Test void drawingChildrenRemainPendingWithoutTheSinglePartAndPackagingPair() {
     when(sources.findByVersionId(31L)).thenReturn(List.of(node(1, "A", null), node(2, null, "1")));
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(material("A")));
     lenient().when(u9.query(any())).thenReturn(available("A"));
@@ -90,7 +122,7 @@ class TechnicalDataManufacturingSourceQueryTest {
     assertThat(result.nodes()).hasSize(2); assertThat(result.hasUnresolved()).isTrue();
     assertThat(result.hasMissing()).isTrue();
     assertThat(result.nodes()).extracting(row -> row.state().name()).containsExactly("DRAWING_READY", "SUPPLY_NEEDED");
-    verifyNoInteractions(u9);
+    verify(u9).query(any());
   }
 
   @Test void timeoutAndWrongMonthNeverBecomeMissingRawRelationships() {

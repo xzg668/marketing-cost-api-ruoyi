@@ -1,11 +1,14 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.service.jjb.JjbVersionAccess;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskPublishRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskPublishResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataWorkbenchPageResponse;
 
 public interface TechnicalDataTaskApplicationService {
+  void requestProductFees(JjbVersionAccess.Owned owned, String month, TechnicalDataActor actor);
+
   TechnicalDataTaskResponse startAdminEntry(Long itemId, String accountingMonth, TechnicalDataActor actor);
 
   TechnicalDataTaskPublishResponse publish(

@@ -174,6 +174,11 @@ class CostRunCostItemServiceImplTest {
     assertThat(items)
         .extracting(CostRunCostItemDto::getCostCode)
         .doesNotContain("OTHER_EXP_FREIGHT");
+    var finance = mock(com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.class);
+    var saved = new com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.Wage(18L,
+        "P-1", 2026, new BigDecimal("9.800000"), "按工艺估算", 1L);
+    when(finance.find("P-1", 2026)).thenReturn(saved);
+    org.springframework.test.util.ReflectionTestUtils.setField(svc, "financeWages", finance);
     var planZero = effective("SALARY_DIRECT", "P-1", "0301", "0.000000");
     planZero.setSourceTable("cms_plan_cost_raw");
     planZero.setSourceRowIds("71");
@@ -188,6 +193,12 @@ class CostRunCostItemServiceImplTest {
       assertThat(source.table()).isEqualTo("cms_plan_cost_raw");
       assertThat(source.rowIds()).isEqualTo("71");
     });
+    when(effectiveMapper.selectList(any())).thenReturn(List.of(indirect));
+    var manual = svc.listByMaterialCodes("OA-1", "P-1", Set.of("P-1"),
+        commercialContext("OA-1", "P-1"), null, true, ignored -> {});
+    assertThat(findItem(manual, "DIRECT_LABOR").getAmount()).isEqualByComparingTo("9.800000");
+    assertThat(findItem(manual, "INDIRECT_LABOR").getAmount()).isEqualByComparingTo("0.220000");
+    assertThat(findItem(manual, "DIRECT_LABOR").getComposition().note()).contains("按工艺估算");
     verifyNoInteractions(ensureService);
   }
 

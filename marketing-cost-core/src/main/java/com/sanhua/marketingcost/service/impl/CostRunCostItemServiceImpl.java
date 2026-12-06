@@ -165,6 +165,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   /** T19：试算路径专用 cached lookup（5 个 rate + ProductProperty），避免重复 SQL */
   private final CostRunCacheLookupService cacheLookup;
   private final CostBusinessRuleProvider businessRuleProvider;
+  @Autowired private com.sanhua.marketingcost.mapper.FinanceDirectWageMapper financeWages;
   @Autowired private CmsCompositionReader cmsCompositionReader;
   @Autowired(required=false) private com.sanhua.marketingcost.service.QuotationMaterialShapeInputs quoteShapeInputs;
   @Autowired(required=false) private com.sanhua.marketingcost.service.costing.CmsShapeCostAdjustment cmsShapeAdjustment;
@@ -463,7 +464,19 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     //    当前产品/月存在审核生效技术工资时，只读该版本；没有技术版本时才回退 CMS。
     LaborCostResult laborResult = technicalData != null && technicalData.salaryRequired()
         ? buildTechnicalLaborCostResult(technicalData)
-        : buildLaborCostResult(materialCodes, costSourceContext);
+        : buildLaborCostResult(productCodeValue, materialCodes, costSourceContext);
+    if (financeWages != null && costSourceContext.costYear != null
+        && laborResult.missingDirectCodes.contains(productCodeValue)) {
+      var wage = financeWages.find(productCodeValue, costSourceContext.costYear);
+      if (wage != null) {
+        laborResult.financeWage = wage;
+        laborResult.directTotal = laborResult.directTotal.add(wage.amountYuan());
+        laborResult.missingDirectCodes.remove(productCodeValue);
+        laborResult.directRemark = "财务补录：" + wage.note();
+        if (!laborResult.missingDirectCodes.isEmpty()) laborResult.directRemark += "；"
+            + missingEffectiveRemark(costSourceContext.costYear, "直接人工工资", laborResult.missingDirectCodes);
+      }
+    }
     BigDecimal directTotal = laborResult.directTotal;
     BigDecimal indirectTotal = laborResult.indirectTotal;
 
@@ -561,7 +574,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     items.addAll(auxItems);
     items.add(buildItem(
         DIRECT_LABOR, "直接人工工资", null, null, directTotal, laborResult.directRemark,
-        laborResult.sourceTable, laborResult.sourceId));
+        laborResult.financeWage == null ? laborResult.sourceTable : laborResult.financeWage.sourceTable(),
+        laborResult.financeWage == null ? laborResult.sourceId : Long.valueOf(laborResult.financeWage.id())));
     items.add(buildItem(
         INDIRECT_LABOR, "辅助人工工资", null, null, indirectTotal, laborResult.indirectRemark,
         laborResult.sourceTable, laborResult.sourceId));
@@ -624,6 +638,18 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     for (var item : items) {
       if (DIRECT_LABOR.equals(item.getCostCode()) && !laborResult.directSources.isEmpty())
         item.setComposition(CmsCostCompositions.labor(laborResult.directSources));
+      if (DIRECT_LABOR.equals(item.getCostCode()) && laborResult.financeWage != null) {
+        var manual = laborResult.financeWage.evidence();
+        var cms = item.getComposition();
+        if (cms == null) item.setComposition(manual);
+        else {
+          var rows = new ArrayList<>(cms.rows());
+          rows.addAll(manual.rows());
+          item.setComposition(new CostAmountComposition("SAVED", cms.formula() + manual.formula(),
+              new BigDecimal(cms.sourceAmount()).add(laborResult.financeWage.amountYuan()).toPlainString(),
+              cms.excludedAmount(), laborResult.directRemark, cms.sources(), rows));
+        }
+      }
       if (INDIRECT_LABOR.equals(item.getCostCode()) && !laborResult.indirectSources.isEmpty())
         item.setComposition(CmsCostCompositions.labor(laborResult.indirectSources));
       if (Set.of(OVERHAUL, TOOLING_REPAIR, WATER_POWER, DEPT_OTHER).contains(item.getCostCode())
@@ -639,6 +665,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
           parameter.put("rate", CmsCostCompositions.number(item.getRate()));
           parameters.add(parameter);
         }
+        if (laborResult.financeWage != null) parameters.add(laborResult.financeWage.detail());
         item.setComposition(new CostAmountComposition(evidence.origin(), evidence.formula(), evidence.sourceAmount(),
             evidence.excludedAmount(), evidence.note(), CmsCostCompositions.labor(laborSources).sources(), parameters));
       }
@@ -1962,8 +1989,9 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       var state = com.sanhua.marketingcost.service.costing.ProductFeeContract.state(
           amount, fees.encodingVersion());
       if (amount == null) continue;
-      Long versionId = technicalData.sourceVersionId("PROFILE");
-      String source = technicalSourceRemark(technicalData, "PROFILE");
+      String feeModule = technicalData.productFeeSourceModule();
+      Long versionId = technicalData.sourceVersionId(feeModule);
+      String source = technicalSourceRemark(technicalData, feeModule);
       items.add(buildItem(code.costCode(), code.displayName(), null, null,
           amount.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP),
           source + "；" + com.sanhua.marketingcost.service.costing.ProductFeeContract.POLICY_VERSION
@@ -2139,22 +2167,30 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   }
 
   private LaborCostResult buildLaborCostResult(
-      Set<String> materialCodes, CostSourceContext costSourceContext) {
+      String productCode, Set<String> materialCodes, CostSourceContext costSourceContext) {
     LaborCostResult result = new LaborCostResult();
     Map<String, CmsCostSourceEffective> effectiveByTypeAndParent =
         loadSalaryEffectiveSources(materialCodes, costSourceContext);
 
+    var correction = financeWages == null || costSourceContext.costYear == null ? null
+        : financeWages.latestCorrection(productCode, costSourceContext.costYear, costSourceContext.businessUnitType);
     for (String materialCode : materialCodes) {
       CmsCostSourceEffective directEffective =
           effectiveByTypeAndParent.get(effectiveKey(CMS_SOURCE_TYPE_SALARY_DIRECT, materialCode));
       CmsCostSourceEffective indirectEffective =
           effectiveByTypeAndParent.get(effectiveKey(CMS_SOURCE_TYPE_SALARY_INDIRECT, materialCode));
+      boolean corrected = productCode.equals(materialCode) && correction != null && correction.active()
+          && (directEffective == null || correction.cmsAmount().compareTo(directEffective.getAmountYuan()) == 0);
       if(cmsShapeAdjustment!=null && !costSourceContext.shapeChanges.isEmpty()) {
-        if(directEffective!=null) directEffective=cmsShapeAdjustment.salary(directEffective,costSourceContext.businessUnitType,costSourceContext.shapeChanges);
+        if(!corrected && directEffective!=null) directEffective=cmsShapeAdjustment.salary(directEffective,costSourceContext.businessUnitType,costSourceContext.shapeChanges);
         if(indirectEffective!=null) indirectEffective=cmsShapeAdjustment.salary(indirectEffective,costSourceContext.businessUnitType,costSourceContext.shapeChanges);
       }
 
-      if (directEffective != null) {
+      if (corrected) {
+        result.financeWage = correction;
+        result.directTotal = result.directTotal.add(correction.amountYuan());
+        result.directRemark = correction.label() + "：" + correction.note();
+      } else if (directEffective != null) {
         result.directSources.add(directEffective);
         BigDecimal amount = nullToZero(directEffective.getAmountYuan());
         result.directTotal = result.directTotal.add(amount);
@@ -2172,8 +2208,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     }
 
     if (!result.missingDirectCodes.isEmpty()) {
-      result.directRemark =
-          missingEffectiveRemark(costSourceContext.costYear, "直接人工工资", result.missingDirectCodes);
+      result.directRemark = (result.financeWage == null ? "" : result.directRemark + "；")
+          + missingEffectiveRemark(costSourceContext.costYear, "直接人工工资", result.missingDirectCodes);
     }
     if (!result.missingIndirectCodes.isEmpty()) {
       result.indirectRemark =
@@ -2774,6 +2810,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     private final List<String> missingIndirectCodes = new ArrayList<>();
     private final List<CmsCostSourceEffective> directSources = new ArrayList<>();
     private final List<CmsCostSourceEffective> indirectSources = new ArrayList<>();
+    private com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.ManualWage financeWage;
     private String directRemark;
     private String indirectRemark;
     private String sourceTable;

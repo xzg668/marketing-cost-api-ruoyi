@@ -125,7 +125,7 @@ public class ElectronicDrawingBomReuse {
     var occupied = new java.util.HashSet<>(bySequence(incoming).keySet());
     for (var row : plan.savedRows()) {
       if (original.containsKey(row.getSourceSequence())) continue;
-      String sequence = "SAVED:" + row.getSourceSequence();
+      String sequence = supplementSequence(row);
       while (!occupied.add(sequence)) sequence = "SAVED:" + sequence;
       oldToNew.put(row.getSourceSequence(), sequence);
     }
@@ -178,13 +178,18 @@ public class ElectronicDrawingBomReuse {
             && Objects.equals(previousParent, match.previous().getParentSourceSequence()));
   }
 
+  private String supplementSequence(ElectronicDrawingSourceNode row) {
+    // 配方子项使用独立序号；同单原样重取时保持它，以便核对已审批的逐行用量声明。
+    return ElectronicDrawingRecipe.componentRow(row) ? row.getSourceSequence() : "SAVED:" + row.getSourceSequence();
+  }
+
   private List<ElectronicDrawingSourceNode> unchangedRows(Plan plan) {
     var sequences = new LinkedHashMap<String, String>();
     for (var match : plan.comparison().matches())
       sequences.put(match.previous().getSourceSequence(), match.current().getSourceSequence());
     for (var row : plan.savedRows()) {
       if (sequences.containsKey(row.getSourceSequence())) continue;
-      String key = "SAVED:" + row.getSourceSequence();
+      String key = supplementSequence(row);
       while (sequences.containsValue(key)) key = "SAVED:" + key;
       sequences.put(row.getSourceSequence(), key);
     }

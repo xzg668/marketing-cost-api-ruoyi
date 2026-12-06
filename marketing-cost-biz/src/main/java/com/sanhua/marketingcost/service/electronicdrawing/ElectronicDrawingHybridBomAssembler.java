@@ -161,7 +161,16 @@ public class ElectronicDrawingHybridBomAssembler {
       return;
     }
 
-    // 图纸有下级时逐项沿图纸组树；U9 仅补充图纸未列出的制造件下级。
+    var selectedU9 = source.selectedU9();
+    if (selectedU9 != null) {
+      validateAvailableResult(command, material.materialCode(), selectedU9);
+      stats.u9QueryCount++;
+      attachU9Tree(selectedU9.nodes(), command.materialOrganizationCode(), source, nodeKey, path, toTop,
+          withAncestor(ancestorMaterialCodes, normalizedCode), output, stats);
+      return;
+    }
+
+    // 未命中制造件专用选件规则时，先沿图纸下级，再按原逻辑读取叶节点的 U9 下级。
     if (!children.isEmpty()) {
       // Structural drawing groups carry quantities. Each confirmed child can advance independently.
       // A priced manufacturing parent still requires its whole branch for a valid settlement row.
@@ -234,7 +243,7 @@ public class ElectronicDrawingHybridBomAssembler {
         material.unit(), path, 1, SOURCE_TECHNICAL_RAW, parent.sourceNodeId(), null, null, SOURCE_TECHNICAL_RAW));
   }
 
-  private BigDecimal electronicQuantity(ElectronicNode source) {
+  static BigDecimal electronicQuantity(ElectronicNode source) {
     BigDecimal pieces = positive(source.quantity(), "电子图库节点数量");
     if (text(source.quantityUnit()) != null) {
       if (!source.quantityUnit().trim().equalsIgnoreCase(required(source.material().unit(), "料品用量单位")))
@@ -263,7 +272,7 @@ public class ElectronicDrawingHybridBomAssembler {
     return pieces.multiply("kg".equals(unit) ? grams.movePointLeft(3) : grams);
   }
 
-  private String weightUnit(String value) {
+  static String weightUnit(String value) {
     if (value == null) return null;
     return switch (value.trim().toLowerCase(Locale.ROOT)) {
       case "g", "克" -> "g";
@@ -741,7 +750,15 @@ public class ElectronicDrawingHybridBomAssembler {
       String matchStatus,
       MaterialSnapshot material,
       Nature effectiveNature,
-      String quantityUnit) {
+      String quantityUnit,
+      ElectronicDrawingU9SubBomPort.SubBomResult selectedU9) {
+    public ElectronicNode(Long sourceNodeId, Integer sourceRowNo, String sourceSequence,
+        String parentSourceSequence, String drawingCode, String sourceName, BigDecimal quantity,
+        BigDecimal referenceWeight, String referenceWeightUnit, String matchStatus,
+        MaterialSnapshot material, Nature effectiveNature, String quantityUnit) {
+      this(sourceNodeId, sourceRowNo, sourceSequence, parentSourceSequence, drawingCode, sourceName,
+          quantity, referenceWeight, referenceWeightUnit, matchStatus, material, effectiveNature, quantityUnit, null);
+    }
     public ElectronicNode(Long sourceNodeId, Integer sourceRowNo, String sourceSequence,
         String parentSourceSequence, String drawingCode, String sourceName, BigDecimal quantity,
         BigDecimal referenceWeight, String referenceWeightUnit, String matchStatus,

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
@@ -14,11 +15,14 @@ import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
 import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
+import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
+import com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,7 +50,7 @@ class TechnicalManufacturingInputsTest {
     task.setApplicableOrgCode("210");
     var source =
         new TechnicalDataCostingSources.Source("MANUFACTURING", task, product, version, 83L);
-    when(sources.preparationSources(99L, "2026-10")).thenReturn(Map.of("MANUFACTURING", source));
+    when(sources.preparationSources(99L, "2026-10", Set.of("DRAWING_BOM", "MANUFACTURING"))).thenReturn(Map.of("MANUFACTURING", source));
     var evidence =
         new ManufacturingNodeEvidence(
             "制造件",
@@ -88,6 +92,19 @@ class TechnicalManufacturingInputsTest {
   }
 
   @Test
+  void byproductsDoNotRequireUnsubmittedPackaging() {
+    var itemId = 650L;
+    var month = "2026-11";
+    when(sources.preparationSources(itemId, month)).thenThrow(
+        new EffectiveTechnicalDataException(
+            "TECH_DATA_TASK_NOT_SUBMITTED", itemId, month, List.of("PACKAGE"), "原补录尚未全部提交：包装"));
+    var publicResult = new BomByproductSettlementReadResult(
+        List.of(), List.of(), List.of());
+    assertThat(service.byproducts(itemId, month, "COMMERCIAL", List.of(), publicResult)).isEqualTo(publicResult);
+    verify(sources).preparationSources(itemId, month, Set.of("DRAWING_BOM", "MANUFACTURING"));
+  }
+
+  @Test
   void acceptsEquivalentDecimalQuantitiesAndKeepsOriginalApprovedVersion() {
     var result = service.byParentPath(99L, "2026-10");
     assertThat(result).hasSize(1);
@@ -98,7 +115,7 @@ class TechnicalManufacturingInputsTest {
 
   @Test
   void partialPreviewUsesItsOwnRowsAndRetainsExactParentAndChildChecks() {
-    var visible=sources.preparationSources(99L,"2026-10");
+    var visible = sources.preparationSources(99L, "2026-10", Set.of("DRAWING_BOM", "MANUFACTURING"));
     when(details.selectList(any())).thenReturn(List.of());
     assertThat(service.byParentPath(99L,"2026-10",visible,rows)).containsOnlyKeys("/PRODUCT/ED:7/");
     assertThatThrownBy(()->service.byParentPath(99L,"2026-10",visible))

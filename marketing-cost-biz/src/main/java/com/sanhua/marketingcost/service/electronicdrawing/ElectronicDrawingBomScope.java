@@ -4,13 +4,17 @@ import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.enums.QuoteMaterialShape;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.service.BomSettlementRuleQueryService;
+import com.sanhua.marketingcost.service.PackageComponentIdentifyService;
 import com.sanhua.marketingcost.service.effectivebom.EffectiveBomPolicyActionResolver;
 import com.sanhua.marketingcost.service.effectivebom.EffectiveBomShapeDecision;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomAssembler.ElectronicNode;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomAssembler.MaterialSnapshot;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.SubBomQuery;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.SubBomResult;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.U9Node;
 import com.sanhua.marketingcost.service.materialshape.MaterialQuoteShapeRequest;
 import com.sanhua.marketingcost.service.materialshape.MaterialQuoteShapeResolver;
 import com.sanhua.marketingcost.service.materialshape.MaterialQuoteShapeSource;
@@ -19,7 +23,9 @@ import com.sanhua.marketingcost.service.rule.BomRuleNodeContext;
 import com.sanhua.marketingcost.service.rule.BomRuleMaterialAttributeResolver;
 import com.sanhua.marketingcost.service.rule.BomSettlementRuleMatcher;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -36,11 +43,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class ElectronicDrawingBomScope {
   public static final String DRAWING_NODE = "E_DRAWING_NODE";
-  public enum State { PURCHASE, U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, WAIT_FINANCE, EXCLUDED, ERROR }
+  public enum State { PURCHASE, U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, RECIPE_NEEDED, WAIT_FINANCE, EXCLUDED, ERROR }
   public record Branch(ElectronicDrawingSourceNode source, MaterialSnapshot material,
       State state, String message, SubBomResult subBom) {}
   public record Plan(List<ElectronicNode> nodes, Map<Long, Branch> branches, Set<Long> pendingIds) {}
 
+  private final ElectronicDrawingU9UsageMapper usage;
   private final MaterialMasterRawMapper materials;
   private final ElectronicDrawingU9SubBomPort u9;
   private final MaterialQuoteShapeResolver shapes;
@@ -49,11 +57,16 @@ public class ElectronicDrawingBomScope {
   private final BomSettlementRuleQueryService rules;
   private final BomSettlementRuleMatcher matcher;
   private final BomRuleMaterialAttributeResolver attributes;
+  private final PackageComponentIdentifyService packageComponents;
 
   public ElectronicDrawingBomScope(MaterialMasterRawMapper materials, ElectronicDrawingU9SubBomPort u9,
       MaterialQuoteShapeResolver shapes, SupplierRatioShapeResolver suppliers,
       EffectiveBomPolicyActionResolver actions, BomSettlementRuleQueryService rules,
-      BomSettlementRuleMatcher matcher, BomRuleMaterialAttributeResolver attributes) {
+      BomSettlementRuleMatcher matcher, BomRuleMaterialAttributeResolver attributes,
+      ElectronicDrawingU9UsageMapper usage,
+      PackageComponentIdentifyService packageComponents) {
+    this.usage = usage;
+    this.packageComponents = packageComponents;
     this.materials = materials; this.u9 = u9; this.shapes = shapes; this.suppliers = suppliers;
     this.actions = actions; this.rules = rules; this.matcher = matcher; this.attributes = attributes;
   }
@@ -107,6 +120,8 @@ public class ElectronicDrawingBomScope {
     var pending = new LinkedHashSet<Long>();
     var retained = new ArrayList<ElectronicNode>();
     var cache = new HashMap<String, SubBomResult>();
+    var usageDate = CostPricingPeriodUtils.currentPricingDate();
+    var usageGrams = new HashMap<String, Optional<BigDecimal>>();
     class Walker {
       MaterialSnapshot snapshot(ElectronicDrawingSourceNode row) {
         String code = text(row.getResolvedMaterialCode());
@@ -131,6 +146,10 @@ public class ElectronicDrawingBomScope {
               null, row.getDrawingCode(), shape, null, DRAWING_NODE, null,
               text(row.getQuantityUnit()) == null ? "件" : row.getQuantityUnit());
         }
+        if (ElectronicDrawingRecipe.savedGroup(row, children.getOrDefault(row.getSourceSequence(), List.of()))) {
+          return new MaterialSnapshot("DRAWING:RECIPE:" + row.getSourceSequence(), row.getSourceName(),
+              row.getMaterial(), null, row.getDrawingCode(), "虚拟件", null, DRAWING_NODE, null, "件");
+        }
         // 无唯一 U9 对应的装配/自制结构采用图库下级。多候选仍必须由财务确认。
         // DRAWING: 是报价内部身份，resolved_material_code 保持为空，不写入 U9 料品档案。
         if (ElectronicDrawingSourceNode.MATCH_UNMATCHED.equals(row.getMatchStatus())
@@ -152,6 +171,12 @@ public class ElectronicDrawingBomScope {
         branches.put(row.getId(), new Branch(row, snapshot(row), State.EXCLUDED, reason, null));
         for (var child : children.getOrDefault(row.getSourceSequence(), List.of())) exclude(child, reason);
       }
+      SubBomResult readU9(String materialCode) {
+        return cache.computeIfAbsent(materialCode, code -> u9.query(new SubBomQuery(context.oaNo(),
+            context.oaFormItemId(), code, context.accountingMonth(), context.priceOrgCode(), context.materialOrgCode(),
+            context.businessUnitType(), null, date)));
+      }
+
       void visit(ElectronicDrawingSourceNode row, BomRuleNodeContext parent, Set<String> excludedCodes) {
         var lower = children.getOrDefault(row.getSourceSequence(), List.of());
         var material = snapshot(row);
@@ -164,6 +189,10 @@ public class ElectronicDrawingBomScope {
           exclude(row, "按现有核算规则排除，无需确认料号或补原材料"); return;
         }
         if (material == null) {
+          if (lower.isEmpty() && !ElectronicDrawingRecipe.models(row).isEmpty()) {
+            branches.put(row.getId(), new Branch(row, null, State.RECIPE_NEEDED, "请按配方各组分确认采购料号和实际用量", null));
+            return;
+          }
           pending.add(row.getId());
           boolean leaf = lower.isEmpty() && row.getResolvedMaterialCode() == null
               && Set.of("UNMATCHED", "AMBIGUOUS").contains(Objects.toString(row.getMatchStatus(), ""));
@@ -171,16 +200,40 @@ public class ElectronicDrawingBomScope {
               leaf ? "可确认料号，或由技术补录供货方式" : "待财务确认 U9 料号，确认后检查实际下级", null)); return;
         }
         var decision = DRAWING_NODE.equals(material.sourceCategory())
-            ? EffectiveBomShapeDecision.u9(material.materialCode(), material.shapeAttr(), row.supplyMode() == null ? QuoteMaterialShape.MANUFACTURE : QuoteMaterialShape.valueOf(row.supplyMode()))
+            ? EffectiveBomShapeDecision.u9(material.materialCode(), material.shapeAttr(), QuoteMaterialShape.valueOf(ElectronicDrawingHybridBomAssembler.Nature.parse(material.shapeAttr()).name()))
             : decisions.get(material.materialCode());
         if (decision == null || decision.blocked()) {
           branches.put(row.getId(), new Branch(row, material, State.ERROR,
               decision == null ? "物料形态未确定" : decision.blockingReason(), null)); return;
         }
+        BigDecimal weight = row.getReferenceWeight();
+        String weightUnit = row.getReferenceWeightUnit();
+        // Explicit quantities and usable drawing weights already describe this occurrence.
+        if ((weight == null || weight.signum() == 0) && text(row.getQuantityUnit()) == null
+            && text(row.getResolvedMaterialCode()) != null
+            && ElectronicDrawingHybridBomAssembler.weightUnit(material.unit()) != null) {
+          var found = usageGrams.computeIfAbsent(material.materialCode(), code ->
+              Optional.ofNullable(usage.latestUsageGrams(code, context.priceOrgCode(), usageDate)));
+          if (found.isPresent()) {
+            weight = found.get();
+            weightUnit = "g";
+          }
+        }
+        SubBomResult selectedU9 = null;
+        if (decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE
+            && !DRAWING_NODE.equals(material.sourceCategory())
+            && Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL).contains(row.getMatchStatus())) {
+          selectedU9 = singlePartBesidePackaging(context, material.materialCode(), readU9(material.materialCode()));
+        }
         retained.add(new ElectronicNode(row.getId(), row.getSourceRowNo(), row.getSourceSequence(),
             row.getParentSourceSequence(), row.getDrawingCode(), row.getSourceName(), row.getQty(),
-            row.getReferenceWeight(), row.getReferenceWeightUnit(), row.getMatchStatus(), material,
-            ElectronicDrawingHybridBomAssembler.Nature.valueOf(decision.effectiveShape().name()), row.getQuantityUnit()));
+            weight, weightUnit, row.getMatchStatus(), material,
+            ElectronicDrawingHybridBomAssembler.Nature.valueOf(decision.effectiveShape().name()), row.getQuantityUnit(), selectedU9));
+        if (selectedU9 != null) {
+          branches.put(row.getId(), new Branch(row, material, State.U9_READY, "按 U9 主制造 BOM 采用普通子件", selectedU9));
+          for (var child : lower) exclude(child, "本分支已采用母件的 U9 下级");
+          return;
+        }
         if (decision.effectiveShape() == QuoteMaterialShape.PURCHASE) {
           branches.put(row.getId(), new Branch(row, material, State.PURCHASE, "采购件直接取价，不展开下级", null));
           for (var child : lower) exclude(child, "采购形态已截断下级，无需补录"); return;
@@ -201,9 +254,7 @@ public class ElectronicDrawingBomScope {
         }
         SubBomResult bom = null;
         if (!DRAWING_NODE.equals(material.sourceCategory())) {
-          bom = cache.computeIfAbsent(material.materialCode(), code -> u9.query(new SubBomQuery(context.oaNo(),
-              context.oaFormItemId(), code, context.accountingMonth(), context.priceOrgCode(), context.materialOrgCode(),
-              context.businessUnitType(), null, date)));
+          bom = readU9(material.materialCode());
           if (bom == null || bom.status() == null) throw new IllegalStateException("U9 下级查询返回空结果");
           if (bom.status() == ElectronicDrawingU9SubBomPort.Status.AVAILABLE) {
             if (bom.nodes().isEmpty() || !Objects.equals(material.materialCode(), bom.parentMaterialCode())
@@ -227,6 +278,32 @@ public class ElectronicDrawingBomScope {
     var walker = new Walker();
     for (var root : roots) walker.visit(root, null, Set.of());
     return new Plan(List.copyOf(retained), Map.copyOf(branches), Set.copyOf(pending));
+  }
+
+  private SubBomResult singlePartBesidePackaging(ElectronicDrawingWorkContext context, String parentCode, SubBomResult bom) {
+    if (bom == null || bom.status() != ElectronicDrawingU9SubBomPort.Status.AVAILABLE
+        || !Objects.equals(parentCode, bom.parentMaterialCode())
+        || !Objects.equals(context.priceOrgCode(), bom.priceOrgCode())
+        || !Objects.equals(context.materialOrgCode(), bom.materialOrganizationCode())) return null;
+    var direct = bom.nodes().stream().filter(node -> text(node.parentNodeKey()) == null).toList();
+    if (direct.size() != 2 || direct.stream().anyMatch(node -> !"主制造".equals(node.bomPurpose()))) return null;
+    var packaging = packageComponents.batchIdentify(direct.stream().map(node -> node.materialCode()).toList(),
+        context.materialOrgCode());
+    var ordinary = direct.stream().filter(node -> !Boolean.TRUE.equals(packaging.get(node.materialCode()))).toList();
+    if (ordinary.size() != 1) return null;
+
+    var byParent = bom.nodes().stream().filter(node -> text(node.parentNodeKey()) != null)
+        .collect(Collectors.groupingBy(node -> node.parentNodeKey()));
+    var selected = new ArrayList<U9Node>();
+    var queue = new ArrayDeque<>(ordinary);
+    var visited = new HashSet<String>();
+    while (!queue.isEmpty()) {
+      var node = queue.removeFirst();
+      if (!visited.add(node.nodeKey())) return null;
+      selected.add(node);
+      queue.addAll(byParent.getOrDefault(node.nodeKey(), List.of()));
+    }
+    return SubBomResult.available(parentCode, bom.priceOrgCode(), bom.materialOrganizationCode(), selected);
   }
 
   private static String text(String value) { return value == null || value.isBlank() ? null : value.trim(); }

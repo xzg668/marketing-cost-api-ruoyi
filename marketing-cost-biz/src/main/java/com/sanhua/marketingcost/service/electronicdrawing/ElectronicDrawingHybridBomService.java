@@ -46,7 +46,7 @@ public class ElectronicDrawingHybridBomService {
     var plan=scope.inspect(context,sources,effectiveDate(version,context));
     var issues=new java.util.ArrayList<ElectronicDrawingHybridBomAssembler.PreviewIssue>();
     plan.branches().forEach((id,branch)-> {
-      if(branch.state()==ElectronicDrawingBomScope.State.ERROR || branch.state()==ElectronicDrawingBomScope.State.WAIT_FINANCE || branch.state()==ElectronicDrawingBomScope.State.SUPPLY_NEEDED)
+      if(branch.state()==ElectronicDrawingBomScope.State.ERROR || branch.state()==ElectronicDrawingBomScope.State.WAIT_FINANCE || branch.state()==ElectronicDrawingBomScope.State.SUPPLY_NEEDED || branch.state()==ElectronicDrawingBomScope.State.RECIPE_NEEDED)
         issues.add(new ElectronicDrawingHybridBomAssembler.PreviewIssue(id,branch.source().getSourceSequence(),
             MAPPING_INCOMPLETE,branch.message()));
     });
@@ -120,7 +120,7 @@ public class ElectronicDrawingHybridBomService {
     if (!plan.pendingIds().isEmpty()) throw invalid(MAPPING_INCOMPLETE, "实际参与核算的图库物料仍有待确认 U9 料号");
     var blocked =
         plan.branches().values().stream()
-            .filter(branch -> branch.state() == ElectronicDrawingBomScope.State.ERROR)
+            .filter(branch -> branch.state() == ElectronicDrawingBomScope.State.ERROR || branch.state() == ElectronicDrawingBomScope.State.RECIPE_NEEDED)
             .findFirst();
     if (blocked.isPresent()) throw invalid(MAPPING_INCOMPLETE, blocked.get().message());
     HybridBom hybrid = assembler.assemble(command(context,version,plan.nodes(),manufacturing.load(context)));

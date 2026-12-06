@@ -238,14 +238,15 @@ public class TechnicalDataSubmissionValidationService {
     int before = issues.size();
     if (version == null) return false;
     validateModule(product, version, module, "PROFILE", issues, frozen, 1);
-    if (!"标准品".equals(version.getProductProperty()) && !"非标品".equals(version.getProductProperty())) {
+    boolean feesOnly = TechnicalDataSharedModules.isRequestedFeeModule(module);
+    if (!feesOnly && !"标准品".equals(version.getProductProperty()) && !"非标品".equals(version.getProductProperty())) {
       add(issues, product, "PROFILE", "productProperty", null,
           "FIELD_INVALID", "产品属性必须为标准品或非标品", anchor(product, "PROFILE"));
     }
     for (var issue : TechnicalDataProductFeeRules.validate(codec.productFees(version))) {
       add(issues, product, "PROFILE", issue.field(), null, "FIELD_INVALID", issue.message(), anchor(product, "PROFILE"));
     }
-    if (!frozen && !reuse.unchanged(product, version, "PROFILE")) {
+    if (!feesOnly && !frozen && !reuse.unchanged(product, version, "PROFILE")) {
       for (String message : plateMaterials.validateCurrent(product, version)) {
         add(issues, product, "PROFILE", "plateMaterial", null, "PLATE_MATERIAL_INVALID", message, anchor(product, "PROFILE"));
       }

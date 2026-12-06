@@ -6,10 +6,14 @@ import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -24,6 +28,8 @@ public class QuoteModelBomProducts {
   public record Match(String model, String month, String organization, List<Candidate> candidates, String selected, boolean saved) {}
   private final JdbcTemplate jdbc;
   private final LiveU9BomGateway live;
+  private record AvailabilityKey(Long itemId, String snapshotIdentity, LocalDate effectiveDate) {}
+  private final ThreadLocal<Map<AvailabilityKey, Boolean>> previewAvailability = new ThreadLocal<>();
 
   public QuoteModelBomProducts(JdbcTemplate jdbc, LiveU9BomGateway live) {
     this.jdbc = jdbc;
@@ -32,6 +38,17 @@ public class QuoteModelBomProducts {
 
   public static boolean modelOnly(OaFormItem item) {
     return item != null && !StringUtils.hasText(item.getMaterialNo()) && StringUtils.hasText(item.getSunlModel());
+  }
+
+  /** 同一次只读预览的各模块可共用候选 BOM 的核实结论。下一次打开或正式办理会重新检查。 */
+  public <T> T duringPreview(Supplier<T> preview) {
+    if (previewAvailability.get() != null) return preview.get();
+    previewAvailability.set(new HashMap<>());
+    try {
+      return preview.get();
+    } finally {
+      previewAvailability.remove();
+    }
   }
 
   public Match inspect(OaForm form, OaFormItem item, String month) {
@@ -68,6 +85,13 @@ public class QuoteModelBomProducts {
         form.getBusinessUnitType(), code, item.getProductName(), item.getSpec(), item.getSunlModel(),
         org.priceOrgCode(), org.materialOrganizationCode(), now.toLocalDate(), now);
     String key = U9MonthlySnapshotIdentity.from(context).identityKey();
+    var checks = previewAvailability.get();
+    if (checks == null) return checkAvailability(context, key);
+    var lookup = new AvailabilityKey(item.getId(), key, context.bomEffectiveDate());
+    return checks.computeIfAbsent(lookup, ignored -> checkAvailability(context, key));
+  }
+
+  private boolean checkAvailability(QuoteBomReadContext context, String key) {
     if (Boolean.TRUE.equals(jdbc.queryForObject("""
         SELECT EXISTS(SELECT 1 FROM lp_quote_bom_monthly_snapshot s WHERE s.snapshot_identity_key=?
           AND s.active_flag=1 AND s.sync_status='SUCCESS' AND EXISTS
@@ -77,7 +101,7 @@ public class QuoteModelBomProducts {
     if (result != null && result.status() == CurrentU9BomResult.Status.AVAILABLE) return true;
     if (result != null && (result.status() == CurrentU9BomResult.Status.NOT_FOUND
         || result.status() == CurrentU9BomResult.Status.ORGANIZATION_MISMATCH)) return false;
-    throw new Unresolved("料号 " + code + " 的 U9 BOM 尚未核实：" + (result == null ? "查询无响应" : result.message()));
+    throw new Unresolved("料号 " + context.productCode() + " 的 U9 BOM 尚未核实：" + (result == null ? "查询无响应" : result.message()));
   }
 
   public OaFormItem resolve(OaForm form, OaFormItem item, String month) {

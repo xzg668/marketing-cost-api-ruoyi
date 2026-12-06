@@ -19,7 +19,7 @@ public class QuoteVisibilityFilter extends OncePerRequestFilter {
   @Override protected boolean shouldNotFilter(HttpServletRequest request) {
     String path = request.getServletPath();
     // 集成回调仍遵守各自的认证和单据绑定，公共来源查询不继承报价员范围。
-    return java.util.List.of("/api/v1/quote-requests", "/api/v1/quote-ingest", "/api/v1/oa-forms",
+    return java.util.List.of("/api/v1/quote-items", "/api/v1/quote-requests", "/api/v1/quote-ingest", "/api/v1/oa-forms",
         "/api/v1/cost-run", "/api/v1/quote-bom-details", "/api/v1/quote-month-close",
         "/api/v1/monthly-reprice/1130/comparison/finance", "/api/v2/technical-data").stream()
         .noneMatch(root -> path.equals(root) || path.startsWith(root + "/"));

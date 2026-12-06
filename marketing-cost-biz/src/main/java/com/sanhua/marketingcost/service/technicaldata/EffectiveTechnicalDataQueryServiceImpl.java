@@ -209,7 +209,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
     List<EffectiveTechnicalDataInput.SalaryLine> salaryLines = salary == null ? List.of()
         : salaryItemMapper.selectByVersionId(salary.version().getId()).stream().map(this::salaryLine).toList();
     var profile = sources.get("PROFILE");
-    var fees = profile == null ? null : TechnicalDataProductFeeRules.costingInput(contentCodec.productFees(profile.version()));
+    var feeProfile = sources.getOrDefault("PRODUCT_FEES", profile);
+    var fees = feeProfile == null ? null : TechnicalDataProductFeeRules.costingInput(contentCodec.productFees(feeProfile.version()));
     var loss = sources.get("NET_LOSS");
     var lossRate = loss == null ? null : TechnicalDataNetLossRules.costingInput(contentCodec.netLoss(loss.version()));
     // 各模块的提交版本与后处理映射进入输入指纹；取数时间不影响同输入复用。

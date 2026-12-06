@@ -326,6 +326,8 @@ public abstract class BomMapperTestBase {
       runScriptViaMysqlCli("/db/V406__monthly_first_quote.sql", "V406");
       runScriptViaMysqlCli("/db/V407__monthly_first_quote_target_scope.sql", "V407");
       runScriptViaMysqlCli("/db/V408__monthly_finance_report.sql", "V408");
+      runScriptViaMysqlCli("/db/V409__finance_direct_wage.sql", "V409");
+      runScriptViaMysqlCli("/db/V410__finance_direct_wage_override.sql", "V410");
     } catch (Exception e) {
       // 把 root cause 的文字信息拼进 message，避免 surefire 只保留 Caused by 的短描述
       Throwable root = e;

@@ -14,6 +14,7 @@ import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportResponse;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefPageResponse;
 import com.sanhua.marketingcost.entity.MaterialScrapRef;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.security.PermissionService;
 import com.sanhua.marketingcost.service.CmsMaterialScrapRefImportService;
 import com.sanhua.marketingcost.service.CmsMaterialScrapRefQueryService;
 import java.io.InputStream;
@@ -24,9 +25,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.expression.spel.standard.SpelExpressionParser;
+import org.springframework.expression.spel.support.StandardEvaluationContext;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 class CmsMaterialScrapRefControllerTest {
@@ -97,7 +101,7 @@ class CmsMaterialScrapRefControllerTest {
   }
 
   @Test
-  @DisplayName("T4 Controller 权限：导入和查询使用 CMS 成本数据权限")
+  @DisplayName("废料映射专属导入权限仅适用于当前业务单元")
   void controllerPermissions() throws Exception {
     Method importMethod =
         CmsMaterialScrapRefController.class.getMethod(
@@ -108,9 +112,27 @@ class CmsMaterialScrapRefControllerTest {
         CmsMaterialScrapRefController.class.getMethod(
             "pageCurrent", String.class, String.class, String.class, String.class, int.class, int.class);
 
-    assertThat(importMethod.getAnnotation(PreAuthorize.class).value())
-        .isEqualTo("@ss.hasPermi('cms:cost:import')");
+    var expression = new SpelExpressionParser().parseExpression(importMethod.getAnnotation(PreAuthorize.class).value());
+    var context = new StandardEvaluationContext();
+    context.setBeanResolver((ctx, name) -> new PermissionService());
+    usePermission("cms:scrap-ref:import");
+    assertThat(expression.getValue(context, Boolean.class)).isTrue();
+    context.setVariable("businessUnitType", "COMMERCIAL");
+    assertThat(expression.getValue(context, Boolean.class)).isTrue();
+    context.setVariable("businessUnitType", "PLATE");
+    assertThat(expression.getValue(context, Boolean.class)).isFalse();
+    usePermission("cms:cost:import");
+    assertThat(expression.getValue(context, Boolean.class)).isTrue();
+    usePermission("cms:cost:list");
+    assertThat(expression.getValue(context, Boolean.class)).isFalse();
     assertThat(currentMethod.getAnnotation(PreAuthorize.class).value())
         .isEqualTo("@ss.hasPermi('cms:cost:list')");
+  }
+
+  private void usePermission(String permission) {
+    var auth = new UsernamePasswordAuthenticationToken("cms-user", "N/A",
+        List.of(new SimpleGrantedAuthority(permission)));
+    auth.setDetails(Map.of(BusinessUnitContext.KEY_BUSINESS_UNIT_TYPE, "COMMERCIAL"));
+    SecurityContextHolder.getContext().setAuthentication(auth);
   }
 }

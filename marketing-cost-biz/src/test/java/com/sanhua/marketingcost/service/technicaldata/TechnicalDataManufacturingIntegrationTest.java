@@ -897,11 +897,13 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(jdbc.queryForMap("SELECT (SELECT COUNT(*) FROM lp_quote_tech_task) tasks, (SELECT COUNT(*) FROM lp_quote_tech_data_version) versions, (SELECT COUNT(*) FROM lp_quote_bom_preparation_record) preparations")).isEqualTo(before);
   }
 
-  @Test void quoteViewerReadsSubmittedManufacturingDetailsButNeverTheTechnicianDraft() {
+  @Test void adminCanInspectSavedManufacturingAndFrozenSubmissionsRemainHistorical() {
     confirmC();
     var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
-    assertThat(service.readQuote(itemId, "2026-09", ADMIN).saved()).isNull();
+    var inspected = service.readQuote(itemId, "2026-09", ADMIN);
+    assertThat(inspected.saved()).isEqualTo(saved.saved());
+    assertThat(inspected.editable()).isFalse();
     assertThat(moduleMapper.selectByTaskId(taskId).stream().filter(row -> Set.of("DRAWING_BOM", "MANUFACTURING", "PRICE").contains(row.getModuleType())))
         .allSatisfy(row -> assertThat(row.getModuleStatus()).as(row.getModuleType() + ": " + row.getLastValidationMessage()).isEqualTo("READY"));
     var person = new Recipient(1L, taskId, 1, 101L, "王工", "wang", "FILL", List.of("DRAWING_BOM", "MANUFACTURING", "PRICE"), 1L,
@@ -1176,6 +1178,46 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       assertThat(row.evidence().manualRaw() && !row.evidence().manualScrap() && row.evidence().manualNetWeight()).isTrue();
       assertThat(row.evidence().scrapMappings()).singleElement().satisfies(scrap -> assertThat(scrap.materialNo()).isEqualTo(key + "-MANUAL-SCRAP"));
     });
+  }
+
+  @Test void oldDrawingRecipeSavesExactPurchasesAndExplicitModelUnitsAsTwoIndependentInputs() {
+    String first = key.toUpperCase(java.util.Locale.ROOT) + "-B";
+    String second = key.toUpperCase(java.util.Locale.ROOT) + "-X";
+    String recipe = first + ":" + second + "=25%";
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET source_name='环氧',drawing_code='/',material=?,match_status='AMBIGUOUS',qty=3 WHERE supplement_version_id=? AND source_sequence='4'", recipe, sourceId);
+    String code = key + "-RESIN";
+    material(code, key + "-RESIN-D", "采购件", "kg");
+    jdbc.update("UPDATE lp_material_master_raw SET material_spec=? WHERE material_code=? AND organization_code='COMMERCIAL'", first, code);
+    sqlSession.clearCache();
+    var before = service.read(productId, null, WANG);
+    var recipeRow = before.source().nodes().stream().filter(n -> !n.recipeComponents().isEmpty()).findFirst().orElseThrow();
+    assertThat(recipeRow.state().name()).isEqualTo("RECIPE_NEEDED");
+    assertThat(recipeRow.recipeComponents()).extracting(c -> c.materialNo()).containsExactly(code, null);
+    assertThat(recipeRow.recipeComponents()).allMatch(c -> c.quantityPerParent() == null);
+    var inputs = List.of(new com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Entry(first, code, new BigDecimal("0.020")),
+        new com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Entry(second, null, new BigDecimal("0.007"), "kg"));
+    var missingUnit = new TechnicalDataManufacturingApplicationService.SupplyRequest(before.expectedVersion(), sourceId,
+        before.source().fingerprint(), recipeRow.sourceNodeId(), "RECIPE", null, null,
+        List.of(inputs.getFirst(), new com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Entry(second, null, BigDecimal.ONE)));
+    assertThatThrownBy(() -> httpBoundary(() -> service.saveSupply(productId, missingUnit, WANG))).hasMessageContaining("单位");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=? AND parent_source_sequence='4'", Integer.class, sourceId)).isZero();
+    var input = new TechnicalDataManufacturingApplicationService.SupplyRequest(before.expectedVersion(), sourceId,
+        before.source().fingerprint(), recipeRow.sourceNodeId(), "RECIPE", null, null, inputs);
+    var saved = httpBoundary(() -> service.saveSupply(productId, input, WANG));
+    var group = saved.source().nodes().stream().filter(n -> n.sourceNodeId().equals(recipeRow.sourceNodeId())).findFirst().orElseThrow();
+    assertThat(group.state().name()).isEqualTo("DRAWING_READY");
+    assertThat(group.recipeComponents()).extracting(c -> c.priceKey()).containsExactly(code, "DRAW-P:" + second);
+    assertThat(saved.saved().supplies()).hasSize(2);
+    assertThat(saved.saved().supplies().getLast().catalogMatched()).isFalse();
+    assertThat(saved.saved().supplies().getLast().quantityPerParent()).isEqualByComparingTo("0.007");
+    assertThat(saved.priceRequirements()).extracting(r -> r.materialNo()).contains(code, "DRAW-P:" + second);
+    assertThatThrownBy(() -> httpBoundary(() -> service.saveSupply(productId, input, WANG))).hasMessageContaining("刷新");
+    var complete = saveAndCheck(productId, request(saved, true), WANG);
+    assertThat(complete.issues()).isEmpty();
+    assertThat(complete.bomComposed()).isTrue();
+    assertThat(jdbc.queryForObject("SELECT qty_per_top FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=? AND material_code=?", BigDecimal.class, sourceId, code)).isEqualByComparingTo("0.060");
+    assertThat(jdbc.queryForObject("SELECT qty_per_top FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=? AND material_code=?", BigDecimal.class, sourceId, "DRAW-P:" + second)).isEqualByComparingTo("0.021");
+    assertThat(jdbc.queryForObject("SELECT material FROM lp_electronic_drawing_source_node WHERE id=?", String.class, recipeRow.sourceNodeId())).isEqualTo(recipe);
   }
 
   private void confirmC() {

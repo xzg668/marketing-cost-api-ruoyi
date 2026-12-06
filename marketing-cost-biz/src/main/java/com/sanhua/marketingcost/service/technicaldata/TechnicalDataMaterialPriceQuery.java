@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkC
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,12 +24,39 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 public class TechnicalDataMaterialPriceQuery {
   public record PriceRequirement(String materialNo, String role, String status,
-      BigDecimal unitPrice, String priceType, String message) {}
+      BigDecimal unitPrice, String priceType, String message,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String priceUnit) {
+    public PriceRequirement(String materialNo, String role, String status, BigDecimal unitPrice, String priceType, String message) {
+      this(materialNo, role, status, unitPrice, priceType, message, null);
+    }
+  }
   private static final Logger log = LoggerFactory.getLogger(TechnicalDataMaterialPriceQuery.class);
   private final MakePartMaterialPriceResolveService prices;
 
   public TechnicalDataMaterialPriceQuery(MakePartMaterialPriceResolveService prices) {
     this.prices = prices;
+  }
+
+  /** Check each identified U9 purchase once, with the quotation's own month and price organization. */
+  public List<PriceRequirement> checkDrawingPurchases(ElectronicDrawingWorkContext context, Collection<String> codes) {
+    var demands = new LinkedHashMap<String, String>();
+    for (String code : codes) {
+      if (code != null && !code.isBlank()) demands.put(code.trim(), "DRAWING_PURCHASE");
+    }
+    return check(context.oaNo(), context.oaFormItemId(), context.accountingMonth(),
+        context.businessUnitType(), context.applicableOrgCode(), demands, Map.of());
+  }
+
+  public List<PriceRequirement> checkDrawingPurchaseModels(ElectronicDrawingWorkContext context, Manufacturing saved) {
+    if (saved == null) return List.of();
+    var modelOnly = saved.supplies().stream().filter(supply -> supply.quantityPerParent() != null
+        && !supply.catalogMatched() && "PURCHASE".equals(supply.mode())).toList();
+    var declarations = TechnicalDataDrawingPriceInputs.from(new Manufacturing(List.of(), null, modelOnly));
+    return declarations.stream().distinct().map(input -> {
+      var row = check(context.oaNo(), context.oaFormItemId(), context.accountingMonth(), context.businessUnitType(),
+          context.applicableOrgCode(), Map.of(input.code(), input.role()), Map.of(input.code(), input)).getFirst();
+      return new PriceRequirement(row.materialNo(), row.role(), row.status(), row.unitPrice(), row.priceType(), row.message(), input.unit());
+    }).toList();
   }
 
   public List<PriceRequirement> check(ElectronicDrawingWorkContext context, Manufacturing content) {

@@ -314,8 +314,9 @@ public final class MonthlyProductCost {
 
   private static List<FeeLine> fees(EffectiveTechnicalDataInput technical) {
     var values = technical == null ? null : technical.productFees();
+    Long feeVersionId = values == null ? null : technical.sourceVersionId(technical.productFeeSourceModule());
     if (values != null && (!EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION.equals(technical.sourceType())
-        || technical.sourceVersionId("PROFILE") == null || technical.sourceVersionId("PROFILE") <= 0
+        || feeVersionId == null || feeVersionId <= 0
         || !"CNY".equals(values.currency())))
       throw new IllegalArgumentException("Product fees require the selected effective CNY PROFILE");
     var result = new ArrayList<FeeLine>();
@@ -327,7 +328,7 @@ public final class MonthlyProductCost {
         case TOOLING -> values.unitToolingFee();
       };
       var state = ProductFeeContract.state(amount, values == null ? null : values.encodingVersion());
-      result.add(new FeeLine(code, amount, state, values == null ? null : technical.sourceVersionId("PROFILE")));
+      result.add(new FeeLine(code, amount, state, feeVersionId));
     }
     return List.copyOf(result);
   }

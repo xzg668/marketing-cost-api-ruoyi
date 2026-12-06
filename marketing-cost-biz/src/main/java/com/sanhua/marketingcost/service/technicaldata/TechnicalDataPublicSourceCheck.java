@@ -23,6 +23,8 @@ public class TechnicalDataPublicSourceCheck {
   private final TechnicalBomAbsenceQuery completeBomEntry;
   private final TechnicalDataSharedModules shared;
   private final CurrentU9BomGateway u9;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.mapper.FinanceDirectWageMapper financeWages;
   private final TechnicalDataSalarySourceQuery salary;
   private final OaMessageCodec codec;
   private final ElectronicDrawingWorkflowContextPort drawingContexts;
@@ -179,6 +181,13 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.AUXILIARY,
             TechnicalDataModuleType.SOLDER)) {
       if (!selected.contains(type)) continue;
+      if (type == TechnicalDataModuleType.PROFILE
+          && (availability == TechnicalDataAvailability.AVAILABLE || bare && availability == TechnicalDataAvailability.MISSING)
+          && shared.requestedFees(context.oaFormItemId(), context.accountingMonth()) != null) {
+        facts.add(fact(context, type, TechnicalDataAvailability.MISSING, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,
+            "本报价已申请补录新品单件费用", "JJB_PRODUCT_FEES:" + context.oaFormItemId() + ":" + context.accountingMonth()));
+        continue;
+      }
       if (bare && type != TechnicalDataModuleType.DRAWING_BOM && availability == TechnicalDataAvailability.MISSING) {
         facts.add(fact(context, type, TechnicalDataAvailability.AVAILABLE, "BARE_BODY_MATERIALS",
             "已有裸品料号，本体物料和用量随 BOM 提供，无需单独补录本项", reference));
@@ -321,6 +330,9 @@ public class TechnicalDataPublicSourceCheck {
                   drawing.sourceVersionId(),
                   "fingerprint",
                   result.fingerprint()));
+      if (result.nodes().stream().anyMatch(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.RECIPE_NEEDED))
+        return fact(context, TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.MISSING,
+            "DRAWING_RECIPE_NEEDED", "请确认配方各组分的采购料号和实际用量", reference);
       if (result.nodes().stream().anyMatch(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED))
         return fact(context, TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.MISSING,
             "DRAWING_SUPPLY_NEEDED", "请确认末级图号的供货方式", reference);
@@ -403,6 +415,23 @@ public class TechnicalDataPublicSourceCheck {
             "SALARY_SOURCE_INVALID",
             "工资来源金额异常或同类重复，请财务核实",
             reference);
+      if (financeWages != null) {
+        var corrected = financeWages.latestCorrection(context.productCode(), YearMonth.parse(context.accountingMonth()).getYear(),
+            context.businessUnitType());
+        if (corrected != null && corrected.active()) {
+          return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.AVAILABLE,
+              "SALARY_SOURCE_AVAILABLE", "直接人工工资采用财务临时修正", codec.write(Map.of(
+                  "financeDirectWageOverride", corrected, "cms", rows)));
+        }
+      }
+      if (financeWages != null && rows.stream().noneMatch(row -> "SALARY_DIRECT".equals(row.getSourceType()))) {
+        var wage = financeWages.find(context.productCode(), YearMonth.parse(context.accountingMonth()).getYear());
+        if (wage != null) {
+          return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.AVAILABLE,
+              "SALARY_SOURCE_AVAILABLE", "直接人工工资采用财务补录", codec.write(Map.of(
+                  "financeDirectWage", wage, "cms", rows)));
+        }
+      }
       if (!rows.isEmpty()) {
         return fact(
             context,

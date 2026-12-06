@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipie
 import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -91,6 +92,32 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     var request = reference(source, 0); request.setItems(request.getItems().subList(0, 2));
     assertThat(service.save(productId, request, WANG).content().items()).hasSize(2);
     assertThat(source().items()).hasSize(3);
+  }
+
+  @Test void referenceAndSaveUseCurrentU9ValidityForEveryLink() {
+    LocalDate today = CostPricingPeriodUtils.currentPricingDate();
+    String top = key + "-TOP";
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET effective_from=?, effective_to=NULL WHERE top_product_code=?",
+        today.minusDays(2), top);
+    String dates = "UPDATE lp_bom_raw_hierarchy SET effective_from=?, effective_to=? WHERE top_product_code=? AND path=?";
+    jdbc.update(dates, today, today, top, path("TOP", "ASM"));
+    jdbc.update(dates, today.plusDays(1), null, top, path("TOP", "WELD"));
+    jdbc.update(dates, today.minusDays(2), today.minusDays(1), top, path("TOP", "GRAM"));
+    jdbc.update("""
+        INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,
+          parent_material_no,child_material_no,bom_purpose,bom_version,child_seq,effective_from,effective_to,issue_unit)
+        VALUES(?,'U9_API',NOW(),'210',?,?,'主制造','V1',1,?,'9999-12-31','g')
+        """, key, key + "-ASM", key + "-WELD", today.minusDays(2));
+
+    var source = source();
+    assertThat(source.items()).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo(key + "-WELD");
+      assertThat(row.quantityPerProduct()).isEqualByComparingTo("0.0000006");
+    });
+    assertThat(service.save(productId, reference(source, 0), WANG).content().items()).hasSize(1);
+
+    jdbc.update(dates, today.plusDays(1), null, top, path("TOP", "ASM"));
+    assertThat(service.references(productId, top, WANG)).isEmpty();
   }
 
   @Test void personalFreezeAndTargetedReturnKeepOldDrawingAndOnlyReportChangedQuantity() throws Exception {

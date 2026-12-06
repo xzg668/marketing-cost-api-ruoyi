@@ -29,7 +29,7 @@ public class QuoteVisibilityWebGuard extends RequestBodyAdviceAdapter implements
   }
   @Override public void addInterceptors(InterceptorRegistry registry) {
     registry.addInterceptor(this).addPathPatterns("/api/v1/quote-requests/**", "/api/v1/oa-forms/**",
-        "/api/v1/cost-run/**", "/api/v1/quote-ingest/**", "/api/v2/technical-data/**");
+        "/api/v1/quote-items/{itemId}/finance-direct-wage", "/api/v1/cost-run/**", "/api/v1/quote-ingest/**", "/api/v2/technical-data/**");
   }
   @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
     if (!QuoteVisibilityContext.restricted()) return true;

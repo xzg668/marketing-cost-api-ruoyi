@@ -63,7 +63,14 @@ public final class TechnicalDataSupplementContent {
   }
 
   public record DrawingSupply(Long sourceNodeId, String drawingNo, String name, String mode, String unit,
-      String itemNo, boolean catalogMatched) {}
+      String itemNo, boolean catalogMatched,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      BigDecimal quantityPerParent) {
+    public DrawingSupply(Long sourceNodeId, String drawingNo, String name, String mode, String unit,
+        String itemNo, boolean catalogMatched) {
+      this(sourceNodeId, drawingNo, name, mode, unit, itemNo, catalogMatched, null);
+    }
+  }
 
   public record ManufacturingEvidence(Long oaFormItemId, String accountingMonth,
       Long drawingSourceVersionId, String sourceFingerprint, LocalDateTime checkedAt) {}

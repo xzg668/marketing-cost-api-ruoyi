@@ -136,7 +136,7 @@ public class ElectronicDrawingAutoPublicationService {
     if (!plan.pendingIds().isEmpty())
       throw new IllegalStateException("实际参与核算的图库物料仍未选择 U9 料号，不能自动发布");
     plan.branches().values().stream()
-        .filter(branch -> branch.state() == ElectronicDrawingBomScope.State.ERROR)
+        .filter(branch -> branch.state() == ElectronicDrawingBomScope.State.ERROR || branch.state() == ElectronicDrawingBomScope.State.RECIPE_NEEDED)
         .findFirst()
         .ifPresent(
             branch -> {

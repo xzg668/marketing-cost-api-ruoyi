@@ -106,6 +106,29 @@ class ElectronicDrawingMaterialResolutionServiceTest {
   }
 
   @Test
+  void resolvedRowsReportThePricingQuantityOrTheSpecificMissingConversion() {
+    var ball = copy(node(24L, "24", "BALL", ElectronicDrawingSourceNode.MATCH_AUTO),
+        ElectronicDrawingSourceNode.MATCH_AUTO, "332010053", "SYSTEM");
+    ball.setQty(new BigDecimal("3"));
+    var catalog = material("332010053");
+    catalog.setUnit("千克");
+    arrangeUserTarget(List.of(ball));
+    when(materialMapper.selectByLatestBatchAndCodes(anyCollection(), eq(null), eq("COMMERCIAL")))
+        .thenReturn(List.of(catalog));
+
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+    var missing = mapper.valueToTree(service.state(101L, "2026-08")).path("items").get(0).path("pricingUsage");
+    assertThat(missing.path("issue").asText()).contains("缺少有效单重");
+    assertThat(missing.path("quantity").isNumber()).isFalse();
+    ball.setReferenceWeight(new BigDecimal("0.134"));
+    ball.setReferenceWeightUnit("g");
+    var resolved = mapper.valueToTree(service.state(101L, "2026-08")).path("items").get(0);
+    assertThat(resolved.path("quantity").decimalValue()).isEqualByComparingTo("3");
+    assertThat(resolved.path("pricingUsage").path("quantity").decimalValue()).isEqualByComparingTo("0.000402");
+    assertThat(resolved.path("pricingUsage").path("unit").asText()).isEqualTo("千克");
+  }
+
+  @Test
   void automaticMatchingPersistsUniqueOnlyAndNeverChoosesAmbiguousFirst() {
     ElectronicDrawingSourceNode unique = node(1L, "1", "D-1", ElectronicDrawingSourceNode.MATCH_UNMATCHED);
     ElectronicDrawingSourceNode ambiguous = node(2L, "2", "D-2", ElectronicDrawingSourceNode.MATCH_UNMATCHED);

@@ -32,15 +32,25 @@ public record U9BomLineKey(
   }
 
   public static U9BomLineKey from(BomU9Source row) {
+    return from(row, null);
+  }
+
+  public static U9BomLineKey from(BomU9Source row, LocalDate defaultEffectiveTo) {
     return new U9BomLineKey(row.getPriceOrgCode(), row.getParentMaterialNo(),
         row.getChildMaterialNo(), row.getBomPurpose(), row.getChildSeq(),
-        row.getBomVersion(), row.getEffectiveFrom(), row.getEffectiveTo());
+        row.getBomVersion(), row.getEffectiveFrom(),
+        row.getEffectiveTo() == null ? defaultEffectiveTo : row.getEffectiveTo());
   }
 
   public static U9BomLineKey from(BomRawHierarchy row) {
+    return from(row, null);
+  }
+
+  public static U9BomLineKey from(BomRawHierarchy row, LocalDate defaultEffectiveTo) {
     return new U9BomLineKey(row.getPriceOrgCode(), row.getParentCode(),
         row.getMaterialCode(), row.getBomPurpose(), row.getSortSeq(),
-        row.getBomVersion(), row.getEffectiveFrom(), row.getEffectiveTo());
+        row.getBomVersion(), row.getEffectiveFrom(),
+        row.getEffectiveTo() == null ? defaultEffectiveTo : row.getEffectiveTo());
   }
 
   public String token() {

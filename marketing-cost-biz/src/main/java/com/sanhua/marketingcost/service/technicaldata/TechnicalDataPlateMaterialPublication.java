@@ -36,7 +36,8 @@ public class TechnicalDataPlateMaterialPublication {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void publish(QuoteTechProduct product, QuoteTechDataVersion effective, QuoteTechModule profile) {
-    if (!Integer.valueOf(2).equals(product.getContentSchemaVersion())) return;
+    if (!Integer.valueOf(2).equals(product.getContentSchemaVersion())
+        || TechnicalDataSharedModules.isRequestedFeeModule(profile)) return;
     var material = codec.plateMaterial(effective);
     if (material == null || material.mode() != PlateMaterialMode.MANUAL_REQUIRED) return;
     if (!Objects.equals(effective.getProductId(), product.getId())

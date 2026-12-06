@@ -45,6 +45,25 @@ class ElectronicDrawingPreparationSourceTest {
   final QuoteTechTask sourceTask = new QuoteTechTask();
 
   @Test
+  void oldDraftIsReportedAsAGapBeforeAnyRowsReachPricing() {
+    var current = new ElectronicDrawingWorkContext(740L, 1, 4L, 77L, 221L, 740L,
+        "T", "OA", "P", null, "产品", null, null, null, "FULL_BOM", "2026-12",
+        "210", "COMMERCIAL", "COMMERCIAL", "210", true, true, "BOM_IN_PROGRESS",
+        "VALIDATION_FAILED", 9L, "技术员", null);
+    when(contexts.load(740L, "COMMERCIAL", "210", "2026-12")).thenReturn(current);
+    var view = service.previewSavedManufacturing(740L, "2026-12", "COMMERCIAL", "210", context -> {
+      throw new ElectronicDrawingHybridBomException(ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE,
+          "图库版本已变化，不能跨来源节点套用");
+    });
+    assertThat(view.rows()).isEmpty();
+    assertThat(view.issues()).singleElement().satisfies(issue -> {
+      assertThat(issue.code()).isEqualTo(ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE);
+      assertThat(issue.message()).contains("图库版本已变化", "BOM补录");
+    });
+    verifyNoInteractions(converter);
+  }
+
+  @Test
   void readingAnExistingMonthlySnapshotDoesNotRequireStartingANewVerification() {
     when(verifications.current(any())).thenReturn(java.util.Optional.empty());
     assertThat(service.currentBlockReason(99L, "2026-10", "COMMERCIAL", "210")).isNull();

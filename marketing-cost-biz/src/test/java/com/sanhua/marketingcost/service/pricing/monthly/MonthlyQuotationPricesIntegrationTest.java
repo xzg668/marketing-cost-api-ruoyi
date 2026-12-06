@@ -35,6 +35,46 @@ class MonthlyQuotationPricesIntegrationTest {
         new HouseholdMonthlyPriceSource(new HouseholdInquiryStorage(mapper, codec), codec, org.mockito.Mockito.mock(com.sanhua.marketingcost.service.MaterialPricePriorityService.class), org.mockito.Mockito.mock(com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.class)));
   }
 
+  @Test
+  void drawingFallbackAdoptsTheSourceAndKeepsTheBomCodeUntilADirectPriceAppears() {
+    var operation = MonthlyFixedPriceSourceIntegrationTest.operation;
+    var context = MonthlyFixedPriceSourceIntegrationTest.context();
+    String original = MonthlyFixedPriceSourceIntegrationTest.code();
+    String priced = MonthlyFixedPriceSourceIntegrationTest.code();
+    String second = MonthlyFixedPriceSourceIntegrationTest.code();
+    String drawing = "FRAME-022004";
+    var item = new MonthlyQuotationPrices.Item(original,"210","件","电镀后",TaxBasis.EXCLUDED,null,
+        NonCuConditions.empty(),BigDecimal.ONE,MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
+    var inline = org.mockito.Mockito.withSettings().mockMaker(org.mockito.MockMakers.INLINE);
+    var identities = org.mockito.Mockito.mock(BomSpecificationPriceIdentity.class, inline);
+    var checked = new MonthlyQuotationPrices(operation,org.mockito.Mockito.mock(HouseholdMonthlyPriceSource.class,inline),identities);
+    assertThat(checked.read(context,List.of(item)).values()).isEmpty();
+    org.mockito.Mockito.when(identities.drawingNumbers(context,"210",Set.of(original)))
+        .thenReturn(Map.of(original,Set.of(drawing)));
+    org.mockito.Mockito.when(identities.drawingPriceCodes(context,"210",drawing,"件")).thenReturn(Set.of(priced));
+    MonthlyFixedPriceSourceIntegrationTest.price(priced,"210","S1","2.96","2026-10-01","2027-01-01");
+    var result=checked.read(context,List.of(item));
+    var bound=result.values().get(item);
+    assertThat(bound).as(result.problems().toString()).isNotNull();
+    assertThat(bound.request().matchesBomMaterialCode(original)).isTrue();
+    assertThat(bound.request().materialCode()).isEqualTo(priced);
+    assertThat(bound.request().drawingUse().drawingNumber()).isEqualTo(drawing);
+    assertThat(bound.candidate().selection().fact().price()).isEqualByComparingTo("2.96");
+    var codec=MonthlyFixedPriceSourceIntegrationTest.codec;
+    assertThat(codec.decode(codec.encode(bound.request()),MonthlyPriceRequest.class)).isEqualTo(bound.request());
+    var plan=new MonthlyAdoptionPlan(Map.of(bound.request(),bound.candidate().selection()),
+        List.of(new Use("root/part",bound.request(),BigDecimal.ONE)),Set.of());
+    operation.adopt(context,plan);
+    assertThat(checked.read(context,List.of(item)).values().get(item).candidate().selection().monthlyPriceId()).isNotNull();
+    MonthlyFixedPriceSourceIntegrationTest.price(second,"210","S1","7.10","2026-10-01","2027-01-01");
+    org.mockito.Mockito.when(identities.drawingPriceCodes(context,"210",drawing,"件")).thenReturn(Set.of(priced,second));
+    assertThat(checked.read(context,List.of(item)).problems().get(item).message()).contains(priced,second);
+    MonthlyFixedPriceSourceIntegrationTest.price(original,"210","S1","1.25","2026-10-01","2027-01-01");
+    var direct=checked.read(context,List.of(item)).values().get(item);
+    assertThat(direct.request().drawingUse()).isNull();
+    assertThat(direct.candidate().selection().fact().price()).isEqualByComparingTo("1.25");
+  }
+
   @AfterAll
   static void stop() {
     MonthlyFixedPriceSourceIntegrationTest.stop();

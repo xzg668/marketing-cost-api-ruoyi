@@ -98,7 +98,8 @@ public class TechnicalDataParticipantVersions {
     if (types.contains("PROFILE") && !TechnicalDataProductFeeRules.validate(codec.productFees(draft)).isEmpty()) {
       throw conflict("本人负责模块的产品费用尚未填写完整，不能冻结提交");
     }
-    if (types.contains("PROFILE") && !reuse.unchanged(product, draft, "PROFILE")) {
+    if (own.stream().anyMatch(module -> "PROFILE".equals(module.getModuleType())
+        && !TechnicalDataSharedModules.isRequestedFeeModule(module)) && !reuse.unchanged(product, draft, "PROFILE")) {
       var issues = plateMaterials.validateCurrent(product, draft);
       if (!issues.isEmpty()) throw conflict(String.join("；", issues));
     }

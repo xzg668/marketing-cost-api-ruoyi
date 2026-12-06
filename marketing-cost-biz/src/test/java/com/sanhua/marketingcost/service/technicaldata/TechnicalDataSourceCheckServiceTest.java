@@ -56,6 +56,22 @@ class TechnicalDataSourceCheckServiceTest {
     when(prices.calculate(any())).thenReturn(priceResult(List.of(), "READY"));
   }
 
+  @Test void groupedPreviewSharesOneOriginalBomAndPreservesEveryModuleFact() {
+    var types = java.util.EnumSet.complementOf(java.util.EnumSet.of(TechnicalDataModuleType.PRICE));
+    for (var original : List.of(CurrentU9BomResult.available("U9", "V1", "BOM-1", 2),
+        CurrentU9BomResult.notFound("无原始 BOM"), CurrentU9BomResult.timeout("超时"))) {
+      when(u9.preview(context)).thenReturn(original);
+      clearInvocations(u9);
+      var individual = types.stream().flatMap(type ->
+          publicSources.previewDataSources(context, java.util.Set.of(type)).stream()).toList();
+      verify(u9, times(6)).preview(context);
+      clearInvocations(u9);
+      assertThat(publicSources.previewDataSources(context, types)).containsExactlyInAnyOrderElementsOf(individual);
+      verify(u9).preview(context);
+      verify(u9, never()).read(any());
+    }
+  }
+
   @Test void monthlyRepriceUsesChosenPriorDrawingAndChecksSourcesOnlyOnce() {
     var version = new QuoteBomSupplementVersion();
     version.setId(41L); version.setOaFormItemId(2L); version.setQuoteProductCode("PRODUCT");

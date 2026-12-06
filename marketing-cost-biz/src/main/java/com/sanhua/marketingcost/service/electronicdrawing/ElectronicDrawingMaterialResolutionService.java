@@ -9,6 +9,7 @@ import static com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawi
 
 import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingMaterialResolutionRequest;
 import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingMaterialResolutionResponse;
+import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingMaterialResolutionResponse.PricingUsage;
 import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingMaterialSearchResponse;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
@@ -78,7 +79,8 @@ public class ElectronicDrawingMaterialResolutionService {
         contextPort.load(workflowId, businessUnitType, applicableOrgCode, accountingMonth);
     Target target = target(context, true);
     List<ElectronicDrawingSourceNode> pending =
-        sourceNodeRepository.findPendingByVersionId(target.version().getId());
+        sourceNodeRepository.findPendingByVersionId(target.version().getId()).stream()
+            .filter(row -> ElectronicDrawingRecipe.models(row).isEmpty()).toList();
     if (pending.isEmpty()) return response(context, target.version(), target.nodes());
 
     Map<String, ElectronicDrawingSourceNode> nodeBySequence =
@@ -354,6 +356,16 @@ public class ElectronicDrawingMaterialResolutionService {
     boolean showTechnical = "ACCEPTED".equals(supplyStatus)
         || supplyStatus == null && context.published() && "APPROVED".equals(version.getVersionStatus());
     var technical = showTechnical ? publishedChildren(version) : Map.<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>>of();
+    Map<Long, PricingUsage> usageByNode = new LinkedHashMap<>();
+    for (var node : plan.nodes()) {
+      String unit = node.material().unit();
+      try {
+        var quantity = ElectronicDrawingHybridBomAssembler.electronicQuantity(node);
+        usageByNode.put(node.sourceNodeId(), new PricingUsage(quantity, unit, null));
+      } catch (ElectronicDrawingHybridBomException missing) {
+        usageByNode.put(node.sourceNodeId(), new PricingUsage(null, unit, missing.getMessage()));
+      }
+    }
     int auto = 0;
     int manual = 0;
     int unmatched = 0;
@@ -378,6 +390,7 @@ public class ElectronicDrawingMaterialResolutionService {
               material,
               plan.branches().get(node.getId()),
               plan.pendingIds().contains(node.getId()), technical.getOrDefault(node.getId(), List.of()),
+              usageByNode.get(node.getId()),
               VERSION_DRAFT.equals(version.getVersionStatus()) && !context.published()));
     }
     return new ElectronicDrawingMaterialResolutionResponse(
@@ -406,7 +419,7 @@ public class ElectronicDrawingMaterialResolutionService {
       MaterialMasterRaw material,
       ElectronicDrawingBomScope.Branch branch,
       boolean requiresAction, List<ElectronicDrawingMaterialResolutionResponse.U9Child> technical,
-      boolean canModify) {
+      PricingUsage pricingUsage, boolean canModify) {
     return new ElectronicDrawingMaterialResolutionResponse.Item(
         node.getId(),
         node.getSourceRowNo(),
@@ -432,7 +445,7 @@ public class ElectronicDrawingMaterialResolutionService {
         canModify,
         node.getQuantityUnit(),
         node.getCorrectedFromSourceNodeId(),
-        u9Children(branch), technical, node.supplyMode() == null ? null : node.getTechnicalItemNo());
+        u9Children(branch), technical, node.supplyMode() == null ? null : node.getTechnicalItemNo(), pricingUsage);
   }
 
   private Map<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>> publishedChildren(

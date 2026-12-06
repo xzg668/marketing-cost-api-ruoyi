@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceKind;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Component;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
@@ -23,7 +25,7 @@ import org.springframework.stereotype.Service;
 /** 按精确来源节点检查原材料关系；与混合组树使用同一 U9 查询和物料形态规则。 */
 @Service
 public class TechnicalDataManufacturingSourceQuery {
-  public enum State { U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, PURCHASE, WAIT_FINANCE, ERROR }
+  public enum State { U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, RECIPE_NEEDED, PURCHASE, WAIT_FINANCE, ERROR }
 
   public record Node(Long sourceNodeId, String sourceSequence, String parentSourceSequence,
       String name, String drawingNo, String specification, BigDecimal quantityPerParent,
@@ -34,7 +36,15 @@ public class TechnicalDataManufacturingSourceQuery {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String supplyUnit,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean catalogMatched,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String effectiveShape,
-      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String catalogShape) {
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String catalogShape,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+      List<Component> recipeComponents) {
+    public Node(Long id, String seq, String parent, String name, String drawingNo, String spec, BigDecimal qty,
+        BigDecimal weight, String weightUnit, String material, State state, String message, List<U9Node> children,
+        String supplyMode, String itemNo, String supplyUnit, boolean catalogMatched, String effectiveShape, String catalogShape) {
+      this(id, seq, parent, name, drawingNo, spec, qty, weight, weightUnit, material, state, message, children,
+          supplyMode, itemNo, supplyUnit, catalogMatched, effectiveShape, catalogShape, List.of());
+    }
     public Node(Long id, String seq, String parent, String name, String drawingNo, String spec, BigDecimal qty,
         BigDecimal weight, String weightUnit, String material, State state, String message, List<U9Node> children,
         String supplyMode, String itemNo, String supplyUnit, boolean catalogMatched) {
@@ -44,7 +54,7 @@ public class TechnicalDataManufacturingSourceQuery {
     Node inputBasis() {
       return new Node(sourceNodeId, sourceSequence, parentSourceSequence, name, drawingNo, specification,
           quantityPerParent, sourceNetWeight, sourceNetWeightUnit, parentMaterialNo, state, message, existingChildren,
-          supplyMode, itemNo, supplyUnit, catalogMatched);
+          supplyMode, itemNo, supplyUnit, catalogMatched, null, null, recipeComponents);
     }
 
     public Node(Long id, String seq, String parent, String name, String drawingNo, String spec, BigDecimal qty,
@@ -55,9 +65,9 @@ public class TechnicalDataManufacturingSourceQuery {
 
   public record Assessment(Long sourceVersionId, String accountingMonth, String fingerprint,
       List<Node> nodes, String unavailableReason) {
-    public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW || node.state() == State.SUPPLY_NEEDED); }
+    public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW || node.state() == State.SUPPLY_NEEDED || node.state() == State.RECIPE_NEEDED); }
     public boolean hasUnresolved() {
-      return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.SUPPLY_NEEDED || node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
+      return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.SUPPLY_NEEDED || node.state() == State.RECIPE_NEEDED || node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
     }
   }
 
@@ -97,7 +107,7 @@ public class TechnicalDataManufacturingSourceQuery {
     if (rows.isEmpty()) return assessment(context, List.of(), "当前图库来源版本没有明细，请重新检查");
     try {
       var adopted = adoptedBom.read(context, version, rows);
-      if (adopted != null) return assessment(context, adopted, null);
+      if (adopted != null) return assessment(context, withRecipes(context, adopted, rows), null);
       var plan = scope.inspect(context, rows, effectiveDate);
       var reused = drawingReuse.read(context).stream().map(row -> row.nodeId()).collect(java.util.stream.Collectors.toSet());
       var materialWeights = missingDrawingWeights(context, plan);
@@ -133,10 +143,46 @@ public class TechnicalDataManufacturingSourceQuery {
             effectiveShapes.get(source.getId()),
             source.getResolvedMaterialCode() != null && branch.material() != null ? branch.material().shapeAttr() : null));
       }
-      return assessment(context, result, null);
+      return assessment(context, withRecipes(context, result, rows), null);
     } catch (IllegalArgumentException | IllegalStateException exception) {
       return assessment(context, List.of(), exception.getMessage());
     }
+  }
+
+  private List<Node> withRecipes(ElectronicDrawingWorkContext context, List<Node> nodes,
+      List<ElectronicDrawingSourceNode> rows) {
+    var byId = new LinkedHashMap<Long, ElectronicDrawingSourceNode>();
+    var children = new LinkedHashMap<String, List<ElectronicDrawingSourceNode>>();
+    for (var row : rows) {
+      byId.put(row.getId(), row);
+      children.computeIfAbsent(row.getParentSourceSequence(), key -> new ArrayList<>()).add(row);
+    }
+    var recipes = new LinkedHashMap<Long, List<String>>();
+    for (var node : nodes) {
+      var original = byId.get(node.sourceNodeId());
+      if (node.state() == State.RECIPE_NEEDED || ElectronicDrawingRecipe.savedGroup(original,
+          children.getOrDefault(original.getSourceSequence(), List.of()))) {
+        recipes.put(original.getId(), ElectronicDrawingRecipe.models(original));
+      }
+    }
+    if (recipes.isEmpty()) return nodes;
+    var models = recipes.values().stream().flatMap(List::stream).distinct().toList();
+    var catalog = materials.selectDrawingRecipeCandidates(models, context.materialOrgCode());
+    return nodes.stream().map(node -> {
+      var identifiers = recipes.get(node.sourceNodeId());
+      if (identifiers == null) return node;
+      var components = identifiers.stream().map(model -> {
+        var saved = children.getOrDefault(node.sourceSequence(), List.of()).stream()
+            .filter(row -> ElectronicDrawingRecipe.componentRow(row) && model.equals(row.getDrawingCode()))
+            .findFirst().orElse(null);
+        return ElectronicDrawingRecipe.component(model, catalog, saved);
+      }).toList();
+      var state = node.state() == State.U9_READY ? State.DRAWING_READY : node.state();
+      return new Node(node.sourceNodeId(), node.sourceSequence(), node.parentSourceSequence(), node.name(),
+          node.drawingNo(), node.specification(), node.quantityPerParent(), node.sourceNetWeight(), node.sourceNetWeightUnit(),
+          node.parentMaterialNo(), state, node.message(), node.existingChildren(), node.supplyMode(), node.itemNo(),
+          node.supplyUnit(), node.catalogMatched(), node.effectiveShape(), node.catalogShape(), components);
+    }).toList();
   }
 
   /** 图号已匹配的制造件缺少图库净重时，按本物料组织读取其 U9 理论净重（g）。 */

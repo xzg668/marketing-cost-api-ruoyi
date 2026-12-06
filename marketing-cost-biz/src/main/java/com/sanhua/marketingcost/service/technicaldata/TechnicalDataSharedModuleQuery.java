@@ -36,6 +36,8 @@ public class TechnicalDataSharedModuleQuery {
   @org.springframework.transaction.annotation.Transactional(readOnly = true)
   public List<TechnicalDataSharedModuleInfo> current(Long itemId, String month,
       List<TechnicalDataModuleRequirement> requirements) {
+    requirements = requirements.stream()
+        .filter(row -> !TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(row.reasonCode())).toList();
     if (requirements.stream().noneMatch(row -> row.required() || Objects.toString(row.reasonCode(), "").startsWith("SHARED_MODULE_")
         || "PRICE_SHARED_SAVED".equals(row.reasonCode()) || "PRICE_WAIT_ORIGINAL_OWNER".equals(row.reasonCode()))) return List.of();
     var item = items.selectById(itemId);
@@ -73,7 +75,8 @@ public class TechnicalDataSharedModuleQuery {
       List<TechnicalDataSourceFact> publicFacts) {
     List<TechnicalDataSharedModuleInfo> result = new ArrayList<>();
     for (var fact : publicFacts) {
-      if (fact.availability() != TechnicalDataAvailability.MISSING || fact.moduleType() == TechnicalDataModuleType.PRICE) continue;
+      if (fact.availability() != TechnicalDataAvailability.MISSING || fact.moduleType() == TechnicalDataModuleType.PRICE
+          || TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(fact.reasonCode())) continue;
       String type = fact.moduleType().name();
       try {
         var owner = shared.find(product.materialNo(), product.oaFormItemId(), type);

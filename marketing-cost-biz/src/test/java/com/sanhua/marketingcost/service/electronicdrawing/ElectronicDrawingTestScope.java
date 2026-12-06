@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.electronicdrawing;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper;
 import com.sanhua.marketingcost.mapper.MaterialQuoteShapePolicyMapper;
 import com.sanhua.marketingcost.service.BomSettlementRuleQueryService;
 import com.sanhua.marketingcost.service.effectivebom.EffectiveBomPolicyActionResolver;
@@ -17,10 +18,15 @@ import static org.mockito.Mockito.mock;
 public final class ElectronicDrawingTestScope {
   private ElectronicDrawingTestScope() {}
   public static ElectronicDrawingBomScope create(MaterialMasterRawMapper materials, ElectronicDrawingU9SubBomPort u9) {
+    return create(materials, u9, mock(ElectronicDrawingU9UsageMapper.class));
+  }
+  static ElectronicDrawingBomScope create(MaterialMasterRawMapper materials, ElectronicDrawingU9SubBomPort u9,
+      ElectronicDrawingU9UsageMapper usage) {
     var json = new ObjectMapper();
     var shapes = new MaterialQuoteShapeResolverImpl(mock(MaterialQuoteShapePolicyMapper.class), new ShapePolicyFingerprint(json));
     return new ElectronicDrawingBomScope(materials, u9, shapes, mock(SupplierRatioShapeResolver.class),
         new EffectiveBomPolicyActionResolver(json), mock(BomSettlementRuleQueryService.class),
-        new BomSettlementRuleMatcher(new BomSettlementRuleConditionEvaluator(json)), (codes, org) -> Map.of());
+        new BomSettlementRuleMatcher(new BomSettlementRuleConditionEvaluator(json)), (codes, org) -> Map.of(), usage,
+        new com.sanhua.marketingcost.service.impl.PackageComponentIdentifyServiceImpl(materials));
   }
 }

@@ -104,7 +104,7 @@ public class TechnicalDataSubmissionRemark {
     List<String> sections = new ArrayList<>();
     for (TechnicalDataModuleType type : scope) {
       String value = coveredByBom(type, details) ? "随完整BOM提供" : brief ? brief(type, details, supplements) : switch (type) {
-        case PROFILE -> profile(details, optionalFees(supplements)) + plateMaterial(supplements);
+        case PROFILE -> profile(details, supplements);
         case DRAWING_BOM -> supplements.hasNonNull("technicalBom") ? completeBom(object(supplements,"technicalBom"),false)
             : drawing(object(supplements, "drawingBom"));
         case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"));
@@ -129,8 +129,8 @@ public class TechnicalDataSubmissionRemark {
     return switch (type) {
       case PROFILE -> {
         var fees = optionalFees(supplements);
-        yield "属性" + requiredText(details, "productProperty")
-            + "，工装" + optionalFee(fees, "unitToolingFee") + "/模具" + optionalFee(fees, "unitMouldFee")
+        if (requestedProductFees(supplements)) yield unitFees(fees);
+        yield "属性" + requiredText(details, "productProperty") + "，工装" + optionalFee(fees, "unitToolingFee") + "/模具" + optionalFee(fees, "unitMouldFee")
             + "/认证" + optionalFee(fees, "unitCertificationFee")
             + (fees.hasNonNull("unitDepreciationFee") ? "/折旧" + optionalFee(fees, "unitDepreciationFee") : "") + "元/件" + plateMaterial(supplements);
       }
@@ -205,9 +205,22 @@ public class TechnicalDataSubmissionRemark {
     return String.join("/", amounts) + "元/只";
   }
 
-  private String profile(JsonNode details, JsonNode fees) {
+  private boolean requestedProductFees(JsonNode supplements) {
+    for (var fact : supplements.path("sources").path("modules")) {
+      if ("PROFILE".equals(text(fact, "moduleType"))
+          && TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(text(fact, "reasonCode"))) return true;
+    }
+    return false;
+  }
+
+  private String profile(JsonNode details, JsonNode supplements) {
+    String fees = unitFees(optionalFees(supplements));
+    if (requestedProductFees(supplements)) return fees;
+    return "属性" + requiredText(details, "productProperty") + "，" + fees + plateMaterial(supplements);
+  }
+
+  private String unitFees(JsonNode fees) {
     List<String> fields = new ArrayList<>();
-    fields.add("属性" + requiredText(details, "productProperty"));
     String unit = (fees.isNull() || fees.isMissingNode() ? "元" : currency(fees)) + "/件";
     fields.add("工装" + optionalFee(fees, "unitToolingFee") + unit);
     fields.add("模具" + optionalFee(fees, "unitMouldFee") + unit);

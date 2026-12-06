@@ -46,6 +46,18 @@ class ElectronicDrawingBomReuseTest {
     assertThat(supplemental.getParentSourceSequence()).isEqualTo("R1");
   }
 
+  @Test void identicalRecipeRetainsTheApprovedPurchaseNodeSequencesOnRepeatedImport() {
+    var parent = row(1L, "R1", null, "/", "1");
+    parent.setSourceName("环氧"); parent.setMaterial("EP119-B:EP119-A=25%");
+    var b = row(2L, "RECIPE:1:1", "R1", "EP119-B", "0.03");
+    var a = row(3L, "RECIPE:1:2", "R1", "EP119-A", "0.08");
+    var rows = List.of(parent, b, a);
+    var incoming = List.of(parent);
+    var copies = reuse.retainedRows(plan(incoming, rows, incoming), incoming);
+    assertThat(copies).extracting(ElectronicDrawingSourceNode::getSourceSequence).containsExactly("R1", "RECIPE:1:1", "RECIPE:1:2");
+    assertThat(copies).extracting(ElectronicDrawingSourceNode::getCorrectedFromSourceNodeId).containsExactly(1L, 2L, 3L);
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"2", "3"})
   void copiesCompleteApprovedBomIncludingSupplementalRowsInsteadOfRebuildingRawDrawing(String latestQuantity) {

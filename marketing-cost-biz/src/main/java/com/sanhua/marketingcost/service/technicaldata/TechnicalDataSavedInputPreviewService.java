@@ -43,7 +43,7 @@ public class TechnicalDataSavedInputPreviewService {
         if(!Objects.equals(version.getProductId(),product.getId())) throw new IllegalStateException("资料版本与产品不一致");
         List<String> issues;Object evidence;
         switch(type) {
-          case PROFILE -> { if(version.getProductProperty()==null) continue;
+          case PROFILE -> { if(version.getProductProperty()==null && !TechnicalDataSharedModules.isRequestedFeeModule(module)) continue;
             issues=profiles.validateCurrent(product,version);
             evidence=Arrays.asList(version.getProductProperty(),codec.productFees(version),codec.plateMaterial(version)); }
           case MANUFACTURING -> { if(codec.manufacturing(version)==null) continue;

@@ -87,6 +87,11 @@ public record EffectiveTechnicalDataInput(
         .map(ModuleSource::versionId).findFirst().orElse(versionId);
   }
 
+  public String productFeeSourceModule() {
+    return moduleSources.stream().anyMatch(source -> "PRODUCT_FEES".equals(source.moduleType()))
+        ? "PRODUCT_FEES" : "PROFILE";
+  }
+
   public record ModuleSource(String moduleType, Long productId, Long versionId,
       Long approvedModuleVersionId, String contentFingerprint) {}
 

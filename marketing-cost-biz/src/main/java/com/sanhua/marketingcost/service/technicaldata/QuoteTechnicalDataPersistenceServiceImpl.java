@@ -236,7 +236,8 @@ public class QuoteTechnicalDataPersistenceServiceImpl
     List<QuoteTechSalaryItem> salaries = repository.findSalaryItems(draftId);
     requireCompleteModules(draft, modules, packages, auxiliaries, salaries);
     if (contentCodec.schemaVersion(draft) == 2 && modules.stream().anyMatch(module ->
-        "PROFILE".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag()))) {
+        "PROFILE".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag())
+            && !TechnicalDataSharedModules.isRequestedFeeModule(module))) {
       var issues = plateMaterials.validateCurrent(product, draft);
       if (!issues.isEmpty()) throw new IllegalStateException(String.join("；", issues));
     }

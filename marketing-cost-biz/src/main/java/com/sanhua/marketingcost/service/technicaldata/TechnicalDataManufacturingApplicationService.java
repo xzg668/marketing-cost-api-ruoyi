@@ -4,6 +4,8 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingResp
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingSaveRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.*;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
+import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe;
 import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
@@ -129,7 +131,7 @@ public class TechnicalDataManufacturingApplicationService {
     return new TechnicalDataManufacturingResponse(productId, scope.product().getRowVersion(), selected,
         editable, historical, source, saved, issues, inputs,
         composed, bomMessage,
-        historical ? List.of() : prices.check(context, applicableRaw(saved, source)),
+        historical ? List.of() : priceRequirements(context, saved, source),
         !historical && actor.canEditModule(scope.task(), scope.module())
             ? componentReuse.find(scope.task(), scope.product(), source, saved, actor) : List.of(),
         editable && source != null ? currentGaps(gapLog.current(productId), source, context) : List.of());
@@ -147,8 +149,28 @@ public class TechnicalDataManufacturingApplicationService {
     var product = repository.findActiveProduct(itemId, month);
     // 已分派后沿用原版本查看策略：报价员仅看已提交内容，不暴露技术员工作草稿。
     if (product.isPresent()) return read(product.get().getId(), null, actor);
-    return new TechnicalDataManufacturingResponse(null, 0, null, false, false, sources.inspect(context),
-        null, List.of(), List.of(), false, null, List.of(), List.of());
+    var source = sources.inspect(context);
+    return new TechnicalDataManufacturingResponse(null, 0, null, false, false, source,
+        null, List.of(), List.of(), false, null, priceRequirements(context, null, source), List.of());
+  }
+
+  private List<TechnicalDataMaterialPriceQuery.PriceRequirement> priceRequirements(
+      ElectronicDrawingWorkContext context, Manufacturing saved, Assessment source) {
+    var existing = prices.check(context, applicableRaw(saved, source));
+    if (source == null) return existing;
+    var codes = new java.util.LinkedHashSet<String>();
+    for (var node : source.nodes()) {
+      if (node.recipeComponents() == null) continue;
+      for (var component : node.recipeComponents()) {
+        if (component.materialNo() != null) codes.add(component.materialNo());
+        else component.candidates().forEach(candidate -> codes.add(candidate.materialNo()));
+      }
+    }
+    var result = new ArrayList<>(existing);
+    if (!codes.isEmpty()) result.addAll(prices.checkDrawingPurchases(context, codes));
+    if (saved != null && saved.evidence() != null && Objects.equals(saved.evidence().drawingSourceVersionId(), source.sourceVersionId()))
+      result.addAll(prices.checkDrawingPurchaseModels(context, saved));
+    return List.copyOf(result);
   }
 
   private Manufacturing applicableRaw(Manufacturing saved, Assessment source) {
@@ -240,7 +262,12 @@ public class TechnicalDataManufacturingApplicationService {
   }
 
   public record SupplyRequest(Integer expectedVersion, Long sourceVersionId, String sourceFingerprint,
-      Long sourceNodeId, String mode, String itemNo, TechnicalDataManufacturingSaveRequest.Item raw) {
+      Long sourceNodeId, String mode, String itemNo, TechnicalDataManufacturingSaveRequest.Item raw,
+      List<ElectronicDrawingRecipe.Entry> components) {
+    public SupplyRequest(Integer expectedVersion, Long sourceVersionId, String sourceFingerprint,
+        Long sourceNodeId, String mode, String itemNo, TechnicalDataManufacturingSaveRequest.Item raw) {
+      this(expectedVersion, sourceVersionId, sourceFingerprint, sourceNodeId, mode, itemNo, raw, null);
+    }
     public SupplyRequest(Integer expectedVersion, Long sourceVersionId, String sourceFingerprint,
         Long sourceNodeId, String mode, String itemNo) {
       this(expectedVersion, sourceVersionId, sourceFingerprint, sourceNodeId, mode, itemNo, null);
@@ -249,7 +276,7 @@ public class TechnicalDataManufacturingApplicationService {
 
   public TechnicalDataManufacturingResponse saveSupply(Long productId, SupplyRequest request, TechnicalDataActor actor) {
     if (request == null || request.expectedVersion() == null || request.sourceNodeId() == null
-        || !Set.of("MANUFACTURE", "OUTSOURCE", "PURCHASE").contains(Objects.toString(request.mode(), "")))
+        || !Set.of("MANUFACTURE", "OUTSOURCE", "PURCHASE", "RECIPE").contains(Objects.toString(request.mode(), "")))
       throw invalid("请选择供货方式");
     transaction.executeWithoutResult(status -> updateSupply(productId, request, actor));
     return afterSave(productId, actor, true);
@@ -268,14 +295,15 @@ public class TechnicalDataManufacturingApplicationService {
         || !Objects.equals(source.fingerprint(), request.sourceFingerprint())) throw conflict("图库明细已变化，请刷新");
     var target = source.nodes().stream().filter(n -> n.sourceNodeId().equals(request.sourceNodeId()))
         .findFirst().orElseThrow(() -> conflict("当前图库没有这个待补节点"));
-    if (target.state() != State.SUPPLY_NEEDED && target.supplyMode() == null)
-      throw invalid("仅能填写待确认的末级图号");
-    String id = itemNo(request.itemNo() == null || request.itemNo().isBlank() ? target.drawingNo() : request.itemNo());
-    var candidates = exact(context, id);
-    if (candidates.size() > 1) throw invalid("型号对应多个料号，请选择具体料号");
-    MaterialMasterRaw matched = candidates.isEmpty() ? null : candidates.getFirst();
-    if (matched != null && !Nature.parse(matched.getShapeAttr()).name().equals(request.mode()))
-      throw invalid("所选供货方式与该料号的档案形态不一致，请核对");
+    boolean recipe = "RECIPE".equals(request.mode());
+    if (recipe != (target.recipeComponents() != null && !target.recipeComponents().isEmpty()))
+      throw invalid("配方需分别确认各组分的料号和用量");
+    if (recipe && (request.raw() != null || request.itemNo() != null)
+        || !recipe && request.components() != null)
+      throw invalid("本次输入与图库节点类型不一致");
+    if (!recipe && source.nodes().stream().anyMatch(parent -> parent.recipeComponents() != null
+        && !parent.recipeComponents().isEmpty() && parent.sourceSequence().equals(target.parentSourceSequence())))
+      throw invalid("请在配方原行修改各组分的料号和用量");
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE).truncatedTo(ChronoUnit.SECONDS);
     scope = openModule(scope, actor, source, now, discovered);
     // 锁定本报价的图库草稿，与财务修正互斥。已发布的版本先复制为新的修订。
@@ -289,15 +317,21 @@ public class TechnicalDataManufacturingApplicationService {
         || row.supplyMode() == null && !Set.of("UNMATCHED", "AMBIGUOUS").contains(row.getMatchStatus()))
       throw conflict("图库节点已经更新，请刷新");
     if (revision.sourceNodeIds().isEmpty() && !source.fingerprint().equals(sources.inspect(context).fingerprint())) throw conflict("图库来源已经更新，请刷新");
-    String code = matched == null ? null : matched.getMaterialCode();
-    if (drawingNodes.updateSupply(nodeId, context.sourceVersionId(), row.getMatchStatus(), "TECH_" + request.mode(),
-        code == null ? id : code, code, Long.toString(actor.userId()), now) != 1) throw conflict("图库节点已被修改，请刷新");
+    if (recipe) {
+      saveRecipe(context, row, target, request.components(), actor, now);
+    } else {
+      saveSingleSupply(context, row, target, request, actor, now);
+    }
     if ("PURCHASE".equals(request.mode())) gapLog.change(productId, scope.task().getId(), context, nodeId, null, actor);
     var updated = sources.inspect(context);
     var changed = updated.nodes().stream().filter(n -> n.sourceNodeId().equals(nodeId)).findFirst()
         .orElseThrow(() -> invalid("此节点已被当前核算规则排除"));
-    if (changed.state() == State.ERROR || !Objects.equals(changed.supplyMode(), request.mode()))
+    if (changed.state() == State.ERROR || (recipe ? changed.state() != State.DRAWING_READY
+        : !Objects.equals(changed.supplyMode(), request.mode())))
       throw invalid(changed.message());
+    if (recipe && updated.nodes().stream().filter(n -> changed.sourceSequence().equals(n.parentSourceSequence()))
+        .anyMatch(n -> n.state() != State.PURCHASE))
+      throw invalid("组分的有效供货形态不是采购，请核实当前组织的料品及形态规则");
     var previous = scope.product().getCurrentEditVersionId() == null ? null
         : codec.manufacturing(repository.findVersion(scope.product().getCurrentEditVersionId()).orElseThrow());
     var lines = new ArrayList<RawMaterial>();
@@ -328,9 +362,84 @@ public class TechnicalDataManufacturingApplicationService {
     }
     var content = new Manufacturing(lines, new ManufacturingEvidence(scope.product().getOaFormItemId(),
         scope.product().getAccountingMonth(), context.sourceVersionId(), updated.fingerprint(), now), supplies(updated));
-    contexts.record(context, "TECH_DRAWING_SUPPLY", actor.name() + "：" + row.getDrawingCode() + " " + changed.itemNo() + " " + changed.supplyMode());
+    contexts.record(context, "TECH_DRAWING_SUPPLY", recipe
+        ? actor.name() + "：" + row.getSourceName() + " 配方组分 " + changed.recipeComponents()
+        : actor.name() + "：" + row.getDrawingCode() + " " + changed.itemNo() + " " + changed.supplyMode());
     if (request.raw() != null) gapLog.change(productId, scope.task().getId(), context, nodeId, null, actor);
     persist(scope, actor, context, content, updated, validate(scope.product(), content, updated), now);
+  }
+
+  private void saveSingleSupply(ElectronicDrawingWorkContext context, ElectronicDrawingSourceNode row,
+      TechnicalDataManufacturingSourceQuery.Node target, SupplyRequest request, TechnicalDataActor actor, LocalDateTime now) {
+    if (target.state() != State.SUPPLY_NEEDED && target.supplyMode() == null)
+      throw invalid("仅能填写待确认的末级图号");
+    String id = itemNo(request.itemNo() == null || request.itemNo().isBlank() ? target.drawingNo() : request.itemNo());
+    var candidates = exact(context, id);
+    if (candidates.size() > 1) throw invalid("型号对应多个料号，请选择具体料号");
+    MaterialMasterRaw matched = candidates.isEmpty() ? null : candidates.getFirst();
+    if (matched != null && !Nature.parse(matched.getShapeAttr()).name().equals(request.mode()))
+      throw invalid("所选供货方式与该料号的档案形态不一致，请核对");
+    String code = matched == null ? null : matched.getMaterialCode();
+    if (drawingNodes.updateSupply(row.getId(), context.sourceVersionId(), row.getMatchStatus(), "TECH_" + request.mode(),
+        code == null ? id : code, code, Long.toString(actor.userId()), now) != 1) throw conflict("图库节点已被修改，请刷新");
+  }
+
+  private void saveRecipe(ElectronicDrawingWorkContext context, ElectronicDrawingSourceNode parent,
+      TechnicalDataManufacturingSourceQuery.Node target, List<ElectronicDrawingRecipe.Entry> entries,
+      TechnicalDataActor actor, LocalDateTime now) {
+    if (entries == null || entries.size() != target.recipeComponents().size()
+        || entries.stream().anyMatch(Objects::isNull)) throw invalid("请填写配方每个组分的料号和实际用量");
+    var children = drawingNodes.selectList(com.baomidou.mybatisplus.core.toolkit.Wrappers.<ElectronicDrawingSourceNode>lambdaQuery()
+        .eq(ElectronicDrawingSourceNode::getSupplementVersionId, context.sourceVersionId())
+        .eq(ElectronicDrawingSourceNode::getParentSourceSequence, parent.getSourceSequence()));
+    if (!children.isEmpty() && !ElectronicDrawingRecipe.savedGroup(parent, children))
+      throw conflict("图库配方的下级关系已变化，请刷新");
+    var codes = new java.util.HashSet<String>();
+    var additions = new ArrayList<ElectronicDrawingSourceNode>();
+    for (var expected : target.recipeComponents()) {
+      var matched = entries.stream().filter(input -> expected.model().equals(input.model())).toList();
+      if (matched.size() != 1) throw invalid("请分别填写原图的各个组分型号");
+      var input = matched.getFirst();
+      var qty = input.quantityPerParent();
+      if (qty == null || qty.signum() <= 0 || qty.stripTrailingZeros().scale() > 8
+          || qty.precision() - qty.scale() > 12) throw invalid(expected.model() + " 请填写大于零且符合精度的实际采购用量");
+      boolean byModel = input.materialNo() == null || input.materialNo().isBlank();
+      if (byModel && !expected.candidates().isEmpty()) throw invalid(expected.model() + " 请选择当前组织的候选料号");
+      var raw = byModel ? null : material(context, input.materialNo());
+      if (raw != null && !expected.candidates().isEmpty()
+          && expected.candidates().stream().noneMatch(candidate -> raw.getMaterialCode().equals(candidate.materialNo()))
+          && !Objects.equals(expected.materialNo(), raw.getMaterialCode()))
+        throw invalid(expected.model() + " 请选择对应的本组织采购料号");
+      String code = byModel ? null : raw.getMaterialCode();
+      String number = byModel ? expected.model() : code;
+      String name = byModel ? expected.model() : raw.getMaterialName();
+      String unit = byModel ? Objects.toString(input.unit(), "").trim() : raw.getUnit();
+      if (!codes.add(number) || unit == null || unit.isBlank() || unit.length() > 32
+          || unit.chars().anyMatch(Character::isISOControl)) throw invalid("配方组分的计价编号须各自明确且有实际采购单位");
+      var child = children.stream().filter(row -> expected.model().equals(row.getDrawingCode())).findFirst().orElse(null);
+      if (child == null) {
+        child = new ElectronicDrawingSourceNode();
+        child.setSupplementVersionId(context.sourceVersionId());
+        child.setSourceRowNo(parent.getSourceRowNo());
+        child.setSourceSequence("RECIPE:" + parent.getId() + ":" + (additions.size() + 1));
+        child.setParentSourceSequence(parent.getSourceSequence());
+        child.setDrawingCode(expected.model());
+        child.setMatchStatus("TECH_PURCHASE");
+        child.setSourceName(name);
+        child.setQty(qty);
+        child.setQuantityUnit(unit);
+        child.setMaterial(expected.model());
+        child.setResolvedMaterialCode(code);
+        child.setTechnicalItemNo(number);
+        child.setResolvedBy(byModel ? null : Long.toString(actor.userId()));
+        child.setResolvedAt(byModel ? null : now);
+        additions.add(child);
+      } else if (drawingNodes.updateRecipeComponent(child.getId(), context.sourceVersionId(), parent.getSourceSequence(),
+          number, code, name, qty, unit, Long.toString(actor.userId()), now) != 1)
+        throw conflict("配方组分已变化，请刷新");
+    }
+    if (!additions.isEmpty() && drawingNodes.insertBatch(additions) != additions.size())
+      throw conflict("配方组分未完整保存");
   }
 
   private void carryGapNotices(Scope scope, Map<Long, Long> replacement, ElectronicDrawingWorkContext context,
@@ -346,9 +455,12 @@ public class TechnicalDataManufacturingApplicationService {
   }
 
   private List<DrawingSupply> supplies(Assessment source) {
+    var recipeSequences = source.nodes().stream().filter(n -> n.recipeComponents() != null && !n.recipeComponents().isEmpty())
+        .map(TechnicalDataManufacturingSourceQuery.Node::sourceSequence).collect(java.util.stream.Collectors.toSet());
     return source.nodes().stream().filter(n -> n.supplyMode() != null)
         .map(n -> new DrawingSupply(n.sourceNodeId(), n.drawingNo(), n.name(), n.supplyMode(),
-            n.supplyUnit(), n.itemNo(), n.catalogMatched())).toList();
+            n.supplyUnit(), n.itemNo(), n.catalogMatched(),
+            recipeSequences.contains(n.parentSourceSequence()) ? n.quantityPerParent() : null)).toList();
   }
 
   private void retireSavedNotices(Scope scope, TechnicalDataActor actor, ElectronicDrawingWorkContext context,
@@ -458,6 +570,7 @@ public class TechnicalDataManufacturingApplicationService {
         && !sources.matchesFingerprint(source, content.evidence().sourceFingerprint())) {
       issues.add("图库料号或下级 BOM 已变化，请重新核实制造件资料");
     }
+    if (source.nodes().stream().anyMatch(n -> n.state() == State.RECIPE_NEEDED)) issues.add("请确认配方各组分的采购料号和实际用量");
     if (source.nodes().stream().anyMatch(n -> n.state() == State.SUPPLY_NEEDED)) issues.add("请确认剩余图号的供货方式");
     if (source.unavailableReason() != null || source.nodes().stream().anyMatch(n -> n.state() == State.WAIT_FINANCE || n.state() == State.ERROR))
       issues.add("仍有节点待财务确认或下级查询未成功，不能提交不完整的制造件资料");

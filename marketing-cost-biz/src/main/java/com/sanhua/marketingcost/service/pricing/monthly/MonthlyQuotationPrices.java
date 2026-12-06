@@ -133,11 +133,30 @@ public final class MonthlyQuotationPrices {
     if (stable.size() > MAX_BATCH_OBJECTS)
       throw new IllegalArgumentException("月价读取每批最多 " + MAX_BATCH_OBJECTS + " 个产品对象");
     if (stable.isEmpty()) return List.of();
-    if (!resolveMissing || stable.stream().noneMatch(demand -> MonthlyDrawingPurchasePrices.hasPurchases(demand.items())))
-      return readOrdinaryBatch(stable, resolveMissing);
-    return stable.stream().map(demand -> MonthlyDrawingPurchasePrices.read(demand.items(),
-        items -> readOrdinaryBatch(List.of(new Demand(demand.context(), List.copyOf(items))), resolveMissing).getFirst()))
-        .toList();
+    if (!resolveMissing) return readOrdinaryBatch(stable, false);
+    List<Batch> direct;
+    if (stable.stream().noneMatch(demand -> MonthlyDrawingPurchasePrices.hasPurchases(demand.items()))) {
+      direct = readOrdinaryBatch(stable, true);
+    } else {
+      direct = stable.stream().map(demand -> MonthlyDrawingPurchasePrices.read(demand.items(),
+          items -> readOrdinaryBatch(List.of(new Demand(demand.context(), List.copyOf(items))), true).getFirst()))
+          .toList();
+    }
+    if (specifications == null) return direct;
+    var result = new ArrayList<Batch>(stable.size());
+    for (int i = 0; i < stable.size(); i++) {
+      var context = stable.get(i).context();
+      var batch = direct.get(i);
+      if (batch.problems().isEmpty()) {
+        result.add(batch);
+      } else {
+        var scopes = materialShapes == null ? Map.<Item, String>of()
+            : materialShapes.priceScopes(context, batch.problems().keySet());
+        result.add(ElectronicDrawingPriceFallback.resolve(context, batch, specifications, scopes,
+            probes -> readOrdinaryBatch(List.of(new Demand(context, List.copyOf(probes))), true).getFirst()));
+      }
+    }
+    return List.copyOf(result);
   }
 
   private List<Batch> readOrdinaryBatch(List<Demand> stable, boolean resolveMissing) {
@@ -206,6 +225,40 @@ public final class MonthlyQuotationPrices {
 
   /** Reads saved types and household candidates only; ordinary gaps belong to later preparation. */
   public Batch probeHousehold(Context context, Collection<Item> items) {
+    var initial = drawingPurchaseHousehold(context, items);
+    if (specifications == null) return initial;
+    var groups = new LinkedHashMap<String, Set<String>>();
+    for (var item : items) {
+      if (!initial.values().containsKey(item) && !initial.problems().containsKey(item) && item.purpose() == Purpose.MATERIAL
+          && item.materialCode() != null && !item.materialCode().isBlank() && !MonthlyDrawingPurchasePrices.isPurchase(item))
+        groups.computeIfAbsent(item.organization(), key -> new LinkedHashSet<>()).add(item.materialCode());
+    }
+    var selected = new LinkedHashSet<Item>();
+    groups.forEach((org, codes) -> {
+      var drawings = specifications.drawingNumbers(context, org, codes);
+      for (var item : items) {
+        if (!org.equals(item.organization()) || !codes.contains(item.materialCode())) continue;
+        var numbers = drawings.get(item.materialCode());
+        if (numbers != null && numbers.stream().anyMatch(drawing -> specifications.hasHouseholdDrawing(context, drawing)))
+          selected.add(item);
+      }
+    });
+    if (selected.isEmpty()) return initial;
+    // A same-drawing whole-purchase price may cut children only if the direct material chain truly missed.
+    var full = read(context, selected);
+    var values = new LinkedHashMap<>(initial.values());
+    var candidates = new LinkedHashMap<>(initial.candidates());
+    full.values().forEach((item, match) -> {
+      if (match.request().drawingUse() != null
+          && match.candidate().selection().fact().type() == MonthlyAdoptionPlan.PricingType.HOUSEHOLD_INQUIRY) {
+        MonthlyDrawingPurchasePrices.addCandidate(match.request(), full.candidates(), candidates);
+        values.put(item, match);
+      }
+    });
+    return new Batch(values, initial.problems(), candidates);
+  }
+
+  private Batch drawingPurchaseHousehold(Context context, Collection<Item> items) {
     if (!MonthlyDrawingPurchasePrices.hasPurchases(items)) return ordinaryHousehold(context,items);
     var drawing = items.stream().filter(MonthlyDrawingPurchasePrices::isPurchase).toList();
     var other = items.stream().filter(item -> !MonthlyDrawingPurchasePrices.isPurchase(item)).toList();

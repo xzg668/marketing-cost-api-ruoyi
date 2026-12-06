@@ -81,6 +81,22 @@ class TechnicalDataSubmissionRemarkTest {
     assertThat(remarks.generateBrief("P1", submission)).contains("工装" + fee, "模具" + fee, "认证" + fee, "折旧" + fee);
   }
 
+  @Test void frozenFeeOnlyProfileNeedsOnlyTheFourAmountsInBothOaSummaries() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"PROFILE\"]");
+    var root = tree(submission);
+    ((ObjectNode) root.path("details")).remove("productProperty");
+    var supplements = (ObjectNode) root.path("supplements");
+    var facts = supplements.putObject("sources").putArray("modules");
+    facts.addObject().put("moduleType", "PROFILE").put("reasonCode", "JJB_PRODUCT_FEES_REQUESTED");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("P1", submission)).contains("工装1.2", "认证2.3", "折旧").doesNotContain("属性");
+    assertThat(remarks.generateBrief("P1", submission)).contains("模具0", "认证2.3").doesNotContain("属性");
+    facts.removeAll();
+    submission.setContentSnapshotJson(root.toString());
+    assertThatThrownBy(() -> remarks.generate("P1", submission)).isInstanceOf(IllegalArgumentException.class);
+  }
+
   @Test void rendersAllNineModulesFromTheProductionSnapshotFormat() throws Exception {
     var submission = fixture();
     String result = remarks.generate("1053900000078", submission);

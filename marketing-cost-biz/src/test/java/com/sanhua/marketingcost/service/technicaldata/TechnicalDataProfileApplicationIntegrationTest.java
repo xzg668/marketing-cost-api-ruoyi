@@ -173,7 +173,7 @@ class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(frozen.getContentSnapshotJson()).contains("unitMouldFee", "0.3").doesNotContain("\"moduleType\":\"SALARY\"");
   }
 
-  @Test void absentLegacyFeeJsonDoesNotBlockSubmissionAndAdminCannotAccessProfileDraft() {
+  @Test void adminCanReadTheAssignedDraftWithoutSubmittingForItsOwner() {
     var product = fixture();
     var saved = profiles.save(product.id(), update(false, null, null, null, 0), TECH);
     // Legacy PROFILE has no fee object; its required product data remains valid.
@@ -185,10 +185,18 @@ class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> validation.validate(taskId(product), 101L, ADMIN))
         .isInstanceOfSatisfying(TechnicalDataTaskException.class, error -> assertThat(error.code()).isEqualTo(TechnicalDataTaskErrorCode.FORBIDDEN));
     var adminView = tasks.detail(taskId(product), ADMIN).products().getFirst();
-    // Admin retains the current draft identity for salary maintenance, while PROFILE stays private.
     assertThat(adminView.productStatus()).isEqualTo("EDITING");
     assertThat(adminView.currentEditVersionId()).isEqualTo(saved.versionId());
-    assertThat(adminView.profile().versionId()).isNull();
+    assertThat(adminView.profile().versionId()).isEqualTo(saved.versionId());
+    var quoter = actor(109L, "报价员", "ingest:quote:cost-run:execute");
+    var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("quoter", null);
+    authentication.setDetails(java.util.Map.of("businessUnitType", "COMMERCIAL"));
+    var security = org.springframework.security.core.context.SecurityContextHolder.getContext();
+    var original = security.getAuthentication();
+    try {
+      security.setAuthentication(authentication);
+      assertThat(tasks.detail(taskId(product), quoter).products().getFirst().profile().versionId()).isNull();
+    } finally { security.setAuthentication(original); }
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, taskId(product))).isZero();
   }
 

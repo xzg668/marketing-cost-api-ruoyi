@@ -80,6 +80,20 @@ class TechnicalDataCostingSourcesTest {
     assertThat(source.product().getId()).isEqualTo(20L);
   }
 
+  @Test void oneTechniciansSubmissionDoesNotActivateOptionalFeesOrBlockOrdinaryCosting() {
+    var pendingFees = new TechnicalDataSourceFact(TechnicalDataModuleType.PROFILE,
+        TechnicalDataAvailability.MISSING, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,
+        "本单费用", "JJB_PRODUCT_FEES:10:2026-09", java.time.LocalDateTime.now());
+    when(publicSources.checkDataSources(any())).thenReturn(List.of(pendingFees));
+    var pending = owner("PROFILE", "COMMERCIAL", "2026-09");
+    when(shared.requestedFees(10L, "2026-09")).thenReturn(pending);
+    task.setOaFormId(1L);
+    task.setTaskStatus("PENDING");
+    var selection = service.select(10L, "2026-09");
+    selection.requireReady();
+    assertThat(selection.sources()).isEmpty();
+  }
+
   @Test void publicQueryErrorMustNotFallBackToApprovedSupplement() {
     fact("PACKAGE", TechnicalDataAvailability.ERROR);
     assertThatThrownBy(() -> service.select(10L,"2026-09").requireReady())

@@ -75,8 +75,71 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     child2 = node("T2", "P", "C", 2, "/" + key + "-T2/" + key + "-P/" + key + "-C/", "0.5", "1");
   }
 
+  @Test void aSharedPackageCodeBypassesTheLimitOnBroadFinishedProductSearches() {
+    for (int i = 0; i < 100; i++) {
+      String top = "Z" + i;
+      String rootPath = "/" + key + "-" + top + "/";
+      node(top, top, top, 0, rootPath, "1", "1");
+      node(top, top, "P", 1, rootPath + key + "-P/", "1", "1");
+    }
+    assertThatThrownBy(() -> service.references(productId, key, WANG)).hasMessageContaining("结果较多");
+    assertThat(service.references(productId, key + "-P", WANG).components()).singleElement()
+        .satisfies(row -> assertThat(row.sources()).singleElement()
+            .satisfies(source -> assertThat(source.evidence().parentNodeId()).isEqualTo(parent1)));
+  }
+
+  @Test void exactPackageCodeSelectsOneUsableSourceAndOnlyItsDirectChildren() {
+    var code = key + "-P";
+    var component = service.references(productId, " " + code + " ", WANG).components();
+    assertThat(component).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo(code);
+      assertThat(row.sources()).singleElement().satisfies(source -> {
+        assertThat(source.evidence().parentNodeId()).isEqualTo(parent1);
+        assertThat(source.children()).singleElement().satisfies(child -> {
+          assertThat(child.materialNo()).isEqualTo(key + "-C");
+          assertThat(child.quantity()).isEqualByComparingTo("0.5");
+        });
+      });
+    });
+    var child = hierarchy.selectById(child1); child.setEffectiveTo(LocalDate.of(2026, 8, 31)); hierarchy.updateById(child);
+    var alternate = service.references(productId, code, WANG).components().getFirst().sources();
+    assertThat(alternate).singleElement().satisfies(source -> assertThat(source.evidence().parentNodeId()).isEqualTo(parent2));
+    assertThat(service.save(productId, reference(alternate.getFirst(), "2"), WANG).issues()).isEmpty();
+  }
+
+  @Test void finishedProductCodeAndSharedExactModelSelectOneProductsPackaging() {
+    String model = key + "-SHARED";
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=? WHERE material_code IN (?,?)",
+        model, key + "-T1", key + "-T2");
+    for (var query : List.of(key + "-T2", (key + "-T2").toLowerCase(java.util.Locale.ROOT), model)) {
+      var row = service.references(productId, query, WANG).components().getFirst();
+      assertThat(row.materialNo()).isEqualTo(key + "-P");
+      assertThat(row.sources()).singleElement().satisfies(source -> {
+        assertThat(source.evidence().parentNodeId()).isEqualTo(query.equals(model) ? parent1 : parent2);
+        assertThat(source.children()).singleElement().satisfies(child -> assertThat(child.materialNo()).isEqualTo(key + "-C"));
+      });
+    }
+    var child = hierarchy.selectById(child1);
+    child.setEffectiveTo(LocalDate.of(2026, 8, 31)); hierarchy.updateById(child);
+    assertThat(service.references(productId, model, WANG).components().getFirst().sources()).singleElement()
+        .satisfies(source -> assertThat(source.evidence().parentNodeId()).isEqualTo(parent2));
+    assertThat(service.references(productId, key + "-T1", WANG).components()).isEmpty();
+  }
+
+  @Test void exactFinishedProductWithoutPackagingCannotBorrowAPartialModelMatch() {
+    String model = key + "-ABC";
+    material("EMPTY", "待补成品", "成品", "只");
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=?, main_category_code='1001' WHERE material_code=?",
+        model, key + "-EMPTY");
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=? WHERE material_code=?", model + "-B", key + "-T2");
+    assertThat(service.references(productId, model, WANG).components()).isEmpty();
+    assertThat(service.references(productId, model + "-B", WANG).components()).hasSize(1);
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=? WHERE material_code=?", key + "-EMPTY", key + "-T2");
+    assertThat(service.references(productId, key + "-EMPTY", WANG).components()).isEmpty();
+  }
+
   @Test void realBomGroupsComponentButPreservesEachProductQuantityAndIgnoresExpiredOrOtherOrganization() {
-    var components = service.references(productId, key + "-P", WANG).components();
+    var components = service.references(productId, key, WANG).components();
     assertThat(components).hasSize(1);
     assertThat(components.getFirst().sources()).hasSize(2).extracting(s -> s.evidence().parentQuantity())
         .usingComparatorForType(BigDecimal::compareTo, BigDecimal.class).containsExactly(new BigDecimal("1"), new BigDecimal("2"));
@@ -86,7 +149,7 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(children).hasSize(2).allSatisfy(row -> assertThat(row.source().parentMaterialNo()).isEqualTo(key + "-P"));
     assertThat(service.children(productId, key + "-T1", WANG)).isEmpty();
     var parent = hierarchy.selectById(parent2); parent.setEffectiveTo(LocalDate.of(2026, 8, 31)); hierarchy.updateById(parent);
-    assertThat(service.references(productId, key + "-P", WANG).components().getFirst().sources()).hasSize(1);
+    assertThat(service.references(productId, key, WANG).components().getFirst().sources()).hasSize(1);
     assertThatThrownBy(() -> service.save(productId, reference(components.getFirst().sources().get(1), "2"), WANG)).hasMessageContaining("失效");
     var foreign = hierarchy.selectById(parent1); foreign.setPriceOrgCode("220"); hierarchy.updateById(foreign);
     assertThatThrownBy(() -> service.save(productId, reference(components.getFirst().sources().get(0), "1"), WANG)).hasMessageContaining("不属于本次组织");
@@ -144,7 +207,7 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
   @Test void samePackageOwnBomGroupsDespiteDifferentFinishedProductVersions() {
     var parent = hierarchy.selectById(parent2);
     parent.setBomVersion("F004"); hierarchy.updateById(parent);
-    var components = service.references(productId, key + "-P", WANG).components();
+    var components = service.references(productId, key, WANG).components();
     assertThat(components).hasSize(1);
     assertThat(components.getFirst().sources()).hasSize(2)
         .extracting(row -> row.evidence().bomVersion()).containsExactly("V1", "F004");
@@ -157,20 +220,20 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
   @Test void differentPackageOwnVersionsOrQuantitiesRemainSeparateChoices() {
     var child = hierarchy.selectById(child2);
     child.setBomVersion("PACKAGE-V2"); hierarchy.updateById(child);
-    assertThat(service.references(productId, key + "-P", WANG).components()).hasSize(2);
+    assertThat(service.references(productId, key, WANG).components()).hasSize(2);
     child.setBomVersion("V1"); child.setQtyPerParent(new BigDecimal("0.75")); hierarchy.updateById(child);
-    assertThat(service.references(productId, key + "-P", WANG).components()).hasSize(2);
+    assertThat(service.references(productId, key, WANG).components()).hasSize(2);
   }
 
   @Test void referenceOnlyUsesNodesInsideEffectiveRangeIncludingBoundaries() {
     var child = hierarchy.selectById(child2);
     child.setEffectiveFrom(LocalDate.of(2026, 9, 2)); hierarchy.updateById(child);
-    assertThat(service.references(productId, key + "-P", WANG).components().getFirst().sources())
+    assertThat(service.references(productId, key, WANG).components().getFirst().sources())
         .extracting(row -> row.evidence().parentNodeId()).containsExactly(parent1);
     child.setEffectiveFrom(LocalDate.of(2026, 9, 1)); child.setEffectiveTo(LocalDate.of(2026, 9, 1)); hierarchy.updateById(child);
-    assertThat(service.references(productId, key + "-P", WANG).components().getFirst().sources()).hasSize(2);
+    assertThat(service.references(productId, key, WANG).components().getFirst().sources()).hasSize(2);
     child.setEffectiveFrom(LocalDate.of(2026, 8, 1)); child.setEffectiveTo(LocalDate.of(2026, 8, 31)); hierarchy.updateById(child);
-    assertThat(service.references(productId, key + "-P", WANG).components().getFirst().sources())
+    assertThat(service.references(productId, key, WANG).components().getFirst().sources())
         .extracting(row -> row.evidence().parentNodeId()).containsExactly(parent1);
   }
 

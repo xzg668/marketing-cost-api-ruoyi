@@ -12,6 +12,22 @@ import org.apache.ibatis.annotations.Select;
 /** EasyData 写入的 {@code lp_bom_raw_hierarchy} 完整 BOM 层级事实只读访问层。 */
 @Mapper
 public interface BomRawHierarchyMapper extends BaseMapper<BomRawHierarchy> {
+  /** 先从组织／料号的覆盖索引取节点 ID，再按主键核实有效性。顺序决定等价子树的首选来源。 */
+  @Select("""
+      SELECT /*+ NO_MERGE(nodes) */ b.top_product_code, b.build_batch_id
+      FROM (
+        SELECT id FROM lp_bom_raw_hierarchy
+        WHERE price_org_code = #{priceOrgCode} AND material_code = #{materialCode}
+      ) nodes
+      JOIN lp_bom_raw_hierarchy b ON b.id = nodes.id
+      WHERE b.source_type = 'U9' AND b.bom_purpose = '主制造'
+        AND b.level > 0 AND b.bom_status = '已核准'
+        AND b.effective_from <= #{asOf} AND (b.effective_to IS NULL OR b.effective_to >= #{asOf})
+      ORDER BY b.top_product_code, b.path, b.id
+      """)
+  List<BomRawHierarchy> selectBareSubtreeSources(@Param("priceOrgCode") String priceOrgCode,
+      @Param("materialCode") String materialCode, @Param("asOf") LocalDate asOf);
+
   /** Only the finished product's direct U9 assembly lines can identify its bare body. */
   @Select("""
       <script>

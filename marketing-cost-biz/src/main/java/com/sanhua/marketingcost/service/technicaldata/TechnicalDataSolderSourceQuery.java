@@ -11,8 +11,9 @@ import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
 import com.sanhua.marketingcost.mapper.BomU9SourceMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.FormalBomReadService;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
-import java.time.YearMonth;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,6 +29,7 @@ import org.springframework.util.StringUtils;
 /** 查询完整适用 BOM 后自动筛选焊料；所有可编辑字段之外的值均从真实来源取得。 */
 @Service
 public class TechnicalDataSolderSourceQuery {
+  private static final LocalDate U9_OPEN_END = LocalDate.of(9999, 12, 31);
   private final FormalBomReadService formalBom;
   private final MaterialMasterRawMapper materials;
   private final BomRawHierarchyMapper hierarchy;
@@ -45,15 +47,17 @@ public class TechnicalDataSolderSourceQuery {
     var candidates = materials.selectOptionsByLatestBatchKeyword(query, null, organization(task), 31);
     if (candidates.size() > 30) throw new IllegalArgumentException("结果较多，请输入更具体的成品料号或型号");
     var result = new ArrayList<Reference>();
+    LocalDate effectiveDate = CostPricingPeriodUtils.currentPricingDate();
     for (var candidate : candidates) {
-      var source = reference(task, product, candidate.getMaterialCode());
+      var source = reference(task, product, candidate.getMaterialCode(), effectiveDate);
       if (source != null && !source.items().isEmpty()) result.add(source);
     }
     return List.copyOf(result);
   }
 
   public Reference require(QuoteTechTask task, QuoteTechProduct product, String materialNo, String fingerprint) {
-    var source = reference(task, product, text(materialNo, 64, "参考成品料号"));
+    var source = reference(task, product, text(materialNo, 64, "参考成品料号"),
+        CostPricingPeriodUtils.currentPricingDate());
     if (source == null || source.items().isEmpty()) throw new IllegalArgumentException("参考成品当前没有可用焊料，请重新查询");
     if (!Objects.equals(source.evidence().fingerprint(), fingerprint)) throw conflict("参考 BOM 或焊料档案已变化，请重新查询；本次输入仍保留");
     return source;
@@ -81,10 +85,9 @@ public class TechnicalDataSolderSourceQuery {
     return lookup.material();
   }
 
-  private Reference reference(QuoteTechTask task, QuoteTechProduct product, String code) {
+  private Reference reference(QuoteTechTask task, QuoteTechProduct product, String code, LocalDate effectiveDate) {
     var org = MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode()).toQuoteDataOrganization();
-    var bom = formalBom.readReference(code, product.getAccountingMonth(), null,
-        YearMonth.parse(product.getAccountingMonth()).atDay(1), org);
+    var bom = formalBom.readReference(code, product.getAccountingMonth(), null, effectiveDate, org);
     if (bom == null) throw new IllegalStateException("正式 BOM 查询未返回结果");
     if (!bom.found()) {
       if (bom.gapMessage() != null && bom.gapMessage().contains("未在 lp_bom_raw_hierarchy 找到正式 BOM")) return null;
@@ -151,7 +154,7 @@ public class TechnicalDataSolderSourceQuery {
     for (BomRawHierarchy node : nodes) {
       if (!"U9".equals(node.getSourceType())
           || !StringUtils.hasText(node.getSourceImportBatchId())) continue;
-      U9BomLineKey key = U9BomLineKey.from(node);
+      U9BomLineKey key = U9BomLineKey.from(node, U9_OPEN_END);
       SourceScope scope = new SourceScope(node.getSourceImportBatchId(), key.priceOrgCode());
       parentsByScope.computeIfAbsent(scope, ignored -> new LinkedHashSet<>())
           .add(key.parentMaterialNo());
@@ -165,7 +168,7 @@ public class TechnicalDataSolderSourceQuery {
           .in(BomU9Source::getParentMaterialNo, entry.getValue()));
       if (rows == null) throw new IllegalStateException("U9 单层 BOM 查询未返回结果");
       for (BomU9Source row : rows) {
-        ScopedLineKey key = new ScopedLineKey(scope, U9BomLineKey.from(row));
+        ScopedLineKey key = new ScopedLineKey(scope, U9BomLineKey.from(row, U9_OPEN_END));
         if (result.putIfAbsent(key, row) != null) {
           throw new IllegalStateException("U9 单层 BOM 存在重复业务行：" + key.lineKey());
         }
@@ -178,7 +181,7 @@ public class TechnicalDataSolderSourceQuery {
       BomRawHierarchy node, Map<ScopedLineKey, BomU9Source> original) {
     if (!"U9".equals(node.getSourceType())
         || !StringUtils.hasText(node.getSourceImportBatchId())) return null;
-    U9BomLineKey key = U9BomLineKey.from(node);
+    U9BomLineKey key = U9BomLineKey.from(node, U9_OPEN_END);
     return original.get(new ScopedLineKey(
         new SourceScope(node.getSourceImportBatchId(), key.priceOrgCode()), key));
   }

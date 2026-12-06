@@ -32,7 +32,7 @@ public class CmsMaterialScrapRefController {
     this.queryService = queryService;
   }
 
-  @PreAuthorize("@ss.hasPermi('cms:cost:import')")
+  @PreAuthorize("@ss.hasPermi('cms:cost:import') or (@ss.hasPermi('cms:scrap-ref:import') and (#businessUnitType == null or #businessUnitType == T(com.sanhua.marketingcost.security.BusinessUnitContext).getCurrentBusinessUnitType()))")
   @PostMapping("/import")
   public CommonResult<CmsMaterialScrapRefImportResponse> importExcel(
       @RequestPart("file") MultipartFile file,

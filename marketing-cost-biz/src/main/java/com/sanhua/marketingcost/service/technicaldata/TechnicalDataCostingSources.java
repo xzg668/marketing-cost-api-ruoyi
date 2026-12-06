@@ -136,6 +136,16 @@ public class TechnicalDataCostingSources {
     List<Issue> issues = new ArrayList<>();
     for (var fact : facts) {
       String type = fact.moduleType().name();
+      if (fact.moduleType() == TechnicalDataModuleType.PROFILE && fact.availability() == TechnicalDataAvailability.MISSING) {
+        var owner = shared.effectiveRequestedFees(itemId, month);
+        if (owner != null) {
+          // 费用、属性可来自不同提交版本。仅已生效的本行费用参与核算。
+          var source = requireSource(context, owner);
+          selected.put("PRODUCT_FEES", new Source("PRODUCT_FEES", source.task(), source.product(),
+              source.version(), source.moduleVersionId()));
+        }
+        if (TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(fact.reasonCode())) continue;
+      }
       if (fact.availability() == TechnicalDataAvailability.AVAILABLE) continue;
       if (fact.availability() != TechnicalDataAvailability.MISSING) {
         issues.add(new Issue(type, "TECH_DATA_SOURCE_NOT_CONFIRMED", fact.reason()));
@@ -154,6 +164,11 @@ public class TechnicalDataCostingSources {
       }
     }
     return new Selection(context, selected, facts, issues);
+  }
+
+  TechnicalDataSourceFact previewFeeProfile(Long itemId, String month) {
+    return publicSources.previewDataSources(context(itemId, month), Set.of(TechnicalDataModuleType.PROFILE))
+        .stream().filter(fact -> fact.moduleType() == TechnicalDataModuleType.PROFILE).findFirst().orElseThrow();
   }
 
   /** 本任务准备阶段可读取图库和补录数量；跨报价仍须原任务全部提交且财务确认。 */

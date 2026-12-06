@@ -42,6 +42,18 @@ public interface ElectronicDrawingSourceNodeMapper
       @Param("status") String status, @Param("itemNo") String itemNo, @Param("code") String code,
       @Param("actor") String actor, @Param("now") LocalDateTime now);
 
+  @Update("""
+      UPDATE lp_electronic_drawing_source_node n JOIN lp_quote_bom_supplement_version v ON v.id=n.supplement_version_id
+      SET n.source_name=#{name}, n.qty=#{qty}, n.quantity_unit=#{unit}, n.technical_item_no=#{number},
+          n.resolved_material_code=#{code}, n.resolved_by=IF(#{code} IS NULL,NULL,#{actor}),
+          n.resolved_at=IF(#{code} IS NULL,NULL,#{now}), n.updated_at=#{now}
+      WHERE n.id=#{id} AND v.id=#{version} AND v.version_status='DRAFT'
+        AND n.match_status='TECH_PURCHASE' AND n.parent_source_sequence=#{parent}
+      """)
+  int updateRecipeComponent(@Param("id") long id, @Param("version") long version, @Param("parent") String parent,
+      @Param("number") String number, @Param("code") String code, @Param("name") String name, @Param("qty") java.math.BigDecimal qty,
+      @Param("unit") String unit, @Param("actor") String actor, @Param("now") LocalDateTime now);
+
   /** 只更新解析字段；来源字段没有出现在 SQL 中，并且仅草稿版本允许更新。 */
   @Update("""
       UPDATE lp_electronic_drawing_source_node source_node

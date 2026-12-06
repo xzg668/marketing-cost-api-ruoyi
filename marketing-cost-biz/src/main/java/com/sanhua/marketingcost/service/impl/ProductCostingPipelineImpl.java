@@ -27,6 +27,7 @@ import com.sanhua.marketingcost.service.costing.ProductCostingFailurePolicy;
 import com.sanhua.marketingcost.service.costing.ProductCostingSuccessLookup;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAvailability;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModules;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -514,7 +515,12 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
                     com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.ModuleSource
                         ::moduleType)
                 .toList();
-        if (gaps.stream().allMatch(gap -> supplied.contains(gap.moduleType()))) return null;
+        boolean allSupplied = gaps.stream().allMatch(gap -> {
+          boolean feeRequest = "PROFILE".equals(gap.moduleType())
+              && TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(gap.reasonCode());
+          return supplied.contains(feeRequest ? "PRODUCT_FEES" : gap.moduleType());
+        });
+        if (allSupplied) return null;
       }
     }
     var result =

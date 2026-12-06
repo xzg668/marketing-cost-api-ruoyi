@@ -41,17 +41,19 @@ public class TechnicalDataProfileApplicationServiceImpl
   @Override
   public java.util.List<String> validateCurrent(QuoteTechProduct product, QuoteTechDataVersion version) {
     var issues=new java.util.ArrayList<String>();
-    if(!java.util.Set.of("标准品","非标品").contains(java.util.Objects.toString(version.getProductProperty(),"")))
+    boolean feesOnly = sharedModules.isRequestedFeeProduct(product);
+    if(!feesOnly && !java.util.Set.of("标准品","非标品").contains(java.util.Objects.toString(version.getProductProperty(),"")))
       issues.add("产品属性必须为标准品或非标品");
     TechnicalDataProductFeeRules.validate(contentCodec.productFees(version)).forEach(issue->issues.add(issue.message()));
-    if(!reuse.unchanged(product,version,"PROFILE")) issues.addAll(plateMaterials.validateCurrent(product,version));
+    if(!feesOnly && !reuse.unchanged(product,version,"PROFILE")) issues.addAll(plateMaterials.validateCurrent(product,version));
     return java.util.List.copyOf(issues);
   }
 
   @Override
   public Prepared previewInput(QuoteTechProduct product,TechnicalDataProfileUpdateRequest request) {
-    var command=normalize(product.getId(),request);
-    var material=plateMaterials.save(product,request.getPlateMaterial(),request.getExpectedPlateMaterialRevision());
+    boolean feesOnly = sharedModules.isRequestedFeeProduct(product);
+    var command=normalize(product.getId(),request,feesOnly);
+    var material=feesOnly ? null : plateMaterials.save(product,request.getPlateMaterial(),request.getExpectedPlateMaterialRevision());
     return new Prepared(command.productProperty(),command.fees(),material);
   }
 
@@ -63,35 +65,38 @@ public class TechnicalDataProfileApplicationServiceImpl
       TechnicalDataProfileUpdateRequest request,
       TechnicalDataActor actor) {
     requireActor(actor);
-    Command command = normalize(productId, request);
+    if (productId == null || productId <= 0) throw invalid("productId必须大于0");
+    if (request == null) throw invalid("请求体不能为空");
 
-    QuoteTechProduct found = repository.findProduct(command.productId())
+    QuoteTechProduct found = repository.findProduct(productId)
         .orElseThrow(() -> error(
             TechnicalDataTaskErrorCode.PRODUCT_NOT_FOUND, "技术资料产品不存在"));
     QuoteTechTask task = repository.lockTask(found.getTaskId())
         .orElseThrow(() -> error(TechnicalDataTaskErrorCode.TASK_NOT_FOUND, "技术资料任务不存在"));
-    QuoteTechProduct product = repository.lockProduct(command.productId()).orElseThrow();
+    QuoteTechProduct product = repository.lockProduct(productId).orElseThrow();
     if (product.getCurrentEditVersionId() != null) repository.lockVersion(product.getCurrentEditVersionId()).orElseThrow();
     requireEditable(task, product, actor);
     if (!Integer.valueOf(2).equals(product.getContentSchemaVersion())) {
       throw forbidden("历史补录版本仅可查看，请通过当前产品核算检查进入新补录流程");
     }
-    if (!Objects.equals(product.getRowVersion(), command.expectedVersion())) {
-      throw conflict(product.getRowVersion());
-    }
-
     QuoteTechModule profileModule = repository.lockProfileModule(product.getId())
         .orElseThrow(() -> error(
             TechnicalDataTaskErrorCode.PERSISTENCE_CONFLICT, "产品缺少PROFILE模块"));
     if (!actor.canEditModule(task, profileModule)) {
       throw forbidden("当前产品资料模块未分派给本人，或 OA 分派尚未确认");
     }
+    boolean feesOnly = TechnicalDataSharedModules.isRequestedFeeModule(profileModule);
+    Command command = normalize(productId, request, feesOnly);
+    if (!Objects.equals(product.getRowVersion(), command.expectedVersion())) {
+      throw conflict(product.getRowVersion());
+    }
+
     sharedModules.requireOwnership(productId, "PROFILE");
-    if (reuse.save(product, profileModule, request, actor.userId())) {
+    if (!feesOnly && reuse.save(product, profileModule, request, actor.userId())) {
       var saved = repository.lockVersion(product.getCurrentEditVersionId()).orElseThrow();
       return response(product, saved, command.expectedVersion() + 1, saved.getUpdatedAt());
     }
-    PlateMaterialSnapshot plateMaterial = plateMaterials.save(product, request.getPlateMaterial(),
+    PlateMaterialSnapshot plateMaterial = feesOnly ? null : plateMaterials.save(product, request.getPlateMaterial(),
         request.getExpectedPlateMaterialRevision());
     LocalDateTime now = LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     QuoteTechDataVersion draft = product.getCurrentEditVersionId() == null
@@ -159,10 +164,10 @@ public class TechnicalDataProfileApplicationServiceImpl
     }
     int draftVersion = draft.getRowVersion();
     draft.setProductModel(snapshotFactory.readProfile(product.getSourceSnapshotJson()).productModel());
-    draft.setProductProperty(command.productProperty());
+    if (command.productProperty() != null) draft.setProductProperty(command.productProperty());
     draft.setNewProductFlag(Boolean.TRUE.equals(snapshotFactory.readProfile(product.getSourceSnapshotJson()).newProduct()) ? 1 : 0);
     draft.setProductFeesJson(contentCodec.productFeesJson(command.fees()));
-    draft.setPlateMaterialJson(contentCodec.plateMaterialJson(plateMaterial));
+    if (command.productProperty() != null) draft.setPlateMaterialJson(contentCodec.plateMaterialJson(plateMaterial));
     draft.setUpdatedBy(actor.userId());
     if (repository.updateDraftProfile(draft, draftVersion, now) != 1) {
       throw conflict(product.getRowVersion());
@@ -183,15 +188,15 @@ public class TechnicalDataProfileApplicationServiceImpl
 
   }
 
-  private Command normalize(Long productId, TechnicalDataProfileUpdateRequest request) {
+  private Command normalize(Long productId, TechnicalDataProfileUpdateRequest request, boolean feesOnly) {
     if (productId == null || productId <= 0) throw invalid("productId必须大于0");
     if (request == null) throw invalid("请求体不能为空");
     if (!request.getUnknownFields().isEmpty()) {
       throw invalid("OA只读字段或未知字段不能修改："
           + String.join(",", request.getUnknownFields().keySet()));
     }
-    String property = request.getProductProperty();
-    if (!"标准品".equals(property) && !"非标品".equals(property)) {
+    String property = feesOnly ? null : request.getProductProperty();
+    if (!feesOnly && !"标准品".equals(property) && !"非标品".equals(property)) {
       throw invalid("产品属性只能为标准品或非标品");
     }
     ProductFees fees;

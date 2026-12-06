@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 
 /** 将技术版本的单件制造输入绑定到真实图库节点路径，供既有结算和制造件计算共同读取。 */
@@ -32,7 +33,7 @@ public class TechnicalManufacturingInputs {
   }
 
   public Map<String, Input> byParentPath(Long itemId, String month) {
-    var selected = sources.preparationSources(itemId, month);
+    var selected = sources.preparationSources(itemId, month, Set.of("DRAWING_BOM", "MANUFACTURING"));
     return byParentPath(itemId,month,selected);
   }
 

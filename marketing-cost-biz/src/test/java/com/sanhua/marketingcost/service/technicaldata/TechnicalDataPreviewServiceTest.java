@@ -120,10 +120,21 @@ class TechnicalDataPreviewServiceTest {
     assertThat(result.modules()).filteredOn(m->m.type()==TechnicalDataModuleType.PRICE).singleElement().satisfies(m->assertThat(m.state()).isEqualTo(State.ERROR));
     assertThat(result.technicalReadiness()).isEqualTo(Readiness.INCOMPLETE);
   }
+  @Test void readsPublicSourcesOnceAndReturnsIdenticalRevisionsWhenItMustRetryIndividually() {
+    var types = java.util.EnumSet.complementOf(java.util.EnumSet.of(TechnicalDataModuleType.PRICE));
+    when(sources.previewDataSources(any())).thenReturn(types.stream()
+        .map(type -> fact(type, TechnicalDataAvailability.MISSING, type.name())).toList());
+    var grouped = service.preview(10L, request(null, null), actor);
+    verify(sources).previewDataSources(any(), eq(types));
+    verify(sources, times(1)).previewDataSources(any(), any());
+    doThrow(new IllegalStateException("group read failed")).when(sources).previewDataSources(any(), eq(types));
+    var retried = service.preview(10L, request(null, null), actor);
+    assertThat(retried).isEqualTo(grouped);
+  }
   @Test void aFailedPublicModuleDoesNotReplaceKnownFactsInOtherModules() {
     when(sources.previewDataSources(any())).thenReturn(List.of(fact(TechnicalDataModuleType.SALARY,TechnicalDataAvailability.MISSING,"salary")));
     doThrow(new org.springframework.dao.DataAccessResourceFailureException("broken packaging source"))
-        .when(sources).previewDataSources(any(),eq(Set.of(TechnicalDataModuleType.PACKAGE)));
+        .when(sources).previewDataSources(any(),argThat(types -> types.contains(TechnicalDataModuleType.PACKAGE)));
     var result=service.preview(10L,request(null,null),actor);
     assertThat(result.modules()).filteredOn(m->m.type()==TechnicalDataModuleType.PACKAGE).singleElement().satisfies(m->assertThat(m.state()).isEqualTo(State.ERROR));
     assertThat(result.modules()).filteredOn(m->m.type()==TechnicalDataModuleType.SALARY).singleElement().satisfies(m->assertThat(m.state()).isEqualTo(State.MISSING));

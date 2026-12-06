@@ -140,6 +140,9 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
         WHERE c.material_code IS NOT NULL AND c.price_org_code IS NOT NULL
       """;
 
+  @Autowired
+  private com.sanhua.marketingcost.mapper.FinanceDirectWageMapper financeWages;
+
   private final JdbcTemplate jdbcTemplate;
   static final String ALTERNATIVE_SELECTION_SQL = "SELECT price_org_code,alternative_group_key,standard_material_code,"
       + "selected_material_code,selection_version,selection_status FROM lp_quote_bom_alternative_selection"
@@ -265,6 +268,22 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
     append(canonical, "sources", sourceRevision);
     String productCode = com.sanhua.marketingcost.util.QuoteProductIdentityUtils.resolveCostingCode(item);
+    if (pricingMonth != null && productCode != null) {
+      int year = java.time.YearMonth.parse(pricingMonth).getYear();
+      String unit = org.springframework.util.StringUtils.hasText(item.getBusinessUnitType())
+          ? item.getBusinessUnitType() : form.getBusinessUnitType();
+      var correction = financeWages == null ? null : financeWages.latestCorrection(productCode, year, unit);
+      if (correction != null && correction.active()) {
+        append(canonical, "financeDirectWageOverride", List.of(correction.id(), correction.revision()));
+      } else {
+        var manual = jdbcTemplate.queryForList("""
+            SELECT w.id,w.revision FROM lp_finance_direct_wage w WHERE w.product_code=? AND w.cost_year=?
+            AND NOT EXISTS (SELECT 1 FROM cms_cost_source_effective e WHERE e.parent_code=w.product_code
+              AND e.cost_year=w.cost_year AND e.source_type='SALARY_DIRECT' AND e.business_unit_type=?)
+            """, productCode, year, unit);
+        if (!manual.isEmpty()) append(canonical, "financeDirectWage", manual);
+      }
+    }
     if (oemProducts != null) {
       String unit = item.getBusinessUnitType() == null || item.getBusinessUnitType().isBlank()
           ? form.getBusinessUnitType() : item.getBusinessUnitType();

@@ -6,7 +6,7 @@ import java.util.Objects;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** 工作草稿仅本人可见；其他查看人只读取已成功送审的模块版本。 */
+/** 办理人和有权查看本任务的系统管理员可以查看当前草稿。其他查看人沿用送审版本。 */
 @Component
 public class TechnicalDataReadPolicy {
 
@@ -32,6 +32,14 @@ public class TechnicalDataReadPolicy {
     );
   }
 
+  private boolean canInspectModuleDraft(QuoteTechModule module, TechnicalDataActor actor) {
+    if (actor == null || !actor.admin() || module.getCurrentVersionId() == null
+        || !Integer.valueOf(1).equals(module.getRequiredFlag())
+        || !java.util.Set.of("PENDING", "EDITING", "READY", "RETURNED").contains(module.getModuleStatus())) return false;
+    var task = task(module.getProductId());
+    return actor.canAccessTask(task) && Integer.valueOf(1).equals(task.getActiveFlag());
+  }
+
   public Long version(
     QuoteTechProduct product,
     QuoteTechModule module,
@@ -43,7 +51,7 @@ public class TechnicalDataReadPolicy {
       ? module.getCurrentVersionId() != null
         ? module.getCurrentVersionId()
         : product.getCurrentEditVersionId()
-      : TechnicalDataAdminDirectSave.isPublished(task(product.getId()))
+      : canInspectModuleDraft(module, actor) || TechnicalDataAdminDirectSave.isPublished(task(product.getId()))
           ? module.getCurrentVersionId() : submittedVersion(product.getId(), module.getModuleType(), null);
     if (requested != null && !Objects.equals(requested, selected)) {
       Long submitted = submittedVersion(product.getId(), module.getModuleType(), requested);
@@ -59,7 +67,8 @@ public class TechnicalDataReadPolicy {
 
   /** 只处理查询对象，不写回数据库；隐藏草稿状态、参考内容及校验信息。 */
   public void project(QuoteTechModule module, Long selected, TechnicalDataActor actor) {
-    if (ownsDraft(module, actor)) return;
+    if (ownsDraft(module, actor) || canInspectModuleDraft(module, actor)
+        && Objects.equals(selected, module.getCurrentVersionId())) return;
     boolean pendingRevision = selected != null && !Objects.equals(selected, module.getCurrentVersionId())
         && java.util.Set.of("RETURNED", "EDITING", "READY").contains(module.getModuleStatus());
     projectReadOnly(module, selected);

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.controller;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActorProvider;
@@ -16,10 +17,13 @@ public class TechnicalDataPreviewController {
   private final TechnicalDataActorProvider actors;
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePreviewService prices;
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPreviewService bom;
+  private final QuoteModelBomProducts modelProducts;
   public TechnicalDataPreviewController(TechnicalDataPreviewService service,TechnicalDataActorProvider actors,
       com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPreviewService bom,
-      com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePreviewService prices) {
+      com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePreviewService prices,
+      QuoteModelBomProducts modelProducts) {
     this.service=service;this.actors=actors;this.bom=bom;this.prices=prices;
+    this.modelProducts = modelProducts;
   }
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck quoteDrawings;
@@ -29,7 +33,8 @@ public class TechnicalDataPreviewController {
   public CommonResult<com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck.Result> drawingMaterials(
       @PathVariable Long itemId, @RequestParam String oaNo, @RequestParam String accountingMonth,
       @RequestParam Long sourceVersionId, @RequestParam Integer taskVersion, @RequestParam(defaultValue="false") boolean prices) {
-    try { return CommonResult.success(quoteDrawings.read(itemId, oaNo, accountingMonth, sourceVersionId, taskVersion, prices, actors.current())); }
+    try { return CommonResult.success(modelProducts.duringPreview(() ->
+        quoteDrawings.read(itemId, oaNo, accountingMonth, sourceVersionId, taskVersion, prices, actors.current()))); }
     catch (TechnicalDataTaskException error) {
       return CommonResult.error(switch(error.code()) {
         case FORBIDDEN -> 403;
@@ -44,7 +49,7 @@ public class TechnicalDataPreviewController {
   @PreAuthorize("@ss.hasRole('admin') or @ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePreviewService.Result> prices(
       @PathVariable Long itemId,@RequestBody TechnicalDataPreviewRequest request) {
-    try { return CommonResult.success(prices.preview(itemId,request,actors.current())); }
+    try { return CommonResult.success(modelProducts.duringPreview(() -> prices.preview(itemId,request,actors.current()))); }
     catch (TechnicalDataTaskException error) {
       return CommonResult.error(switch(error.code()) {
         case FORBIDDEN -> 403;
@@ -58,7 +63,7 @@ public class TechnicalDataPreviewController {
   @PreAuthorize("@ss.hasRole('admin') or @ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPreviewService.Result> bom(
       @PathVariable Long itemId,@RequestBody TechnicalDataPreviewRequest request) {
-    try { return CommonResult.success(bom.preview(itemId,request,actors.current())); }
+    try { return CommonResult.success(modelProducts.duringPreview(() -> bom.preview(itemId,request,actors.current()))); }
     catch (TechnicalDataTaskException error) {
       return CommonResult.error(switch(error.code()) {
         case FORBIDDEN -> 403;
@@ -71,7 +76,7 @@ public class TechnicalDataPreviewController {
   @PostMapping
   @PreAuthorize("@ss.hasRole('admin') or @ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<TechnicalDataPreviewResponse> preview(@PathVariable Long itemId,@RequestBody TechnicalDataPreviewRequest request) {
-    try { return CommonResult.success(service.preview(itemId,request,actors.current())); }
+    try { return CommonResult.success(modelProducts.duringPreview(() -> service.preview(itemId,request,actors.current()))); }
     catch (TechnicalDataTaskException error) {
       return CommonResult.error(switch(error.code()) {
         case FORBIDDEN -> 403;

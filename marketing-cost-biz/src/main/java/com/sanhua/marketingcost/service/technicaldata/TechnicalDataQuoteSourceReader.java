@@ -164,7 +164,7 @@ public class TechnicalDataQuoteSourceReader {
         response.fingerprint(), response.checkedAt(), response.modules(), message, response.sharedModules());
   }
 
-  private Source check(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace) {
+  Source check(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace) {
     var inspection = inspect(form, item, month, workspace);
     store.save(workspace.getId(), inspection.source().check(), inspection.evidence());
     return inspection.source();

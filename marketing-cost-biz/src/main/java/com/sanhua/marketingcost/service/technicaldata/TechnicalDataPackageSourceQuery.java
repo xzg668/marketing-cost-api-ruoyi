@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 import org.springframework.stereotype.Service;
 import java.util.stream.Collectors;
 
@@ -76,16 +77,7 @@ public class TechnicalDataPackageSourceQuery {
   public record MaterialOption(String materialNo, String name, String model, String specification, String unit) {}
 
   public TechnicalDataPackageReferenceResponse references(QuoteTechTask task, QuoteTechProduct product, String keyword) {
-    var selected = new ArrayList<Source>();
-    String query = keyword(keyword);
-    for (String code : productCodes(task, product, query)) {
-      for (Source source : forProduct(task, product, code)) {
-        var e = source.evidence();
-        if (!matches(query, e.topProductCode(), e.topProductName(), e.topProductModel(), e.topProductSpecification(),
-            e.parentMaterialNo(), e.parentName(), e.parentModel(), e.parentSpecification())) continue;
-        selected.add(source);
-      }
-    }
+    var selected = referenceSources(task, product, keyword(keyword));
     if (selected.isEmpty()) return new TechnicalDataPackageReferenceResponse(List.of());
     var childIds = selected.stream().flatMap(source -> source.children().stream())
         .map(Child::sourceNodeId).distinct().toList();
@@ -100,6 +92,41 @@ public class TechnicalDataPackageSourceQuery {
       return new Component(entry.getKey(), e.parentMaterialNo(), e.parentName(), e.parentModel(),
           e.parentSpecification(), first.children().size(), List.copyOf(entry.getValue()));
     }).toList());
+  }
+
+  private List<Source> referenceSources(QuoteTechTask task, QuoteTechProduct product, String query) {
+    var organization = MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode());
+    var date = YearMonth.parse(product.getAccountingMonth()).atDay(1);
+    var componentProducts = search.exactComponentProducts(query, organization.getPriceOrgCode(), organization.getCode(),
+        task.getBusinessUnitType(), date);
+    if (!componentProducts.isEmpty()) {
+      return firstReference(task, product, componentProducts, e -> query.equalsIgnoreCase(e.parentMaterialNo()));
+    }
+    var finishedProducts = search.exactFinishedProducts(query, organization.getPriceOrgCode(), organization.getCode(),
+        task.getBusinessUnitType(), date);
+    if (!finishedProducts.isEmpty()) {
+      String first = finishedProducts.getFirst();
+      if (query.equalsIgnoreCase(first)) {
+        return forProduct(task, product, first).stream().limit(1).toList();
+      }
+      return firstReference(task, product, finishedProducts, e -> query.equalsIgnoreCase(e.topProductModel()));
+    }
+    var selected = new ArrayList<Source>();
+    for (String code : productCodes(task, product, query)) {
+      for (Source source : forProduct(task, product, code)) {
+        var e = source.evidence();
+        if (!matches(query, e.topProductCode(), e.topProductName(), e.topProductModel(), e.topProductSpecification(),
+            e.parentMaterialNo(), e.parentName(), e.parentModel(), e.parentSpecification())) continue;
+        selected.add(source);
+      }
+    }
+    return selected;
+  }
+
+  private List<Source> firstReference(QuoteTechTask task, QuoteTechProduct product, List<String> codes,
+      Predicate<Evidence> matches) {
+    return codes.stream().flatMap(code -> forProduct(task, product, code).stream())
+        .filter(source -> matches.test(source.evidence())).findFirst().stream().toList();
   }
 
   /** 展示按组件自身的有效 BOM 归组；每个成品的保存来源证据仍独立保留。 */

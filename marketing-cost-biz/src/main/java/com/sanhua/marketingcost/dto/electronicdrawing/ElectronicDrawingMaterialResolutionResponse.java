@@ -34,6 +34,9 @@ public record ElectronicDrawingMaterialResolutionResponse(
     items = items == null ? List.of() : List.copyOf(items);
   }
 
+  /** Per-parent quantity in the resolved material unit, as used by the pricing tree. */
+  public record PricingUsage(BigDecimal quantity, String unit, String issue) {}
+
   public record Item(
       Long sourceNodeId,
       Integer sourceRowNo,
@@ -59,7 +62,7 @@ public record ElectronicDrawingMaterialResolutionResponse(
       boolean canModify,
       String quantityUnit,
       Long correctedFromSourceNodeId,
-      List<U9Child> u9Children, List<U9Child> technicalChildren, String technicalItemNo) {
+      List<U9Child> u9Children, List<U9Child> technicalChildren, String technicalItemNo, PricingUsage pricingUsage) {
     public Item {
       u9Children = u9Children == null ? List.of() : List.copyOf(u9Children);
     }

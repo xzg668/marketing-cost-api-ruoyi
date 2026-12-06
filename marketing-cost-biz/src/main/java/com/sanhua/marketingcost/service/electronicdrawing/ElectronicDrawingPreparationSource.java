@@ -209,7 +209,16 @@ public class ElectronicDrawingPreparationSource {
       return new PreviewRows(preview(context, "ED_PREVIEW:" + context.sourceVersionId()),List.of());
     }
     if (context.sourceVersionId()!=null) {
-      if (savedInputs!=null) manufacturing=savedInputs.apply(context);
+      if (savedInputs != null) {
+        try {
+          manufacturing = savedInputs.apply(context);
+        } catch (ElectronicDrawingHybridBomException error) {
+          if (!ElectronicDrawingHybridBomException.MAPPING_INCOMPLETE.equals(error.code())) throw error;
+          var issue = new ElectronicDrawingHybridBomAssembler.PreviewIssue(null, null, error.code(),
+              error.getMessage() + "。请在「BOM补录」核实当前图库的制造件关系");
+          return new PreviewRows(List.of(), List.of(issue));
+        }
+      }
       var partial=hybrid.preview(context,manufacturing==null?List.of():manufacturing);
       var rows=partial.details().isEmpty()?List.<BomRawHierarchy>of():converter.preview(new PublicationContext(context.sourceVersionId(),context.quoteProductCode(),
           context.temporaryProductKey(),context.priceOrgCode(),context.businessUnitType(),context.accountingMonth()),"ED_PREVIEW:"+context.sourceVersionId(),partial.details());

@@ -6,6 +6,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.M
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Readiness;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,17 +31,7 @@ public class TechnicalDataPreviewService {
     var scope=contexts.read(itemId,request,actor);
     TechnicalDataPreviewInputCheck.validate(request.inputs(),scope.target().product());
     var context=scope.target().context();
-    var facts=new EnumMap<TechnicalDataModuleType,TechnicalDataSourceFact>(TechnicalDataModuleType.class);
-    // Each source has its own failure boundary: a failed dependency cannot erase other confirmed gaps.
-    for(var type:TechnicalDataModuleType.values()) {
-      if(type==TechnicalDataModuleType.PRICE) continue;
-      try { sources.previewDataSources(context,Set.of(type)).forEach(fact->facts.put(fact.moduleType(),fact)); }
-      catch(RuntimeException error) {
-        log.warn("technical source inspection failed: item={} module={}",itemId,type,error);
-        facts.put(type,new TechnicalDataSourceFact(type,TechnicalDataAvailability.ERROR,"SOURCE_QUERY_FAILED",
-            "当前资料来源读取失败，请重新核实",null,context.scanAt()));
-      }
-    }
+    var facts = readPublicFacts(context);
     var current=inputs.inspect(scope,request,actor);
     var plain=new TechnicalDataPreviewRequest(request.accountingMonth(),request.businessUnitType(),request.priceOrgCode(),
         request.productId(),request.expectedProductVersion(),null,request.inputs());
@@ -143,6 +134,28 @@ public class TechnicalDataPreviewService {
     return new TechnicalDataPreviewResponse(identity,inputRevision,sourceRevision,RULE_REVISION,
         json.dataFingerprint(List.of(inputRevision,sourceRevision,RULE_REVISION)),context.scanAt(),revised,sharedFacts,
         technical,financial,bom,price==null?List.of():price.demands());
+  }
+
+  private EnumMap<TechnicalDataModuleType, TechnicalDataSourceFact> readPublicFacts(QuoteBomReadContext context) {
+    var types = EnumSet.complementOf(EnumSet.of(TechnicalDataModuleType.PRICE));
+    var facts = new EnumMap<TechnicalDataModuleType, TechnicalDataSourceFact>(TechnicalDataModuleType.class);
+    try {
+      for (var fact : sources.previewDataSources(context, types)) facts.put(fact.moduleType(), fact);
+      return facts;
+    } catch (RuntimeException failure) {
+      log.warn("Grouped technical source inspection failed for item {}, retrying individual modules", context.oaFormItemId(), failure);
+    }
+    // Each retry uses its own read transaction so a failed source cannot hide other modules.
+    for (var type : types) {
+      try {
+        for (var fact : sources.previewDataSources(context, Set.of(type))) facts.put(fact.moduleType(), fact);
+      } catch (RuntimeException failure) {
+        log.warn("Technical source inspection failed for item {} module {}", context.oaFormItemId(), type, failure);
+        facts.put(type, new TechnicalDataSourceFact(type, TechnicalDataAvailability.ERROR, "SOURCE_QUERY_FAILED",
+            "当前资料来源读取失败，请重新核实", null, context.scanAt()));
+      }
+    }
+    return facts;
   }
 
   private void currentBomFacts(Map<TechnicalDataModuleType,TechnicalDataSourceFact> facts,

@@ -59,7 +59,7 @@ final class MonthlyDrawingPurchasePrices {
     return new Batch(values,issues,candidates);
   }
 
-  private static void addCandidate(MonthlyPriceRequest request, Map<MonthlyPriceRequest,Candidate> found,
+  static void addCandidate(MonthlyPriceRequest request, Map<MonthlyPriceRequest,Candidate> found,
       Map<MonthlyPriceRequest,Candidate> used) {
     var candidate=Objects.requireNonNull(found.get(request));
     var previous=used.putIfAbsent(request,candidate);

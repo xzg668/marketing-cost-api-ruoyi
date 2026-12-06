@@ -48,7 +48,7 @@ public class InquiryPriceController {
   }
 
   @PostMapping(value = "/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-  @PreAuthorize("@ss.hasPermi('price:inquiry:import')")
+  @PreAuthorize("@ss.hasAnyPermi('price:inquiry:import','price:inquiry:upload')")
   public CommonResult<InquiryWorkbookParser.Parsed> preview(
       @RequestParam MultipartFile file, @RequestParam String priceMonth)
       throws java.io.IOException {
@@ -57,7 +57,7 @@ public class InquiryPriceController {
   }
 
   @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-  @PreAuthorize("@ss.hasPermi('price:inquiry:import')")
+  @PreAuthorize("@ss.hasAnyPermi('price:inquiry:import','price:inquiry:upload')")
   @OperationLog(module = "询价", operationType = OperationType.IMPORT)
   public CommonResult<InquiryPriceService.Published> publish(
       @RequestParam MultipartFile file,

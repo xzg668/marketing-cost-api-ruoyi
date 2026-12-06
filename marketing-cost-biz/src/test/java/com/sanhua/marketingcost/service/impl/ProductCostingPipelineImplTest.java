@@ -31,6 +31,11 @@ import com.sanhua.marketingcost.mapper.QuoteCostRunVersionMapper;
 import com.sanhua.marketingcost.service.CostInputRevisionService;
 import com.sanhua.marketingcost.service.CostingAlgorithmVersionProvider;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSourceCheckResponse;
+import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAvailability;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataModuleRequirement;
 import com.sanhua.marketingcost.service.MaterialMasterSyncService;
 import com.sanhua.marketingcost.service.ProductCostingStateService;
 import com.sanhua.marketingcost.service.QuoteCostRunWorkbenchService;
@@ -64,6 +69,7 @@ class ProductCostingPipelineImplTest {
   private ProductCostingPipelineImpl pipeline;
   private OaFormMapper formMapper;
   private CostInputRevisionService revisionService;
+  private final EffectiveTechnicalDataQueryService effectiveData = mock(EffectiveTechnicalDataQueryService.class);
   private MaterialMasterSyncService syncService;
   private com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader
       technicalSources;
@@ -106,7 +112,7 @@ class ProductCostingPipelineImplTest {
                 workspaceService, itemMapper, versionMapper, algorithmVersion()),
             new ProductCostingFailurePolicy(),
             technicalSources,
-            mock(com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService.class),
+            effectiveData,
             guard);
     pipeline.setOaWorkflowAccess(
         mock(com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy.class));
@@ -815,6 +821,28 @@ class ProductCostingPipelineImplTest {
     assertThat(result.isReusedSuccess()).isFalse();
     assertThat(old.getStatus()).isEqualTo("SUCCESS");
     verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "JJB_PRODUCT_FEES_REQUESTED,PRODUCT_FEES,true",
+      "JJB_PRODUCT_FEES_REQUESTED,PROFILE,false",
+      "PUBLIC_MISSING,PRODUCT_FEES,false",
+      "PUBLIC_MISSING,PROFILE,true"
+  })
+  void costReadinessRequiresTheExactSourceOfTheRequestedProfile(String reason, String sourceType, boolean ready) {
+    stubReadyStages(0);
+    var gap = new TechnicalDataModuleRequirement("PROFILE", true, reason, "产品资料待确认",
+        TechnicalDataAvailability.MISSING, null, java.time.LocalDateTime.now());
+    when(technicalSources.afterCosting(any())).thenReturn(new TechnicalDataSourceCheckResponse(
+        11L, MONTH, "fee-check", gap.checkedAt(), List.of(gap), null, List.of()));
+    var source = new EffectiveTechnicalDataInput.ModuleSource(sourceType, 4L, 82L, 81L, "confirmed");
+    var input = new EffectiveTechnicalDataInput(4L, 82L, 1, MONTH, EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,
+        "confirmed", gap.checkedAt(), false, false, false, null, null, null,
+        List.of(), List.of(), List.of(), null, null, null, List.of(source), List.of());
+    when(effectiveData.resolve(11L, MONTH)).thenReturn(input);
+    var result = pipeline.execute(request(false));
+    assertThat(result.getPipelineStatus()).isEqualTo(ready ? "SUCCESS" : "BLOCKED");
   }
 
   private void salaryCheck(

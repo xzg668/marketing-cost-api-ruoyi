@@ -162,9 +162,12 @@ public class CostAmountCompositionService {
       var adoptedBase=decimal(evidence.sourceAmount()).subtract(decimal(evidence.excludedAmount())).setScale(6,RoundingMode.HALF_UP);
       calculation=evidence.sourceAmount()+" − "+evidence.excludedAmount()+" = "+number(adoptedBase)+" 元；"
           +number(adoptedBase)+" × "+number(rate==null?BigDecimal.ONE:rate)+" = "+number(reference)+" 元";
-    } else if (reference!=null) calculation="CMS来源合计 "+evidence.sourceAmount()+" − 本单剔除 "
-        +number(decimal(evidence.excludedAmount()))+" = 实际计入人工 "+number(reference)+" 元";
-    else if (base!=null && rate!=null && amount!=null) {
+    } else if (reference != null) {
+      boolean corrected = evidence.rows().stream().anyMatch(row ->
+          com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.OVERRIDE_TABLE.equals(row.get("sourceTable")));
+      calculation = (corrected ? "CMS与财务临时修正合计 " : "CMS来源合计 ") + evidence.sourceAmount()
+          + " − 本单剔除 " + number(decimal(evidence.excludedAmount())) + " = 实际计入人工 " + number(reference) + " 元";
+    } else if (base!=null && rate!=null && amount!=null) {
       var displayed=base.multiply(rate).setScale(6,RoundingMode.HALF_UP);
       calculation=number(base)+" × "+number(rate)+" = "+number(displayed)+" 元";
       if(displayed.compareTo(amount)!=0) calculation+="（保存金额 "+number(amount)+" 元；旧版保存参数的精度有限，不能据此覆盖保存金额）";

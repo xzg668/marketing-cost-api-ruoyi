@@ -35,6 +35,10 @@ class ProcessingFeeSourceCostingIntegrationTest extends MonthlyRepriceCostingFix
   @Autowired QuotePriceTypeRecognitionService recognition;
 
   @Test void financeConfirmationRecalculatesOnlyUpperProcessingFeeAndPreservesSavedExcel() throws Exception {
+    new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+        new org.springframework.core.io.ClassPathResource("db/V409__finance_direct_wage.sql"),
+        new org.springframework.core.io.ClassPathResource("db/V410__finance_direct_wage_override.sql"))
+        .execute(jdbc.getDataSource());
     unit = materialOrg = "COMMERCIAL";
     priceOrg = "210";
     String month = CostPricingPeriodUtils.currentPricingMonth();

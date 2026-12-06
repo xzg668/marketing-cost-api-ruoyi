@@ -66,7 +66,8 @@ public class TechnicalDataRequirementRefreshService {
     if (changed.stream().anyMatch(module -> Integer.valueOf(1).equals(module.getRequiredFlag())
         && unresolved.contains(module.getModuleType()))) return "部分原待补模块尚未核实，保留原缺口及草稿";
     refresh(task, requirements);
-    boolean remaining = requirements.stream().anyMatch(TechnicalDataModuleRequirement::required);
+    boolean remaining = requirements.stream().anyMatch(TechnicalDataModuleRequirement::required)
+        || current.stream().anyMatch(row -> TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(row.getRequirementReasonCode()));
     if (unassigned(task)) {
       if (!remaining) cancelLocally(task);
       return remaining ? "未分派草稿已按最新来源更新，已有内容保留"
@@ -105,6 +106,9 @@ public class TechnicalDataRequirementRefreshService {
   }
 
   private boolean changed(QuoteTechModule module, TechnicalDataModuleRequirement next) {
+    // 费用申请固定属于报价行和月份；公共来源变化可以阻断核算，但不能把该模块改为共享资料。
+    if (TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(module.getRequirementReasonCode())
+        && !TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(next.reasonCode())) return false;
     return !Objects.equals(module.getSourceAvailability(), next.availability().name())
         || !sameReference(module.getSourceReference(), next.sourceReference());
   }

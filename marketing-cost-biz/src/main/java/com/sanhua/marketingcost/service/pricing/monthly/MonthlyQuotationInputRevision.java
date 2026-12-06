@@ -146,6 +146,8 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         var stored = saved.get(price.selection().monthlyPriceId());
         if (!price.selection().equals(stored)) throw new IllegalStateException("价格准备与保存月价依据不一致");
         var request = price.request();
+        // Keep the primary material observable so that a new direct price replaces a drawing fallback.
+        if (request.drawingUse() != null) unresolved.add(request.drawingUse().bomMaterialCode());
         var latest=currentPrices.get(request);
         if(latest==null || !Objects.equals(latest.monthlyPriceId(),price.selection().monthlyPriceId())) applicable=false;
         var annual = request.annualUsagePieces();
@@ -257,6 +259,11 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
 
   private static boolean sameNode(QuoteEffectiveBomNode node, MonthlyPriceRequest request) {
     var family = request.family();
+    if (request.drawingUse() != null)
+      return request.drawingUse().bomMaterialCode().equals(node.getMaterialCode())
+          && Objects.equals(request.drawingUse().bomSpecification(), node.getMaterialSpec())
+          && request.priceOrgCode().equals(node.getPriceOrgCode())
+          && (node.getMaterialUnit() == null || family.unit().equals(node.getMaterialUnit()));
     return (node.getMaterialCode() == null || node.getMaterialCode().isBlank()
             ? family.specificationOnly() && Objects.equals(family.specification(), node.getMaterialSpec())
             : !family.specificationOnly() && family.materialCode().equals(node.getMaterialCode()))

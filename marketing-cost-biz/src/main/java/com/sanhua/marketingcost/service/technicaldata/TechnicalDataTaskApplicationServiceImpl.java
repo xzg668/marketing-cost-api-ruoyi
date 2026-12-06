@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.service.jjb.JjbVersionAccess;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataModuleResponse;
@@ -46,6 +47,9 @@ public class TechnicalDataTaskApplicationServiceImpl
   private com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy oaWorkflowAccess;
   @org.springframework.beans.factory.annotation.Autowired
   public void setOaWorkflowAccess(com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy policy) { this.oaWorkflowAccess=policy; }
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.QuoteCostingWorkspaceService workspaces;
+
   private final TechnicalDataTaskRepository repository;
   private final TechnicalDataReadPolicy readPolicy;
   private final TechnicalDataModuleRequirementEvaluator requirementEvaluator;
@@ -89,6 +93,76 @@ public class TechnicalDataTaskApplicationServiceImpl
     this.transactionTemplate = new TransactionTemplate(transactionManager);
     // 锁住产品后必须能读到前一批刚提交的模块；RR 的旧读视图会把它们误当作不存在。
     this.transactionTemplate.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+  }
+
+  /** 月调价见机表可先于普通核算工作区存在。只在办理请求中创建工作区并执行真实来源检查。 */
+  private TechnicalDataQuoteSourceReader.Source checkProductFeeRequest(JjbVersionAccess.Owned owned, String month) {
+    var form = owned.form();
+    var item = owned.item();
+    var workspace = workspaces.lockOrCreate(form.getOaNo(), item.getId(), owned.version().getProductCode(),
+        month, owned.businessUnit());
+    if (!Objects.equals(workspace.getOaNo(), form.getOaNo())
+        || !Objects.equals(workspace.getBusinessUnitType(), owned.businessUnit())) {
+      throw error(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "本产品核算工作区范围已变化");
+    }
+    var source = sourceReader.check(form, item, month, workspace);
+    if (workspace.getLastCheckedAt() == null) {
+      workspace.setLastCheckedAt(source.check().checkedAt());
+      workspaces.update(workspace, workspace.getLockVersion());
+    }
+    return source;
+  }
+
+  @Override
+  @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+  public void requestProductFees(JjbVersionAccess.Owned owned, String month, TechnicalDataActor actor) {
+    requireActor(actor);
+    if (!actor.canPublish() || !actor.canAccessForm(owned.form().getId())) {
+      throw forbidden("无权发起本产品的费用补录");
+    }
+    if (!Objects.equals(month, owned.version().getPricingMonth())) throw invalid("费用所属核算月份已变化");
+    long itemId = owned.item().getId();
+    var source = checkProductFeeRequest(owned, month);
+    var profile = source.check().modules().stream().filter(row -> "PROFILE".equals(row.moduleType()))
+        .findFirst().orElseThrow(() -> invalid("本产品缺少产品资料检查结果"));
+    if (!TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(profile.reasonCode())) {
+      if (!JjbProductFeeEntry.publicProfile(profile.availability(), profile.reasonCode())) {
+        throw invalid("本次费用只能独立补录在公共产品资料上，请在原技术任务核实：" + profile.reason());
+      }
+      profile = new TechnicalDataModuleRequirement("PROFILE", true, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,
+          "见机表申请补录新品单件费用", TechnicalDataAvailability.MISSING,
+          "JJB_PRODUCT_FEES:" + itemId + ":" + month, profile.checkedAt());
+    }
+    var task = repository.lockActiveTask(itemId, month).orElse(null);
+    if (task == null) {
+      task = repository.upsertActiveTask(newTask(UUID.randomUUID().toString(), month, null, source.product(), null, actor));
+      var product = repository.upsertActiveProduct(newProduct(task, source.product(), snapshotFactory.create(source.product())));
+      if (!Objects.equals(product.getTaskId(), task.getId())) throw invalid("本产品活动补录任务已变化");
+      for (var row : source.check().modules()) {
+        repository.upsertModule(newModule(product, "PROFILE".equals(row.moduleType()) ? profile : row));
+      }
+    } else {
+      requireSameContext(task, source.product());
+      var product = repository.findProducts(task.getId()).stream()
+          .filter(row -> Objects.equals(row.getOaFormItemId(), itemId) && Objects.equals(row.getAccountingMonth(), month))
+          .findFirst().orElseThrow(() -> invalid("当前任务中没有本月报价产品"));
+      var module = repository.findModules(product.getId()).stream().filter(row -> "PROFILE".equals(row.getModuleType()))
+          .findFirst().orElseThrow(() -> invalid("当前任务缺少产品资料模块"));
+      if (!TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(module.getRequirementReasonCode())) {
+        String restriction = JjbProductFeeEntry.appendRestriction(task, module);
+        if (restriction != null) throw invalid(restriction);
+        requirementRefresh.refresh(task, List.of(profile));
+        var updated = repository.findModules(product.getId()).stream().anyMatch(row ->
+            "PROFILE".equals(row.getModuleType()) && Integer.valueOf(1).equals(row.getRequiredFlag())
+                && TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(row.getRequirementReasonCode()));
+        if (!updated) throw invalid("原技术任务当前不能追加产品资料，请先完成原任务办理");
+      }
+    }
+    var saved = sourceReader.recheck(itemId, month);
+    if (saved.modules().stream().noneMatch(row -> "PROFILE".equals(row.moduleType()) && row.required()
+        && TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(row.reasonCode()))) {
+      throw invalid("产品资料需求已变化，请刷新见机表后核实");
+    }
   }
 
   @Override
@@ -529,7 +603,8 @@ public class TechnicalDataTaskApplicationServiceImpl
           contentCodec.solder(visible.get("SOLDER")),contentCodec.netLoss(visible.get("NET_LOSS")),
           contentCodec.prices(visible.get("PRICE")),null,contentCodec.plateMaterial(profileVersion),
           contentCodec.technicalBom(visible.get("DRAWING_BOM")));
-      boolean ownDraft=submission==null && modules.stream().anyMatch(module -> readPolicy.ownsDraft(module,actor));
+      boolean ownDraft=submission==null && (modules.stream().anyMatch(module -> readPolicy.ownsDraft(module,actor))
+          || actor.admin() && visible.values().stream().anyMatch(version -> "DRAFT".equals(version.getVersionStatus())));
       String state=ownDraft?product.getProductStatus():visible.isEmpty()?"PENDING":
           modules.stream().anyMatch(module -> "RETURNED".equals(module.getModuleStatus())) ? "RETURNED" : "SUBMITTED";
       Long latest=visible.values().stream().filter(version -> !"DRAFT".equals(version.getVersionStatus()))

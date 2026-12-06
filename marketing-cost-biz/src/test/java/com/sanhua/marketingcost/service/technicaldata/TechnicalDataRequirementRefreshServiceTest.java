@@ -14,6 +14,24 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 class TechnicalDataRequirementRefreshServiceTest {
+  @Test void aRequestedFeeProfileNeverBecomesOrdinarySharedDataOnLaterSourceChecks() {
+    var mapper = mock(QuoteTechModuleMapper.class);
+    var tasks = mock(QuoteTechTaskMapper.class);
+    var jdbc = mock(JdbcTemplate.class);
+    var task = new QuoteTechTask(); task.setId(1L); task.setTaskStatus("UNASSIGNED");
+    var module = new QuoteTechModule(); module.setId(2L); module.setModuleType("PROFILE");
+    module.setRequiredFlag(1); module.setModuleStatus("EDITING"); module.setRowVersion(1);
+    module.setRequirementReasonCode(TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES);
+    module.setSourceAvailability("MISSING"); module.setSourceReference("JJB_PRODUCT_FEES:492:2026-12");
+    when(mapper.selectByTaskId(1L)).thenReturn(List.of(module));
+    var service = new TechnicalDataRequirementRefreshService(mapper,jdbc,tasks,new OaMessageCodec(new ObjectMapper()),
+        mock(TechnicalDataOaRecipientRepository.class));
+    var ordinary = new TechnicalDataModuleRequirement("PROFILE",true,"U9_ORIGINAL_NOT_FOUND","原始 BOM 缺失",
+        TechnicalDataAvailability.MISSING,"U9",LocalDateTime.now());
+    service.refresh(task,List.of(ordinary));
+    verify(mapper,never()).refreshRequirement(anyLong(),anyInt(),any(),anyString());
+  }
+
   @Test void removingUnassignedGapRefreshesActualRecipientStateWithoutUnlockingSubmittedModules() {
     var mapper = mock(QuoteTechModuleMapper.class);
     var tasks = mock(QuoteTechTaskMapper.class);
