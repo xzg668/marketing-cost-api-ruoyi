@@ -54,7 +54,7 @@ public class MybatisQuoteTechnicalDataRepository implements QuoteTechnicalDataRe
 
   @Override
   public Optional<QuoteTechTask> findTask(Long taskId) {
-    return Optional.ofNullable(taskMapper.selectById(taskId));
+    return Optional.ofNullable(taskMapper.selectWorkingTask(taskId));
   }
 
   @Override
@@ -70,7 +70,7 @@ public class MybatisQuoteTechnicalDataRepository implements QuoteTechnicalDataRe
 
   @Override
   public Optional<QuoteTechProduct> findProduct(Long productId) {
-    return Optional.ofNullable(productMapper.selectById(productId));
+    return Optional.ofNullable(productMapper.selectWorkingProduct(productId));
   }
 
   @Override

@@ -30,17 +30,29 @@ public class OaQuotationRequestMapper {
     this.codec = codec;
   }
 
+  public static String rejectionNode(JsonNode root) {
+    String outer = nodeId(root);
+    String main = nodeId(root.path("mainData"));
+    if (outer != null && main != null && !outer.equals(main)) {
+      fail("mainData.rejectNodeid", "需求最外层与主表的退回节点不一致，请核实 OA 需求");
+    }
+    return outer != null ? outer : main;
+  }
+
+  private static String nodeId(JsonNode object) {
+    if (!object.hasNonNull("rejectNodeid")) return null;
+    String node = text(object, "rejectNodeid", 128);
+    if (!node.matches("[A-Za-z0-9._:-]+")) fail("rejectNodeid", "退回节点ID格式不正确");
+    return node;
+  }
+
   public Mapped map(JsonNode root, OaPeer peer) {
     object(
         root,
         "$",
         Set.of("requestId", "rejectNodeid", "formNo", "processCode", "mainData", "detailData"));
     String requestId = text(root, "requestId", 128);
-    String rejectToNodeId = null;
-    if (root.hasNonNull("rejectNodeid")) {
-      rejectToNodeId = text(root, "rejectNodeid", 128);
-      if (!rejectToNodeId.matches("[A-Za-z0-9._:-]+")) fail("rejectNodeid", "退回节点ID格式不正确");
-    }
+    String rejectToNodeId = rejectionNode(root);
     String formNo = text(root, "formNo", 64);
     String process = text(root, "processCode", 20);
     if (!Set.of("FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005").contains(process))

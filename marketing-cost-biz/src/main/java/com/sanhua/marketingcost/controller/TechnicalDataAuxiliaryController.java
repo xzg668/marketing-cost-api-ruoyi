@@ -47,10 +47,12 @@ public class TechnicalDataAuxiliaryController {
 
   @PreAuthorize(EDIT_PERMISSION)
   @PostMapping(value = "/upload-preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-  public CommonResult<TechnicalDataAuxiliaryUploadResponse> preview(@PathVariable Long productId, @RequestParam MultipartFile file) {
+  public CommonResult<TechnicalDataAuxiliaryUploadResponse> preview(@PathVariable Long productId, @RequestParam MultipartFile file,
+      @RequestParam(defaultValue = "false") boolean trial) {
     return execute(() -> {
       if (file.isEmpty() || file.getSize() > TechnicalDataAuxiliaryUploadParser.MAX_BYTES) throw new IllegalArgumentException("辅料文件不能为空，且不能超过 5 MB");
-      try { return applicationService.preview(productId, file.getOriginalFilename(), file.getBytes(), actorProvider.current()); }
+      try { return trial ? applicationService.trialUpload(productId, file.getOriginalFilename(), file.getBytes(), actorProvider.current())
+          : applicationService.preview(productId, file.getOriginalFilename(), file.getBytes(), actorProvider.current()); }
       catch (IOException exception) { throw new IllegalArgumentException("无法读取辅料上传文件", exception); }
     });
   }

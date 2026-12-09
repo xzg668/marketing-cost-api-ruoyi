@@ -53,6 +53,7 @@ public class TechnicalDataReturnService {
       String batchId, String requestKey, String status, OaWorkflowResult oaResult,
       String step, int attempt, boolean canRetry, long actorId) {}
 
+  private final TechnicalDataGalleryReturnMaterials galleryMaterials;
   private final JdbcTemplate jdbc;
   private final QuoteTechTaskMapper tasks;
   private final QuoteTechModuleMapper modules;
@@ -90,7 +91,8 @@ public class TechnicalDataReturnService {
       OaMessageCodec codec,
       OaWorkflowNotificationRepository notifications,
       TechnicalDataAuditLogService audit,
-      PlatformTransactionManager manager) {
+      PlatformTransactionManager manager, TechnicalDataGalleryReturnMaterials galleryMaterials) {
+    this.galleryMaterials = galleryMaterials;
     this.jdbc = jdbc;
     this.tasks = tasks;
     this.modules = modules;
@@ -131,8 +133,20 @@ public class TechnicalDataReturnService {
       var currentPeople = recipients.current(id);
       boolean pending = currentPeople.stream().anyMatch(person -> "RETURN_PENDING".equals(person.todoStatus()));
       var productModules = modules.selectByTaskId(id);
+      var last =
+          jdbc.queryForList(
+              """
+SELECT m.technical_batch_id FROM lp_quote_tech_oa_recipient r
+JOIN lp_oa_integration_message m ON m.id=r.return_message_id
+WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER BY m.id DESC LIMIT 1
+""",
+              String.class,
+              id);
+      var previous = last.isEmpty() ? null : batches.find(last.getFirst(), false);
+      boolean restarting = pending && allowed && canRestart(previous);
+      var additions = allowed && (!pending || restarting) ? galleryMaterials.missing(task, productModules, currentPeople) : Map.<String,TechnicalDataModuleRequirement>of();
       boolean completeProduct = productModules.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag()))
-          .allMatch(module -> TechnicalDataSubmissionState.submitted(module.getModuleStatus())
+          .allMatch(module -> additions.containsKey(module.getModuleType()) || TechnicalDataSubmissionState.submitted(module.getModuleStatus())
               && module.getAssigneeUserId() != null);
       for (var person : currentPeople) {
         Set<String> pendingModules = new HashSet<>();
@@ -143,7 +157,8 @@ public class TechnicalDataReturnService {
           returnReason = currentReason(person, scope);
         } else if (!allowed || !completeProduct || !submitted(person)) continue;
         for (var module : productModules) {
-          if (Objects.equals(module.getAssigneeUserId(), person.userId())
+          if (additions.containsKey(module.getModuleType()) || pending && !restarting && module.getAssigneeUserId() == null && pendingModules.contains(module.getModuleType())
+              || Objects.equals(module.getAssigneeUserId(), person.userId())
               && (pending ? pendingModules.contains(module.getModuleType()) : TechnicalDataSubmissionState.submitted(module.getModuleStatus()))) {
             choices.add(
                 new Module(
@@ -158,24 +173,15 @@ public class TechnicalDataReturnService {
           products
               .findActiveProduct(task.getOaFormItemId(), task.getAccountingMonth())
               .orElseThrow();
-      var last =
-          jdbc.queryForList(
-              """
-SELECT m.technical_batch_id FROM lp_quote_tech_oa_recipient r
-JOIN lp_oa_integration_message m ON m.id=r.return_message_id
-WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER BY m.id DESC LIMIT 1
-""",
-              String.class,
-              id);
       result.add(
           new Candidate(
               id,
               formId,
               task.getOaNo(),
-              product.getMaterialNo(),
+              TechnicalDataSubmissionRemark.productLabel(product),
               task.getTaskVersion(),
               choices,
-              last.isEmpty() ? null : result(batches.find(last.getFirst(), false)),
+              previous == null ? null : result(previous),
               returnReason));
     }
     return result;
@@ -251,13 +257,14 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
       var product = products.lockActiveProducts(task.getId()).getFirst();
       List<String> selected = new ArrayList<>();
       scope.path("moduleTypes").forEach(type -> selected.add(type.asText()));
-      targets.add(new OaTechnicalReturnClient.Target(product.getMaterialNo(), selected,
+      targets.add(new OaTechnicalReturnClient.Target(TechnicalDataSubmissionRemark.productLabel(product), selected,
           person.externalUserId(), person.name(), byTask.get(task.getId())));
     }
     var request = batch.request().deepCopy();
-    request.set("remark", client.preview(new OaTechnicalReturnClient.Request(document.requestId(), document.processCode(),
-        batch.request().path("userid").asText(), targets, context.workbenchUrl(document.formId()))).get("remark"));
-    request.withObject("/otherParams").put("src", "save");
+    var revised = client.preview(new OaTechnicalReturnClient.Request(document.requestId(), document.processCode(),
+        batch.request().path("userid").asText(), targets, context.workbenchUrl(document.formId())));
+    request.set("remark", revised.get("remark"));
+    request.withObject("/otherParams").set("src", revised.at("/otherParams/src"));
     // 全部验证通过后才覆盖待发送意见；当前发送次数用于并发与重复点击去重。
     for (long message : linked) {
       var scope = payload(message);
@@ -394,7 +401,7 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     jdbc.queryForObject("SELECT id FROM oa_form WHERE id=? FOR UPDATE", Long.class, document.formId());
     var node = access.quoterNode(document.formId());
     if (node.actorId() != actor.userId()) throw invalid("当前账号与 OA 报价员身份不一致");
-    var rejection = client.previewRejection(document.requestId(), node.employeeNo(), document.rejectToNodeId());
+    var rejection = client.previewRejection(document.requestId(), node.employeeNo(), context.rejectionNode(document));
     endFailedReturns(document.formId(), request, actor);
     String id = UUID.randomUUID().toString();
     batches.insert(id, "I05", document.formId(), actor.userId(), request.requestKey(), fingerprint);
@@ -426,8 +433,7 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     var failed = new ArrayList<OaTechnicalBatchRepository.Batch>();
     for (String id : ids) {
       var batch = batches.find(id, true);
-      if (!"RETURN_FAILED".equals(batch.status()) || !"REJECT".equals(batch.returnStep())
-          || batch.result() == null || !Set.of(OaWorkflowResult.Status.REJECTED, OaWorkflowResult.Status.NOT_SENT).contains(batch.result().status())) {
+      if (!canRestart(batch)) {
         throw invalid(pendingReturnMessage(batch));
       }
       failed.add(batch);
@@ -470,6 +476,30 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     }
   }
 
+  private boolean canRestart(OaTechnicalBatchRepository.Batch batch) {
+    return batch != null && "RETURN_FAILED".equals(batch.status()) && "REJECT".equals(batch.returnStep())
+        && batch.result() != null && Set.of(OaWorkflowResult.Status.REJECTED, OaWorkflowResult.Status.NOT_SENT)
+            .contains(batch.result().status());
+  }
+
+  // “继续退回”重放原请求。若新增缺口，界面只提供“重新发起退回”，由报价员确认新的整产品范围。
+  private boolean returnScopeChanged(OaTechnicalBatchRepository.Batch batch) {
+    for (long message : batches.messageIds(batch.id())) {
+      var scope = payload(message);
+      var task = tasks.selectById(scope.path("taskId").asLong());
+      if (task == null) continue;
+      var rows = modules.selectByTaskId(task.getId());
+      var additions = galleryMaterials.missing(task, rows, recipients.current(task.getId()));
+      Set<String> current = new HashSet<>(additions.keySet());
+      rows.stream().filter(row -> Integer.valueOf(1).equals(row.getRequiredFlag()))
+          .forEach(row -> current.add(row.getModuleType()));
+      var original = new HashSet<String>();
+      scope.path("moduleTypes").forEach(value -> original.add(value.asText()));
+      if (!current.equals(original)) return true;
+    }
+    return false;
+  }
+
   private String pendingReturnMessage(OaTechnicalBatchRepository.Batch batch) {
     String message = switch (batch.status()) {
       case "UNKNOWN" -> "本单原退回的 OA 结果尚未确认，请先核实原请求";
@@ -497,12 +527,19 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     if (!Objects.equals(task.getTaskVersion(), target.expectedTaskVersion()))
       throw invalid("产品任务已变化，请刷新后再退回");
     var all = modules.selectByTaskId(task.getId());
+    var people = recipients.current(task.getId());
+    var additions = galleryMaterials.missing(task, all, people);
     var required = all.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag()))
         .map(com.sanhua.marketingcost.entity.QuoteTechModule::getModuleType).collect(java.util.stream.Collectors.toSet());
+    required.addAll(additions.keySet());
     if (!required.equals(new HashSet<>(target.modules())))
       throw invalid("请按产品退回全部补录模块，不能只选择部分板块");
     Map<Long, List<String>> groups = new TreeMap<>();
     for (String code : target.modules()) {
+      if (additions.containsKey(code)) {
+        groups.computeIfAbsent(people.getFirst().userId(), ignored -> new ArrayList<>()).add(code);
+        continue;
+      }
       var module =
           all.stream()
               .filter(value -> code.equals(value.getModuleType()))
@@ -531,7 +568,7 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
       var submission = submissions.selectById(person.latestSubmissionId());
       commands.add(
           new OaTechnicalReturnClient.Target(
-              product.getMaterialNo(), selected, employee, person.name(), target.reason().trim()));
+              TechnicalDataSubmissionRemark.productLabel(product), selected, employee, person.name(), target.reason().trim()));
       long message =
           context.linkMessage(
               document,
@@ -545,8 +582,8 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
                   person.id(),
                   "submissionId",
                   submission.getId(),
-                  "moduleTypes",
-                  selected,
+                  "moduleTypes", selected,
+                  "newMaterialTypes", additions.keySet(),
                   "reason",
                   target.reason().trim(),
                   "formVersion",
@@ -658,6 +695,9 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
         requireApplicableReceipt(batch, scope, notifiedByOa);
         List<String> selected = new ArrayList<>();
         scope.path("moduleTypes").forEach(value -> selected.add(value.asText()));
+        var additions = new HashSet<String>();
+        scope.path("newMaterialTypes").forEach(value -> additions.add(value.asText()));
+        selected.removeAll(additions);
         recipients.revisionScope(person.id(), selected);
         for (String type : selected)
           jdbc.update(
@@ -673,6 +713,7 @@ SET m.oa_edit_allowed=1 WHERE p.task_id=? AND p.active_flag=1 AND m.module_type=
             submissions.selectById(person.latestSubmissionId()),
             batch.actorId(),
             currentReason(person, scope));
+        galleryMaterials.open(task, person, selected, additions);
         audit.recordSystem(
             task,
             "MATERIAL_RETURN_CONFIRMED",
@@ -743,7 +784,8 @@ SET m.oa_edit_allowed=1 WHERE p.task_id=? AND p.active_flag=1 AND m.module_type=
   private Result result(OaTechnicalBatchRepository.Batch batch) {
     return new Result(batch.id(), batch.requestKey(), batch.status(), batch.result(),
         batch.returnStep(), batch.returnAttempt(), "REJECT".equals(batch.returnStep())
-            && Set.of("RETURN_FAILED", "REJECT_READY").contains(batch.status()), batch.actorId());
+            && Set.of("RETURN_FAILED", "REJECT_READY").contains(batch.status())
+            && !(canRestart(batch) && returnScopeChanged(batch)), batch.actorId());
   }
 
   private static IllegalArgumentException invalid(String message) {

@@ -23,14 +23,25 @@ public class TechnicalDataPendingState {
           AND BINARY pf.business_unit_type=BINARY w.business_unit_type
           AND BINARY pf.oa_no=BINARY w.oa_no)
       """;
+  // 旧检查中直接人工缺失、仅辅助工资生效的产品也需要重新核实工时审批。
+  // MySQL 8.0.36 can materialize a correlated JSON_TABLE EXISTS once for the entire batch.
+  // The scalar aggregate evaluates the salary rows for each workspace.
+  private static final String INDIRECT_ONLY = """
+      (SELECT COUNT(*) FROM JSON_TABLE(w.technical_check_json,'$.check.modules[*]' COLUMNS (
+        kind VARCHAR(40) PATH '$.moduleType', why VARCHAR(80) PATH '$.reasonCode',
+        label_text VARCHAR(255) PATH '$.reason', ref_text TEXT PATH '$.sourceReference')) wage
+        WHERE wage.kind='SALARY' AND wage.why='SALARY_SOURCE_AVAILABLE'
+          AND wage.label_text='沿用本产品已有单项生效工资' AND LOCATE('SALARY_INDIRECT',wage.ref_text)>0) > 0
+      """;
   private static final String ELIGIBLE="""
       w.last_checked_at IS NOT NULL AND w.technical_check_json IS NOT NULL
       AND w.technical_check_fingerprint IS NOT NULL
       AND (JSON_CONTAINS(JSON_EXTRACT(w.technical_check_json,'$.check.modules[*].required'),'true')
         OR JSON_CONTAINS(JSON_EXTRACT(w.technical_check_json,'$.check.modules[*].reasonCode'),'"PRICE_BASIS_UNCONFIRMED"')
         OR JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType','SALARY','availability','UNCONFIRMED',
-          'reasonCode','SALARY_SOURCE_UNCONFIRMED'),'$.check.modules'))
-      AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_task t WHERE t.oa_form_item_id=w.oa_form_item_id
+          'reasonCode','SALARY_SOURCE_UNCONFIRMED'),'$.check.modules') OR
+      """+INDIRECT_ONLY+"""
+      ) AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_task t WHERE t.oa_form_item_id=w.oa_form_item_id
         AND BINARY t.accounting_month=BINARY w.period_month AND t.active_flag=1)
       """+" AND "+ACTIVE_PRODUCT;
 
@@ -63,6 +74,7 @@ public class TechnicalDataPendingState {
       sql.append("JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType',?,'required',CAST('true' AS JSON)),'$.check.modules')");
       args.add(module);
       if("SALARY".equals(module)) {
+        sql.append(" OR ").append(INDIRECT_ONLY);
         sql.append(" OR JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType','SALARY','availability','UNCONFIRMED','reasonCode','SALARY_SOURCE_UNCONFIRMED'),'$.check.modules')");
       }
       if("PRICE".equals(module)) {
@@ -95,8 +107,13 @@ public class TechnicalDataPendingState {
   /** One-time conversion of old records; new costing writes already contain their projection. */
   @Transactional
   public int initializeLegacy() {
-    return jdbc.update("UPDATE lp_quote_costing_workspace w SET technical_check_json=JSON_SET(technical_check_json,'$.pending',JSON_OBJECT('dirty',?,'nextAttemptEpoch',0)),updated_at=updated_at WHERE "
+    int initialized = jdbc.update("UPDATE lp_quote_costing_workspace w SET technical_check_json=JSON_SET(technical_check_json,'$.pending',JSON_OBJECT('dirty',?,'nextAttemptEpoch',0)),updated_at=updated_at WHERE "
         +ELIGIBLE+" AND JSON_EXTRACT(w.technical_check_json,'$.pending') IS NULL",UUID.randomUUID().toString());
+    return initialized + jdbc.update("""
+        UPDATE lp_quote_costing_workspace w SET technical_check_json=JSON_SET(technical_check_json,
+          '$.pending.hoursRechecked',true,'$.pending.dirty',?,'$.pending.nextAttemptEpoch',0),updated_at=updated_at
+        WHERE JSON_EXTRACT(technical_check_json,'$.pending.hoursRechecked') IS NULL AND
+        """ + INDIRECT_ONLY + " AND " + ELIGIBLE, UUID.randomUUID().toString());
   }
 
   public List<Work> waiting(int limit) {

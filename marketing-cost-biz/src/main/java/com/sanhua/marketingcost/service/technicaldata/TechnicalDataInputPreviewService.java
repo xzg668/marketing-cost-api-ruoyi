@@ -67,11 +67,16 @@ public class TechnicalDataInputPreviewService {
             evidence=List.of(make.source().fingerprint(),make.content().items().stream().map(row->row.evidence()).toList()); }
           case PACKAGE -> { pack=packages.previewInput(task,product,input.packaging());issues=pack.issues();
             evidence=Arrays.asList(pack.content().source(),pack.items().stream().map(row->row.getSourceSnapshotJson()).toList()); }
-          case AUXILIARY -> { aux=auxiliary.previewInput(task,product,input.auxiliary());issues=aux.issues();evidence=aux.origins(); }
+          case AUXILIARY -> {
+            auxiliary.checkManualRequest(input.auxiliary(), actor);
+            aux=auxiliary.previewInput(task,product,input.auxiliary());
+            issues=aux.issues();
+            evidence="MANUAL".equals(input.auxiliary().getEntryMode()) ? aux.items().getFirst().getAmount() : aux.origins();
+          }
           case SOLDER -> { weld=solder.previewInput(task,product,input.solder());issues=weld.issues();
             evidence=Arrays.asList(weld.content().reference(),weld.content().items().stream().map(row->row.evidence()).toList()); }
-          case SALARY -> { wage=salary.previewInput(task,product,input.salary());issues=wage.issues();
-            evidence=wage.source()==null ? input.salary().getFileSha256() : wage.source(); }
+          case SALARY -> { salary.checkManualRequest(input.salary(),actor); wage=salary.previewInput(task,product,input.salary());issues=wage.issues();
+            evidence=wage.items().stream().map(row -> row.getSourceSnapshotJson()).toList(); }
           case NET_LOSS -> { loss=netLoss.previewInput(task,product,input.netLoss());issues=loss.issues();evidence=loss.content().reference(); }
           default -> throw new IllegalStateException("未定义的当前输入模块");
         }

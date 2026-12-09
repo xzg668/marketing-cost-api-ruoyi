@@ -153,6 +153,56 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     assertThat(content(repository.findVersion(frozen.getId()).orElseThrow())).isEqualTo(original);
   }
 
+  @Test void manualTotalCanBeFrozenAndReadAfterDisablingEntry() {
+    var request = new TechnicalDataAuxiliarySaveRequest();
+    request.setEntryMode("MANUAL");
+    request.setExpectedVersion(0);
+    request.setItems(List.of(input("MANUAL_AUXILIARY", null)));
+    assertThat(service.get(productId, null, WANG).manualEntryAllowed()).isTrue();
+    assertThat(service.get(productId, null, LI).manualEntryAllowed()).isFalse();
+    assertThatThrownBy(() -> service.save(productId, request, LI)).isInstanceOf(TechnicalDataTaskException.class);
+    var incomplete = service.save(productId, request, WANG);
+    assertThat(incomplete.issues()).isNotEmpty();
+    request.setExpectedVersion(incomplete.expectedVersion());
+    request.getItems().getFirst().setAmount(BigDecimal.ZERO);
+    var zero = service.save(productId, request, WANG);
+    assertThat(zero.totalAmount()).isEqualByComparingTo("0");
+    request.setExpectedVersion(zero.expectedVersion());
+    request.getItems().getFirst().setAmount(new BigDecimal("0.317"));
+    request.setFileSha256("forged");
+    assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("只需填写辅料合计");
+    request.setFileSha256(null);
+    var saved = service.save(productId, request, WANG);
+    assertThat(saved.entryMode()).isEqualTo("MANUAL");
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.items()).singleElement().satisfies(row -> {
+      assertThat(row.amount()).isEqualByComparingTo("0.317");
+      assertThat(row.sourceAmount()).isNull();
+    });
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "manualEntryEnabled", false);
+    try {
+      var read = service.get(productId, null, WANG);
+      assertThat(read.manualEntryAllowed()).isFalse();
+      assertThat(read.totalAmount()).isEqualByComparingTo("0.317");
+      request.setExpectedVersion(saved.expectedVersion());
+      assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("未开放直接填写辅料");
+      assertThatThrownBy(() -> service.checkManualRequest(request, WANG)).hasMessageContaining("未开放直接填写辅料");
+      assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+      var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+      assertThat(service.get(productId, frozen.getId(), WANG).totalAmount()).isEqualByComparingTo("0.317");
+      var rows = repository.findAuxItems(frozen.getId());
+      assertThat(classifications.costingLines(frozen, rows, "COMMERCIAL", 1L, "2026-09"))
+          .singleElement().satisfies(row -> {
+            assertThat(row.amount()).isEqualByComparingTo("0.317");
+            assertThat(row.subjectCode()).isNull();
+          });
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(service, "manualEntryEnabled", true);
+    }
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired private TechnicalDataAuxiliaryClassificationService classifications;
+
   private TechnicalDataAuxiliarySaveRequest reference(TechnicalDataAuxiliaryCmsSource source, String amount, int expected) {
     var request = new TechnicalDataAuxiliarySaveRequest(); request.setExpectedVersion(expected); request.setEntryMode("REFERENCE");
     request.setReferenceMaterialNo(source.materialNo()); request.setReferenceFingerprint(source.fingerprint());

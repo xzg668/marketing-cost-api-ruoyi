@@ -62,7 +62,8 @@ final class TechnicalDataSavedModuleInput {
   private static boolean auxiliary(TechnicalDataAuxiliarySaveRequest input, QuoteTechDataVersion version,
       QuoteTechnicalDataRepository repository, TechnicalDataVersionContentCodec codec) {
     var saved = repository.findAuxItems(version.getId());
-    if (saved.isEmpty() || !input.getUnknownFields().isEmpty()) return false;
+    if (saved.isEmpty() || !input.getUnknownFields().isEmpty()
+        || com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(saved.getFirst().getPricingMethod())) return false;
     var origin = codec.auxiliaryEvidence(saved.getFirst());
     if (origin == null || !Objects.equals(input.getEntryMode(), origin.cms() == null ? "UPLOAD" : "REFERENCE")
         || !Objects.equals(input.getReferenceMaterialNo(), origin.cms() == null ? null : origin.cms().materialNo())
@@ -79,7 +80,8 @@ final class TechnicalDataSavedModuleInput {
     if (saved.size() != 2 || !input.getUnknownFields().isEmpty()) return false;
     var direct = saved.stream().filter(row -> "DIRECT".equals(row.getLaborType())).map(codec::salaryEvidence).filter(Objects::nonNull).findFirst().orElse(null);
     var indirect = saved.stream().filter(row -> "INDIRECT".equals(row.getLaborType())).map(codec::salaryEvidence).filter(Objects::nonNull).findFirst().orElse(null);
-    if (direct == null || indirect == null) return false;
+    if ("MANUAL".equals(input.getEntryMode()) || input.getManual()!=null) return false;
+    if (direct == null || indirect == null || !Objects.equals(input.getDirectAdjustment(),direct.directAdjustment())) return false;
     var reference = indirect.reference();
     boolean upload = direct.upload() != null;
     if (!upload && input.getHasIndirectSalary() != null) return false;

@@ -44,14 +44,17 @@ public interface QuoteTechProductMapper extends BaseMapper<QuoteTechProduct> {
   @Options(useGeneratedKeys = true, keyProperty = "product.id")
   int insertOrGetActive(@Param("product") QuoteTechProduct product);
 
-  @Select("""
-      SELECT *
-        FROM lp_quote_tech_product
-       WHERE oa_form_item_id = #{oaFormItemId}
-         AND accounting_month = #{accountingMonth}
-         AND active_flag = 1
-       LIMIT 1
-      """)
+  String WORKING_PRODUCT = "SELECT product.*, " + QuoteTechTaskScope.TASK_MONTH
+      + " AS working_month FROM lp_quote_tech_product product JOIN lp_quote_tech_task task ON task.id=product.task_id ";
+
+  @org.apache.ibatis.annotations.Results(id="workingProduct", value={
+      @org.apache.ibatis.annotations.Result(column="working_month",property="accountingMonth")})
+  @Select(WORKING_PRODUCT + "WHERE product.id=#{id}")
+  QuoteTechProduct selectWorkingProduct(long id);
+
+  @org.apache.ibatis.annotations.ResultMap("workingProduct")
+  @Select(WORKING_PRODUCT + "WHERE product.oa_form_item_id=#{oaFormItemId} AND task.active_flag=1 "
+      + "AND product.active_flag=1 AND " + QuoteTechTaskScope.VISIBLE_TASK + " AND (" + QuoteTechTaskScope.TASK_MONTH + ")=#{accountingMonth} LIMIT 1")
   QuoteTechProduct selectActiveByItemAndMonth(
       @Param("oaFormItemId") Long oaFormItemId,
       @Param("accountingMonth") String accountingMonth);
@@ -68,22 +71,16 @@ public interface QuoteTechProductMapper extends BaseMapper<QuoteTechProduct> {
       @Param("oaFormItemId") Long oaFormItemId,
       @Param("accountingMonth") String accountingMonth);
 
-  @Select("SELECT * FROM lp_quote_tech_product WHERE id=#{productId} FOR UPDATE")
+  @org.apache.ibatis.annotations.ResultMap("workingProduct")
+  @Select(WORKING_PRODUCT + "WHERE product.id=#{productId} FOR UPDATE")
   QuoteTechProduct selectByIdForUpdate(@Param("productId") Long productId);
 
-  @Select("""
-      SELECT * FROM lp_quote_tech_product
-       WHERE task_id=#{taskId}
-       ORDER BY level_no,oa_form_item_id,id
-      """)
+  @org.apache.ibatis.annotations.ResultMap("workingProduct")
+  @Select(WORKING_PRODUCT + "WHERE product.task_id=#{taskId} ORDER BY product.level_no,product.oa_form_item_id,product.id")
   List<QuoteTechProduct> selectByTaskId(@Param("taskId") Long taskId);
 
-  @Select("""
-      SELECT * FROM lp_quote_tech_product
-       WHERE task_id=#{taskId} AND active_flag=1
-       ORDER BY level_no,oa_form_item_id,id
-       FOR UPDATE
-      """)
+  @org.apache.ibatis.annotations.ResultMap("workingProduct")
+  @Select(WORKING_PRODUCT + "WHERE product.task_id=#{taskId} AND product.active_flag=1 ORDER BY product.level_no,product.oa_form_item_id,product.id FOR UPDATE")
   List<QuoteTechProduct> selectActiveByTaskIdForUpdate(@Param("taskId") Long taskId);
 
   @Select({
@@ -91,7 +88,7 @@ public interface QuoteTechProductMapper extends BaseMapper<QuoteTechProduct> {
       "SELECT COUNT(*)",
       "FROM lp_quote_tech_product product",
       "JOIN lp_quote_tech_task task ON task.id=product.task_id",
-      "WHERE product.active_flag=1 AND task.active_flag=1",
+      "WHERE product.active_flag=1 AND task.active_flag=1 AND " + QuoteTechTaskScope.VISIBLE_TASK,
       "<if test='@com.sanhua.marketingcost.security.QuoteVisibilityContext@restricted()'>",
       "<bind name='quoteVisibilityCondition' value='@com.sanhua.marketingcost.security.QuoteVisibilityContext@formCondition(\"qvf\")'/>",
       "AND EXISTS (SELECT 1 FROM oa_form qvf WHERE qvf.id=task.oa_form_id AND qvf.deleted=0 AND ${quoteVisibilityCondition})",
@@ -102,7 +99,7 @@ public interface QuoteTechProductMapper extends BaseMapper<QuoteTechProduct> {
       "AND (" + WORKBENCH_STATUS + ")=#{taskStatus}",
       "</if>",
       "<if test='accountingMonth != null and accountingMonth != \"\"'>",
-      "AND task.accounting_month=#{accountingMonth}",
+      QuoteTechTaskScope.WORKBENCH_MONTH,
       "</if>",
       "<if test='keyword != null and keyword != \"\"'>",
       "AND (task.task_no LIKE CONCAT('%',#{keyword},'%')",
@@ -127,12 +124,11 @@ public interface QuoteTechProductMapper extends BaseMapper<QuoteTechProduct> {
       @Param("accountingMonth") String accountingMonth,
       @Param("keyword") String keyword, @Param("oaNo") String oaNo, @Param("oaFormItemId") Long oaFormItemId);
 
+  @org.apache.ibatis.annotations.ResultMap("workingProduct")
   @Select({
       "<script>",
-      "SELECT product.*",
-      "FROM lp_quote_tech_product product",
-      "JOIN lp_quote_tech_task task ON task.id=product.task_id",
-      "WHERE product.active_flag=1 AND task.active_flag=1",
+      WORKING_PRODUCT,
+      "WHERE product.active_flag=1 AND task.active_flag=1 AND " + QuoteTechTaskScope.VISIBLE_TASK,
       "<if test='@com.sanhua.marketingcost.security.QuoteVisibilityContext@restricted()'>",
       "<bind name='quoteVisibilityCondition' value='@com.sanhua.marketingcost.security.QuoteVisibilityContext@formCondition(\"qvf\")'/>",
       "AND EXISTS (SELECT 1 FROM oa_form qvf WHERE qvf.id=task.oa_form_id AND qvf.deleted=0 AND ${quoteVisibilityCondition})",
@@ -143,7 +139,7 @@ public interface QuoteTechProductMapper extends BaseMapper<QuoteTechProduct> {
       "AND (" + WORKBENCH_STATUS + ")=#{taskStatus}",
       "</if>",
       "<if test='accountingMonth != null and accountingMonth != \"\"'>",
-      "AND task.accounting_month=#{accountingMonth}",
+      QuoteTechTaskScope.WORKBENCH_MONTH,
       "</if>",
       "<if test='keyword != null and keyword != \"\"'>",
       "AND (task.task_no LIKE CONCAT('%',#{keyword},'%')",

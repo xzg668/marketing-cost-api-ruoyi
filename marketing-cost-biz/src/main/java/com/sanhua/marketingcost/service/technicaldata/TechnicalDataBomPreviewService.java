@@ -41,6 +41,7 @@ public class TechnicalDataBomPreviewService {
   private final TechnicalDataInputPreviewService inputChecks;
   private final TechnicalDataManufacturingBomSource manufacturingNodes;
   private final TechnicalDataPackageSourceCheck packagingSources;
+  private final TechnicalDataProductMaterialCheck productMaterials;
   public TechnicalDataBomPreviewService(TechnicalDataPreviewContext contexts,CurrentU9BomGateway u9,
       MonthlyBomSnapshotDetailService monthly,TechnicalBomAbsenceQuery absence,TechnicalBomApplicationService references,
       TechnicalBomValidation validation,TechnicalBomSavedSourceQuery saved,TechnicalDataReadPolicy reads,
@@ -49,7 +50,8 @@ public class TechnicalDataBomPreviewService {
       EffectiveTechnicalDataQueryServiceImpl materialInputs,TechnicalBomContributions contributions,
       TechnicalManufacturingInputs manufacturing,TechnicalBomCostingInputs completeInputs,TechnicalDataTaskRepository tasks,
       TechnicalDataInputPreviewService inputChecks,TechnicalDataManufacturingBomSource manufacturingNodes,
-      TechnicalDataPackageSourceCheck packagingSources) {
+      TechnicalDataPackageSourceCheck packagingSources, TechnicalDataProductMaterialCheck productMaterials) {
+    this.productMaterials = productMaterials;
     this.contexts=contexts;this.u9=u9;this.monthly=monthly;this.absence=absence;this.references=references;
     this.validation=validation;this.saved=saved;this.reads=reads;this.drawings=drawings;this.effective=effective;
     this.settlement=settlement;this.json=json;
@@ -136,8 +138,13 @@ public class TechnicalDataBomPreviewService {
       }
     }
     var selected=costingSources.previewPreparationSources(c.oaFormItemId(),c.accountingMonth(),
-        complete==null?Set.of("PACKAGE","SOLDER","MANUFACTURING","DRAWING_BOM"):Set.of("PACKAGE"));
-    selected.issues().stream().filter(issue->!changedMaterials.contains(TechnicalDataModuleType.valueOf(issue.moduleType())))
+        complete==null?Set.of("PACKAGE","SOLDER","MANUFACTURING","DRAWING_BOM"):Set.of("PACKAGE","SOLDER"));
+    boolean separate = TechnicalDataProductMaterialCheck.separateMaterials(selected.publicFacts());
+    var completeSolder = separate && complete != null ? productMaterials.completeSolder(c, complete, "CURRENT_BOM") : null;
+    boolean hasComplete = complete != null;
+    selected.issues().stream().filter(issue -> !"SOLDER".equals(issue.moduleType()) || !hasComplete
+        || completeSolder != null && completeSolder.availability() != TechnicalDataAvailability.AVAILABLE)
+        .filter(issue->!changedMaterials.contains(TechnicalDataModuleType.valueOf(issue.moduleType())))
         .forEach(issue->issues.add(new Issue(issue.moduleType(),issue.code(),issue.message())));
     var visible=new LinkedHashMap<String,TechnicalDataCostingSources.Source>();
     selected.sources().forEach((type,value)-> {
@@ -167,7 +174,12 @@ public class TechnicalDataBomPreviewService {
     boolean existingPackage=packageFact.availability()==TechnicalDataAvailability.AVAILABLE;
     var applicable=new HashSet<TechnicalDataModuleType>();
     if(!existingPackage) applicable.add(TechnicalDataModuleType.PACKAGE);
-    if(complete==null && !"U9".equals(source)) applicable.addAll(Set.of(TechnicalDataModuleType.MANUFACTURING,TechnicalDataModuleType.SOLDER));
+    if(complete==null && !"U9".equals(source)) applicable.add(TechnicalDataModuleType.MANUFACTURING);
+    var solderFact = !separate ? null : completeSolder != null ? completeSolder
+        : productMaterials.solderFromRows(c, rows, packageFact.sourceReference());
+    if(solderFact == null ? complete==null && !"U9".equals(source) : solderFact.availability()==TechnicalDataAvailability.MISSING)
+      applicable.add(TechnicalDataModuleType.SOLDER);
+    else currentMaterials.removeIf(line -> "SOLDER".equals(line.moduleType()));
     current.modules().stream().filter(module->applicable.contains(module.type()) && module.state()!=State.INPUT_COMPLETE)
         .forEach(module->issues.add(new Issue(module.type().name(),module.reasonCode(),module.message())));
     if(existingPackage) currentMaterials.removeIf(line->"PACKAGE".equals(line.moduleType()));
@@ -192,7 +204,7 @@ public class TechnicalDataBomPreviewService {
       var priced=settlement.previewInput(c,built,manufacture);
       priced.inputIssues().forEach(warning->issues.add(new Issue(null,"SETTLEMENT_NOT_READY",warning)));
       return result(scope,issues.isEmpty()?State.AVAILABLE:State.WAITING,source,built.response(),priced.rows(),confirmed,issues,
-          new TechnicalBomCalculationInput(c,built,priced,manufacture,complete,List.of(packageFact)));
+          new TechnicalBomCalculationInput(c,built,priced,manufacture,complete,solderFact == null ? List.of(packageFact) : List.of(packageFact,solderFact)));
     } catch (IllegalArgumentException|IllegalStateException error) {
       issues.add(new Issue(null,"SETTLEMENT_NOT_READY",Objects.toString(error.getMessage(),"结算条件尚未齐全")));
       return result(scope,State.WAITING,source,built.response(),List.of(),confirmed,issues);

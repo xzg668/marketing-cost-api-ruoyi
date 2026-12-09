@@ -44,7 +44,9 @@ public class TechnicalDataManufacturingPrices {
     var price = current.stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
     if (!Set.of("PENDING", "NOT_REQUIRED", "EDITING", "READY", "RETURNED").contains(price.getModuleStatus())) return;
     // 已由别人办理或普通 BOM 检查分派的价格模块维持原归属和范围。
-    if (price.getAssigneeUserId() != null && !Objects.equals(price.getAssigneeUserId(), actor.userId())) return;
+    Long owner = actor.admin() ? manufacturing.getAssigneeUserId() : actor.userId();
+    String ownerName = actor.admin() ? manufacturing.getAssigneeName() : actor.name();
+    if (price.getAssigneeUserId() != null && !Objects.equals(price.getAssigneeUserId(), owner)) return;
     if (TechnicalDataPriceRequirements.isComposedCheck(price)) return;
     if (Integer.valueOf(1).equals(price.getRequiredFlag()) && !ownsRequirement(price)) return;
     var checked = requirements.checkManufacturingReferences(task, product);
@@ -54,7 +56,7 @@ public class TechnicalDataManufacturingPrices {
     if (!missing && !ownsRequirement(price)) return;
     boolean unassigned = "UNASSIGNED".equals(task.getTaskStatus()) && task.getAssigneeUserId() == null;
     if (!unassigned && task.getOaAssignmentVersion() != null && task.getOaAssignmentVersion() > 0) {
-      recipients.manufacturingPriceScope(task.getId(), actor.userId(), missing);
+      recipients.manufacturingPriceScope(task.getId(), owner, missing);
     }
     String status = !missing ? "NOT_REQUIRED" : price.getCurrentVersionId() == null ? "PENDING"
         : savedPricesComplete(price, checked) ? "READY" : "EDITING";
@@ -64,7 +66,7 @@ public class TechnicalDataManufacturingPrices {
       reason = missing ? "图库用料、采购件或委外加工费缺价，请在价格补录填写对应项" : "本次图库用料、采购件及委外加工费无需补价";
     }
     if (modules.refreshManufacturingPrice(price.getId(), price.getRowVersion(), missing, status, REASON,
-        reason, checked.fingerprint(), now, unassigned ? null : actor.userId(), unassigned ? null : actor.name()) != 1) {
+        reason, checked.fingerprint(), now, unassigned ? null : owner, unassigned ? null : ownerName) != 1) {
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "价格补录状态已变化，请刷新后重试");
     }
   }

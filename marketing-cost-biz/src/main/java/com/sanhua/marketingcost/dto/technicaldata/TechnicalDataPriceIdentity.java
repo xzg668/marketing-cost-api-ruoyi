@@ -10,6 +10,15 @@ import java.util.List;
 public final class TechnicalDataPriceIdentity {
   private TechnicalDataPriceIdentity() {}
 
+  /** Scoped effective pointer; legacy material-only reservations remain readable. */
+  public static String personal(long productId,String materialKey,String organization,String businessUnit,String unit,String currency) {
+    return "ROW:" + claim("",productId+"|"+materialKey,organization,businessUnit,unit,currency).substring(5);
+  }
+
+  public static String effective(String materialKey,String organization,String businessUnit,String unit,String currency) {
+    return "EFF:" + claim("",materialKey,organization,businessUnit,unit,currency).substring(5);
+  }
+
   public static String claim(String material, String specification, String organization,
       String businessUnit, String unit, String currency) {
     if (material != null && !material.isBlank()) return material.trim();

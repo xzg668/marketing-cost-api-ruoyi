@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataModuleResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataProductResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSourceCheckResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataWorkbenchRowResponse;
+import com.sanhua.marketingcost.mapper.QuoteTechTaskScope;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,17 +59,17 @@ public class TechnicalDataPendingProductQuery {
           AND m.assignee_user_id IS NULL AND m.entry_mode='NONE'
           AND m.requirement_reason_code IN ('DRAWING_SOURCE_PENDING','U9_ORIGINAL_NOT_FOUND')
         JOIN lp_quote_bom_preparation_record p ON p.oa_form_item_id=x.oa_form_item_id
-          AND p.active_flag=1 AND BINARY p.cost_period_month=BINARY x.accounting_month
+          AND p.active_flag=1 AND BINARY p.cost_period_month=BINARY (%2$s)
           AND BINARY p.price_org_code=BINARY t.applicable_org_code
         JOIN lp_quote_bom_supplement_version v ON v.id=p.electronic_source_version_id
           AND v.preparation_id=p.id AND v.oa_form_item_id=x.oa_form_item_id AND v.active_flag=1
-          AND BINARY v.period_month=BINARY x.accounting_month
+          AND BINARY v.period_month=BINARY (%2$s)
           AND BINARY v.material_org_code=BINARY p.material_organization_code
           AND v.bom_source IN ('ELECTRONIC_DRAWING_PDF','ELECTRONIC_DRAWING_EXCEL')
-        WHERE x.active_flag=1 AND x.id IN (%s)
+        WHERE x.active_flag=1 AND x.id IN (%1$s)
           AND EXISTS (SELECT 1 FROM lp_electronic_drawing_source_node n WHERE n.supplement_version_id=v.id)
         ORDER BY p.id
-        """.formatted(placeholders), row -> {
+        """.formatted(placeholders, QuoteTechTaskScope.TASK_MONTH.replace("task.", "t.")), row -> {
       result.put(row.getLong("product_id"), row.getLong("source_id"));
     }, productIds.toArray());
     return result;
@@ -112,14 +113,30 @@ public class TechnicalDataPendingProductQuery {
                 module_type VARCHAR(40) PATH '$.moduleType', source_status VARCHAR(40) PATH '$.status')) s
               WHERE s.module_type=m.module_type AND s.source_status IN ('SUBMITTED','APPROVED')))
           AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_task t
-            WHERE t.oa_form_item_id=i.id AND BINARY t.accounting_month=BINARY w.period_month AND t.active_flag=1)
-        """.formatted(CURRENT_DRAWING_SOURCE));
+            WHERE t.oa_form_item_id=i.id AND t.active_flag=1
+              AND (BINARY t.accounting_month=BINARY w.period_month OR %s))
+        """.formatted(CURRENT_DRAWING_SOURCE, QuoteTechTaskScope.UNCALCULATED_ITEM));
+    sql.append(" AND (NOT ").append(QuoteTechTaskScope.UNCALCULATED_ITEM)
+        .append(" OR w.period_month=COALESCE(").append(QuoteTechTaskScope.CONFIRMED)
+        .append("f.business_unit_type),w.period_month))");
     sql.append(" AND ").append(QuoteVisibilityContext.formCondition("f"));
     List<Object> args = new ArrayList<>();
     if (!"ALL".equals(accessMode)) { sql.append(" AND f.business_unit_type=?"); args.add(businessUnit); }
     if (oaNo != null) { sql.append(" AND f.oa_no=?"); args.add(oaNo); }
     if (itemId != null) { sql.append(" AND i.id=?"); args.add(itemId); }
-    if (month != null) { sql.append(" AND w.period_month=?"); args.add(month); }
+    if (month != null) {
+      sql.append(" AND w.period_month=?");
+      args.add(month);
+    } else {
+      // 全月份入口仅展示未核算产品最新一个已检查月份的缺口。
+      sql.append(" AND NOT (").append(QuoteTechTaskScope.UNCALCULATED_ITEM).append("""
+           AND (""").append(QuoteTechTaskScope.CONFIRMED).append("f.business_unit_type)) IS NULL").append("""
+           AND EXISTS (SELECT 1 FROM lp_quote_costing_workspace newer
+             WHERE newer.oa_form_item_id=w.oa_form_item_id AND newer.business_unit_type=w.business_unit_type
+               AND newer.period_month>w.period_month AND newer.last_checked_at IS NOT NULL
+               AND newer.technical_check_json IS NOT NULL))
+          """);
+    }
     if (keyword != null) {
       sql.append(" AND (f.oa_no LIKE ? OR i.material_no LIKE ? OR i.product_name LIKE ? OR i.sunl_model LIKE ?)");
       for (int index = 0; index < 4; index++) args.add("%" + keyword + "%");

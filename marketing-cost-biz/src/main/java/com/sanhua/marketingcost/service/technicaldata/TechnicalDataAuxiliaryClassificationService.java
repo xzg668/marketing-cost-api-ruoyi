@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.dto.technicaldata.AuxiliaryClassificationRespons
 import com.sanhua.marketingcost.dto.technicaldata.AuxiliaryClassificationResponse.*;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
@@ -13,6 +14,7 @@ import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAuxiliaryClas
 import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.*;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,15 +32,18 @@ public class TechnicalDataAuxiliaryClassificationService {
   private final TechnicalDataAuxiliarySubjects subjects;
   private final TechnicalDataAuxiliaryClassificationRepository classifications;
   private final OaMessageCodec json;
+  private final ObjectProvider<OaWorkflowAccessPolicy> quoteAccess;
 
   public TechnicalDataAuxiliaryClassificationService(QuoteTechnicalDataRepository technical,
       QuoteTechProductMapper products, QuoteTechModuleMapper modules, OaFormMapper forms, OaFormItemMapper items,
       TechnicalDataSharedModules shared, TechnicalDataOaWorkflowRepository workflow,
       TechnicalDataVersionContentCodec content, TechnicalDataAuxiliarySubjects subjects,
-      TechnicalDataAuxiliaryClassificationRepository classifications, OaMessageCodec json) {
+      TechnicalDataAuxiliaryClassificationRepository classifications, OaMessageCodec json,
+      ObjectProvider<OaWorkflowAccessPolicy> quoteAccess) {
     this.technical=technical; this.products=products; this.modules=modules; this.forms=forms; this.items=items;
     this.shared=shared; this.workflow=workflow; this.content=content; this.subjects=subjects;
     this.classifications=classifications; this.json=json;
+    this.quoteAccess=quoteAccess;
   }
 
   @Transactional(readOnly = true)
@@ -119,14 +124,19 @@ public class TechnicalDataAuxiliaryClassificationService {
         technical.findPackageItems(version.getId()),allRows,technical.findSalaryItems(version.getId()));
     if (!Objects.equals(actual,version.getContentFingerprint())) throw conflict("提交内容与冻结指纹不一致，请核对原任务");
     var uploaded=allRows.stream().filter(row -> "UPLOAD_AMOUNT".equals(row.getPricingMethod())).toList();
-    if (uploaded.isEmpty()) return empty(scope,"NOT_REQUIRED","已有 CMS 科目，无需财务归类");
+    if (uploaded.isEmpty()) {
+      boolean manuallyEntered = allRows.stream().anyMatch(row ->
+          com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(row.getPricingMethod()));
+      return empty(scope, "NOT_REQUIRED", manuallyEntered ? "辅料合计已直接填写" : "已有 CMS 科目，无需财务归类");
+    }
     var flow=task.getOaFlowId()==null?null:workflow.findFlow(task.getOaFlowId());
     var definitions=subjects.list(task.getBusinessUnitType()); var mappings=classifications.find(version.getId());
     boolean financeReady=flow!=null && flow.financeReady();
+    boolean directEditable = canClassifyDirectSubmission(scope, actor);
     // 成本已提交后财务办理权限关闭，已完成的归类仍应可查，不能显示为待归类。
     boolean classified=uploaded.stream().allMatch(row -> validMapping(version,row,mappings,definitions)!=null);
-    if (!financeReady && !classified) return empty(scope,"WAIT_FINANCE","请先点击核算，检查本单已提交资料");
-    boolean editable=financeReady && actor!=null && !actor.oaSession() && (actor.admin()
+    if (!financeReady && !directEditable && !classified) return empty(scope,"WAIT_FINANCE","请先点击核算，检查本单已提交资料");
+    boolean editable=directEditable || financeReady && actor!=null && !actor.oaSession() && (actor.admin()
         || actor.has("ingest:quote:cost-run:execute") && Objects.equals(actor.userId(),flow.financeUserId()));
     List<Item> result=new ArrayList<>(); List<Total> totals=new ArrayList<>(); boolean complete=true;
     for (var row:uploaded) {
@@ -147,6 +157,21 @@ public class TechnicalDataAuxiliaryClassificationService {
     return new AuxiliaryClassificationResponse(scope.itemId(),scope.month(),version.getId(),complete?"CLASSIFIED":"PENDING",
         complete?"辅料已归类":"辅料待财务归类",editable,version.getContentFingerprint(),List.copyOf(result),definitions,
         complete?totals(totals):List.of());
+  }
+
+  private boolean canClassifyDirectSubmission(Scope scope, TechnicalDataActor actor) {
+    // The worker consumes saved classifications without needing an interactive OA access policy.
+    if (actor == null || !actor.admin() || actor.oaSession()
+        || !Objects.equals(scope.itemId(), scope.product().getOaFormItemId())
+        || !TechnicalDataAdminDirectSave.isPublished(scope.task())) return false;
+    var access = quoteAccess.getIfAvailable();
+    if (access == null) return false;
+    try {
+      access.requireCosting(scope.task().getOaFormId());
+      return true;
+    } catch (IllegalArgumentException closed) {
+      return false;
+    }
   }
 
   private Classification validMapping(QuoteTechDataVersion version, QuoteTechAuxItem row,

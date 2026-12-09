@@ -2,8 +2,8 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
-import java.util.List;
 import com.sanhua.marketingcost.service.reprice.QuotationWrite;
+import java.util.List;
 import java.util.Objects;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -25,16 +25,18 @@ public class JjbProductFeeEntry {
   private final QuoteTechnicalDataRepository records;
   private final TechnicalDataTaskRepository tasks;
   private final TechnicalDataTaskApplicationService application;
-
   private final TechnicalDataCostingSources sources;
+  private final TechnicalDataAdminDirectSave directSave;
 
   public JjbProductFeeEntry(JjbProductFeeScope scope, QuoteTechnicalDataRepository records,
-      TechnicalDataTaskRepository tasks, TechnicalDataTaskApplicationService application, TechnicalDataCostingSources sources) {
+      TechnicalDataTaskRepository tasks, TechnicalDataTaskApplicationService application,
+      TechnicalDataCostingSources sources, TechnicalDataAdminDirectSave directSave) {
     this.scope = scope;
     this.records = records;
     this.tasks = tasks;
     this.application = application;
     this.sources = sources;
+    this.directSave = directSave;
   }
 
   @Transactional(readOnly = true)
@@ -53,6 +55,18 @@ public class JjbProductFeeEntry {
     if (current.action() != Action.REQUEST) return current;
     application.requestProductFees(target.owned(), month, actor);
     return entry(target, month, actor);
+  }
+
+  @QuotationWrite
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public TechnicalDataAdminDirectSave.Result submit(String oaNo, long itemId, String month, long versionId,
+      TechnicalDataAdminDirectSave.Request request, TechnicalDataActor actor) {
+    if (!actor.canPublish() || actor.oaSession()) throw new AccessDeniedException("当前账号无权提交费用补录");
+    var current = entry(scope.read(oaNo, itemId, month, versionId, true), month, actor);
+    if (current.action() != Action.EFFECTIVE && (current.action() != Action.EDIT || !current.adminDirect())) {
+      throw new AccessDeniedException("当前任务不允许直接提交新品费用");
+    }
+    return directSave.saveProductFees(current.taskId(), current.productId(), request, actor);
   }
 
   private Entry entry(JjbProductFeeScope.Result target, String month, TechnicalDataActor actor) {
@@ -100,9 +114,11 @@ public class JjbProductFeeEntry {
         && TechnicalDataSubmissionState.submitted(product.getProductStatus())
         && TechnicalDataSubmissionState.retainsSubmittedMaterials(task.getTaskStatus())
         && TechnicalDataSubmissionState.submitted(profile.getModuleStatus());
+    boolean quoteDirect = actor.canSubmitUnassignedProductFees(task, modules);
     Action action;
     if (effective) action = Action.EFFECTIVE;
-    else if (actor.canEditModule(task, profile)) action = Action.EDIT;
+    else if (quoteDirect || actor.canEditModule(task, profile)
+        && (actor.admin() || !actor.canFillUnassignedProductFee(task, profile))) action = Action.EDIT;
     else if (actor.canCoordinateTask(task) && awaitingAssignment(profile)) {
       String restriction = appendRestriction(task, profile);
       if (restriction != null) return view(task.getId(), product.getId(), restriction);
@@ -112,7 +128,8 @@ public class JjbProductFeeEntry {
       }
       action = Action.DISPATCH;
     } else return view(task.getId(), product.getId(), "请在原技术任务查看办理进度，待本产品资料提交生效后再核算");
-    return new Entry(true, null, task.getId(), product.getId(), action, canCost, actor.canFillUnassigned(task));
+    return new Entry(true, null, task.getId(), product.getId(), action, canCost,
+        actor.canFillUnassigned(task) || quoteDirect);
   }
 
   private static Entry view(long taskId, long productId, String reason) {
@@ -121,7 +138,7 @@ public class JjbProductFeeEntry {
 
   static boolean publicProfile(TechnicalDataAvailability availability, String reason) {
     return availability == TechnicalDataAvailability.AVAILABLE
-        && ("U9_ORIGINAL_AVAILABLE".equals(reason) || "BARE_BODY_MATERIALS".equals(reason));
+        && ("U9_ORIGINAL_AVAILABLE".equals(reason) || TechnicalDataProductMaterialCheck.PROPERTY_AVAILABLE.equals(reason) || "BARE_BODY_MATERIALS".equals(reason));
   }
 
   static String appendRestriction(QuoteTechTask task, QuoteTechModule profile) {

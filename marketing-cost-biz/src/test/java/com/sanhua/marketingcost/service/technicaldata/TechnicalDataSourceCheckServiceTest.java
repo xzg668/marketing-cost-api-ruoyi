@@ -38,8 +38,16 @@ class TechnicalDataSourceCheckServiceTest {
   private final com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper savedDetails = mock(com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper.class);
   private final com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope scope =
       new com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope(versions, savedDetails, mock(com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher.class));
+  private final com.sanhua.marketingcost.service.CostRunCacheLookupService propertyTable = mock(com.sanhua.marketingcost.service.CostRunCacheLookupService.class);
+  private final com.sanhua.marketingcost.mapper.MaterialMasterRawMapper masters = mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class);
+  private final com.sanhua.marketingcost.mapper.AuxCostItemMapper auxiliary = mock(com.sanhua.marketingcost.mapper.AuxCostItemMapper.class);
+  private final MonthlyBomSnapshotDetailService monthly = mock(MonthlyBomSnapshotDetailService.class);
+  private final TechnicalBomAbsenceQuery absence = mock(TechnicalBomAbsenceQuery.class);
+  private final com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes = mock(com.sanhua.marketingcost.service.QuoteProductTypeResolveService.class);
+  private final TechnicalDataProductMaterialCheck productMaterials = new TechnicalDataProductMaterialCheck(
+      propertyTable, masters, auxiliary, monthly, savedDetails);
   private final TechnicalDataPublicSourceCheck publicSources = new TechnicalDataPublicSourceCheck(u9, salary, codec,
-      drawings, manufacturing, packaging, netLoss, shared, drawingSources, scope, mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class), mock(TechnicalBomSavedSourceQuery.class), mock(TechnicalBomAbsenceQuery.class), mock(com.sanhua.marketingcost.service.QuoteProductTypeResolveService.class));
+      drawings, manufacturing, packaging, netLoss, shared, drawingSources, scope, mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class), mock(TechnicalBomSavedSourceQuery.class), absence, productTypes, productMaterials);
   private final TechnicalDataSourceCheckService service = new TechnicalDataSourceCheckService(publicSources, prices,
       codec, mock(QuoteTechnicalDataRepository.class), mock(TechnicalDataPriceRequirements.class), mock(TechnicalDataPriceOwnership.class));
   private final QuoteBomReadContext context = new QuoteBomReadContext(1L, 2L, "OA-1", "2026-09", "COMMERCIAL",
@@ -54,6 +62,91 @@ class TechnicalDataSourceCheckServiceTest {
     when(u9.read(any())).thenReturn(CurrentU9BomResult.available("U9", "V1", "BOM-1", 2));
     when(salary.read(anyString(), anyInt(), anyString())).thenReturn(List.of());
     when(prices.calculate(any())).thenReturn(priceResult(List.of(), "READY"));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void bareAndGalleryUseIndependentProductAuxiliaryAndSolderSources(boolean bare) {
+    int year = java.time.Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+    if (bare) {
+      when(productTypes.resolve("PRODUCT", "211")).thenReturn(new com.sanhua.marketingcost.dto.quotebom.QuoteProductTypeResolveResult(
+          "PRODUCT", com.sanhua.marketingcost.enums.QuoteProductType.BARE, "11", null, null, null, null));
+    } else {
+      when(u9.read(context)).thenReturn(CurrentU9BomResult.notFound("无 U9"));
+      when(absence.read(context)).thenReturn(new TechnicalBomAbsenceQuery.Result("GALLERY", "DRAWING:41", ""));
+      when(drawings.load(2L, "COMMERCIAL", "210", "2026-09")).thenReturn(drawing(ElectronicDrawingWorkflowStage.PUBLISHED, 41L, "fp"));
+    }
+    var selection = java.util.Set.of(TechnicalDataModuleType.PROFILE, TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER);
+    var property = new ProductProperty();
+    when(masters.selectActiveBareCode("PRODUCT", "211")).thenReturn("BODY");
+    when(propertyTable.findProductProperty("BODY", year, "COMMERCIAL")).thenReturn(property);
+    var aux = new com.sanhua.marketingcost.dto.AuxCostItemDto();
+    aux.setAuxSubjectCode("0201"); aux.setAuxSubjectName("工艺辅料"); aux.setUnitPrice(BigDecimal.ZERO);
+    when(auxiliary.selectEffectiveAuxCostItems(2026, List.of("PRODUCT"), "COMMERCIAL", "2026-09")).thenReturn(List.of(aux));
+    var weld = new QuoteBomSupplementDetail();
+    weld.setLevel(1); weld.setMaterialCode("W"); weld.setMainCategoryCode("181811432"); weld.setUnit("g");
+    var raw = new BomRawHierarchy(); raw.setPriceOrgCode("210"); raw.setMaterialCode("W"); raw.setLevel(1);
+    raw.setMaterialCategory1("181811432"); raw.setFrozenPricingUnit("g");
+    if (bare) when(monthly.readU9(context,"BOM-1",null)).thenReturn(List.of(raw));
+    else {
+      com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(
+          new com.baomidou.mybatisplus.core.MybatisConfiguration(), "drawing-material-lookup"), QuoteBomSupplementDetail.class);
+      when(savedDetails.selectList(any())).thenReturn(List.of(weld));
+    }
+    for (String attr : java.util.Arrays.asList(null, "", "OEM", "定制品", "标准品", "非标品")) {
+      property.setProductAttr(attr);
+      var facts = publicSources.checkDataSources(context, selection);
+      var required = new TechnicalDataModuleRequirementEvaluator().evaluate(facts).stream()
+          .filter(TechnicalDataModuleRequirement::required).map(TechnicalDataModuleRequirement::moduleType).toList();
+      if ("标准品".equals(attr) || "非标品".equals(attr)) assertThat(required).containsExactly("SOLDER");
+      else assertThat(required).containsExactlyInAnyOrder("PROFILE","SOLDER");
+    }
+    raw.setQtyPerTop(BigDecimal.ONE); weld.setQtyPerTop(BigDecimal.ONE);
+    when(auxiliary.selectEffectiveAuxCostItems(2026, List.of("PRODUCT"), "COMMERCIAL", "2026-09")).thenReturn(List.of());
+    var updated = publicSources.checkDataSources(context, selection);
+    assertThat(updated).filteredOn(f -> f.availability() == TechnicalDataAvailability.MISSING)
+        .extracting(TechnicalDataSourceFact::moduleType).containsExactly(TechnicalDataModuleType.AUXILIARY);
+    when(propertyTable.findProductProperty("BODY", year, "COMMERCIAL")).thenThrow(new IllegalStateException("offline"));
+    assertThat(publicSources.checkDataSources(context, java.util.Set.of(TechnicalDataModuleType.PROFILE)))
+        .singleElement().extracting(TechnicalDataSourceFact::availability).isEqualTo(TechnicalDataAvailability.ERROR);
+    verify(propertyTable, never()).findProductProperty(eq("PRODUCT"), anyInt(), anyString());
+  }
+
+  @Test void formalCheckReusesOnlyTheCompleteOaBatchForTheSameRevision() {
+    var metadata = new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), "test");
+    com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(metadata, PricePrepareItem.class);
+    com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(metadata, PricePrepareBatch.class);
+    var batches = mock(com.sanhua.marketingcost.mapper.PricePrepareBatchMapper.class);
+    var items = mock(com.sanhua.marketingcost.mapper.PricePrepareItemMapper.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "preparedBatches", batches);
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "preparedItems", items);
+    workspace.setCurrentPrepareNo("PPR-1");
+    var batch = new PricePrepareBatch();
+    batch.setPrepareNo("PPR-1");
+    batch.setOaNo(context.oaNo());
+    batch.setOaFormItemId(context.oaFormItemId());
+    batch.setTopProductCode(context.productCode());
+    batch.setBusinessUnitType(context.businessUnitType());
+    batch.setPeriodMonth(context.accountingMonth());
+    batch.setScenarioType("OA_LOCKED");
+    batch.setSourceRevision("current");
+    batch.setStatus("SUCCESS");
+    batch.setGapCount(0);
+    batch.setTotalCount(1);
+    var item = new PricePrepareItem();
+    item.setStatus("READY");
+    item.setMaterialCode("M-1");
+    item.setUnitPrice(BigDecimal.ONE);
+    when(batches.selectOne(any())).thenReturn(batch);
+    when(items.selectList(any())).thenReturn(List.of(item));
+
+    var checked = service.check(context, workspace, "PPR-1", "current");
+    assertThat(checked.facts()).filteredOn(fact -> fact.moduleType() == TechnicalDataModuleType.PRICE)
+        .extracting(TechnicalDataSourceFact::reasonCode).containsExactly("PRICE_SOURCE_AVAILABLE");
+    verify(prices, never()).calculate(any());
+
+    service.check(context, workspace, "PPR-1", "stale");
+    verify(prices).calculate(any());
   }
 
   @Test void groupedPreviewSharesOneOriginalBomAndPreservesEveryModuleFact() {
@@ -315,7 +408,26 @@ class TechnicalDataSourceCheckServiceTest {
         });
   }
 
-  @Test void bothEffectiveWagesAbsentProduceOnlySalaryGapWhenU9Exists() {
+  @Test void ordinaryU9NeedsAuxiliaryAndSalaryWhenBothEffectiveSourcesAreMissing() {
+    var facts = service.check(context, workspace).facts();
+    assertThat(facts).filteredOn(row -> row.availability() == TechnicalDataAvailability.MISSING)
+        .extracting(TechnicalDataSourceFact::moduleType)
+        .containsExactlyInAnyOrder(TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SALARY);
+    assertThat(facts).filteredOn(row -> row.moduleType() == TechnicalDataModuleType.SOLDER)
+        .singleElement().extracting(TechnicalDataSourceFact::reasonCode).isEqualTo("U9_ORIGINAL_AVAILABLE");
+    assertThat(TechnicalDataProductMaterialCheck.separateMaterials(facts)).isFalse();
+    when(salary.read(anyString(), anyInt(), anyString())).thenReturn(List.of(wage(1,"SALARY_DIRECT","1")));
+    assertThat(service.check(context, workspace).facts()).filteredOn(row -> row.availability() == TechnicalDataAvailability.MISSING)
+        .extracting(TechnicalDataSourceFact::moduleType).containsExactly(TechnicalDataModuleType.AUXILIARY);
+  }
+
+  @Test void effectiveZeroAuxiliaryLeavesOnlySalaryGapForOrdinaryU9() {
+    var cost = new com.sanhua.marketingcost.dto.AuxCostItemDto();
+    cost.setAuxSubjectCode("0201");
+    cost.setAuxSubjectName("工艺辅料");
+    cost.setUnitPrice(BigDecimal.ZERO);
+    when(auxiliary.selectEffectiveAuxCostItems(2026, List.of("PRODUCT"), "COMMERCIAL", "2026-09"))
+        .thenReturn(List.of(cost));
     when(salary.read(anyString(),anyInt(),anyString())).thenReturn(List.of());
     assertThat(service.check(context,workspace).facts()).filteredOn(row -> row.availability()==TechnicalDataAvailability.MISSING)
         .extracting(TechnicalDataSourceFact::moduleType).containsExactly(TechnicalDataModuleType.SALARY);

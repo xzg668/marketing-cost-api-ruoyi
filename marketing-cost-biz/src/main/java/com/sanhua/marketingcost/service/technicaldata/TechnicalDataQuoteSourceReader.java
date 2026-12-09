@@ -103,9 +103,16 @@ public class TechnicalDataQuoteSourceReader {
     }
     boolean mixedPrice = saved.modules().stream().anyMatch(row -> "PRICE".equals(row.moduleType())
         && "PRICE_BASIS_UNCONFIRMED".equals(row.reasonCode()));
-    var selected = saved.modules().stream().filter(row -> row.required() && !"DRAWING_BOM".equals(row.moduleType()))
+    var selected = saved.modules().stream().filter(row -> (row.required() || TechnicalDataSalarySupplement.indirectOnly(row)
+        || legacyMaterialExemption(row)) && !"DRAWING_BOM".equals(row.moduleType()))
         .map(row -> TechnicalDataModuleType.valueOf(row.moduleType())).collect(java.util.stream.Collectors.toUnmodifiableSet());
     return inspect(form, item, month, workspace, mixedPrice ? null : selected, true).source().check();
+  }
+
+  private boolean legacyMaterialExemption(TechnicalDataModuleRequirement row) {
+    return java.util.Set.of("PROFILE", "AUXILIARY", "SOLDER").contains(row.moduleType())
+        && java.util.Set.of("U9_ORIGINAL_AVAILABLE", "BARE_BODY_MATERIALS", "TECH_BOM_MATERIALS_AVAILABLE")
+            .contains(Objects.toString(row.reasonCode(), ""));
   }
 
   /** 进入补录使用工作台已确认的检查结果，不重复访问九个资料源。 */
@@ -156,6 +163,17 @@ public class TechnicalDataQuoteSourceReader {
     return refreshTask(check(context.form(), context.item(), context.periodMonth(), workspace));
   }
 
+  @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+  public TechnicalDataSourceCheckResponse afterCosting(ProductCostingContext context,
+      String prepareNo, String sourceRevision) {
+    var workspace = workspaceMapper.selectByItemAndMonth(context.itemId(), context.periodMonth());
+    if (workspace == null) throw new IllegalStateException("核算结束后未找到产品工作区");
+    var inspection = inspect(context.form(), context.item(), context.periodMonth(), workspace,
+        null, false, prepareNo, sourceRevision);
+    store.save(workspace.getId(), inspection.source().check(), inspection.evidence());
+    return refreshTask(inspection.source());
+  }
+
   private TechnicalDataSourceCheckResponse refreshTask(Source source) {
     var response = source.check();
     String message = taskRefresh.reconcile(response.oaFormItemId(), response.accountingMonth(),
@@ -176,13 +194,21 @@ public class TechnicalDataQuoteSourceReader {
 
   private Inspection inspect(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace,
       java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview) {
+    return inspect(form, item, month, workspace, selected, technicalPreview, null, null);
+  }
+
+  private Inspection inspect(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace,
+      java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview, String prepareNo,
+      String sourceRevision) {
     if (QuoteModelBomProducts.modelOnly(item) && modelProducts != null) item = modelProducts.resolve(form, item, month);
     TechnicalDataProductSource product = product(form, item);
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var context = new QuoteBomReadContext(form.getId(), item.getId(), form.getOaNo(), month,
         form.getBusinessUnitType(), QuoteProductIdentityUtils.resolveCostingCode(item), item.getProductName(), item.getSpec(),
         item.getSunlModel(), product.applicableOrgCode(), product.materialOrganizationCode(), now.toLocalDate(), now);
-    var checked = technicalPreview ? checks.preview(context, workspace, selected) : checks.check(context, workspace);
+    var checked = technicalPreview ? checks.preview(context, workspace, selected)
+        : prepareNo == null ? checks.check(context, workspace)
+            : checks.check(context, workspace, prepareNo, sourceRevision);
     var shared = sharedSources.describe(product, month, checked.facts());
     var requirements = TechnicalDataSharedModuleQuery.applySharedSources(evaluator.evaluate(checked.facts()), shared);
     String fingerprint = codec.canonicalHash(Map.of("product", snapshots.create(product).fingerprint(), "month", month, "sharedModules", shared,

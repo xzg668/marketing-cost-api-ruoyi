@@ -26,8 +26,14 @@ public final class TechnicalDataSalaryRules {
       var evidence = codec.salaryEvidence(row);
       if (evidence == null || !Objects.equals(evidence.laborType(), row.getLaborType())
           || evidence.sourceAmount() == null || row.getAmount() == null
-          || evidence.sourceAmount().compareTo(row.getAmount()) != 0) {
+          || evidence.adoptedAmount().compareTo(row.getAmount()) != 0) {
         issues.add("工资原始依据不完整，请重新选择参考成品或上传工时表");
+        continue;
+      }
+      if (evidence.manual()!=null) {
+        if (!"DIRECT".equals(row.getLaborType()) || evidence.reference()!=null || evidence.upload()!=null
+            || evidence.directAdjustment()!=null || !TechnicalDataSalaryContent.MANUAL_SOURCE.equals(row.getSourceReferenceId())
+            || !evidence.manual().note().equals(row.getRemark())) issues.add("手填工资的金额或说明不完整");
         continue;
       }
       if (evidence.upload() != null) {
@@ -49,7 +55,7 @@ public final class TechnicalDataSalaryRules {
         boolean fromUpload = ref == null && direct != null && direct.upload() != null
             && Objects.equals(direct.upload().fileSha256(), row.getSourceReferenceVersion());
         if (!"INDIRECT".equals(row.getLaborType()) || !TechnicalDataSalaryContent.NO_INDIRECT_SOURCE.equals(row.getSourceReferenceId())
-            || !(fromReference || fromUpload)) issues.add("辅助人员工资按零计的依据无效，请重新确认");
+            || !(fromReference || fromUpload || ref==null && direct!=null && direct.manual()!=null && TechnicalDataSalaryContent.MANUAL_SOURCE.equals(row.getSourceReferenceVersion()))) issues.add("辅助人员工资按零计的依据无效，请重新确认");
         continue;
       }
       var source = evidence.cmsItem();

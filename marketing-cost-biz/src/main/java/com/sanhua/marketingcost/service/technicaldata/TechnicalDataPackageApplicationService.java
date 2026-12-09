@@ -75,7 +75,7 @@ public class TechnicalDataPackageApplicationService {
   @Transactional(readOnly = true)
   public TechnicalDataPriceRequirementsResponse previewPrices(Long productId, List<String> materialCodes, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
-    if (!actor.canEditModule(scope.task(), scope.module())) throw forbidden("无权编辑此产品包装");
+    if (!actor.canEditModule(scope.task(), scope.module()) && !actor.canTryAssignedModule(scope.task(), scope.module())) throw forbidden("无权预览此产品包装");
     return priceRequirements.previewPackage(scope.task(), scope.product(), materialCodes);
   }
 
@@ -88,7 +88,7 @@ public class TechnicalDataPackageApplicationService {
   @Transactional(readOnly = true)
   public List<TechnicalDataPackageSourceQuery.MaterialOption> materials(Long productId, String keyword, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
-    if (!actor.canEditModule(scope.task(), scope.module())) throw forbidden("无权编辑此产品包装");
+    if (!actor.canEditModule(scope.task(), scope.module()) && !actor.canTryAssignedModule(scope.task(), scope.module())) throw forbidden("无权预览此产品包装");
     return sources.materials(scope.task(), keyword);
   }
 
@@ -97,7 +97,7 @@ public class TechnicalDataPackageApplicationService {
   public TechnicalDataPackageResponse save(Long productId, TechnicalDataPackageSaveRequest request, TechnicalDataActor actor) {
     if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
         || !request.getUnknownFields().isEmpty() || request.getItems() == null || request.getItems().size() > 500
-        || !Set.of("REFERENCE", "MANUAL").contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("包装请求不完整或包含未知字段");
+        || !Set.of("REFERENCE", "MANUAL", "UPLOAD").contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("包装请求不完整或包含未知字段");
     var scope = scope(productId, actor, request.getExpectedVersion());
     if (!Objects.equals(scope.product().getContentSchemaVersion(), 2) || !Objects.equals(scope.product().getActiveFlag(), 1)
         || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前包装模块未分派给本人或已送审");
@@ -286,7 +286,7 @@ public class TechnicalDataPackageApplicationService {
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataPackageSaveRequest request) {
     if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>500
-        || !Set.of("REFERENCE","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("包装请求不完整或包含未知字段");
+        || !Set.of("REFERENCE", "MANUAL", "UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("包装请求不完整或包含未知字段");
     var scope=new Scope(task,product,null);
     Long productId=product.getId();
     BigDecimal parentBaseQuantity = TechnicalDataPackageRules.quantity(request.getParentBaseQuantity(), "母件底数", true);
@@ -302,9 +302,12 @@ public class TechnicalDataPackageApplicationService {
     var items = new ArrayList<QuoteTechPackageItem>();
     for (var input : request.getItems()) {
       if (input == null || !input.getUnknownFields().isEmpty()) throw invalid("包装子件包含未知字段");
+      if ("UPLOAD".equals(request.getEntryMode()) && (input.getSourceNodeId() != null || input.getSourceParentNodeId() != null || input.getSourceFingerprint() != null))
+        throw invalid("上传明细不能包含参考包装来源");
       items.add(item(scope, input, referenceBinding, sourceCache, items.size() + 1));
     }
     var issues = TechnicalDataPackageRules.validate(packaging, items);
+    if ("UPLOAD".equals(request.getEntryMode()) && !issues.isEmpty()) throw invalid(String.join("；", issues));
     return new Prepared(packaging,List.copyOf(items),issues);
   }
 

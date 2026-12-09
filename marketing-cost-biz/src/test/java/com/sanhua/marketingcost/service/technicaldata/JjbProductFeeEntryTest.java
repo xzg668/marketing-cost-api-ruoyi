@@ -13,6 +13,7 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -22,7 +23,8 @@ class JjbProductFeeEntryTest {
   private final TechnicalDataTaskRepository tasks = mock(TechnicalDataTaskRepository.class);
   private final TechnicalDataCostingSources sources = mock(TechnicalDataCostingSources.class);
   private final TechnicalDataTaskApplicationService application = mock(TechnicalDataTaskApplicationService.class);
-  private final JjbProductFeeEntry entry = new JjbProductFeeEntry(scope, records, tasks, application, sources);
+  private final TechnicalDataAdminDirectSave directSave = mock(TechnicalDataAdminDirectSave.class);
+  private final JjbProductFeeEntry entry = new JjbProductFeeEntry(scope, records, tasks, application, sources, directSave);
   private final QuoteTechTask task = new QuoteTechTask();
   private final QuoteTechProduct product = new QuoteTechProduct();
   private final QuoteTechModule profile = new QuoteTechModule();
@@ -118,5 +120,30 @@ class JjbProductFeeEntryTest {
     assertFalse(read(technician).available());
     fact(TechnicalDataAvailability.MISSING,"U9_ORIGINAL_NOT_FOUND");
     assertFalse(read(quoter).available());
+  }
+
+  @Test void quoteProcessorCanFillAndSubmitTheUnassignedFeeOnlyTask() {
+    profile.setRequirementReasonCode(TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES);
+    profile.setRequiredFlag(1);
+    profile.setModuleStatus("PENDING");
+    var result = read(quoter);
+    assertEquals(JjbProductFeeEntry.Action.EDIT, result.action());
+    assertTrue(result.adminDirect());
+    assertEquals(List.of("PROFILE"), quoter.assignedModules(task, List.of(profile)));
+    assertFalse(quoter.canFillUnassigned(task));
+    var command = new TechnicalDataAdminDirectSave.Request(4);
+    entry.submit("OA", 492L, "2026-12", 830L, command, quoter);
+    verify(directSave).saveProductFees(2L, 3L, command, quoter);
+    verify(scope).read("OA", 492L, "2026-12", 830L, true);
+
+    var toolingTaskWithOtherWork = new QuoteTechModule();
+    toolingTaskWithOtherWork.setModuleType("PACKAGE");
+    toolingTaskWithOtherWork.setRequiredFlag(1);
+    toolingTaskWithOtherWork.setModuleStatus("PENDING");
+    when(tasks.findModules(3L)).thenReturn(List.of(profile, toolingTaskWithOtherWork));
+    assertEquals(JjbProductFeeEntry.Action.DISPATCH, read(quoter).action());
+    assertThrows(AccessDeniedException.class, () -> entry.submit("OA", 492L, "2026-12", 830L, command, quoter));
+    assertThrows(AccessDeniedException.class, () -> entry.submit("OA", 492L, "2026-12", 830L, command, technician));
+    verifyNoMoreInteractions(directSave);
   }
 }

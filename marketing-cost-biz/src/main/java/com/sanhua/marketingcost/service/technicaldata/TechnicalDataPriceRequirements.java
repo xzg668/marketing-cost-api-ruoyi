@@ -92,7 +92,10 @@ public class TechnicalDataPriceRequirements {
     var demands = new TreeMap<String, Set<String>>();
     var issues = new ArrayList<String>();
     addBom(task, product, demands, issues, true);
-    addModules(product, demands, Set.of("PACKAGE"));
+    var supplementalSolder = tasks.findModules(product.getId()).stream().anyMatch(module ->
+        "SOLDER".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag())
+        && TechnicalDataGalleryReturnMaterials.MISSING.equals(module.getRequirementReasonCode()));
+    addModules(product, demands, supplementalSolder ? Set.of("PACKAGE", "SOLDER") : Set.of("PACKAGE"));
     var revisions = ownedRevisions(task, product);
     revisions.values().forEach(row -> { if(row.materialNo()!=null && !row.materialNo().isBlank()) add(demands, row.materialNo(), "SOURCE_REVISION"); });
     return withPackageSpecifications(task,product,resolve(task, product, demands, issues, revisions.keySet()));
@@ -118,49 +121,6 @@ public class TechnicalDataPriceRequirements {
     return resolve(task, product, demands, new ArrayList<>(), Set.of());
   }
 
-  /** 列表使用已检查的需求和当前保存资料，不为刷新页面重新执行价格准备。 */
-  public com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSharedModuleInfo savedSharedSource(
-      Long itemId, String month, String businessUnit, String organization) {
-    var snapshots = jdbc.queryForList("SELECT technical_check_json FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND period_month=?",
-        String.class, itemId, month);
-    if (snapshots.isEmpty() || snapshots.getFirst() == null) return null;
-    var evidence = json.read(snapshots.getFirst()).path("evidence");
-    var demands = new TreeMap<String, Set<String>>();
-    for (var gap : evidence.path("PRICE").path("gaps")) {
-      if (gap.size() < 3 || !"MISSING_PRICE".equals(gap.path(1).asText()) || gap.path(2).asText().contains("CONFLICT")) continue;
-      add(demands, gap.path(0).asText(), "BOM");
-    }
-    var product = versions.findActiveProduct(itemId, month).orElse(null);
-    if (product != null) addModules(product, demands);
-    if (demands.isEmpty()) return null;
-    var owners = new ArrayList<com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner>();
-    var sourceEvidence = new ArrayList<Object>();
-    for (var demand : demands.entrySet()) {
-      String code = demand.getKey();
-      var owner = ownership.find(code);
-      if (owner == null || owner.versionId() == null || "CANCELLED".equals(owner.taskStatus())
-          || product != null && Objects.equals(product.getId(), owner.productId())
-          || !Objects.equals(owner.businessUnit(), businessUnit) || !Objects.equals(owner.organizationCode(), organization)
-          || !"CNY".equals(owner.currency())) return null;
-      var masters = priceMaterials(code, MaterialOrganization.fromPriceOrgCode(organization), demand.getValue());
-      if (masters.size() != 1 || !Objects.equals(masters.getFirst().getUnit(), owner.unit())) return null;
-      var version = versions.findVersion(owner.versionId()).orElse(null);
-      var saved = version == null || !Objects.equals(version.getProductId(), owner.productId()) ? null : content.prices(version);
-      var row = saved == null || saved.items() == null ? null : saved.items().stream().filter(value ->
-          code.equals(value.materialNo()) && organization.equals(value.organizationCode())
-              && owner.unit().equals(value.unit()) && "CNY".equals(value.currency())).findFirst().orElse(null);
-      if (row == null || !TechnicalDataPriceRules.validate(row).isEmpty()) return null;
-      owners.add(owner); sourceEvidence.add(List.of(owner, row));
-    }
-    var first = owners.getFirst();
-    boolean oneSource = owners.stream().allMatch(owner -> Objects.equals(owner.taskId(), first.taskId()));
-    boolean submitted = owners.stream().allMatch(owner -> TechnicalDataSubmissionState.submitted(owner.moduleStatus()));
-    return new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSharedModuleInfo("PRICE", submitted ? "SUBMITTED" : "SAVED",
-        oneSource ? first.taskId() : null, oneSource ? first.productId() : null,
-        submitted && oneSource ? first.versionId() : null, json.canonicalHash(sourceEvidence), oneSource ? first.assigneeName() : null,
-        "已有资料，" + demands.size() + " 项物料沿用原补录，无需重复填写");
-  }
-
   /** Reopening an owned source does not make an already adopted quotation price missing. */
   private Map<String, com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem>
       ownedRevisions(QuoteTechTask task, QuoteTechProduct product) {
@@ -176,11 +136,13 @@ public class TechnicalDataPriceRequirements {
       for (var row : original.items()) {
         Integer owned = jdbc.queryForObject("""
             SELECT COUNT(*) FROM lp_quote_tech_price_claim
-            WHERE material_code=? AND owner_module_id=? AND organization_code=?
+            WHERE material_code IN (?,?,?) AND owner_module_id=? AND organization_code=?
               AND business_unit_type=? AND price_unit=? AND currency=?
-            """, Integer.class, row.claimKey(task.getBusinessUnitType()), module.getId(), row.organizationCode(),
+            """, Integer.class, row.claimKey(task.getBusinessUnitType()),
+            com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.personal(product.getId(),row.claimKey(task.getBusinessUnitType()),row.organizationCode(),task.getBusinessUnitType(),row.unit(),row.currency()),
+            com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.effective(row.claimKey(task.getBusinessUnitType()),row.organizationCode(),task.getBusinessUnitType(),row.unit(),row.currency()), module.getId(), row.organizationCode(),
             task.getBusinessUnitType(), row.unit(), row.currency());
-        if (Integer.valueOf(1).equals(owned)) result.put(row.itemKey(), row);
+        if (owned!=null && owned>0) result.put(row.itemKey(), row);
       }
     }
     return result;
@@ -318,18 +280,15 @@ public class TechnicalDataPriceRequirements {
         message = "修改原补录来源；已采用的月价保持不变";
       }
       if ("MISSING".equals(status) || waiting) {
-        var inspectedOwner=inspectOwner(code,task.getApplicableOrgCode(),task.getBusinessUnitType(),unit);
+        var inspectedOwner=inspectOwnerForProduct(product.getId(),code,null,task.getApplicableOrgCode(),task.getBusinessUnitType(),unit);
         if(inspectedOwner!=null) {
           var owner=inspectedOwner.owner();
           var original=inspectedOwner.version();
           var entry=inspectedOwner.entry();
           if (!Objects.equals(owner.productId(), product.getId())) {
-            boolean complete = entry != null && TechnicalDataPriceRules.validate(entry).isEmpty();
-            status = complete ? "SHARED" : "ASSIGNED";
-            message = (complete ? "已引用原产品 " : "请在原产品 ")
-                + Objects.toString(owner.productMaterialNo(), "任务 " + owner.taskId())
-                + (complete ? " 填好的价格，本产品无需重复补录" : " 补齐价格，本产品无需重复填写");
-            sharedEvidence.add(List.of(owner, entry == null ? "" : entry));
+            status = "MISSING";
+            price = null;
+            message = "尚无适用的生效价，本单可独立补价";
           } else if (waiting && entry != null && "DRAFT".equals(original.getVersionStatus())
               && tasks.findModules(product.getId()).stream().anyMatch(module ->
                   Objects.equals(module.getId(), owner.moduleId()) && "PRICE".equals(module.getModuleType())
@@ -392,11 +351,11 @@ public class TechnicalDataPriceRequirements {
       var price=read.values().get(input);var problem=read.problems().get(input);
       String status=price!=null?"AVAILABLE":problem.reason()==com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure.MISSING?"MISSING":"ERROR";
       String message=price==null?problem.message():"已有适用价格，无需补录";
-      var owner=inspectOwner("",input.specification(),task.getApplicableOrgCode(),task.getBusinessUnitType(),input.unit());
+      var owner=inspectOwnerForProduct(product.getId(),"",input.specification(),task.getApplicableOrgCode(),task.getBusinessUnitType(),input.unit());
       if(owner!=null && price==null && Set.of(com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure.MISSING,com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure.WAITING).contains(problem.reason())) {
         if(Objects.equals(owner.owner().productId(),product.getId())) status="MISSING";
-        else { status=owner.entry()!=null && TechnicalDataPriceRules.validate(owner.entry()).isEmpty()?"SHARED":"ASSIGNED";message="SHARED".equals(status)?"原任务已有完整资料，无需重复补录":"请原办理人补齐价格资料"; }
-        evidence.add(Arrays.asList(owner.owner(),owner.entry()));
+        else { status="MISSING"; message="尚无适用的生效价，本单可独立补价"; }
+        if(Objects.equals(owner.owner().productId(),product.getId())) evidence.add(Arrays.asList(owner.owner(),owner.entry()));
       }
       if(!"ERROR".equals(status) && revisions.containsKey(key)) status="REVISION";
       result.put(key,new TechnicalDataPriceRequirement(key,"",line.getComponentName(),content.packageEvidence(line).model(),task.getApplicableOrgCode(),
@@ -415,8 +374,12 @@ public class TechnicalDataPriceRequirements {
     return inspectOwner(code,null,organization,businessUnit,unit);
   }
   OwnerInput inspectOwner(String code,String specification,String organization,String businessUnit,String unit) {
+    return inspectOwnerForProduct(null,code,specification,organization,businessUnit,unit);
+  }
+  OwnerInput inspectOwnerForProduct(Long product,String code,String specification,String organization,String businessUnit,String unit) {
     var key=com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim(code,specification,organization,businessUnit,unit,"CNY");
-    var owner=ownership.find(key);
+    var owner=product==null?null:ownership.find(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.personal(product,key,organization,businessUnit,unit,"CNY"));
+    if(owner==null) owner=ownership.source(key,organization,businessUnit,unit,"CNY");
     if(owner==null || "CANCELLED".equals(owner.taskStatus())
         || !Objects.equals(owner.organizationCode(),organization) || !Objects.equals(owner.businessUnit(),businessUnit)
         || !Objects.equals(owner.unit(),unit) || !"CNY".equals(owner.currency())) return null;
@@ -510,13 +473,19 @@ public class TechnicalDataPriceRequirements {
     // Supplier review remains in the finance pricing workflow; it is not a missing price
     // for the technician to enter and must not prevent dispatching other missing materials.
     var reviews = prepared.getSupplierPriceReviews();
-    return prepared.getGaps().stream().filter(gap -> !"SPECIAL_PRICE_REQUIRED".equals(gap.getReasonCode())
+    return prepared.getGaps().stream().filter(gap -> !financeScrapMapping(gap))
+        .filter(gap -> !"SPECIAL_PRICE_REQUIRED".equals(gap.getReasonCode())
             && !"OUTSOURCE_FEE_CONFIRMATION_REQUIRED".equals(gap.getReasonCode())).filter(gap -> !(("MISSING_PRICE".equals(gap.getGapType())
         && "WAITING".equals(gap.getReasonCode()) || "PRICE_SOURCE_ERROR".equals(gap.getGapType())
         && Set.of("RAW_PRICE_ERROR", "SCRAP_PRICE_ERROR").contains(Objects.toString(gap.getReasonCode(), "")))
         && reviews != null && reviews.stream().anyMatch(review ->
             Set.of("PENDING", "WAIT_IMPORT").contains(review.status())
                 && Objects.equals(gap.getGapMaterialCode(), review.scope().materialCode())))).toList();
+  }
+
+  static boolean financeScrapMapping(PricePrepareGap gap) {
+    return "MISSING_STRUCTURE".equals(gap.getGapType()) && "lp_material_scrap_ref".equals(gap.getSourceTable())
+        || "MISSING_SCRAP_MAPPING".equals(gap.getGapType());
   }
 
   static boolean missingPriceGap(PricePrepareGap gap) {

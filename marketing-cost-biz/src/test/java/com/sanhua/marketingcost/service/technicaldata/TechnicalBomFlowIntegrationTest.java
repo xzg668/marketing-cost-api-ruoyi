@@ -77,12 +77,15 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
         new TechnicalBomRows.Row(4,"2",raw,"原材料",null,null,new BigDecimal("3"),"kg","采购件","铜",BigDecimal.ZERO,"g"));
   }
   private byte[] workbook(String quantity,String targetModel) throws Exception {
-    var target=new TechnicalBomRows.Product("","新产品",targetModel,"");
+    return workbook(quantity,targetModel,"");
+  }
+  private byte[] workbook(String quantity,String targetModel,String code) throws Exception {
+    var target=new TechnicalBomRows.Product(code,"新产品",targetModel,"");
     byte[] template=workbooks.template(new TechnicalBomRows.Product("SAMPLE","示例","SAMPLE-MODEL",""),rows(quantity));
     try(var book=new XSSFWorkbook(new ByteArrayInputStream(template)); var out=new ByteArrayOutputStream()) {
       var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);
       for(int index=0;index<rows(quantity).size();index++) { var row=sheet.createRow(index+1); var input=rows(quantity).get(index);
-        var values=List.of("",target.name(),target.model(),"",input.hierarchy(),input.materialCode(),input.name(),"","",input.quantity().toPlainString(),input.unit(),input.attribute(),input.material(),input.netWeight()==null?"":input.netWeight().toPlainString(),input.netWeightUnit());
+        var values=List.of(target.code(),target.name(),target.model(),"",input.hierarchy(),input.materialCode(),input.name(),"","",input.quantity().toPlainString(),input.unit(),input.attribute(),input.material(),input.netWeight()==null?"":input.netWeight().toPlainString(),input.netWeightUnit());
         for(int col=0;col<values.size();col++) row.createCell(col).setCellValue(values.get(col)); }
       book.write(out); return out.toByteArray();
     }
@@ -165,6 +168,24 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(costingInputs.children(source,input.parentPath())).singleElement().satisfies(row->{
       assertThat(row.getChildMaterialNo()).isEqualTo(raw);assertThat(row.getQtyPerParent()).isEqualByComparingTo("0.25");
     });
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void bareCompleteBomKeepsMissingMaterialsInTheWorkbench(boolean containsSolder) throws Exception {
+    jdbc.update("UPDATE oa_form_item SET material_no=? WHERE id=?",key,itemId);
+    jdbc.update("UPDATE lp_quote_tech_product SET material_no=? WHERE id=?",key,productId);
+    jdbc.update("UPDATE lp_quote_bom_preparation_record SET quote_product_code=?,product_type='BARE' WHERE oa_form_item_id=?",key,itemId);
+    jdbc.update("INSERT INTO lp_material_master_raw(material_code,organization_code,main_category_code,unit,active_flag,import_batch_id) VALUES(?,'COMMERCIAL','11101','只',1,?)",key,key);
+    if (containsSolder) jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432' WHERE material_code=?",raw);
+    var parsed = service.preview(productId,"完整BOM.xlsx",workbook("250",model,key),ADMIN);
+    assertThat(parsed.issues()).isEmpty();
+    service.save(productId,upload(parsed.upload().sha256(),0),ADMIN);
+    var modules=taskRepository.findModules(productId);
+    assertThat(modules).filteredOn(row->"AUXILIARY".equals(row.getModuleType())).singleElement()
+        .satisfies(row->assertThat(row.getRequiredFlag()).isOne());
+    assertThat(modules).filteredOn(row->"SOLDER".equals(row.getModuleType())).singleElement()
+        .satisfies(row->assertThat(row.getRequiredFlag()).isEqualTo(containsSolder ? 0 : 1));
   }
 
   @org.junit.jupiter.params.ParameterizedTest

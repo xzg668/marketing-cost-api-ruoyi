@@ -4,12 +4,14 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.annotation.OperationLog;
 import com.sanhua.marketingcost.annotation.OperationType;
 import com.sanhua.marketingcost.service.technicaldata.JjbProductFeeEntry;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActorProvider;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -37,8 +39,21 @@ public class JjbProductFeeController {
   @OperationLog(module = "见机表新品费用补录", operationType = OperationType.UPDATE)
   public CommonResult<JjbProductFeeEntry.Entry> request(@PathVariable String oaNo, @PathVariable long itemId,
       @RequestParam String pricingMonth, @RequestParam long versionId) {
+    return execute(() -> fees.request(oaNo, itemId, pricingMonth, versionId, actors.current()));
+  }
+
+  @PostMapping("/submit")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:admin:operate','ingest:quote:cost-run:execute')")
+  @OperationLog(module = "见机表新品费用生效", operationType = OperationType.UPDATE)
+  public CommonResult<TechnicalDataAdminDirectSave.Result> submit(@PathVariable String oaNo, @PathVariable long itemId,
+      @RequestParam String pricingMonth, @RequestParam long versionId,
+      @RequestBody TechnicalDataAdminDirectSave.Request request) {
+    return execute(() -> fees.submit(oaNo, itemId, pricingMonth, versionId, request, actors.current()));
+  }
+
+  private static <T> CommonResult<T> execute(java.util.function.Supplier<T> action) {
     try {
-      return CommonResult.success(fees.request(oaNo, itemId, pricingMonth, versionId, actors.current()));
+      return CommonResult.success(action.get());
     } catch (TechnicalDataTaskException failure) {
       int code = switch (failure.code()) {
         case FORBIDDEN -> 403;

@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TechnicalDataPricePublication {
   private static final Logger log = LoggerFactory.getLogger(TechnicalDataPricePublication.class);
+  @org.springframework.beans.factory.annotation.Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   private final PriceFixedItemMapper fixed;
   private final PriceLinkedItemMapper linked;
   private final PriceVariableBindingMapper bindings;
@@ -47,7 +48,7 @@ public class TechnicalDataPricePublication {
     if (content==null || content.items()==null) return;
     if(pendingState!=null) pendingState.changed(new TechnicalDataPendingState.Change(java.util.Set.of("PRICE"),task.getBusinessUnitType(),content.items().stream().map(PriceItem::materialNo).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()),java.util.Set.of()));
     for (var item:content.items()) {
-      var owner=ownership.find(item.claimKey(task.getBusinessUnitType()));
+      var owner=ownership.personal(product.getId(),item,task.getBusinessUnitType());
       if(owner==null || !Objects.equals(owner.productId(),product.getId())) throw new IllegalStateException(item.materialNo()+" 价格办理来源不一致");
       var issues=TechnicalDataPriceRules.validate(item);
       if(!issues.isEmpty()) throw new IllegalStateException(String.join("；",issues));
@@ -57,11 +58,68 @@ public class TechnicalDataPricePublication {
     }
   }
 
+  /** Run inside the same transaction as finance confirmation, or the admin direct approval. */
+  @Transactional(propagation=Propagation.MANDATORY)
+  public boolean confirmFlow(long flow) {
+    var products=jdbc.queryForList("""
+        SELECT p.id FROM lp_quote_tech_product p JOIN lp_quote_tech_task t ON t.id=p.task_id
+        WHERE t.oa_flow_id=? AND t.active_flag=1 AND p.active_flag=1 AND p.effective_version_id IS NOT NULL ORDER BY p.id
+        """,Long.class,flow);
+    boolean changed=false;
+    for(long product:products) changed |= confirmProduct(product);
+    return changed;
+  }
+
+  @Transactional(propagation=Propagation.MANDATORY)
+  public boolean confirmProduct(long productId) {
+    var product=repository.findProduct(productId).orElseThrow();
+    var task=repository.findTask(product.getTaskId()).orElseThrow();
+    var module=repository.lockModules(productId).stream().filter(m -> "PRICE".equals(m.getModuleType())
+        && Integer.valueOf(1).equals(m.getRequiredFlag()) && TechnicalDataSubmissionState.submitted(m.getModuleStatus())).findFirst().orElse(null);
+    if (module==null || module.getCurrentVersionId()==null || product.getEffectiveVersionId()==null) return false;
+    var version=repository.findVersion(module.getCurrentVersionId()).orElseThrow();
+    var content=codec.prices(version);
+    if(content==null || content.items()==null) return false;
+    String bu=task.getBusinessUnitType();
+    boolean changed=false;
+    for(var row:content.items().stream().sorted(Comparator.comparing(r -> r.claimKey(bu))).toList()) {
+      var owner=ownership.personal(productId,row,bu);
+      if(owner==null || !ownership.confirmed(owner)) continue;
+      boolean fixedPrice="FIXED".equals(row.entryMode());
+      if(!fixedPrice && !imported(version,row)) continue;
+      long winner=ownership.accept(owner,row,bu);
+      String table=fixedPrice?"lp_price_fixed_item":"lp_price_linked_item";
+      if (winner==module.getId()) {
+        changed |= jdbc.update("UPDATE "+table+" SET technical_publication_status='AVAILABLE',technical_publication_message='资料已确认生效，可按适用范围复用' WHERE technical_version_id=? AND technical_item_key=? AND technical_publication_status='QUOTE_ONLY'",
+            version.getId(),row.itemKey())>0;
+        continue;
+      }
+      var source=ownership.lockedSource(row.claimKey(bu),row.organizationCode(),bu,row.unit(),row.currency());
+      if(source==null || source.moduleId()!=winner) throw new IllegalStateException("生效价格来源已变化，请重新检查");
+      var old=codec.prices(repository.lockVersion(source.versionId()).orElseThrow()).items().stream()
+          .filter(v -> row.claimKey(bu).equals(v.claimKey(bu))).findFirst().orElseThrow();
+      boolean equal=fixedPrice && "FIXED".equals(old.entryMode()) && row.unitPrice().compareTo(old.unitPrice())==0;
+      String status=equal?"REUSED":"WAIT_FINANCE";
+      String detail=equal?"两单价格相同，沿用先前生效价":"补录价格不同，沿用原生效价，请财务核对后决定是否调整";
+      detail+="（来源任务 "+source.taskId()+(old.unitPrice()==null?"，联动公式":"，"+old.unitPrice().stripTrailingZeros().toPlainString()+" 元/"+old.unit())+"）";
+      changed |= jdbc.update("UPDATE "+table+" SET technical_publication_status=?,technical_publication_message=? WHERE technical_version_id=? AND technical_item_key=? AND technical_publication_status IN ('QUOTE_ONLY','AVAILABLE')",
+          status,detail,version.getId(),row.itemKey())>0;
+    }
+    return changed;
+  }
+
+  private boolean imported(QuoteTechDataVersion version,PriceItem row) {
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS(SELECT 1 FROM lp_price_linked_item WHERE technical_version_id=? AND technical_item_key=?
+          AND source_upload_batch_id IS NOT NULL AND deleted=0 AND technical_publication_status IN ('QUOTE_ONLY','AVAILABLE'))
+        """,Boolean.class,version.getId(),row.itemKey()));
+  }
+
   private void publishFixed(QuoteTechTask task,QuoteTechDataVersion version,PriceItem item) {
     var existing=fixed.selectList(Wrappers.lambdaQuery(PriceFixedItem.class).eq(PriceFixedItem::getTechnicalVersionId,version.getId()).eq(PriceFixedItem::getTechnicalItemKey,item.itemKey()));
     if(!existing.isEmpty()) return;
     var row=new PriceFixedItem(); row.setSourceKind("TECH_SUPPLEMENTAL"); row.setTechnicalVersionId(version.getId()); row.setTechnicalItemKey(item.itemKey());
-    row.setTechnicalPublicationStatus("AVAILABLE"); row.setTechnicalPublicationMessage("技术资料已提交，固定不含税价可用");
+    row.setTechnicalPublicationStatus("QUOTE_ONLY"); row.setTechnicalPublicationMessage("本单价格已提交，待资料确认后跨单复用");
     row.setMaterialCode(item.materialNo()); row.setSpecModel(publishedSpecification(item)); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit()); row.setBusinessUnitType(task.getBusinessUnitType());
     row.setSourceType("PURCHASE_FIXED"); row.setSourceName("技术补录"); row.setSourceSystem("TECH_SUPPLEMENTAL");
     row.setSourceBatchNo("TECH:"+version.getId()); row.setFixedPrice(item.unitPrice()); row.setTaxIncluded(0);

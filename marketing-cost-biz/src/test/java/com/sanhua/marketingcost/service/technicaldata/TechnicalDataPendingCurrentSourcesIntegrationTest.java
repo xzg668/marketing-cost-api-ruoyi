@@ -70,6 +70,31 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
     SecurityContextHolder.clearContext();
   }
 
+  @Test void batchInitializationFindsIndirectOnlySalaryAfterAnUnrelatedWorkspace() throws Exception {
+    Long form = jdbc.queryForObject("SELECT oa_form_id FROM oa_form_item WHERE id=?", Long.class, itemId);
+    jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,product_name,business_unit_type) VALUES(?,2,?,'工资参考测试产品','COMMERCIAL')",
+        form, oaNo + "-salary");
+    Long second = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=? AND seq=2", Long.class, form);
+    var now = LocalDateTime.now();
+    var salary = new TechnicalDataModuleRequirement("SALARY", false, "SALARY_SOURCE_AVAILABLE",
+        "沿用本产品已有单项生效工资", TechnicalDataAvailability.AVAILABLE, "SALARY_INDIRECT", now);
+    var previous = new TechnicalDataSourceCheckResponse(second, "2026-11", "salary-check", now,
+        List.of(salary), null, List.of());
+    jdbc.update("""
+        INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,
+          workspace_status,gap_count,last_checked_at,technical_check_json,technical_check_fingerprint)
+        VALUES(?,?,?,'2026-11','COMMERCIAL','SUCCESS',0,NOW(),?,'salary-check')
+        """, oaNo, second, oaNo + "-salary", json.writeValueAsString(Map.of("check", previous, "pending", Map.of("check",previous))));
+    when(sources.check(any(),any())).thenReturn(new TechnicalDataSourceCheckService.Check(List.of(
+        new TechnicalDataSourceFact(TechnicalDataModuleType.SALARY, TechnicalDataAvailability.MISSING,
+            "SALARY_HOURS_UNAPPROVED", "工时未审批", "CMS", now)), Map.of()));
+    pendingState.initializeLegacy();
+    assertThat(pendingState.waiting(100)).extracting(TechnicalDataPendingState.Work::itemId).contains(second);
+    pendingRefresh.runBatch();
+    assertThat(pending.hasPendingItem(oaNo,second)).isTrue();
+    assertThat(pendingState.initializeLegacy()).isZero();
+  }
+
   @Test void oldUnapprovedSalaryAppearsWithoutReplayingCostingOrWritingSavedCheck() throws Exception {
     var now=LocalDateTime.now();
     var saved=new TechnicalDataSourceCheckResponse(itemId,"2026-11","old-check",now,List.of(

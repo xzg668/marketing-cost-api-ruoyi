@@ -102,7 +102,22 @@ public record TechnicalDataActor(
 
   /** 管理员仅可填写尚未进入任何 OA 分派的产品。 */
   public boolean canFillUnassigned(QuoteTechTask task) {
-    return userId != null && admin() && !oaSession() && canAccessTask(task)
+    return admin() && unassignedForLocalEntry(task);
+  }
+
+  public boolean canFillUnassignedProductFee(QuoteTechTask task, QuoteTechModule module) {
+    return TechnicalDataSharedModules.isRequestedFeeModule(module) && module.getAssigneeUserId() == null
+        && quotationRole() && canCoordinateTask(task) && unassignedForLocalEntry(task);
+  }
+
+  public boolean canSubmitUnassignedProductFees(QuoteTechTask task, Collection<QuoteTechModule> modules) {
+    var required = modules.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())).toList();
+    return required.size() == 1 && canFillUnassignedProductFee(task, required.getFirst())
+        && canEditModule(task, required.getFirst());
+  }
+
+  private boolean unassignedForLocalEntry(QuoteTechTask task) {
+    return userId != null && !oaSession() && canAccessTask(task)
         && Integer.valueOf(1).equals(task.getActiveFlag())
         && "UNASSIGNED".equals(task.getTaskStatus()) && task.getAssigneeUserId() == null
         && task.getOaFlowId() == null && task.getOaDispatchMessageId() == null
@@ -110,13 +125,16 @@ public record TechnicalDataActor(
         && task.getExternalTaskId() == null && task.getExternalTaskStatus() == null;
   }
 
-  /** 技术员填写本人模块；管理员也可维护当前可编辑的工资补录。 */
+  /** 管理员保存到原办理人的开放草稿；OA 办理人和已冻结的范围由流程单独控制。 */
   public boolean canEditModule(QuoteTechTask task, QuoteTechModule module) {
-    boolean unassigned = canFillUnassigned(task);
-    boolean salaryAdmin = admin() && !oaSession() && module != null && "SALARY".equals(module.getModuleType());
-    if (userId == null || canViewSupplementOverview() && !unassigned && !salaryAdmin) return false;
+    boolean feeEntry = canFillUnassignedProductFee(task, module);
+    boolean unassigned = canFillUnassigned(task) || feeEntry;
+    boolean adminDraft = admin() && task != null && module != null && module.getAssigneeUserId() != null
+        && "PUBLISHED".equals(task.getExternalTaskStatus())
+        && Set.of("IN_PROGRESS", "PARTIALLY_RETURNED", "PENDING").contains(task.getTaskStatus());
+    if (userId == null || canViewSupplementOverview() && !unassigned && !adminDraft) return false;
     if (task == null || module == null || Integer.valueOf(0).equals(module.getOaEditAllowed())
-        || !canEdit() || !canAccessTask(task)
+        || (!canEdit() && !feeEntry) || !canAccessTask(task)
         || !Integer.valueOf(1).equals(task.getActiveFlag())
         || !Integer.valueOf(1).equals(module.getRequiredFlag())
         || "CANCELLED".equals(task.getTaskStatus())
@@ -124,13 +142,21 @@ public record TechnicalDataActor(
         || (task.getOaAssignmentVersion() != null && task.getOaAssignmentVersion() > 0
             && !"PUBLISHED".equals(task.getExternalTaskStatus()))) return false;
     Long owner = module.getAssigneeUserId() == null ? task.getAssigneeUserId() : module.getAssigneeUserId();
-    return salaryAdmin || (unassigned ? owner == null : Objects.equals(owner, userId));
+    return adminDraft || (unassigned ? owner == null : Objects.equals(owner, userId));
   }
 
-  /** A newly discovered input keeps this product's original owner and OA authorization.
-   * This projection does not assign a module or change a submitted scope. */
+  /** 管理员可在办理中的技术任务试填，复用表单的来源检查。 */
+  public boolean canTryAssignedModule(QuoteTechTask task, QuoteTechModule module) {
+    return admin() && userId != null && canAccessTask(task) && Integer.valueOf(1).equals(task.getActiveFlag())
+        && Set.of("IN_PROGRESS", "PARTIALLY_RETURNED", "PENDING").contains(task.getTaskStatus())
+        && "PUBLISHED".equals(task.getExternalTaskStatus()) && module != null
+        && Set.of("PENDING", "EDITING", "READY", "RETURNED", "NOT_REQUIRED").contains(module.getModuleStatus())
+        && Set.of("PROFILE", "AUXILIARY", "SOLDER", "PACKAGE", "NET_LOSS", "PRICE").contains(module.getModuleType());
+  }
+
+  /** A newly discovered input keeps this product's original owner and OA authorization. */
   public boolean canPreviewModule(QuoteTechTask task,QuoteTechModule module) {
-    if(canEditModule(task,module)) return true;
+    if(canEditModule(task,module) || canTryAssignedModule(task,module)) return true;
     if(task==null || module==null || !Integer.valueOf(0).equals(module.getRequiredFlag())
         || !Set.of("NOT_REQUIRED","PENDING").contains(module.getModuleStatus())
         || TechnicalDataSubmissionState.submitted(task.getTaskStatus())) return false;
@@ -141,7 +167,10 @@ public record TechnicalDataActor(
   }
 
   public List<String> assignedModules(QuoteTechTask task, Collection<QuoteTechModule> modules) {
-    if (userId == null || !admin() && quotationRole()) return List.of();
+    if (userId == null) return List.of();
+    if (!admin() && quotationRole()) return modules.stream()
+        .filter(module -> canFillUnassignedProductFee(task, module) && canEditModule(task, module))
+        .map(QuoteTechModule::getModuleType).toList();
     if (canFillUnassigned(task) || admin() && !oaSession()) return modules.stream().filter(module -> canEditModule(task, module))
         .map(QuoteTechModule::getModuleType).toList();
     return modules.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())

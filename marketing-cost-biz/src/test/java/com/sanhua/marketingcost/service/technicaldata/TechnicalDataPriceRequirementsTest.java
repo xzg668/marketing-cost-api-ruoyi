@@ -237,12 +237,12 @@ class TechnicalDataPriceRequirementsTest {
     assertThat(second.items()).isEmpty(); assertThat(second.fingerprint()).isNotEqualTo(first.fingerprint());
   }
 
-  @Test void anotherProductsSavedPriceIsSharedWithoutBecomingAnEffectivePrice() {
+  @Test void anotherProductsDraftLeavesAnIndependentPriceGap() {
     when(tasks.findModules(2L)).thenReturn(List.of(module("SOLDER")));
     when(content.solder(draft)).thenReturn(solder("PART"));
     var owner = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner(
         "PART", 41L, 42L, 43L, "王工", "READY", "PENDING", 44L, "210", "COMMERCIAL", "只", "CNY", "SOURCE-PRODUCT");
-    when(ownership.find("PART")).thenReturn(owner);
+    when(ownership.source("PART","210","COMMERCIAL","只","CNY")).thenReturn(owner);
     var original = new QuoteTechDataVersion(); original.setId(44L); original.setProductId(42L); original.setVersionStatus("DRAFT");
     when(repository.findVersion(44L)).thenReturn(Optional.of(original));
     when(content.prices(original)).thenReturn(new Prices(List.of(new PriceItem("original", "PART", "210", "只", "CNY",
@@ -250,16 +250,16 @@ class TechnicalDataPriceRequirementsTest {
     var result = service.checkModuleReferences(task, product);
     assertThat(result.issues()).isEmpty();
     assertThat(result.items()).singleElement().satisfies(row -> {
-      assertThat(row.status()).isEqualTo("SHARED");
-      assertThat(row.requiresEntry()).isFalse();
+      assertThat(row.status()).isEqualTo("MISSING");
+      assertThat(row.requiresEntry()).isTrue();
       assertThat(row.unitPrice()).isNull();
-      assertThat(row.message()).contains("已引用原产品", "SOURCE-PRODUCT", "无需重复补录");
+      assertThat(row.message()).contains("本单可独立补价");
     });
     var waiting = MakePartMaterialPriceResolveResult.miss("PART", "ERROR", "原补录尚未提交", null);
     waiting.setFailureReason("WAITING");
     when(prices.calculateMaterialUnitPrice(anyString(), any(), any(), any(), any(), any(), any(), any())).thenReturn(waiting);
     assertThat(service.checkModuleReferences(task, product).items()).singleElement()
-        .satisfies(row -> assertThat(row.status()).isEqualTo("SHARED"));
+        .satisfies(row -> assertThat(row.status()).isEqualTo("MISSING"));
     waiting.setFailureReason("INVALID_INPUT");
     assertThat(service.checkModuleReferences(task, product).issues()).isNotEmpty();
     when(prices.calculateMaterialUnitPrice(anyString(), any(), any(), any(), any(), any(), any(), any()))
@@ -273,7 +273,7 @@ class TechnicalDataPriceRequirementsTest {
     priceModule.setRequirementReasonCode("TECHNICAL_BOM_PRICE_FAILED"); draft.setVersionStatus("DRAFT");
     when(tasks.findModules(2L)).thenReturn(List.of(module("SOLDER"), priceModule));
     when(content.solder(draft)).thenReturn(solder("PART"));
-    when(ownership.find("PART")).thenReturn(new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner(
+    when(ownership.source("PART","210","COMMERCIAL","只","CNY")).thenReturn(new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner(
         "PART", 4L, 2L, 1L, "王工", "PENDING", "PENDING", 3L, "210", "COMMERCIAL", "只", "CNY", "SOURCE-PRODUCT"));
     when(content.prices(draft)).thenReturn(new Prices(List.of(new PriceItem("original", "PART", "210", "只", "CNY",
         "FIXED", new BigDecimal("12.5"), null, null, null, null, null, null))));
@@ -305,7 +305,7 @@ class TechnicalDataPriceRequirementsTest {
     String key = new OaMessageCodec(new ObjectMapper()).canonicalHash(List.of("PART", "210", "COMMERCIAL", "只", "CNY"));
     when(content.prices(draft)).thenReturn(new Prices(List.of(new PriceItem(key, "PART", "210", "只", "CNY",
         "FIXED", new BigDecimal("13.75"), null, null, null, null, null, null))));
-    when(jdbc.queryForObject(anyString(), eq(Integer.class), eq("PART"), eq(4L), eq("210"), eq("COMMERCIAL"), eq("只"), eq("CNY")))
+    when(jdbc.queryForObject(anyString(), eq(Integer.class), eq("PART"), anyString(), anyString(), eq(4L), eq("210"), eq("COMMERCIAL"), eq("只"), eq("CNY")))
         .thenReturn(owned ? 1 : 0);
     when(prices.calculateMaterialUnitPrice(anyString(), any(), any(), any(), any(), any(), any(), any()))
         .thenReturn(MakePartMaterialPriceResolveResult.ok("PART", "MONTHLY_PRICE", new BigDecimal("13.75"), "已采用", null));
@@ -428,6 +428,25 @@ class TechnicalDataPriceRequirementsTest {
     assertThat(TechnicalDataPriceRequirements.technicalGaps(prepared)).containsExactly(prepared.getGaps().getFirst());
   }
 
+  @Test void recoveredScrapMappingBelongsToFinanceAndOtherGapsRetainTheirOriginalOwner() {
+    var prepared = bomGaps();
+    var missingPrice = prepared.getGaps().getFirst();
+    var mapping = new PricePrepareGap();
+    mapping.setGapType("MISSING_STRUCTURE");
+    mapping.setSourceTable("lp_material_scrap_ref");
+    mapping.setGapMaterialCode("202052303");
+    mapping.setMessage("材料202052303未维护对应废料料号，请核实CMS废料映射");
+    var weight = new PricePrepareGap();
+    weight.setGapType("MISSING_STRUCTURE");
+    weight.setSourceTable("MakePartWeightService");
+    weight.setMessage("制造件缺少毛重");
+    prepared.setGaps(List.of(mapping, missingPrice, weight));
+
+    assertThat(TechnicalDataPriceRequirements.technicalGaps(prepared)).containsExactly(missingPrice, weight);
+    assertThat(service.checkComposedBom(task, product).issues()).containsExactly(weight.getMessage());
+    assertThat(prepared.getGaps()).containsExactly(mapping, missingPrice, weight);
+  }
+
   @Test void manufacturingWrappedSupplierReviewIsAlsoExcludedFromTechnicalPriceEntry() {
     var prepared = bomGaps();
     var waiting = prepared.getGaps().get(1);
@@ -461,14 +480,14 @@ class TechnicalDataPriceRequirementsTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"RAW_PRICE_ERROR", "SCRAP_PRICE_ERROR"})
-  void composedManufacturingDependencyUsesSavedSharedPriceInsteadOfTreatingPendingApprovalAsFailure(String reason) {
+  void composedManufacturingDependencyCanBeFilledWhileAnotherQuoteWaitsForApproval(String reason) {
     var prepared = bomGaps();
     var gap = new PricePrepareGap(); gap.setGapMaterialCode("PART"); gap.setGapType("PRICE_SOURCE_ERROR");
     gap.setReasonCode(reason); gap.setMessage("原补录尚未全部提交：价格"); prepared.setGaps(List.of(gap));
     var waiting = MakePartMaterialPriceResolveResult.miss("PART", "ERROR", "原补录尚未全部提交：价格", null);
     waiting.setFailureReason("WAITING");
     when(prices.calculateMaterialUnitPrice(anyString(), any(), any(), any(), any(), any(), any(), any())).thenReturn(waiting);
-    when(ownership.find("PART")).thenReturn(new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner(
+    when(ownership.source("PART","210","COMMERCIAL","只","CNY")).thenReturn(new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner(
         "PART", 41L, 42L, 43L, "王工", "READY", "PENDING", 44L, "210", "COMMERCIAL", "只", "CNY", "SOURCE-PRODUCT"));
     var original = new QuoteTechDataVersion(); original.setId(44L); original.setProductId(42L); original.setVersionStatus("DRAFT");
     when(repository.findVersion(44L)).thenReturn(Optional.of(original));
@@ -477,7 +496,7 @@ class TechnicalDataPriceRequirementsTest {
     var result = service.checkComposedBom(task, product);
     assertThat(result.issues()).isEmpty();
     assertThat(result.items()).singleElement().satisfies(row -> {
-      assertThat(row.status()).isEqualTo("SHARED"); assertThat(row.unitPrice()).isNull();
+      assertThat(row.status()).isEqualTo("MISSING"); assertThat(row.unitPrice()).isNull();
     });
     verify(prices).calculateMaterialUnitPrice(eq("PART"), any(), any(), any(), any(), any(), any(),
         eq("SCRAP_PRICE_ERROR".equals(reason) ? MakePartMaterialPriceResolveService.Purpose.SCRAP : MakePartMaterialPriceResolveService.Purpose.MATERIAL));

@@ -18,18 +18,25 @@ public class TechnicalDataReadPolicy {
   }
 
   public boolean ownsDraft(QuoteTechModule module, TechnicalDataActor actor) {
-    if (actor != null && actor.admin() && !actor.oaSession() && "SALARY".equals(module.getModuleType())) {
-      return actor.canAccessTask(task(module.getProductId()));
-    }
-    if (actor != null && actor.admin() && !actor.oaSession() && module.getAssigneeUserId() == null) {
+    if (actor != null && actor.admin()) {
       var task = task(module.getProductId());
-      if (actor.canFillUnassigned(task)) return true;
+      return actor.canEditModule(task, module) || "SALARY".equals(module.getModuleType()) && actor.canAccessTask(task);
+    }
+    if (actor != null && !actor.oaSession() && module.getAssigneeUserId() == null
+        && (actor.admin() || TechnicalDataSharedModules.isRequestedFeeModule(module))) {
+      var task = task(module.getProductId());
+      if (actor.canFillUnassigned(task)
+          || actor.canFillUnassignedProductFee(task, module) && actor.canEditModule(task, module)) return true;
     }
     return (
       actor != null && actor.canEdit() &&
       !actor.canViewSupplementOverview() &&
       Objects.equals(module.getAssigneeUserId(), actor.userId())
     );
+  }
+
+  public boolean canTryAssigned(QuoteTechModule module, TechnicalDataActor actor) {
+    return actor.admin() && actor.canTryAssignedModule(task(module.getProductId()), module);
   }
 
   private boolean canInspectModuleDraft(QuoteTechModule module, TechnicalDataActor actor) {

@@ -37,7 +37,7 @@ public class ElectronicDrawingSupplyAcceptance {
       if (original != null) decision = original;
     }
     if (!"CHECK_NOTICE".equals(decision.state())) return decision.state();
-    return matchesCostingNotice(decision) ? "ACCEPTED" : "WAIT_APPROVAL";
+    return matchesCostingNotice(jdbc,codec,decision.formId(),decision.workflowId(),decision.applied(),decision.documentId()) ? "ACCEPTED" : "WAIT_APPROVAL";
   }
 
   private Decision declaration(Long itemId, String month, Long sourceId) {
@@ -138,7 +138,8 @@ public class ElectronicDrawingSupplyAcceptance {
     return current == declared;
   }
 
-  private boolean matchesCostingNotice(Decision decision) {
+  public static boolean matchesCostingNotice(JdbcTemplate jdbc, OaMessageCodec codec, long formId, long workflowId,
+      long applied, String documentId) {
     // Completion can follow an accepted costing transition. The completion notice itself
     // does not approve technical inputs. Only a real COSTING notice for this round counts.
     var notices = jdbc.queryForList("""
@@ -147,11 +148,11 @@ public class ElectronicDrawingSupplyAcceptance {
         WHERE n.flow_id=? AND n.sequence_no<=? AND m.direction='INBOUND' AND m.interface_type='WORKFLOW_EVENT'
           AND m.status='PROCESSED' AND JSON_UNQUOTE(JSON_EXTRACT(m.raw_payload,'$.eventType'))='COSTING'
         ORDER BY n.sequence_no DESC LIMIT 1
-        """, decision.workflowId(), decision.applied());
+        """, workflowId, applied);
     if (notices.isEmpty()) return false;
     var row = notices.getFirst();
     var notice = OaWorkflowNotification.parse(codec.readQuotation((String)row.get("raw_payload")));
-    if (!decision.documentId().equals(notice.requestId())) return false;
+    if (!documentId.equals(notice.requestId())) return false;
     var people = new ArrayList<Long>();
     var submissions = new ArrayList<Long>();
     jdbc.query("""
@@ -161,10 +162,10 @@ public class ElectronicDrawingSupplyAcceptance {
           people.add(rs.getLong(1));
           var id = rs.getObject(2,Long.class);
           if (id != null) submissions.add(id);
-        }, decision.formId());
+        }, formId);
     var results = new ArrayList<Long>();
     results.add(null);
-    results.addAll(jdbc.queryForList("SELECT id FROM lp_quote_final_submission WHERE oa_form_id=?", Long.class, decision.formId()));
+    results.addAll(jdbc.queryForList("SELECT id FROM lp_quote_final_submission WHERE oa_form_id=?", Long.class, formId));
     return results.stream().anyMatch(result -> codec.canonicalHash(Map.of("notice",notice,"scope",
         new Scope(people,submissions,result,false))).equals(row.get("semantic_hash")));
   }

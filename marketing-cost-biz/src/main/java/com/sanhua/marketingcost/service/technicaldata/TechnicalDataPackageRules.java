@@ -17,7 +17,7 @@ public final class TechnicalDataPackageRules {
   public static List<String> validate(Packaging packaging, List<QuoteTechPackageItem> items) {
     var issues = new ArrayList<String>();
     if (packaging == null || packaging.entryMode() == null) return List.of("请重新确认包装方式及母件底数，旧资料保留供对照");
-    if (!"MANUAL".equals(packaging.entryMode()) && !"REFERENCE".equals(packaging.entryMode())) issues.add("包装填写方式无效");
+    if (!"MANUAL".equals(packaging.entryMode()) && !"UPLOAD".equals(packaging.entryMode()) && !"REFERENCE".equals(packaging.entryMode())) issues.add("包装填写方式无效");
     if (usesPackageBase(packaging)) {
       if (!positive(packaging.parentBaseQuantity())) issues.add("请填写大于 0 的母件底数");
     } else {

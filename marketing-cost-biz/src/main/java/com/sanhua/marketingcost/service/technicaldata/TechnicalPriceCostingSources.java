@@ -86,16 +86,23 @@ public class TechnicalPriceCostingSources {
       claimKey=com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim("",(String)records.getFirst().get("spec_model"),
           context.priceOrgCode(),context.businessUnitType(),(String)records.getFirst().get("unit"),"CNY");
     }
-    var claim = claims.find(claimKey);
+    var units=jdbc.queryForList("SELECT unit FROM "+table+" WHERE id=? AND technical_version_id=?",String.class,reference.recordId(),version);
+    if(units.size()!=1) throw error(context,"补录价格的计价单位来源已变化");
+    var claim = claims.source(claimKey,context.priceOrgCode(),context.businessUnitType(),units.getFirst(),"CNY");
+    var products=jdbc.queryForList("SELECT id FROM lp_quote_tech_product WHERE oa_form_item_id=? AND accounting_month=? AND active_flag=1",Long.class,context.oaFormItemId(),context.accountingMonth());
+    boolean ownSubmission=claim!=null && products.contains(claim.productId());
+    if(claim==null || !Objects.equals(claim.versionId(),version)) {
+      if(products.size()==1) { ownSubmission=true; claim=claims.find(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.personal(products.getFirst(),claimKey,context.priceOrgCode(),context.businessUnitType(),units.getFirst(),"CNY")); }
+    }
     if (claim == null || !Objects.equals(claim.versionId(), version)) {
       throw error(context, reference.material() + "的原补录价格已变化，请重新检查价格");
     }
     Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + """
          WHERE id=? AND material_code=? AND source_kind='TECH_SUPPLEMENTAL'
-          AND technical_version_id=? AND technical_publication_status='AVAILABLE'
+          AND technical_version_id=? AND (technical_publication_status='AVAILABLE' OR (? AND technical_publication_status='QUOTE_ONLY'))
           AND business_unit_type=? AND org_code=? AND unit=?
         """ + ("LINKED".equals(kind) ? " AND deleted=0" : ""), Integer.class,
-        reference.recordId(), reference.material(), version, context.businessUnitType(), context.priceOrgCode(), claim.unit());
+        reference.recordId(), reference.material(), version, ownSubmission, context.businessUnitType(), context.priceOrgCode(), claim.unit());
     if (!Integer.valueOf(1).equals(active)) throw error(context, reference.material() + "的实际补录价格已失效或适用组织、单位变化");
     var owner = modules.module(claim.productId(), "PRICE");
     if (owner == null) throw error(context, reference.material() + "找不到原价格办理模块");

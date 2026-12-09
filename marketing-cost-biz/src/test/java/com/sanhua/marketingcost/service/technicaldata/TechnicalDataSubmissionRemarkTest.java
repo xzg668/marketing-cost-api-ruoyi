@@ -37,6 +37,20 @@ class TechnicalDataSubmissionRemarkTest {
     assertThatThrownBy(()->remarks.generate("新成品",submission)).hasMessageContaining("完整BOM没有实际明细");
   }
 
+  @Test void manufacturingSummaryIncludesDrawingSupplyDecisionsWithoutManualRawMaterials() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"MANUFACTURING\"]");
+    var root = tree(submission);
+    var manufacturing = (ObjectNode) root.at("/supplements/manufacturing");
+    manufacturing.putArray("supplies").addObject().put("mode", "PURCHASE").put("itemNo", "301300203");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generateBrief("P1", submission)).contains("1项原料，1项供货确认");
+    manufacturing.putArray("items");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("型号：YCQC06H802", submission)).contains("制造件原材料[1项供货确认]");
+    assertThat(remarks.generateBrief("型号：YCQC06H802", submission)).contains("制造件原材料[1项供货确认]");
+  }
+
   @Test void coveredModulesUseFrozenBomEvidenceWithoutRequiringDuplicateInputs() throws Exception {
     var submission=fixture();submission.setModuleTypesJson("[\"MANUFACTURING\",\"AUXILIARY\",\"SOLDER\"]");var root=tree(submission);
     ((ObjectNode)root.path("supplements")).remove(List.of("manufacturing","solder"));
@@ -358,6 +372,49 @@ class TechnicalDataSubmissionRemarkTest {
     assertThat(result).contains("SOLDER-0用量0.00000001kg/产品", "SOLDER-99用量0.00000001kg/产品")
         .doesNotContain("...", "省略", "等");
     assertThat(result.split("kg/产品", -1)).hasSize(101);
+  }
+
+  @Test void oaDocumentCanUseBriefRemarkWhenTechnicianConfirmedNoSolder() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"PROFILE\",\"DRAWING_BOM\",\"MANUFACTURING\",\"PACKAGE\",\"AUXILIARY\",\"SOLDER\",\"SALARY\",\"NET_LOSS\"]");
+    var root = tree(submission);
+    root.withObject("/supplements").putObject("solder").put("entryMode", "NONE").putArray("items");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("ZJFR-A22168-023", submission)).hasSizeGreaterThan(200);
+    var text = remarks.generateDocument(List.of(new TechnicalDataSubmissionRemark.SubmittedProduct("ZJFR-A22168-023", submission)));
+    assertThat(text).contains("焊料[不需要焊料，0元]").hasSizeLessThanOrEqualTo(200);
+    assertThat(remarks.generate("ZJFR-A22168-023", submission)).contains("焊料[不需要焊料，0元]");
+  }
+
+  @Test void emptyManualSolderIsStillMissingAndNoneCannotCarryRows() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"SOLDER\"]");
+    var root = tree(submission);
+    var solder = root.withObject("/supplements").putObject("solder").put("entryMode", "MANUAL");
+    solder.putArray("items");
+    submission.setContentSnapshotJson(root.toString());
+    assertThatThrownBy(() -> remarks.generate("P1", submission)).hasMessageContaining("焊料没有实际明细");
+
+    solder.put("entryMode", "NONE").withArray("items").addObject().put("materialNo", "S001");
+    submission.setContentSnapshotJson(root.toString());
+    assertThatThrownBy(() -> remarks.generateBrief("P1", submission)).hasMessageContaining("不需要焊料");
+  }
+
+  @Test void documentFormattingFailureUsesShortRemarkForTheValidatedSubmission() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"AUXILIARY\"]");
+    var root = tree(submission);
+    root.withObject("/details/auxiliaryItems/0").remove("amount");
+    submission.setContentSnapshotJson(root.toString());
+    assertThatThrownBy(() -> remarks.generate("P1", submission)).isInstanceOf(IllegalArgumentException.class);
+    var document = List.of(new TechnicalDataSubmissionRemark.SubmittedProduct("P1", submission));
+    assertThat(remarks.generateDocument(document)).isEqualTo("本次提交1个产品的补录资料。完整资料见补录工作台。");
+  }
+
+  @Test void absentDisplayIdentityUsesTheSubmittedProductLine() throws Exception {
+    var product = new com.sanhua.marketingcost.entity.QuoteTechProduct();
+    product.setOaFormItemId(824L);
+    assertThat(new TechnicalDataSubmissionRemark.SubmittedProduct(product, fixture()).productLabel()).isEqualTo("明细行824");
   }
 
   @Test void repeatedGenerationReadsFrozenJsonWithoutMutatingSubmission() throws Exception {

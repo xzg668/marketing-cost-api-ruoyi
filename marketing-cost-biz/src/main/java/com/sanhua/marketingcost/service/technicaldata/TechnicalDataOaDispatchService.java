@@ -242,19 +242,22 @@ public class TechnicalDataOaDispatchService {
         .sorted()
         .toList()) {
         var task = tasks.selectByIdForUpdate(taskId);
-        if (!Integer.valueOf(1).equals(task.getActiveFlag())) continue;
+        if (!Integer.valueOf(1).equals(task.getActiveFlag())
+            || rows.stream().noneMatch(row -> row.taskId()==taskId
+                && Objects.equals(task.getOaAssignmentVersion(), row.assignmentVersion()))) continue;
         if (accepted) {
           workflow.bindExternalFlow(task, batch.request().path("requestId").asText());
           recipients.activate(taskId, task.getOaAssignmentVersion());
           recipients.refreshTask(taskId);
         } else if (
-          !Set.of("SYNC_FAILED", "UNKNOWN").contains(Objects.toString(task.getExternalTaskStatus(), ""))
+          "SYNC_PENDING".equals(task.getExternalTaskStatus()) || "UNKNOWN".equals(task.getExternalTaskStatus())
+              && Set.of("REJECTED", "NOT_SENT").contains(batch.status())
         ) {
-          workflow.dispatchUnconfirmed(
+          if (workflow.dispatchUnconfirmed(
             taskId,
             Set.of("REJECTED", "NOT_SENT").contains(batch.status()),
             batch.result().message()
-          );
+          )) recipients.refreshTask(taskId);
         }
       }
       batches.finishMessages(batch);

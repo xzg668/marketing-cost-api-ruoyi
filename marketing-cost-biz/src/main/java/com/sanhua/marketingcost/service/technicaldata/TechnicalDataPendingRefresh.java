@@ -59,6 +59,10 @@ public class TechnicalDataPendingRefresh {
     if(mixed && current.modules().stream().anyMatch(row -> "PRICE".equals(row.moduleType())
         && (row.availability()==TechnicalDataAvailability.MISSING || row.availability()==TechnicalDataAvailability.AVAILABLE))) return current;
     var modules=saved.modules().stream().map(old -> {
+      if (TechnicalDataSalarySupplement.indirectOnly(old)) {
+        return current.modules().stream().filter(row -> "SALARY".equals(row.moduleType())
+            && !"SOURCE_NOT_CHECKED".equals(row.reasonCode())).findFirst().orElse(old);
+      }
       if(!old.required() || "DRAWING_BOM".equals(old.moduleType())) return old;
       return current.modules().stream().filter(next -> next.moduleType().equals(old.moduleType()) && !next.required()
           && (next.availability()==TechnicalDataAvailability.AVAILABLE || "PRICE".equals(next.moduleType())

@@ -5,17 +5,21 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.entity.QuoteTechSubmission;
+import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /** 将本人本次提交的冻结内容转成 OA 单字段说明；不读取当前草稿，不查询或发送 OA。 */
 @Component
 public class TechnicalDataSubmissionRemark {
+  private static final Logger log = LoggerFactory.getLogger(TechnicalDataSubmissionRemark.class);
   private final ObjectMapper json;
 
   public TechnicalDataSubmissionRemark(ObjectMapper json) {
@@ -32,11 +36,47 @@ public class TechnicalDataSubmissionRemark {
     return generate(productLabel, submission, true);
   }
 
-  public record SubmittedProduct(String productLabel, QuoteTechSubmission submission) {}
+  static String productLabel(QuoteTechProduct product) {
+    if (product.getMaterialNo() != null && !product.getMaterialNo().isBlank()) {
+      return product.getMaterialNo();
+    }
+    if (product.getSourceModel() != null && !product.getSourceModel().isBlank()) {
+      return "型号：" + product.getSourceModel().strip();
+    }
+    if (product.getSourceSpec() != null && !product.getSourceSpec().isBlank()) {
+      return "规格：" + product.getSourceSpec().strip();
+    }
+    throw new IllegalArgumentException("产品行 " + product.getOaFormItemId() + " 的料号、型号、规格至少填写一项");
+  }
+
+  public record SubmittedProduct(String productLabel, QuoteTechSubmission submission) {
+    public SubmittedProduct(QuoteTechProduct product, QuoteTechSubmission submission) {
+      this(submitLabel(product), submission);
+    }
+
+    private static String submitLabel(QuoteTechProduct product) {
+      try {
+        return TechnicalDataSubmissionRemark.productLabel(product);
+      } catch (IllegalArgumentException missingLabel) {
+        return "明细行" + product.getOaFormItemId();
+      }
+    }
+  }
 
   /** 多产品整单共用一个 OA 意见字段；摘要从冻结内容生成，完整明细保留在工作台。 */
   public String generateDocument(List<SubmittedProduct> products) {
     if (products == null || products.isEmpty()) throw invalid("本次没有提交产品");
+    try {
+      return formatDocument(products);
+    } catch (RuntimeException failure) {
+      // 调用方已校验并冻结补录资料。OA 意见格式异常时，完整资料仍可在原待办查看。
+      log.warn("I03 补录说明生成失败，改用简短说明，产品数={}，异常类型={}",
+          products.size(), failure.getClass().getSimpleName());
+      return "本次提交" + products.size() + "个产品的补录资料。完整资料见补录工作台。";
+    }
+  }
+
+  private String formatDocument(List<SubmittedProduct> products) {
     var full = products.stream().map(row -> generate(row.productLabel(), row.submission())).toList();
     String text = String.join("\n", full);
     if (fitsOa(text)) return text;
@@ -65,6 +105,10 @@ public class TechnicalDataSubmissionRemark {
           ? "（自填" + ownPrices + "项、引用" + sharedPrices + "项）" : ""));
     }
     text = "本次提交" + products.size() + "个产品：" + String.join("、", parts) + "。完整明细见补录工作台。";
+    if (products.size() == 1) {
+      String labeled = "产品" + compact(products.getFirst().productLabel()) + "：" + text;
+      if (fitsOa(labeled)) text = labeled;
+    }
     com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowClient.validateRemark(text);
     return text;
   }
@@ -107,10 +151,10 @@ public class TechnicalDataSubmissionRemark {
         case PROFILE -> profile(details, supplements);
         case DRAWING_BOM -> supplements.hasNonNull("technicalBom") ? completeBom(object(supplements,"technicalBom"),false)
             : drawing(object(supplements, "drawingBom"));
-        case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"));
+        case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"), false);
         case PACKAGE -> packaging(details, object(supplements, "packaging"));
         case AUXILIARY -> auxiliary(details);
-        case SOLDER -> solder(object(supplements, "solder"));
+        case SOLDER -> solder(object(supplements, "solder"), false);
         case SALARY -> salary(details);
         case NET_LOSS -> netLoss(object(supplements, "netLoss"));
         case PRICE -> prices(details, object(supplements, "prices"));
@@ -142,7 +186,7 @@ public class TechnicalDataSubmissionRemark {
         String drawingNo = text(drawing.path("evidence"), "drawingNo");
         yield (drawingNo.isEmpty() ? "" : "图号" + drawingNo + "，") + nodes.size() + "项明细";
       }
-      case MANUFACTURING -> count(rows(object(supplements, "manufacturing"), "items"), "项原料");
+      case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"), true);
       case PACKAGE -> {
         var packageContent = object(supplements, "packaging");
         yield (TechnicalDataPackageRules.QUANTITY_BASIS.equals(text(packageContent, "quantityBasis"))
@@ -159,13 +203,7 @@ public class TechnicalDataSubmissionRemark {
             ? requiredText(items.get(0), "auxiliaryName") + number(items.get(0), "amount") + "元/只"
             : items.size() + "项合计" + total.stripTrailingZeros().toPlainString() + "元/只";
       }
-      case SOLDER -> {
-        var items = rows(object(supplements, "solder"), "items");
-        if (items.isEmpty()) throw invalid("焊料没有实际明细");
-        yield items.size() == 1 ? requiredText(items.get(0), "materialNo") + "×"
-            + number(items.get(0), "quantityPerProduct") + requiredText(items.get(0), "unit") + "/件"
-            : items.size() + "项焊料";
-      }
+      case SOLDER -> solder(object(supplements, "solder"), true);
       case SALARY -> briefSalary(details);
       case NET_LOSS -> decimal(object(supplements, "netLoss"), "rate")
           .movePointRight(2).stripTrailingZeros().toPlainString() + "%";
@@ -182,11 +220,6 @@ public class TechnicalDataSubmissionRemark {
             : items.size() + "项价格，首项" + priceLabel(first);
       }
     };
-  }
-
-  private static String count(JsonNode rows, String unit) {
-    if (rows.isEmpty()) throw invalid("本次没有实际明细");
-    return rows.size() + unit;
   }
 
   private String briefSalary(JsonNode details) {
@@ -303,9 +336,17 @@ public class TechnicalDataSubmissionRemark {
     return items(items);
   }
 
-  private String manufacturing(JsonNode content) {
+  private String manufacturing(JsonNode content, boolean brief) {
     List<String> items = new ArrayList<>();
-    for (JsonNode row : rows(content, "items")) {
+    var raw = rows(content, "items");
+    int supplies = content.hasNonNull("supplies") ? rows(content, "supplies").size() : 0;
+    if (brief) {
+      if (!raw.isEmpty()) items.add(raw.size() + "项原料");
+      if (supplies > 0) items.add(supplies + "项供货确认");
+      if (items.isEmpty()) throw invalid("本次没有实际明细");
+      return join(items);
+    }
+    for (JsonNode row : raw) {
       List<String> fields = new ArrayList<>();
       fields.add(requiredText(row, "parentMaterialNo") + "→" + requiredText(row, "rawMaterialNo"));
       addNumber(fields, row, "netLengthMm", "净长", "mm");
@@ -313,6 +354,7 @@ public class TechnicalDataSubmissionRemark {
       fields.add("用量" + number(row, "quantityPerParent") + requiredText(row, "unit") + "/制造件");
       items.add(join(fields));
     }
+    if (supplies > 0) items.add(supplies + "项供货确认");
     return items(items);
   }
 
@@ -365,14 +407,28 @@ public class TechnicalDataSubmissionRemark {
     return items(items);
   }
 
-  private String solder(JsonNode content) {
+  private String solder(JsonNode content, boolean brief) {
+    var items = rows(content, "items");
+    if (TechnicalDataSolderRules.NONE.equals(text(content, "entryMode"))) {
+      if (!items.isEmpty() || content.hasNonNull("reference")) {
+        throw invalid("不需要焊料时不能填写焊料明细或参考成品");
+      }
+      return "不需要焊料，0元";
+    }
+    if (items.isEmpty()) throw invalid("焊料没有实际明细");
+    if (brief) {
+      var first = items.get(0);
+      return items.size() == 1 ? requiredText(first, "materialNo") + "×"
+          + number(first, "quantityPerProduct") + requiredText(first, "unit") + "/件"
+          : items.size() + "项焊料";
+    }
     List<String> fields = new ArrayList<>();
     addText(fields, content.path("reference"), "materialNo", "参考料号");
-    for (JsonNode row : rows(content, "items")) {
+    for (JsonNode row : items) {
       fields.add(requiredText(row, "materialNo") + "用量" + number(row, "quantityPerProduct")
           + requiredText(row, "unit") + "/产品");
     }
-    return fields.isEmpty() ? "无明细" : join(fields);
+    return join(fields);
   }
 
   private String salary(JsonNode details) {

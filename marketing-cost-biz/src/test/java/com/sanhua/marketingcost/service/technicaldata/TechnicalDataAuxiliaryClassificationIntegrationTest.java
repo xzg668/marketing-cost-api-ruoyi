@@ -36,6 +36,7 @@ class TechnicalDataAuxiliaryClassificationIntegrationTest extends BomMapperTestB
   @Autowired OaFormMapper forms;
   @Autowired OaFormItemMapper items;
   @MockBean TechnicalDataOaWorkflowRepository workflow;
+  @MockBean com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy quoteAccess;
   @MockBean com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver contexts;
   @MockBean TechnicalDataPublicSourceCheck publicSources;
   private Long itemId,productId,taskId,flowId;
@@ -120,6 +121,24 @@ class TechnicalDataAuxiliaryClassificationIntegrationTest extends BomMapperTestB
     when(workflow.findFlow(flowId)).thenReturn(null);
     assertThat(get().status()).isEqualTo("WAIT_FINANCE");
     assertThatThrownBy(()->service.preview(key,itemId,"2026-09",List.of(),ADMIN)).hasMessageContaining("财务节点");
+  }
+
+  @Test void administratorCanClassifyDirectlySubmittedUploadWhileQuotationAllowsCosting() {
+    jdbc.update("""
+        UPDATE lp_quote_tech_task SET source_system='QUOTE_ADMIN_DIRECT', oa_flow_id=NULL,
+          assignee_user_id=1, oa_assignment_version=0 WHERE id=?
+        """, taskId);
+    var view = get();
+    assertThat(view.canClassify()).isTrue();
+    var rows = filled(view);
+    var checked = service.preview(key, itemId, "2026-09", rows, ADMIN);
+    service.confirm(key, itemId, "2026-09", rows, checked.fingerprint(), ADMIN);
+    assertThat(effective.resolve(itemId, "2026-09").auxiliaryItems())
+        .allSatisfy(line -> assertThat(line.subjectCode()).isEqualTo(subjectCode));
+    long formId = items.selectById(itemId).getOaFormId();
+    doThrow(new IllegalArgumentException("本单成本已提交")).when(quoteAccess).requireCosting(formId);
+    assertThat(get().canClassify()).isFalse();
+    assertThat(get().status()).isEqualTo("CLASSIFIED");
   }
 
   @Test void submittedCostKeepsClassifiedDetailsVisibleButClosesEditing() {

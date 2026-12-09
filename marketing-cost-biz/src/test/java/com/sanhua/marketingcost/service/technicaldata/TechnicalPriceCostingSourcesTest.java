@@ -29,7 +29,8 @@ class TechnicalPriceCostingSourcesTest {
       5L, 20L, 30L, 11L, "ORIGINAL-PRODUCT", "PRICE", "APPROVED", "APPROVED", 1L, "张工", 39L, "APPROVED", "COMMERCIAL", "210", "2026-08");
 
   @BeforeEach void source() {
-    when(claims.find("BUY")).thenReturn(new TechnicalDataPriceOwner("BUY", 5L, 20L, 30L, "张工", "APPROVED", "APPROVED", 39L, "210", "COMMERCIAL", "只", "CNY", "SOURCE-PRODUCT"));
+    when(jdbc.queryForList(contains("SELECT unit FROM"),eq(String.class),any(Object[].class))).thenReturn(List.of("只"));
+    when(claims.source("BUY","210","COMMERCIAL","只","CNY")).thenReturn(new TechnicalDataPriceOwner("BUY", 5L, 20L, 30L, "张工", "APPROVED", "APPROVED", 39L, "210", "COMMERCIAL", "只", "CNY", "SOURCE-PRODUCT"));
     when(modules.module(20L, "PRICE")).thenReturn(owner);
     when(jdbc.queryForObject(anyString(), eq(Integer.class), any(Object[].class))).thenReturn(1);
     var product = new QuoteTechProduct(); product.setId(20L);
@@ -40,10 +41,10 @@ class TechnicalPriceCostingSourcesTest {
   @Test void specificationSourceUsesActualRecordScopeWithoutInventingAMaterialCode() {
     String claim=com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim("","BOX-SPEC","210","COMMERCIAL","只","CNY");
     when(jdbc.queryForList(contains("SELECT spec_model,unit"),any(Object[].class))).thenReturn(List.of(java.util.Map.of("spec_model","BOX-SPEC","unit","只")));
-    when(claims.find(claim)).thenReturn(new TechnicalDataPriceOwner(claim,5L,20L,30L,"张工","APPROVED","APPROVED",39L,"210","COMMERCIAL","只","CNY","SOURCE-PRODUCT"));
+    when(claims.source(claim,"210","COMMERCIAL","只","CNY")).thenReturn(new TechnicalDataPriceOwner(claim,5L,20L,30L,"张工","APPROVED","APPROVED",39L,"210","COMMERCIAL","只","CNY","SOURCE-PRODUCT"));
     var result=service.require(context,new TechnicalPriceCostingSources.Reference("","FIXED",80L,"TECH:39"));
     assertThat(result.price().materialNo()).isEmpty();assertThat(result.price().priceRecordId()).isEqualTo(80L);
-    verify(claims).find(claim);verify(claims,never()).find("");
+    verify(claims).source(claim,"210","COMMERCIAL","只","CNY");verify(claims,never()).find("");
   }
 
   @Test void sharedPriceKeepsOriginalProductAndBothApprovedVersionsAcrossMonths() {

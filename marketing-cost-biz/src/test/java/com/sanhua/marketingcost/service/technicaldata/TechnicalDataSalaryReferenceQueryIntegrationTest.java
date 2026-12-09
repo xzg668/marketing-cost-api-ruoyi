@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.mapper.CmsCostSourceEffectiveMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
 import java.math.BigDecimal;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.*;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase {
   @Autowired TechnicalDataSalarySourceQuery query;
+  @Autowired ApprovedReferenceWages approvedWages;
   @Autowired CmsCostSourceEffectiveMapper cms;
   @Autowired MaterialMasterRawMapper materials;
   private final String key = "TW13-" + UUID.randomUUID().toString().substring(0, 8);
@@ -85,6 +87,73 @@ class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase
     assertThat(query.searchReferences(task, target, key, "REFERENCE")).isEmpty();
     assertThatThrownBy(() -> query.requireReference(task, target, chosen.materialNo(), chosen.fingerprint(), "REFERENCE"))
         .hasMessageContaining("缺少");
+  }
+
+  @Test void laterQuotesUseTheApprovedDirectAdjustmentUntilFinanceChoosesAnotherMonth() {
+    var direct = source("DIRECT", "7.199122", 2026, "2025-12", "COMMERCIAL");
+    source("INDIRECT", "0.1789", 2026, "2025-12", "COMMERCIAL");
+    var selected = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var approved = new TechnicalDataSalaryContent.ApprovedDirect(113L, "2025-12", direct.getAmountYuan(),
+        new TechnicalDataSalaryContent.DirectAdjustment("FACTOR", new BigDecimal("1.1")));
+    var approvals = org.mockito.Mockito.mock(ApprovedReferenceWages.class);
+    org.mockito.Mockito.when(approvals.find(List.of(selected.materialNo()), 2026, "COMMERCIAL"))
+        .thenReturn(java.util.Map.of(selected.materialNo(), approved));
+    var codec = new TechnicalDataVersionContentCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+    var resolver = new TechnicalReferenceWages(codec, null, cms,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.costing.CmsCompositionReader.class), approvals);
+    var first = technicalWage(10L, "DIRECT", selected, codec);
+    var next = technicalWage(20L, "DIRECT", selected, codec);
+    for (var line : List.of(first, next)) {
+      assertThat(resolver.resolve(line, 2026, "COMMERCIAL").amount()).isEqualByComparingTo("7.919034");
+      assertThat(codec.salaryEvidence(line).sourceAmount()).isEqualByComparingTo("7.199122");
+    }
+    var indirect = technicalWage(11L, "INDIRECT", selected, codec);
+    assertThat(resolver.resolve(indirect, 2026, "COMMERCIAL").amount()).isEqualByComparingTo("0.1789");
+    assertThat(resolver.resolve(next, 2027, "COMMERCIAL").amount()).isEqualByComparingTo("7.199122");
+    assertThat(resolver.resolve(next, 2026, "HOUSEHOLD").amount()).isEqualByComparingTo("7.199122");
+    direct.setDefaultFlag(0);
+    direct.setPeriod("2026-02");
+    direct.setAmountYuan(new BigDecimal("8.1"));
+    cms.updateById(direct);
+    assertThat(resolver.resolve(next, 2026, "COMMERCIAL").amount()).isEqualByComparingTo("8.1");
+  }
+
+  @Test void twoQuotesUsingTheSameReferenceFollowBothFinanceSelections() {
+    var direct = source("DIRECT", "4.65", 2026, "2025-12", "COMMERCIAL");
+    var indirect = source("INDIRECT", "0.03", 2026, "2025-12", "COMMERCIAL");
+    var saved = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var codec = new TechnicalDataVersionContentCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+    var resolver = new TechnicalReferenceWages(codec, null, cms,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.costing.CmsCompositionReader.class),approvedWages);
+    var directLine = technicalWage(10L, "DIRECT", saved, codec);
+    var indirectLine = technicalWage(11L, "INDIRECT", saved, codec);
+    var secondQuote = technicalWage(20L, "DIRECT", saved, codec);
+    direct.setDefaultFlag(0); direct.setPeriod("2026-01"); direct.setAmountYuan(new BigDecimal("4.61"));
+    cms.updateById(direct);
+    assertThat(resolver.resolve(indirectLine,2026,"COMMERCIAL").financePeriod()).isNull();
+    indirect.setDefaultFlag(0); indirect.setPeriod("2026-03"); indirect.setAmountYuan(new BigDecimal("0.12"));
+    cms.updateById(indirect);
+    for (var line : List.of(directLine, secondQuote)) {
+      var adopted = resolver.resolve(line,2026,"COMMERCIAL");
+      assertThat(adopted.amount()).isEqualByComparingTo("4.61");
+      assertThat(adopted.financePeriod().period()).isEqualTo("2026-01");
+      assertThat(codec.salaryEvidence(line).sourceAmount()).isEqualByComparingTo("4.65");
+    }
+    var adopted = resolver.resolve(indirectLine,2026,"COMMERCIAL");
+    assertThat(adopted.amount()).isEqualByComparingTo("0.12");
+    assertThat(adopted.financePeriod().period()).isEqualTo("2026-03");
+    assertThat(resolver.resolve(indirectLine,2026,"HOUSEHOLD").financePeriod()).isNull();
+    assertThat(resolver.resolve(indirectLine,2027,"COMMERCIAL").financePeriod()).isNull();
+  }
+
+  private com.sanhua.marketingcost.entity.QuoteTechSalaryItem technicalWage(long id, String type,
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryCmsSource source, TechnicalDataVersionContentCodec codec) {
+    var item = new com.sanhua.marketingcost.entity.QuoteTechSalaryItem();
+    var evidence = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ItemEvidence(type,source,null);
+    item.setId(id); item.setLaborType(type); item.setAmount(evidence.sourceAmount());
+    item.setSourceReferenceId("CMS_SALARY:" + evidence.cmsItem().sourceId());
+    item.setSourceSnapshotJson(codec.salaryEvidenceJson(evidence));
+    return item;
   }
 
   private CmsCostSourceEffective source(String type, String amount, int year, String period, String unit) {

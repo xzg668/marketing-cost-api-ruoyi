@@ -176,6 +176,8 @@ public class TechnicalDataTaskApplicationServiceImpl
       oaWorkflowAccess.requireCosting(source.product().oaFormId());
       var task = repository.lockActiveTask(itemId, accountingMonth).orElse(null);
       if (task != null) {
+        requireSameContext(task, source.product());
+        if (!accountingMonth.equals(task.getAccountingMonth())) requireSupplementGap(source);
         if (!actor.canFillUnassigned(task)) throw forbidden("产品已分派或已提交，管理员不能直接补录");
         return assemble(task, actor);
       }
@@ -335,8 +337,9 @@ public class TechnicalDataTaskApplicationServiceImpl
                 TechnicalDataTaskErrorCode.PERSISTENCE_CONFLICT,
                 "产品关联的技术资料任务不存在：" + product.getTaskId());
           }
+          // 定位页使用所查核算月执行缺口检查；打开已保存资料始终使用原任务和产品 ID。
           return new TechnicalDataWorkbenchRowResponse(
-              task.getId(), task.getTaskNo(), task.getOaNo(), task.getAccountingMonth(),
+              task.getId(), task.getTaskNo(), task.getOaNo(), month == null ? task.getAccountingMonth() : month,
               task.getAssigneeUserId(), task.getAssigneeName(), visibleTaskStatus(task, List.of(responses.get(product.getId())), actor),
               task.getTaskVersion(), task.getReviewRound(), task.getDueAt(),
               actor.assignedModules(task, modules.getOrDefault(product.getId(), List.of())),
@@ -519,7 +522,11 @@ public class TechnicalDataTaskApplicationServiceImpl
   @Override
   public TechnicalDataTaskResponse submittedDetail(com.sanhua.marketingcost.entity.QuoteTechSubmission submission,
       TechnicalDataActor actor) {
-    var task=repository.findTask(submission.getTaskId()).orElseThrow();
+    var task=repository.findStoredTask(submission.getTaskId()).orElseThrow();
+    if (submission.getContentSnapshotJson() != null) {
+      task.setAccountingMonth(messageCodec.read(submission.getContentSnapshotJson())
+          .path("accountingMonth").asText(task.getAccountingMonth()));
+    }
     if (!actor.canReadTask(task,repository.findModules(submission.getProductId()))
         || submission.getSentAt()==null) throw forbidden("只能查看已提交的资料");
     return assemble(task,actor,submission);
@@ -532,6 +539,7 @@ public class TechnicalDataTaskApplicationServiceImpl
   private TechnicalDataTaskResponse assemble(QuoteTechTask task, TechnicalDataActor actor,
       com.sanhua.marketingcost.entity.QuoteTechSubmission submission) {
     List<QuoteTechProduct> products = repository.findProducts(task.getId());
+    if (submission != null) products.forEach(product -> product.setAccountingMonth(task.getAccountingMonth()));
     Map<Long, TechnicalDataProductResponse> responses = assembleProducts(products, actor, submission);
     List<TechnicalDataProductResponse> productResponses = products.stream()
         .map(product -> responses.get(product.getId()))
@@ -568,7 +576,7 @@ public class TechnicalDataTaskApplicationServiceImpl
         && Integer.valueOf(2).equals(product.getContentSchemaVersion())
         && modulesByProduct.getOrDefault(product.getId(), List.of()).stream().anyMatch(module ->
             "PROFILE".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag())
-                && readPolicy.ownsDraft(module, actor)
+                && (readPolicy.ownsDraft(module, actor) || readPolicy.canTryAssigned(module, actor))
                 && !Set.of("FROZEN", "SUBMITTED", "APPROVED").contains(module.getModuleStatus()))).toList();
     var plateDecisions = plateMaterials.current(editableProfiles);
     Map<Long,TechnicalDataProductResponse> result=new LinkedHashMap<>();

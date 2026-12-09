@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechProductMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Repository;
 
@@ -32,7 +33,7 @@ public class MybatisTechnicalDataProfileRepository implements TechnicalDataProfi
 
   @Override
   public Optional<QuoteTechProduct> findProduct(Long productId) {
-    return Optional.ofNullable(productMapper.selectById(productId));
+    return Optional.ofNullable(productMapper.selectWorkingProduct(productId));
   }
 
   @Override
@@ -48,6 +49,11 @@ public class MybatisTechnicalDataProfileRepository implements TechnicalDataProfi
   @Override
   public Optional<QuoteTechModule> lockProfileModule(Long productId) {
     return Optional.ofNullable(moduleMapper.selectProfileForUpdate(productId));
+  }
+
+  @Override
+  public List<QuoteTechModule> lockModules(Long productId) {
+    return moduleMapper.selectByProductIdForUpdate(productId);
   }
 
   @Override

@@ -31,12 +31,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** Strict read boundary between submitted technical data and costing. */
 @Service
+@org.springframework.context.annotation.Import(TechnicalReferenceWages.class)
 public class EffectiveTechnicalDataQueryServiceImpl
     implements EffectiveTechnicalDataQueryService {
 
   private static final List<String> LEGACY_MODULE_ORDER =
       List.of("PROFILE", "PACKAGE", "AUXILIARY", "SALARY");
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalReferenceWages referenceWages;
   private final QuoteTechProductMapper productMapper;
   private final QuoteTechTaskMapper taskMapper;
   private final QuoteTechModuleMapper moduleMapper;
@@ -159,7 +162,10 @@ public class EffectiveTechnicalDataQueryServiceImpl
 
     List<EffectiveTechnicalDataInput.AuxiliaryLine> classifiedAuxiliary =
         auxiliaryItems.stream().map(this::auxiliaryLine).toList();
-    String effectiveFingerprint = version.getContentFingerprint();
+    var wages = salaryLines(salaryItems, accountingMonth, task.getBusinessUnitType());
+    boolean financial = wages.stream().anyMatch(line -> line.financePeriod() != null);
+    String effectiveFingerprint = financial ? oaCodec.canonicalHash(List.of(version.getContentFingerprint(), wages))
+        : version.getContentFingerprint();
 
     return new EffectiveTechnicalDataInput(
         product.getId(),
@@ -174,10 +180,11 @@ public class EffectiveTechnicalDataQueryServiceImpl
         required(modules, "SALARY"),
         amount(version.getPackageTotalAmount()),
         amount(version.getAuxiliaryTotalAmount()),
-        amount(version.getSalaryTotalAmount()),
+        financial ? wages.stream().map(EffectiveTechnicalDataInput.SalaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add)
+            : amount(version.getSalaryTotalAmount()),
         packageItems.stream().map(this::packageLine).toList(),
         classifiedAuxiliary,
-        salaryItems.stream().map(this::salaryLine).toList(),
+        wages,
         TechnicalDataProductFeeRules.costingInput(contentCodec.productFees(version)),
         required(modules, "NET_LOSS") ? TechnicalDataNetLossRules.costingInput(contentCodec.netLoss(version)) : null);
   }
@@ -194,9 +201,18 @@ public class EffectiveTechnicalDataQueryServiceImpl
     var anchor = currentVersion == null
         ? allSources.stream().sorted(java.util.Comparator.comparing(TechnicalDataCostingSources.Source::moduleType))
             .findFirst().orElseThrow().version() : currentVersion;
+    boolean needsClassification = selection.publicFacts().stream().anyMatch(fact ->
+        fact.moduleType() == TechnicalDataModuleType.PROFILE && TechnicalDataProductMaterialCheck.PROPERTY_MISSING.equals(fact.reasonCode()));
+    if (needsClassification && (sources.get("PROFILE") == null ||
+        !com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients.isStandardClassification(
+            sources.get("PROFILE").version().getProductProperty()))) {
+      throw new EffectiveTechnicalDataException("TECH_DATA_EFFECTIVE_VERSION_MISSING", selection.context().oaFormItemId(),
+          selection.context().accountingMonth(), List.of("PROFILE"), "请补录本产品的标准品或非标品分类");
+    }
     List<EffectiveTechnicalDataInput.ModuleSource> moduleSources = allSources.stream()
         .map(source -> new EffectiveTechnicalDataInput.ModuleSource(source.moduleType(), source.product().getId(),
-            source.version().getId(), source.moduleVersionId(), source.version().getContentFingerprint()))
+            source.version().getId(), source.moduleVersionId(), source.version().getContentFingerprint(),
+            needsClassification && "PROFILE".equals(source.moduleType())))
         .distinct().sorted(java.util.Comparator.comparing(EffectiveTechnicalDataInput.ModuleSource::moduleType)
             .thenComparing(EffectiveTechnicalDataInput.ModuleSource::productId)).toList();
     var materials = materialItems(sources);
@@ -207,7 +223,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
             selection.context().accountingMonth());
     var salary = sources.get("SALARY");
     List<EffectiveTechnicalDataInput.SalaryLine> salaryLines = salary == null ? List.of()
-        : salaryItemMapper.selectByVersionId(salary.version().getId()).stream().map(this::salaryLine).toList();
+        : salaryLines(salaryItemMapper.selectByVersionId(salary.version().getId()), selection.context().accountingMonth(),
+            selection.context().businessUnitType());
     var profile = sources.get("PROFILE");
     var feeProfile = sources.getOrDefault("PRODUCT_FEES", profile);
     var fees = feeProfile == null ? null : TechnicalDataProductFeeRules.costingInput(contentCodec.productFees(feeProfile.version()));
@@ -432,6 +449,14 @@ public class EffectiveTechnicalDataQueryServiceImpl
         item.getId(), item.getLineNo(), item.getSubjectCode(), item.getSubjectName(),
         item.getAuxiliaryName(), item.getStandardQuantity(), item.getStandardUnit(),
         item.getReferenceUnitPrice(), item.getLossRate(), item.getAmount());
+  }
+
+  private List<EffectiveTechnicalDataInput.SalaryLine> salaryLines(List<QuoteTechSalaryItem> items,
+      String month, String unit) {
+    int year = YearMonth.parse(month).getYear();
+    return items.stream().map(item -> item.getSourceReferenceId() != null
+        && item.getSourceReferenceId().startsWith("CMS_SALARY:") ? referenceWages.resolve(item, year, unit)
+        : salaryLine(item)).toList();
   }
 
   private EffectiveTechnicalDataInput.SalaryLine salaryLine(QuoteTechSalaryItem item) {

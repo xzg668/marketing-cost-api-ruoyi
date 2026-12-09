@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent;
 import com.sanhua.marketingcost.entity.QuoteTechAuxItem;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -20,7 +21,7 @@ public final class TechnicalDataAuxiliaryRules {
   }
 
   public static List<String> validate(List<QuoteTechAuxItem> items, TechnicalDataVersionContentCodec codec) {
-    if (items == null || items.isEmpty()) return List.of("请选择参考成品或上传完整辅料明细");
+    if (items == null || items.isEmpty()) return List.of("请填写辅料资料");
     var issues = new ArrayList<String>();
     var keys = new HashSet<String>();
     for (var item : items) {
@@ -41,6 +42,13 @@ public final class TechnicalDataAuxiliaryRules {
           var source = evidence.upload().item();
           if (source == null || !Objects.equals(source.itemKey(), evidence.itemKey())
               || !Objects.equals(source.name(), item.getAuxiliaryName()) || evidence.upload().fileSha256() == null) issues.add(prefix + "上传原表来源不完整");
+        } else if (TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(item.getPricingMethod())) {
+          if (items.size() != 1 || !TechnicalDataAuxiliaryContent.MANUAL_SOURCE.equals(evidence.itemKey())
+              || evidence.cms() != null || evidence.upload() != null
+              || item.getSubjectCode() != null || item.getSubjectName() != null
+              || !TechnicalDataAuxiliaryContent.MANUAL_NAME.equals(item.getAuxiliaryName())) {
+            issues.add("直接填写的辅料应为一条合计金额");
+          }
         } else issues.add(prefix + "请重新确认辅料来源，旧资料保留供对照");
       } catch (IllegalArgumentException exception) { issues.add(prefix + exception.getMessage()); }
     }

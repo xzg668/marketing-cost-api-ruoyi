@@ -1,17 +1,19 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskValidationResponse;
+import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 管理员显式确认的本地提交。沿用资料校验、冻结、发布；不创建 OA 待办或伪造 OA 回执。 */
+/** 本地直接提交。沿用资料校验、冻结和发布。 */
 @Service
 public class TechnicalDataAdminDirectSave {
   public static final String SOURCE = "QUOTE_ADMIN_DIRECT";
@@ -52,8 +54,18 @@ public class TechnicalDataAdminDirectSave {
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public Result save(long taskId, Request request, TechnicalDataActor actor) {
-    if (actor == null || !actor.admin() || actor.oaSession() || actor.userId() == null)
+    if (actor == null || !actor.admin())
       throw forbidden("只有管理员可以直接保存未分派产品");
+    return save(taskId, null, request, actor);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public Result saveProductFees(long taskId, long productId, Request request, TechnicalDataActor actor) {
+    return save(taskId, productId, request, actor);
+  }
+
+  private Result save(long taskId, Long feeProductId, Request request, TechnicalDataActor actor) {
+    if (actor == null || actor.oaSession() || actor.userId() == null) throw forbidden("无权直接提交补录");
     if (request == null || request.expectedVersion() == null)
       throw new IllegalArgumentException("请提供当前产品版本");
     var task = repository.lockTask(taskId).orElseThrow(() -> new IllegalArgumentException("补录任务不存在"));
@@ -61,12 +73,20 @@ public class TechnicalDataAdminDirectSave {
     var list = taskRepository.findProducts(taskId);
     if (list.size() != 1) throw new IllegalArgumentException("直接保存必须对应一个活动产品");
     var product = repository.lockProduct(list.getFirst().getId()).orElseThrow();
+    var currentModules = repository.lockModules(product.getId());
+    boolean feeEntry = feeProductId != null;
+    if (feeEntry && (!Objects.equals(feeProductId, product.getId()) || !actor.canCoordinateTask(task)
+        || !Integer.valueOf(1).equals(product.getActiveFlag()) || !Integer.valueOf(2).equals(product.getContentSchemaVersion())
+        || currentModules.stream().noneMatch(TechnicalDataSharedModules::isRequestedFeeModule))) {
+      throw forbidden("当前任务不属于本产品的新品费用补录");
+    }
     if (isPublished(task) && product.getEffectiveVersionId() != null)
       return new Result(taskId, product.getEffectiveVersionId(), null);
-    if (!actor.canFillUnassigned(task)) throw forbidden("产品已分派，管理员不能直接保存");
+    requireUnassigned(task, currentModules, actor, feeEntry);
     if (!Objects.equals(product.getRowVersion(), request.expectedVersion()))
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "产品资料已变化，请刷新后重试");
-    requirements.refresh(task, shared.currentRequirements(product, repository.lockModules(product.getId())));
+    requirements.refresh(task, shared.currentRequirements(product, currentModules));
+    if (!actor.admin()) requireUnassigned(task, repository.lockModules(product.getId()), actor, feeEntry);
     var checked = validation.validate(taskId, actor.userId(), actor);
     if (!checked.valid()) return new Result(taskId, null, checked);
     var frozen = versions.freezeAdmin(product, request.expectedVersion(), actor);
@@ -88,11 +108,20 @@ public class TechnicalDataAdminDirectSave {
     if (required.stream().anyMatch(module -> "PRICE".equals(module.getModuleType()))) prices.publish(task, product, submitted);
     var effective = versions.activate(product, actor.userId());
     if (effective == null) throw new IllegalStateException("资料依赖尚未全部通过，不能用于报价");
-    if (acceptedPackages != null) acceptedPackages.confirmDirect(product.getId());
-    audit.record(task, product, effective.getId(), "ADMIN_DIRECT_SAVE", "UNASSIGNED", "SUBMITTED",
-        "管理员确认保存，资料直接生效用于报价，无 OA 审批", actor,
+    if (actor.admin() && required.stream().anyMatch(module -> "PRICE".equals(module.getModuleType()))) prices.confirmProduct(product.getId());
+    if (acceptedPackages != null && actor.admin()) acceptedPackages.confirmDirect(product.getId());
+    audit.record(task, product, effective.getId(), actor.admin() ? "ADMIN_DIRECT_SAVE" : "QUOTE_FEE_DIRECT_SAVE",
+        "UNASSIGNED", "SUBMITTED", actor.admin() ? "管理员确认保存，资料直接生效用于报价，无 OA 审批"
+            : "报价办理人确认提交本产品新品费用，费用生效用于报价", actor,
         "admin-direct:" + effective.getId(), "TD-ADMIN-DIRECT:" + effective.getId());
     return new Result(taskId, effective.getId(), checked);
+  }
+
+  private void requireUnassigned(QuoteTechTask task, List<QuoteTechModule> current,
+      TechnicalDataActor actor, boolean feeEntry) {
+    if (!actor.canFillUnassigned(task) && !(feeEntry && actor.canSubmitUnassignedProductFees(task, current))) {
+      throw forbidden("已有分派或其他待办资料，请按原技术流程办理");
+    }
   }
 
   private TechnicalDataTaskException forbidden(String message) {

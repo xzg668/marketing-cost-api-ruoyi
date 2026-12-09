@@ -15,6 +15,17 @@ public final class ProductPropertyCoefficients {
     return bareCode == null || bareCode.isBlank() ? productCode.trim() : bareCode.trim();
   }
 
+  public static boolean isStandardClassification(String attribute) {
+    return "标准品".equals(attribute) || "非标品".equals(attribute);
+  }
+
+  public static boolean usesSupplementalClassification(ProductProperty property,
+      com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput technical) {
+    return (property == null || !isStandardClassification(property.getProductAttr()))
+        && technical != null && technical.moduleSources().stream()
+            .anyMatch(com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.ModuleSource::suppliesStandardClassification);
+  }
+
   public static boolean qualifiesAsStandardByUsage(ProductProperty property) {
     return property != null && "非标品".equals(property.getProductAttr())
         && property.getEstimatedAnnualUsageWan() != null

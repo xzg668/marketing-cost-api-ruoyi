@@ -68,8 +68,10 @@ public class TechnicalDataSubmissionValidationService {
     var task = repository.findTask(taskId).orElseThrow(() -> new IllegalArgumentException("产品任务不存在"));
     var products = taskRepository.findProducts(taskId);
     var allModules = taskRepository.findModules(products.stream().map(QuoteTechProduct::getId).toList());
+    boolean direct = actor != null && (actor.canFillUnassigned(task)
+        || products.size() == 1 && actor.canSubmitUnassignedProductFees(task, allModules));
     if (actor == null || !actor.canReadTask(task, allModules) || assigneeUserId == null
-        || actor.canViewSupplementOverview() && !actor.canFillUnassigned(task)
+        || actor.canViewSupplementOverview() && !direct
         || !Objects.equals(actor.userId(), assigneeUserId)) {
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, "无权读取此产品任务");
     }
@@ -85,7 +87,7 @@ public class TechnicalDataSubmissionValidationService {
       var byType = moduleMap(product, modules, issues);
       var person = recipients.current(taskId).stream().filter(row -> row.userId()==assigneeUserId).findFirst().orElse(null);
       var own = modules.stream().filter(module -> requiredModule(module)
-          && (actor.canFillUnassigned(task) ? actor.canEditModule(task, module)
+          && (direct ? actor.canEditModule(task, module)
               : Objects.equals(module.getAssigneeUserId(), assigneeUserId))
           && (person == null || person.processingModules().contains(module.getModuleType()))).toList();
       if (own.isEmpty()) add(issues, product, "TASK", "assigneeUserId", null, "PERSON_SCOPE_EMPTY", "此人没有负责的补录模块", "task-status");
@@ -137,12 +139,14 @@ public class TechnicalDataSubmissionValidationService {
         if (valid) ready++;
       }
       if(!frozen && Integer.valueOf(2).equals(product.getContentSchemaVersion())) {
+        boolean feesOnly = own.size() == 1 && TechnicalDataSharedModules.isRequestedFeeModule(own.getFirst())
+            && modules.stream().filter(this::requiredModule).count() == 1;
         var current=currentChecks.preview(product.getOaFormItemId(),
             new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest(product.getAccountingMonth(),
                 task.getBusinessUnitType(),task.getApplicableOrgCode(),product.getId(),product.getRowVersion(),null,null),actor);
         for(var checked:current.modules()) {
           var original=byType.get(checked.type().name());
-          boolean responsible=own.contains(original) || original!=null && actor.canPreviewModule(task,original);
+          boolean responsible=own.contains(original) || !feesOnly && original!=null && actor.canPreviewModule(task,original);
           if(responsible && !Set.of(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.AVAILABLE,
               com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.INPUT_COMPLETE,
               com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.NOT_APPLICABLE).contains(checked.state()))
@@ -196,7 +200,8 @@ public class TechnicalDataSubmissionValidationService {
       if (frozen && value != null && value.items() != null && value.items().isEmpty()) {
         var shared = "TECH_PRICE_SHARED".equals(module.getReferenceSourceType())
             ? codec.sharedPrices(module.getReferenceSnapshotJson()) : null;
-        if (shared == null || shared.owners().isEmpty() || shared.requirements().items().isEmpty())
+        if (shared == null || shared.requirements().items().isEmpty() || shared.owners().isEmpty()
+            && shared.requirements().items().stream().anyMatch(r -> !"AVAILABLE".equals(r.status())))
           add(issues, product, "PRICE", "items", null, "PRICE_REFERENCE_MISSING",
               "价格明细或引用资料缺失，请打开价格页核对", anchor(product, "PRICE"));
       }
@@ -329,9 +334,15 @@ public class TechnicalDataSubmissionValidationService {
       add(issues, product, type, "moduleStatus", null,
           "MODULE_NOT_READY", type + "模块状态应为" + expectedStatus, anchor(product, type));
     }
+    boolean noSolder = false;
+    if ("SOLDER".equals(type) && TechnicalDataSolderRules.NONE.equals(module.getEntryMode())) {
+      var content = codec.solder(version);
+      noSolder = content != null && TechnicalDataSolderRules.NONE.equals(content.entryMode())
+          && TechnicalDataSolderRules.validate(content).isEmpty();
+    }
     if (!"PROFILE".equals(type)
-        && !("MANUAL".equals(module.getEntryMode()) || "REFERENCE".equals(module.getEntryMode())
-            || Set.of("AUXILIARY", "SALARY", "DRAWING_BOM").contains(type) && "UPLOAD".equals(module.getEntryMode()))) {
+        && !(noSolder || "MANUAL".equals(module.getEntryMode()) || "REFERENCE".equals(module.getEntryMode())
+            || Set.of("AUXILIARY", "SALARY", "DRAWING_BOM", "PACKAGE", "SOLDER").contains(type) && "UPLOAD".equals(module.getEntryMode()))) {
       add(issues, product, type, "entryMode", null,
           "ENTRY_MODE_REQUIRED", type + "模块未选择参照或录入", anchor(product, type));
     }
@@ -346,7 +357,7 @@ public class TechnicalDataSubmissionValidationService {
           "MODULE_VALIDATION_MISSING", type + "模块没有有效服务端校验结果", anchor(product, type));
     }
     // 价格允许全部来自公共价或其他产品；具体缺价料号由价格校验返回，不能按本地行数拦截。
-    if (!Set.of("PROFILE", "PRICE").contains(type) && itemCount <= 0) {
+    if (!noSolder && !Set.of("PROFILE", "PRICE").contains(type) && itemCount <= 0) {
       add(issues, product, type, "items", null,
           "DETAIL_REQUIRED", type + "模块至少需要一条完整明细", anchor(product, type));
     }

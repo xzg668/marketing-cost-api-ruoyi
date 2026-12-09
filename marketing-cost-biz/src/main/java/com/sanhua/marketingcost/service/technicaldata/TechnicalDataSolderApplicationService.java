@@ -11,7 +11,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -71,7 +70,7 @@ public class TechnicalDataSolderApplicationService {
   public TechnicalDataSolderResponse save(Long productId, TechnicalDataSolderSaveRequest request, TechnicalDataActor actor) {
     if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
         || !request.getUnknownFields().isEmpty() || request.getItems() == null || request.getItems().size() > 500
-        || !Set.of("REFERENCE", "MANUAL").contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("焊料输入不完整或包含不支持的字段");
+        || !TechnicalDataSolderRules.supportsMode(request.getEntryMode())) throw invalid("焊料输入不完整或包含不支持的字段");
     var scope = scope(productId, actor, request.getExpectedVersion());
     if (!Integer.valueOf(2).equals(scope.product().getContentSchemaVersion()) || !Integer.valueOf(1).equals(scope.product().getActiveFlag())
         || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前焊料模块未分派给本人或已送审");
@@ -97,7 +96,8 @@ public class TechnicalDataSolderApplicationService {
     module.setReferenceSnapshotJson(reference ? codec.solderJson(content) : null);
     module.setReferencedAt(reference ? now : null);
     module.setLastValidationCode(issues.isEmpty() ? "SOLDER_VERIFIED" : "SOLDER_INCOMPLETE");
-    module.setLastValidationMessage(issues.isEmpty() ? "焊料与每产品用量已核实" : String.join("；", issues));
+    module.setLastValidationMessage(!issues.isEmpty() ? String.join("；", issues)
+        : TechnicalDataSolderRules.NONE.equals(content.entryMode()) ? "已确认不需要焊料" : "焊料与每产品用量已核实");
     if (repository.updateModule(module, module.getRowVersion(), now) != 1) throw conflict("焊料模块已变化，请刷新后保存");
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
     if (repository.updateProductPointers(scope.product(), scope.product().getRowVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后保存");
@@ -157,7 +157,12 @@ public class TechnicalDataSolderApplicationService {
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSolderSaveRequest request) {
     if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>500
-        || !Set.of("REFERENCE","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("焊料输入不完整或包含不支持的字段");
+        || !TechnicalDataSolderRules.supportsMode(request.getEntryMode())) throw invalid("焊料输入不完整或包含不支持的字段");
+    if (TechnicalDataSolderRules.NONE.equals(request.getEntryMode())) {
+      if (!request.getItems().isEmpty() || request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null)
+        throw invalid("不需要焊料时不能填写焊料明细或参考成品");
+      return new Prepared(new Solder(List.of(), TechnicalDataSolderRules.NONE, null), null, List.of());
+    }
     var scope=new Scope(task,product,null);
     Long productId=product.getId();
     boolean reference = "REFERENCE".equals(request.getEntryMode());
@@ -182,6 +187,7 @@ public class TechnicalDataSolderApplicationService {
     }
     var content = new Solder(items, request.getEntryMode(), source == null ? null : source.evidence());
     var issues = TechnicalDataSolderRules.validate(content);
+    if ("UPLOAD".equals(request.getEntryMode()) && !issues.isEmpty()) throw invalid(String.join("；", issues));
     return new Prepared(content,source,issues);
   }
 

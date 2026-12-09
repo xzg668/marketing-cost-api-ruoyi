@@ -96,23 +96,26 @@ public class TechnicalDataOaContext {
     return employee.trim();
   }
 
-  /** FI-SR-005 按原单业务类型退回；已接收但未传节点的历史需求同样适用。 */
+  /** 已收旧单可能只在 I01 原报文中保存了主表节点。按同一已接收需求取最后明确提供的值。 */
   public String rejectionNode(Document document) {
-    if (!"FI-SR-005".equals(document.processCode())) return document.rejectToNodeId();
-    var types = jdbc.queryForList(
-        """
-        SELECT e.field_value FROM lp_oa_form_header_extra_field e
-        JOIN oa_form f ON f.id=e.oa_form_id AND f.business_unit_type=e.business_unit_type
-        WHERE e.oa_form_id=? AND e.field_code='ywlx'
-        """, String.class, document.formId());
-    if (types.size() != 1 || types.getFirst() == null || types.getFirst().isBlank()) {
-      throw invalid("FI-SR-005 缺少原报价需求单的业务类型，不能确定退回节点");
-    }
-    return switch (types.getFirst().trim()) {
-      case "批量品", "衍生品" -> "1289678984441668287";
-      case "新品" -> "1334220389403738114";
-      default -> throw invalid("FI-SR-005 业务类型须为新品、衍生品或批量品，不能确定退回节点");
-    };
+    if (document.rejectToNodeId() != null && !document.rejectToNodeId().isBlank())
+      return document.rejectToNodeId();
+    var originals = jdbc.queryForList("""
+        SELECT m.raw_payload
+        FROM lp_oa_quote_document d JOIN oa_form f ON f.id=d.oa_form_id
+        JOIN lp_oa_integration_message m ON m.source_system=d.source_system AND m.environment=d.environment
+          AND m.direction='INBOUND' AND m.interface_type='QUOTE_REQUEST' AND m.status='PROCESSED'
+          AND m.id<=d.latest_message_id
+        WHERE d.oa_form_id=? AND d.external_document_id=? AND d.source_system=? AND d.environment=?
+          AND m.raw_payload->>'$.requestId'=d.external_document_id AND m.raw_payload->>'$.formNo'=f.oa_no
+          AND m.raw_payload->>'$.processCode'=f.process_code
+          AND (m.id=d.latest_message_id OR m.result_json->>'$.data.quoteId'=CAST(d.oa_form_id AS CHAR))
+          AND (COALESCE(JSON_TYPE(m.raw_payload->'$.rejectNodeid'),'NULL')<>'NULL'
+            OR COALESCE(JSON_TYPE(m.raw_payload->'$.mainData.rejectNodeid'),'NULL')<>'NULL')
+        ORDER BY m.id DESC LIMIT 1
+        """, String.class, document.formId(), document.requestId(),
+        document.peer().sourceSystem(), document.peer().environment());
+    return originals.isEmpty() ? null : OaQuotationRequestMapper.rejectionNode(codec.readQuotation(originals.getFirst()));
   }
 
   public String technicianEmployeeNo(long userId) {

@@ -100,6 +100,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataUnchangedModuleReuse.class,
     TechnicalDataSourceCheckService.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPublicSourceCheck.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalDataProductMaterialCheck.class,
     TechnicalDataSalarySourceQuery.class,
     TechnicalDataSourceCheckStore.class,
     TechnicalDataModuleRequirementEvaluator.class,

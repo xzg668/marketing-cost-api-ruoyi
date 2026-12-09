@@ -53,17 +53,28 @@ public class TechnicalDataPricePreviewService {
   @Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public Result preview(TechnicalDataPreviewContext.Context scope,TechnicalDataPreviewRequest request,TechnicalDataActor actor,
       TechnicalDataBomPreviewService.Result bom) {
+    return inspect(scope, request, actor, bom, false);
+  }
+
+  @Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  public Result previewForQuotation(TechnicalDataPreviewContext.Context scope,TechnicalDataPreviewRequest request,
+      TechnicalDataActor actor, TechnicalDataBomPreviewService.Result bom) {
+    return inspect(scope, request, actor, bom, true);
+  }
+
+  private Result inspect(TechnicalDataPreviewContext.Context scope,TechnicalDataPreviewRequest request,
+      TechnicalDataActor actor, TechnicalDataBomPreviewService.Result bom, boolean showFinanceGaps) {
     var issues=new ArrayList<String>();
     var demands=new ArrayList<Demand>();
     if(bom.calculation()==null) {
       issues.add("实际结算对象尚未确认，请先处理BOM等待原因");
-      return result(scope,bom,demands,Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,issues,request);
+      return result(scope,bom,demands,Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,issues,request,false);
     }
     var prepared=prices.calculateInput(bom.calculation());
     var inspected=prepared.getInspectedInputs();
     if(inspected==null) {
       issues.add(Objects.toString(prepared.getSummary().getMessage(),"价格来源尚未完成检查"));
-      return result(scope,bom,demands,Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,issues,request);
+      return result(scope,bom,demands,Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,issues,request,false);
     }
     var all=new LinkedHashSet<>(inspected.values().keySet());all.addAll(inspected.problems().keySet());
     for(var input:all) {
@@ -85,13 +96,10 @@ public class TechnicalDataPricePreviewService {
     for(int index=0;index<demands.size();index++) {
       var demand=demands.get(index);
       if(!Set.of("MISSING","WAIT_APPROVAL").contains(demand.status())) continue;
-      var owner=requirements.inspectOwner(demand.input().materialCode(),demand.input().specification(),demand.input().organization(),scope.identity().businessUnit(),demand.input().unit());
+      var owner=requirements.inspectOwnerForProduct(scope.identity().productId(),demand.input().materialCode(),demand.input().specification(),demand.input().organization(),scope.identity().businessUnit(),demand.input().unit());
       if(owner==null || Objects.equals(owner.owner().productId(),scope.identity().productId())) continue;
-      boolean complete=owner.entry()!=null && inputs.validateInput(owner.entry()).isEmpty();
-      String status=complete?"SHARED":"ASSIGNED";
-      demands.set(index,new Demand(demand.demandKey(),demand.entryKey(),demand.input(),status,false,null,null,null,status,
-          complete?"原任务已有完整价格资料，无需重复补录":"价格由原任务办理，请原办理人补齐",List.of(),
-          json.dataFingerprint(Arrays.asList(owner.owner(),owner.entry()))));
+      demands.set(index,new Demand(demand.demandKey(),demand.entryKey(),demand.input(),"MISSING",true,null,null,null,
+          "MISSING","尚无适用的生效价，本单可独立补价",List.of(),null));
     }
     demands.sort(Comparator.comparing(Demand::demandKey));
     var current=scope.identity().productId()==null?null:repository.findProduct(scope.identity().productId()).orElseThrow();
@@ -148,13 +156,21 @@ public class TechnicalDataPricePreviewService {
         || "ASSIGNED".equals(d.status()) || "WAIT_APPROVAL".equals(d.status()) && !entries.containsKey(d.entryKey()));
     Readiness technical=filled.stream().anyMatch(d->d.requiresEntry()||!d.inputIssues().isEmpty())?Readiness.INCOMPLETE
         :unknown?Readiness.UNCONFIRMED:Readiness.READY;
-    Readiness financial=bom.state()==State.AVAILABLE && !unknown && !filled.isEmpty()
+    boolean mappingMissing=prepared.getGaps().stream().anyMatch(TechnicalDataPriceRequirements::financeScrapMapping);
+    Readiness financial=bom.state()==State.AVAILABLE && !unknown && !filled.isEmpty() && !mappingMissing
         && filled.stream().allMatch(d->"AVAILABLE".equals(d.status()))?Readiness.READY:Readiness.UNCONFIRMED;
-    return result(scope,bom,filled,technical,financial,issues,request);
+    if (showFinanceGaps && mappingMissing) {
+      prepared.getGaps().stream().filter(TechnicalDataPriceRequirements::financeScrapMapping)
+          .map(gap -> "财务维护" + (gap.getMaterialCode() == null ? "" : "（制造件" + gap.getMaterialCode() + "）")
+              + "：" + gap.getMessage()).distinct().forEach(issues::add);
+    }
+    return result(scope,bom,filled,technical,financial,issues,request,mappingMissing);
   }
   private Result result(TechnicalDataPreviewContext.Context scope,TechnicalDataBomPreviewService.Result bom,List<Demand> demands,
-      Readiness technical,Readiness financial,List<String> issues,TechnicalDataPreviewRequest request) {
-    String revision=json.dataFingerprint(Arrays.asList(bom.sourceRevision(),demands,issues,request.inputs()==null?null:request.inputs().prices()));
+      Readiness technical,Readiness financial,List<String> issues,TechnicalDataPreviewRequest request,boolean mappingMissing) {
+    var basis = new ArrayList<Object>(Arrays.asList(bom.sourceRevision(),demands,issues,request.inputs()==null?null:request.inputs().prices()));
+    if (mappingMissing) basis.add("MISSING_SCRAP_MAPPING");
+    String revision=json.dataFingerprint(basis);
     if(request.expectedSourceRevision()!=null && !request.expectedSourceRevision().equals(revision))
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT,"价格需求或来源已变化，请重新检查");
     return new Result(scope.identity(),bom,List.copyOf(demands),technical,financial,revision,List.copyOf(issues));

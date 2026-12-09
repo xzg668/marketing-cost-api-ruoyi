@@ -33,6 +33,7 @@ class QuoteCostingPreparationIntegrationTest extends BomMapperTestBase {
   @Autowired JdbcTemplate jdbc;
   @Autowired QuoteCostingPreparationService service;
   @Autowired OaWorkflowAccessPolicy access;
+  @org.springframework.boot.test.mock.mockito.SpyBean QuoteCostingSubmissionService submissionService;
   @MockBean ProductCostingPipeline pipeline;
   @MockBean ProductCostingContextResolver contexts;
   @MockBean QuoteBatchCostRunService batches;
@@ -263,6 +264,25 @@ class QuoteCostingPreparationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(()->access.requireCostPublication(formId)).hasMessageContaining("尚未全部成功提交");
     verifyNoInteractions(oa,batches);
   }
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void firstPackagingAcceptanceRechecksBeforeCosting(boolean sourceRemainsCurrent) {
+    long item = items.getFirst();
+    doReturn(true).when(submissionService).accept(eq(formId), anyLong(), eq(item));
+    when(contexts.resolveRevision(any())).thenAnswer(call ->
+        ((ProductCostingContext) call.getArgument(0)).withRevision("accepted-package"));
+    var after = check(item, "READY");
+    after.setSourceRevision(sourceRemainsCurrent ? "accepted-package" : "later-change");
+    doReturn(check(item, "READY"), after).when(pipeline).prepare(any());
+    if (sourceRemainsCurrent) {
+      assertThat(service.prepareAndCost(oaNo,request(item),"admin").product().getPipelineStatus()).isEqualTo("SUCCESS");
+      verify(pipeline).execute(argThat(cmd -> "accepted-package".equals(cmd.preparedSourceRevision())));
+    } else {
+      assertThatThrownBy(() -> service.prepareAndCost(oaNo,request(item),"admin")).hasMessageContaining("资料已变化");
+      verify(pipeline,never()).execute(any());
+    }
+  }
+
   @Test void materialChangeAfterPreparationDoesNotStartCosting() {
     doReturn(java.util.Map.of()).when(contexts).resolveRevisions(any());
     assertThatThrownBy(()->service.prepareAndCost(oaNo,request(items.getFirst()),"admin")).hasMessageContaining("资料已变化");

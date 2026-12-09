@@ -26,6 +26,11 @@ public class TechnicalDataSalaryApplicationService {
   private final TechnicalDataSalarySourceQuery sources;
   private final TechnicalDataSalaryUploadParser parser;
   private final TechnicalDataAttachmentLifecycle files;
+  @org.springframework.beans.factory.annotation.Value("${quote.technical-data.manual-direct-wage-enabled:true}")
+  private boolean manualEntryEnabled;
+  private boolean manualAllowed(TechnicalDataActor actor) {
+    return manualEntryEnabled && actor!=null && actor.canEdit();
+  }
   private final TechnicalDataSalaryPdfStore pdfFiles;
 
   public TechnicalDataSalaryApplicationService(QuoteTechnicalDataRepository repository,
@@ -60,9 +65,10 @@ public class TechnicalDataSalaryApplicationService {
     BigDecimal total = rows.isEmpty() || rows.stream().anyMatch(row -> row.getAmount() == null) ? null
         : rows.stream().map(QuoteTechSalaryItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     String mode = items.stream().anyMatch(row -> row.source() != null && row.source().upload() != null) ? "UPLOAD" : "REFERENCE";
+    if (items.stream().anyMatch(row -> row.source()!=null && row.source().manual()!=null)) mode="MANUAL";
     return new TechnicalDataSalaryResponse(scope.task().getId(), productId, scope.product().getRowVersion(), selected,
         version == null ? null : version.getVersionStatus(), scope.module().getModuleStatus(), mode,
-        !historical && editable(scope, actor), historical, total, items, issues);
+        !historical && editable(scope, actor), historical, !historical && editable(scope,actor) && manualAllowed(actor), total, items, issues);
   }
 
   @Transactional(readOnly = true)
@@ -116,11 +122,12 @@ public class TechnicalDataSalaryApplicationService {
   @com.sanhua.marketingcost.service.technicaldata.RefreshPendingInputs(modules={"SALARY"},productArgument=0)
   public TechnicalDataSalaryResponse save(Long productId, TechnicalDataSalarySaveRequest request, TechnicalDataActor actor) {
     if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
-        || !request.getUnknownFields().isEmpty() || !Set.of("REFERENCE", "UPLOAD").contains(Objects.toString(request.getEntryMode(), ""))) {
+        || !request.getUnknownFields().isEmpty() || !Set.of("REFERENCE", "UPLOAD","MANUAL").contains(Objects.toString(request.getEntryMode(), ""))) {
       throw invalid("工资请求不完整或包含不支持的字段");
     }
     var scope = scope(productId, actor, request.getExpectedVersion());
     if (!editable(scope, actor)) throw forbidden("当前工资模块未分派给本人、无需补录或已送审");
+    checkManualRequest(request,actor);
     sharedModules.requireOwnership(productId, "SALARY");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     var prepared=previewInput(scope.task(),scope.product(),request);
@@ -135,8 +142,8 @@ public class TechnicalDataSalaryApplicationService {
     if (repository.updateDraftVersion(draft, draft.getRowVersion(), now) != 1) throw conflict("工资草稿已变化，请刷新后保存");
     var module = scope.module();
     module.setEntryMode(request.getEntryMode()); module.setCurrentVersionId(draft.getId()); module.setModuleStatus("READY");
-    module.setReferenceSourceType("UPLOAD".equals(request.getEntryMode()) ? "EXCEL_UPLOAD" : "CMS_SALARY");
-    module.setReferenceSourceId("UPLOAD".equals(request.getEntryMode()) ? request.getFileSha256() : source.materialNo());
+    module.setReferenceSourceType("MANUAL".equals(request.getEntryMode()) ? TechnicalDataSalaryContent.MANUAL_SOURCE : "UPLOAD".equals(request.getEntryMode()) ? "EXCEL_UPLOAD" : "CMS_SALARY");
+    module.setReferenceSourceId("UPLOAD".equals(request.getEntryMode()) ? request.getFileSha256() : source==null ? null : source.materialNo());
     module.setReferenceSourceVersion(source == null ? request.getFileSha256() : Integer.toString(source.costYear()));
     module.setReferenceFingerprint(source == null ? request.getFileSha256() : source.fingerprint());
     module.setReferenceSnapshotJson(items.getFirst().getSourceSnapshotJson()); module.setReferencedAt(now);
@@ -161,8 +168,9 @@ public class TechnicalDataSalaryApplicationService {
       var upload = codec.salaryEvidence(direct).upload();
       var selected = codec.salaryEvidence(indirect).reference();
       var current = selected == null ? null : sources.requireReference(repository.findTask(product.getTaskId()).orElseThrow(), product,
-          selected.materialNo(), selected.fingerprint(), upload == null ? "REFERENCE" : "UPLOAD");
-      var expected = upload == null ? referenceItems(current) : uploadItems(product.getId(), upload.fileSha256(), current);
+          selected.materialNo(), selected.fingerprint(), upload == null && codec.salaryEvidence(direct).manual()==null ? "REFERENCE" : "UPLOAD");
+      var manual = codec.salaryEvidence(direct).manual();
+      var expected = manual!=null ? manualItems(manual,current) : upload == null ? referenceItems(current,codec.salaryEvidence(direct).directAdjustment()) : uploadItems(product.getId(), upload.fileSha256(), current);
       for (int index = 0; index < rows.size(); index++) {
         if (!codec.sameSourceEvidence(codec.salaryEvidence(expected.get(index)), codec.salaryEvidence(rows.get(index)))) {
           issues.add("工资原始依据已变化或不完整，请重新选择参考成品"); break;
@@ -172,16 +180,16 @@ public class TechnicalDataSalaryApplicationService {
     return List.copyOf(issues);
   }
 
-  private List<QuoteTechSalaryItem> referenceItems(TechnicalDataSalaryCmsSource source) {
+  private List<QuoteTechSalaryItem> referenceItems(TechnicalDataSalaryCmsSource source, TechnicalDataSalaryContent.DirectAdjustment adjustment) {
     var result = new ArrayList<QuoteTechSalaryItem>();
     for (String type : List.of("DIRECT", "INDIRECT")) {
-      var evidence = new ItemEvidence(type, source, null); var original = evidence.cmsItem();
+      var evidence = new ItemEvidence(type, source, null, null, "DIRECT".equals(type) ? adjustment : null); var original = evidence.cmsItem();
       if ("INDIRECT".equals(type) && original == null) {
         result.add(zeroIndirectItem(source, source.fingerprint()));
         continue;
       }
       var item = new QuoteTechSalaryItem(); item.setLineNo(result.size() + 1); item.setSortSeq(result.size() + 1);
-      item.setLaborType(type); item.setAmount(original.amountYuan());
+      item.setLaborType(type); item.setAmount(evidence.adoptedAmount());
       item.setSourceReferenceId("CMS_SALARY:" + original.sourceId()); item.setSourceReferenceVersion(original.sourcePeriod());
       item.setSourceSnapshotJson(codec.salaryEvidenceJson(evidence)); result.add(item);
     }
@@ -196,7 +204,20 @@ public class TechnicalDataSalaryApplicationService {
     directRow.setLineNo(1); directRow.setSortSeq(1); directRow.setLaborType("DIRECT"); directRow.setAmount(parsed.amountYuan());
     directRow.setSourceReferenceId("SALARY_UPLOAD:" + stored.sha256()); directRow.setSourceReferenceVersion(stored.sha256());
     directRow.setSourceSnapshotJson(codec.salaryEvidenceJson(new ItemEvidence("DIRECT", null, parsed)));
-    if (indirect == null) return List.of(directRow, zeroIndirectItem(null, stored.sha256()));
+    return withIndirect(directRow,indirect,stored.sha256());
+  }
+
+  private List<QuoteTechSalaryItem> manualItems(TechnicalDataSalaryContent.Manual manual, TechnicalDataSalaryCmsSource indirect) {
+    var line = new QuoteTechSalaryItem();
+    line.setLineNo(1); line.setSortSeq(1); line.setLaborType("DIRECT"); line.setAmount(manual.amount()); line.setRemark(manual.note());
+    line.setSourceReferenceId(TechnicalDataSalaryContent.MANUAL_SOURCE);
+    line.setSourceReferenceVersion("1");
+    line.setSourceSnapshotJson(codec.salaryEvidenceJson(new ItemEvidence("DIRECT",null,null,null,null,manual)));
+    return withIndirect(line,indirect,TechnicalDataSalaryContent.MANUAL_SOURCE);
+  }
+
+  private List<QuoteTechSalaryItem> withIndirect(QuoteTechSalaryItem directRow, TechnicalDataSalaryCmsSource indirect, String basis) {
+    if (indirect == null) return List.of(directRow, zeroIndirectItem(null, basis));
     var indirectEvidence = new ItemEvidence("INDIRECT", indirect, null);
     var source = indirectEvidence.cmsItem();
     var indirectRow = new QuoteTechSalaryItem();
@@ -252,13 +273,22 @@ public class TechnicalDataSalaryApplicationService {
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }
+  void checkManualRequest(TechnicalDataSalarySaveRequest request, TechnicalDataActor actor) {
+    if ("MANUAL".equals(request.getEntryMode())) {
+      if (!manualAllowed(actor)) throw forbidden("当前账号或环境未开放直接填写工资");
+      if (request.getManual()==null || request.getFileSha256()!=null || request.getDirectAdjustment()!=null)
+        throw invalid("请填写直接工资和备注说明");
+    } else if (request.getManual()!=null) throw invalid("当前录入方式不接受手填工资");
+  }
   record Prepared(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryCmsSource source,List<QuoteTechSalaryItem> items,List<String> issues) {}
 
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSalarySaveRequest request) {
     if(request==null || !request.getUnknownFields().isEmpty()
-        || !Set.of("REFERENCE","UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("工资请求不完整或包含不支持的字段");
-    boolean upload = "UPLOAD".equals(request.getEntryMode());
+        || !Set.of("REFERENCE","UPLOAD","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("工资请求不完整或包含不支持的字段");
+    boolean manual = "MANUAL".equals(request.getEntryMode());
+    boolean upload = !"REFERENCE".equals(request.getEntryMode());
+    if (upload && request.getDirectAdjustment()!=null) throw invalid("上传工时表不支持调整参考工资");
     if (!upload && request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
     if (!upload && request.getHasIndirectSalary() != null) throw invalid("参考成品的辅助人员工资由生效来源决定");
     boolean noIndirect = upload && Boolean.FALSE.equals(request.getHasIndirectSalary());
@@ -267,8 +297,8 @@ public class TechnicalDataSalaryApplicationService {
     if (upload && request.getHasIndirectSalary() == null && request.getReferenceMaterialNo() == null)
       throw invalid("请选择是否有辅助人员工资");
     var source = noIndirect ? null : sources.requireReference(task, product, request.getReferenceMaterialNo(),
-        request.getReferenceFingerprint(), request.getEntryMode());
-    var items = upload ? uploadItems(product.getId(), request.getFileSha256(), source) : referenceItems(source);
+        request.getReferenceFingerprint(), upload ? "UPLOAD" : "REFERENCE");
+    var items = manual ? manualItems(request.getManual(),source) : upload ? uploadItems(product.getId(), request.getFileSha256(), source) : referenceItems(source,request.getDirectAdjustment());
     var issues = TechnicalDataSalaryRules.validate(items, codec);
     return new Prepared(source,List.copyOf(items),issues);
   }

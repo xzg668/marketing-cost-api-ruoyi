@@ -49,7 +49,7 @@ public class QuoteDrawingMaterialCheck {
       if ("ERROR".equals(bom.state().name()) && !bom.issues().isEmpty()) throw new IllegalArgumentException(bom.issues().getFirst().message());
       throw changed();
     }
-    var result = checkPrices ? prices.preview(scope, request, actor, bom) : null;
+    var result = checkPrices ? prices.previewForQuotation(scope, request, actor, bom) : null;
     var latest = drawings.loadForCurrentBusinessUnit(itemId, month);
     if (!Objects.equals(sourceVersionId, latest.sourceVersionId()) || !Objects.equals(taskVersion, latest.revision())) throw changed();
     return new Result(itemId, month, sourceVersionId, taskVersion, bom.settlementRows(),

@@ -303,7 +303,7 @@ public class TechnicalDataDocumentSubmissionService {
         person,
         actor
       );
-      submittedProducts.add(new TechnicalDataSubmissionRemark.SubmittedProduct(product.getMaterialNo(), snapshot));
+      submittedProducts.add(new TechnicalDataSubmissionRemark.SubmittedProduct(product, snapshot));
       long message = context.linkMessage(
         document,
         batchId,
@@ -362,15 +362,19 @@ public class TechnicalDataDocumentSubmissionService {
     return result(batches.find(id, false));
   }
 
+  private static final String DOCUMENT_TASK_IDS = "SELECT task.id FROM lp_quote_tech_task task "
+      + "WHERE task.oa_form_id=? AND task.active_flag=1 AND "
+      + com.sanhua.marketingcost.mapper.QuoteTechTaskScope.VISIBLE_TASK + " ORDER BY task.id";
+
   private List<Long> taskIds(long formId, TechnicalDataActor actor) {
     if (actor.canViewSupplementOverview()) return jdbc.queryForList(
-      "SELECT id FROM lp_quote_tech_task WHERE oa_form_id=? AND active_flag=1 ORDER BY id",
+      DOCUMENT_TASK_IDS,
       Long.class,
       formId
     );
     var own = ownTaskIds(formId, actor);
     if (!own.isEmpty() || !actor.oaSession()) return own;
-    return jdbc.queryForList("SELECT id FROM lp_quote_tech_task WHERE oa_form_id=? AND active_flag=1 ORDER BY id", Long.class, formId);
+    return jdbc.queryForList(DOCUMENT_TASK_IDS, Long.class, formId);
   }
 
   private List<Long> ownTaskIds(long formId, TechnicalDataActor actor) {

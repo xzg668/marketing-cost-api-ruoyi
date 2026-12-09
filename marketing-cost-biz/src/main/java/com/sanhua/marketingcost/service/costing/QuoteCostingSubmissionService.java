@@ -12,6 +12,8 @@ public class QuoteCostingSubmissionService {
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.technicaldata.AcceptedBarePackaging acceptedPackages;
   private final com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePublication acceptedPrices;
   private final JdbcTemplate jdbc;
   private final TechnicalDataOaWorkflowRepository workflows;
   private final OaMessageCodec codec;
@@ -85,7 +87,8 @@ public class QuoteCostingSubmissionService {
     accept(formId, actorId, null);
   }
 
-  public void accept(long formId, long actorId, Long itemId) {
+  public boolean accept(long formId, long actorId, Long itemId) {
+    boolean inputsChanged = false;
     requireSubmitted(formId, itemId);
     for (long flowId : assignedFlows(formId, itemId)) {
       workflows.lockFlow(flowId);
@@ -95,9 +98,12 @@ public class QuoteCostingSubmissionService {
       String fingerprint = codec.canonicalHash(workflows.submissionBasis(flowId));
       if (!fingerprint.equals(flow.confirmedFingerprint())) {
         workflows.confirmFinance(flowId, fingerprint, actorId);
+        inputsChanged = true;
       }
-      if (acceptedPackages != null) acceptedPackages.confirmFlow(flowId);
+      if (acceptedPrices != null) inputsChanged |= acceptedPrices.confirmFlow(flowId);
+      if (acceptedPackages != null) inputsChanged |= acceptedPackages.confirmFlow(flowId);
     }
+    return inputsChanged;
   }
 
   /** 同一规则供单产品、整单后台任务及最终成本提交使用。 */

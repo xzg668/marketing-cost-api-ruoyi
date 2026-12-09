@@ -97,13 +97,13 @@ public class TechnicalDataPreviewService {
       State state=price.technicalReadiness()==Readiness.INCOMPLETE?State.MISSING:
           price.technicalReadiness()==Readiness.READY?price.financialReadiness()==Readiness.READY?State.AVAILABLE:State.INPUT_COMPLETE:
           price.demands().stream().anyMatch(d->"ERROR".equals(d.status()))?State.ERROR:State.WAITING;
-      boolean ratioOnly=price.technicalReadiness()==Readiness.READY && !price.demands().isEmpty()
+      boolean ratioOnly=price.technicalReadiness()==Readiness.READY && price.demands().stream().anyMatch(d->"WAIT_FINANCE_RATIO".equals(d.status()))
           && price.demands().stream().allMatch(d->Set.of("AVAILABLE","WAIT_FINANCE_RATIO").contains(d.status()));
       if(ratioOnly) state=State.AVAILABLE;
       String message=state==State.MISSING?"实际用价物料仍有价格资料待填写":state==State.AVAILABLE?"实际用价物料已有适用价格":
           state==State.INPUT_COMPLETE?"技术价格资料已齐，财务取价条件单独确认":
           price.issues().isEmpty()?"价格来源尚未核实，请处理当前等待原因":String.join("；",price.issues());
-      modules.put(TechnicalDataModuleType.PRICE,new Module(TechnicalDataModuleType.PRICE,state,"PRICE_"+state,ratioOnly && price.financialReadiness()!=Readiness.READY?"已有报价，仅待财务确认供应商比率，无需技术补价":message,
+      modules.put(TechnicalDataModuleType.PRICE,new Module(TechnicalDataModuleType.PRICE,state,"PRICE_"+state,ratioOnly && price.financialReadiness()!=Readiness.READY?"已有报价，待财务确认供应商比率，无需技术补价":message,
           price.sourceRevision(),scope.editable().contains(TechnicalDataModuleType.PRICE)));
     }
     // Current input values never masquerade as public-source changes (e.g. editing a manual loss rate).
@@ -163,7 +163,9 @@ public class TechnicalDataPreviewService {
     if(bom.calculation()==null) return;
     bom.calculation().materialSources().forEach(fact->facts.put(fact.moduleType(),fact));
     if(bom.calculation().completeBom()!=null) {
-      for(var type:List.of(TechnicalDataModuleType.MANUFACTURING,TechnicalDataModuleType.AUXILIARY,TechnicalDataModuleType.SOLDER))
+      boolean separate = TechnicalDataProductMaterialCheck.separateMaterials(List.copyOf(facts.values()));
+      for(var type:separate ? List.of(TechnicalDataModuleType.MANUFACTURING)
+          : List.of(TechnicalDataModuleType.MANUFACTURING,TechnicalDataModuleType.AUXILIARY,TechnicalDataModuleType.SOLDER))
         facts.put(type,new TechnicalDataSourceFact(type,bom.state()==State.AVAILABLE?TechnicalDataAvailability.AVAILABLE:TechnicalDataAvailability.UNCONFIRMED,
             "CURRENT_BOM_MATERIALS",bom.state()==State.AVAILABLE?"已有（来自本轮BOM），无需重复填写":"当前BOM尚未完整，先核实材料关系",
             bom.sourceRevision(),context.scanAt()));

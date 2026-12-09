@@ -208,6 +208,50 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     assertThat(jdbc.queryForObject("SELECT version_status FROM lp_quote_tech_data_version WHERE id=?", String.class, saved.versionId())).isEqualTo("DRAFT");
     verifyNoInteractions(oa);
   }
+  @Test void uncostedProductHasOneWorkbenchRowAndOneTaskAcrossCheckedMonths() {
+    long item = products(1).getFirst();
+    String oaNo = jdbc.queryForObject("SELECT oa_no FROM lp_quote_costing_workspace WHERE oa_form_item_id=?", String.class, item);
+    jdbc.update("""
+        INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,
+          workspace_status,gap_count,last_checked_at,last_error_code)
+        SELECT oa_no,oa_form_item_id,product_code,'2026-10',business_unit_type,workspace_status,gap_count,
+          last_checked_at,last_error_code FROM lp_quote_costing_workspace WHERE oa_form_item_id=?
+        """, item);
+    sources.recheck(item, "2026-09");
+    sources.recheck(item, "2026-10");
+    assertThat(service.workbench(1,20,null,null,null,oaNo,ADMIN).total()).isOne();
+    var first = service.startAdminEntry(item, "2026-09", ADMIN);
+    jdbc.update("""
+        INSERT INTO lp_monthly_reprice_batch(reprice_no,pricing_month,price_as_of_time,business_unit_type,status,contract_version,
+          go_live_month,result_revision,check_status,checked_revision,checked_at,check_result_json)
+        VALUES('TECH-CROSS-MONTH','2026-10',NOW(),'COMMERCIAL','WAIT_CONFIRM',1,'2026-09',1,'PASSED',1,NOW(),'{}')
+        """);
+    try {
+      assertThat(service.detail(first.id(), ADMIN).accountingMonth()).isEqualTo("2026-09");
+      jdbc.update("UPDATE lp_monthly_reprice_batch SET confirmed_at=NOW(),confirmed_by='test',status='CONFIRMED' WHERE reprice_no='TECH-CROSS-MONTH'");
+      assertThat(service.detail(first.id(), ADMIN).accountingMonth()).isEqualTo("2026-10");
+      assertThat(service.detail(first.id(), ADMIN).products().getFirst().accountingMonth()).isEqualTo("2026-10");
+      assertThat(service.workbench(1,20,null,"2026-09",null,oaNo,item,ADMIN).total()).isZero();
+      assertThatThrownBy(() -> service.startAdminEntry(item,"2026-09",ADMIN)).isInstanceOf(RuntimeException.class);
+      assertThat(service.workbench(1,20,null,"2026-10",null,oaNo,item,ADMIN).records())
+          .singleElement().satisfies(row -> assertThat(row.taskId()).isEqualTo(first.id()));
+      assertThat(service.startAdminEntry(item, "2026-10", ADMIN).id()).isEqualTo(first.id());
+      var dispatch = new TechnicalDataTaskPublishRequest();
+      dispatch.setRequestId(UUID.randomUUID().toString());
+      dispatch.setOaFormItemIds(List.of(item));
+      dispatch.setAssigneeUserId(101L);
+      dispatch.setAccountingMonth("2026-10");
+      dispatch.setCheckFingerprints(Map.of(item,sources.lockAndRead(item,"2026-10").check().fingerprint()));
+      assertThat(service.publish(dispatch,ADMIN).items().getFirst().task().id()).isEqualTo(first.id());
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_task WHERE oa_form_item_id=?", Integer.class,item)).isOne();
+      var page = service.workbench(1,20,null,null,null,oaNo,ADMIN);
+      assertThat(page.total()).isOne();
+      assertThat(page.records()).singleElement().satisfies(row -> assertThat(row.assigneeUserId()).isEqualTo(101L));
+      org.mockito.Mockito.verify(oa).submit(org.mockito.ArgumentMatchers.any());
+    } finally {
+      jdbc.update("DELETE FROM lp_monthly_reprice_batch WHERE reprice_no='TECH-CROSS-MONTH'");
+    }
+  }
   @Test void sameProductInAnotherMonthCannotStartAnotherSupplement() {
     List<Long> ids = products(2);
     var september = service.publish(request(ids, 101L), ADMIN);

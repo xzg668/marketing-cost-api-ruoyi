@@ -392,9 +392,9 @@ class CmsPlanPeriodEligibilityMysqlTest {
 
   private TechnicalDataSourceFact salaryFact(String code) {
     var codec = new OaMessageCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
-    var query = new TechnicalDataSalarySourceQuery(session.getMapper(CmsCostSourceEffectiveMapper.class), null, null, codec);
+    var query = new TechnicalDataSalarySourceQuery(session.getMapper(CmsCostSourceEffectiveMapper.class), null, null, codec, eligibility);
     var check = new TechnicalDataPublicSourceCheck(org.mockito.Mockito.mock(CurrentU9BomGateway.class), query, codec,
-        null, null, null, null, null, null, null, null, null, null, null);
+        null, null, null, null, null, null, null, null, null, null, null, null);
     var context = new QuoteBomReadContext(1L, 2L, "OA-TEST-ZERO-WAGE", "2026-11", "COMMERCIAL",
         code, "测试产品", null, "TEST-MODEL", "210", "210", null, java.time.LocalDateTime.now());
     return check.checkDataSources(context, Set.of(TechnicalDataModuleType.SALARY)).getFirst();

@@ -11,7 +11,12 @@ import java.util.Set;
 
 /** 页面和保存只使用 kg／单件产品；单位未知时不能把数量当成重量。 */
 public final class TechnicalDataSolderRules {
+  static final String NONE = "NONE";
   private TechnicalDataSolderRules() {}
+
+  static boolean supportsMode(String mode) {
+    return mode != null && Set.of("REFERENCE", "MANUAL", "UPLOAD", NONE).contains(mode);
+  }
 
   public static boolean eligible(String category) {
     return category != null && category.trim().startsWith("18181") && !"181811435".equals(category.trim());
@@ -37,8 +42,12 @@ public final class TechnicalDataSolderRules {
   }
 
   public static List<String> validate(Solder content) {
-    if (content == null || !Set.of("REFERENCE", "MANUAL").contains(Objects.toString(content.entryMode(), ""))) {
-      return List.of("请选择参考焊料或新增焊料，并保存明细");
+    if (content == null || !supportsMode(content.entryMode())) {
+      return List.of("请选择是否需要焊料，并保存");
+    }
+    if (NONE.equals(content.entryMode())) {
+      return content.reference() == null && content.items().isEmpty()
+          ? List.of() : List.of("不需要焊料时不能填写焊料明细或参考成品");
     }
     var issues = new ArrayList<String>();
     boolean reference = "REFERENCE".equals(content.entryMode());

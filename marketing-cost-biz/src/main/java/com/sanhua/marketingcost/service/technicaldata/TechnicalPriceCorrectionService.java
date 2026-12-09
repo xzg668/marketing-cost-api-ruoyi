@@ -247,7 +247,7 @@ public class TechnicalPriceCorrectionService {
             : content.items().stream()
                 .filter(row -> Set.of("MANUAL", "REFERENCE").contains(row.entryMode())).toList();
     for (var row : formulas) {
-      var owner = ownership.find(row.claimKey(businessUnit));
+      var owner = ownership.personal(product.getId(),row,businessUnit);
       if (owner == null
           || !Objects.equals(owner.productId(), product.getId())
           || !Objects.equals(owner.versionId(), version.getId()))

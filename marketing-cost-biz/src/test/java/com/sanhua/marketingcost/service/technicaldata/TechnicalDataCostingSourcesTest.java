@@ -179,7 +179,7 @@ class TechnicalDataCostingSourcesTest {
     product.setOaFormItemId(10L);
     product.setAccountingMonth("2026-09");
     task.setOaFormId(1L);
-    when(publicSources.checkDataSources(any())).thenReturn(List.of(new TechnicalDataSourceFact(
+    when(publicSources.checkDataSources(any(), anySet())).thenReturn(List.of(new TechnicalDataSourceFact(
         TechnicalDataModuleType.PACKAGE, TechnicalDataAvailability.MISSING, "BARE_PACKAGE_MISSING",
         "裸品需要包装", "U9", LocalDateTime.now())));
     when(workflow.findFlow(50L)).thenReturn(flow(false, null));
@@ -199,6 +199,8 @@ class TechnicalDataCostingSourcesTest {
   @Test void displayingSavedBomOnlyChecksTheMaterialModulesItWillMerge() {
     fact("MANUFACTURING", TechnicalDataAvailability.ERROR);
     assertThat(service.preparationSources(10L, "2026-09", java.util.Set.of("PACKAGE", "SOLDER"))).isEmpty();
+    verify(publicSources).checkDataSources(any(), eq(java.util.Set.of(TechnicalDataModuleType.PACKAGE, TechnicalDataModuleType.SOLDER)));
+    verify(publicSources, never()).checkDataSources(any());
     assertThatThrownBy(() -> service.preparationSources(10L, "2026-09"))
         .isInstanceOf(EffectiveTechnicalDataException.class).hasMessageContaining("公共来源异常");
     fact("PACKAGE", TechnicalDataAvailability.ERROR);
@@ -207,7 +209,7 @@ class TechnicalDataCostingSourcesTest {
   }
 
   @Test void pricePreparationPreservesFinanceWaitingAndActualLookupFailuresSeparately() {
-    when(publicSources.checkDataSources(any())).thenReturn(List.of(new TechnicalDataSourceFact(
+    when(publicSources.checkDataSources(any(), anySet())).thenReturn(List.of(new TechnicalDataSourceFact(
         TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.UNCONFIRMED,
         "MANUFACTURING_WAIT_FINANCE", "图库料号待财务确认", "source", LocalDateTime.now())));
     assertThatThrownBy(() -> service.preparationSources(10L, "2026-09"))
@@ -230,8 +232,11 @@ class TechnicalDataCostingSourcesTest {
   }
 
   private void fact(String type, TechnicalDataAvailability status) {
-    when(publicSources.checkDataSources(any())).thenReturn(List.of(new TechnicalDataSourceFact(
-        TechnicalDataModuleType.valueOf(type),status,"PUBLIC_CHECK","公共来源异常或明确缺失","source",LocalDateTime.now())));
+    var fact = new TechnicalDataSourceFact(TechnicalDataModuleType.valueOf(type),status,
+        "PUBLIC_CHECK","公共来源异常或明确缺失","source",LocalDateTime.now());
+    when(publicSources.checkDataSources(any())).thenReturn(List.of(fact));
+    when(publicSources.checkDataSources(any(), anySet())).thenAnswer(invocation ->
+        invocation.<java.util.Set<TechnicalDataModuleType>>getArgument(1).contains(fact.moduleType()) ? List.of(fact) : List.of());
   }
   private TechnicalDataSharedModuleRepository.Owner owner(String type,String unit,String month) {
     return new TechnicalDataSharedModuleRepository.Owner(21L,20L,30L,9L,"PRODUCT",type,

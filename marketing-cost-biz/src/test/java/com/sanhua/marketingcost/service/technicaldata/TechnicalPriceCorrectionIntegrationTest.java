@@ -40,6 +40,7 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
   @Autowired OaFormItemMapper items;
   @Autowired MaterialMasterRawMapper materials;
   @Autowired com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService resolver;
+  @Autowired com.sanhua.marketingcost.integration.oa.OaMessageCodec approvalCodec;
   @MockBean TechnicalDataPriceRequirements requirements;
   @MockBean TechnicalDataActorProvider actors;
   @MockBean TechnicalDataOaWorkflowRepository workflow;
@@ -278,6 +279,7 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
     jdbc.update(
         "UPDATE lp_quote_tech_task SET task_status='APPROVED',review_status='PASSED' WHERE id=?",
         taskId);
+    when(workflow.submissionBasis(flowId)).thenReturn("[]");
     when(workflow.findFlow(flowId))
         .thenReturn(
             new TechnicalDataOaWorkflowRepository.Flow(
@@ -291,7 +293,7 @@ class TechnicalPriceCorrectionIntegrationTest extends OriginalPricingIntegration
                 3,
                 true,
                 1L,
-                "approved"));
+                approvalCodec.canonicalHash("[]")));
     frozen = repository.findVersion(versionId).orElseThrow().getPriceItemsJson();
   }
 

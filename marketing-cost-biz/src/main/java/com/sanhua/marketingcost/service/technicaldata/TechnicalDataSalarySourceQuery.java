@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.mapper.CmsCostSourceEffectiveMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.TechnicalDataSalaryReferenceMapper;
 import com.sanhua.marketingcost.service.costing.CmsSourcePeriod;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,14 +20,20 @@ import org.springframework.stereotype.Repository;
 
 /** 读取当前生效工资，发布信号只用于更新生效表。 */
 @Repository
+@org.springframework.context.annotation.Import({com.sanhua.marketingcost.service.impl.CmsPlanEligibilityServiceImpl.class, ApprovedReferenceWages.class})
 public class TechnicalDataSalarySourceQuery {
+  @org.springframework.beans.factory.annotation.Autowired
+  private ApprovedReferenceWages approvedWages;
   private final CmsCostSourceEffectiveMapper sources;
   private final TechnicalDataSalaryReferenceMapper search;
   private final MaterialMasterRawMapper materials;
   private final OaMessageCodec json;
+  private final com.sanhua.marketingcost.service.CmsPlanEligibilityService plans;
 
   public TechnicalDataSalarySourceQuery(CmsCostSourceEffectiveMapper sources,
-      TechnicalDataSalaryReferenceMapper search, MaterialMasterRawMapper materials, OaMessageCodec json) {
+      TechnicalDataSalaryReferenceMapper search, MaterialMasterRawMapper materials, OaMessageCodec json,
+      com.sanhua.marketingcost.service.CmsPlanEligibilityService plans) {
+    this.plans = plans;
     this.sources = sources;
     this.search = search;
     this.materials = materials;
@@ -61,6 +68,7 @@ public class TechnicalDataSalarySourceQuery {
     int year = YearMonth.parse(product.getAccountingMonth()).getYear();
     var rows = sources.selectSalarySources(year, task.getBusinessUnitType(), codes);
     var masters = materials.selectByLatestBatchAndCodes(codes, null, materialOrg(task));
+    var approved = "REFERENCE".equals(entryMode) ? approvedWages.find(codes,year,task.getBusinessUnitType()) : java.util.Map.<String,TechnicalDataSalaryContent.ApprovedDirect>of();
     return codes.stream().map(code -> {
       var issues = new ArrayList<String>();
       boolean upload = "UPLOAD".equals(entryMode);
@@ -69,10 +77,14 @@ public class TechnicalDataSalarySourceQuery {
       var found = masters.stream().filter(row -> code.equalsIgnoreCase(row.getMaterialCode())).toList();
       if (found.size() > 1) issues.add("参考成品存在多个有效料品档案，请核实公共资料");
       var master = found.size() == 1 ? found.getFirst() : null;
+      var adopted = approved.get(code);
+      if (adopted != null && rows.stream().anyMatch(row -> code.equalsIgnoreCase(row.getParentCode())
+          && "SALARY_DIRECT".equals(row.getSourceType()) && TechnicalReferenceWages.confirmed(row)
+          && !approved.get(code).period().equals(row.getPeriod()))) adopted=null;
       var unsigned = new TechnicalDataSalaryCmsSource(code, master == null ? null : master.getMaterialName(),
-          master == null ? null : master.getMaterialModel(), year, task.getBusinessUnitType(), null, direct, indirect, issues);
+          master == null ? null : master.getMaterialModel(), year, task.getBusinessUnitType(), null, direct, indirect, issues, adopted);
       return new TechnicalDataSalaryCmsSource(code, unsigned.name(), unsigned.model(), year, task.getBusinessUnitType(),
-          json.canonicalHash(unsigned), direct, indirect, issues);
+          json.canonicalHash(unsigned), direct, indirect, issues, adopted);
     }).toList();
   }
 
@@ -102,6 +114,12 @@ public class TechnicalDataSalarySourceQuery {
 
   private static boolean blank(String value) { return value == null || value.isBlank(); }
   private static String materialOrg(QuoteTechTask task) { return MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode()).getCode(); }
+
+  public List<String> unapprovedHours(String code, int year, String unit) {
+    return plans.checkEligibility(List.of(code), CmsSourcePeriod.months(year), unit).values().stream()
+        .filter(plan -> plan.getSourcePlanRawId() != null && !plan.isDirectLaborAllowed())
+        .map(plan -> plan.getPeriod()).sorted().toList();
+  }
 
   public List<CmsCostSourceEffective> read(String productCode, int year, String businessUnit) {
     return sources.selectSalarySources(year, businessUnit, List.of(productCode));

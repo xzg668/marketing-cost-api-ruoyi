@@ -91,6 +91,28 @@ class TechnicalManufacturingInputsTest {
     when(details.selectList(any())).thenReturn(rows);
   }
 
+  @Test void planLoadsPathsOncePerProductAndReadsSubmittedChangesInTheNextPlan() {
+    var parent = new com.sanhua.marketingcost.entity.BomCostingRow();
+    parent.setOaFormItemId(99L);
+    parent.setPeriodMonth("2026-10");
+    parent.setMaterialCode("MAKE");
+    parent.setPath("/PRODUCT/ED:7/");
+    var plan = new TechnicalManufacturingInputs.Read();
+    assertThat(service.forParentInPlan(parent, plan)).isNotNull();
+    parent.setPath("/PRODUCT/OTHER/");
+    assertThat(service.forParentInPlan(parent, plan)).isNull();
+    service.completeBomChildrenInPlan(parent, plan);
+    service.completeBomChildrenInPlan(parent, plan);
+    verify(sources).preparationSources(99L, "2026-10", Set.of("DRAWING_BOM"));
+    verify(sources).preparationSources(99L, "2026-10", Set.of("DRAWING_BOM", "MANUFACTURING"));
+    parent.setOaFormItemId(100L);
+    parent.setPath("/PRODUCT/ED:7/");
+    assertThat(service.forParentInPlan(parent, plan)).isNull();
+    parent.setOaFormItemId(99L);
+    when(sources.preparationSources(99L,"2026-10",Set.of("DRAWING_BOM","MANUFACTURING"))).thenReturn(Map.of());
+    assertThat(service.forParentInPlan(parent, new TechnicalManufacturingInputs.Read())).isNull();
+  }
+
   @Test
   void byproductsDoNotRequireUnsubmittedPackaging() {
     var itemId = 650L;

@@ -74,15 +74,19 @@ public class TechnicalDataOaRecipientRepository {
 
   /** A source resolved during this open round can add manufacturing to the original person's todo. */
   public void discoveredManufacturingScope(long taskId, long userId) {
+    extendOpenScope(taskId, userId, List.of("MANUFACTURING"));
+  }
+
+  public void extendOpenScope(long taskId, long userId, List<String> additions) {
     var rows = jdbc.query("SELECT * FROM lp_quote_tech_oa_recipient WHERE task_id=? AND assignee_user_id=? AND active_flag=1 FOR UPDATE",
         this::recipient, taskId, userId);
     if (rows.size() != 1 || !"OPEN".equals(rows.getFirst().todoStatus())
         || rows.getFirst().latestSubmissionId() != null || rows.getFirst().revisionModules() != null)
-      throw conflict("本人补录待办已提交或变化，不能追加制造件资料");
+      throw conflict("本人补录待办已提交或变化，不能追加补录资料");
     var person = rows.getFirst();
     var scope = new ArrayList<>(person.modules());
-    if (scope.contains("MANUFACTURING")) return;
-    scope.add("MANUFACTURING");
+    for (String type : additions) if (!scope.contains(type)) scope.add(type);
+    if (scope.equals(person.modules())) return;
     if (jdbc.update("""
         UPDATE lp_quote_tech_oa_recipient SET module_types_json=?,row_version=row_version+1,updated_at=NOW(3)
         WHERE id=? AND active_flag=1 AND todo_status='OPEN' AND latest_submission_id IS NULL
@@ -187,6 +191,19 @@ public class TechnicalDataOaRecipientRepository {
         codec.write(modules), id);
   }
 
+  public void extendReturnedScope(Recipient person, List<String> returned, List<String> additions) {
+    var assigned = new java.util.LinkedHashSet<>(person.modules());
+    var revision = new java.util.LinkedHashSet<>(returned);
+    assigned.addAll(additions);
+    revision.addAll(additions);
+    if (jdbc.update("""
+        UPDATE lp_quote_tech_oa_recipient SET module_types_json=?,revision_module_types_json=?,
+          row_version=row_version+1,updated_at=NOW(3)
+        WHERE id=? AND active_flag=1 AND todo_status='OPEN' AND latest_submission_id=?
+        """, codec.write(assigned),codec.write(revision),person.id(),person.latestSubmissionId()) != 1)
+      throw conflict("退回的人员待办已变化");
+  }
+
   public void returnedTodo(long id, String externalTaskId) {
     jdbc.update("UPDATE lp_quote_tech_oa_recipient SET external_task_id=?,updated_at=NOW(3) WHERE id=? AND active_flag=1",
         externalTaskId, id);
@@ -211,6 +228,18 @@ public class TechnicalDataOaRecipientRepository {
     boolean returning = current.stream().anyMatch(row -> "RETURN_PENDING".equals(row.todoStatus()));
     String status = returning ? "RETURN_PENDING" : returned ? "PARTIALLY_RETURNED" : open ? "IN_PROGRESS"
         : prepared ? "PREPARED" : additional ? "PENDING" : "SUBMITTED";
+    // 旧版在追加分派被拒后清空了任务负责人，原已确认的人员待办仍然有效。
+    // 仅在已有确定的拒绝回执时恢复主表。未确认的发送仍须等待 OA。
+    var previousOwner = current.stream().filter(person -> "CONFIRMED".equals(person.dispatchStatus())
+        && "ASSIGN".equals(person.action())).findFirst();
+    previousOwner.ifPresent(person -> jdbc.update("""
+        UPDATE lp_quote_tech_task t SET assignee_user_id=?,assignee_name=?,external_task_status='PUBLISHED'
+        WHERE t.id=? AND t.active_flag=1 AND t.assignee_user_id IS NULL AND t.task_status='UNASSIGNED'
+          AND t.external_task_status='SYNC_FAILED' AND EXISTS (
+            SELECT 1 FROM lp_quote_tech_oa_recipient failed WHERE failed.task_id=t.id
+              AND failed.assignment_version=t.oa_assignment_version AND failed.dispatch_status='REJECTED'
+              AND failed.active_flag=0 AND failed.assignment_version>?)
+        """, person.userId(),person.name(),taskId,person.assignmentVersion()));
     jdbc.update("""
         UPDATE lp_quote_tech_task SET task_status=?,review_status=?,task_version=task_version+1,updated_at=NOW(3) WHERE id=? AND active_flag=1
         """, status, open ? "NOT_STARTED" : "PENDING", taskId);

@@ -106,7 +106,9 @@ class TechnicalDataSubmissionSnapshotIntegrationTest extends BomMapperTestBase {
     lifecycle.publishSubmitted(task, submissionMapper.selectById(prepared.getId()), TECHNICIAN.userId());
     assertThat(productMapper.selectById(fixture.productId()).getEffectiveVersionId()).isNotNull();
     if (packageReturned) {
-      new AcceptedBarePackaging(jdbc).confirmFlow(flow);
+      var packaging = new AcceptedBarePackaging(jdbc);
+      assertThat(packaging.confirmFlow(flow)).isTrue();
+      assertThat(packaging.confirmFlow(flow)).isFalse();
       assertThat(jdbc.queryForObject("SELECT module_version_id FROM lp_quote_bare_package_accepted WHERE product_id=?",Long.class,fixture.productId())).isEqualTo(frozen.getId());
     }
     recipients.requestReturn(person.id(), prepared.getId(), person.messageId(), 1L, "核对产品属性");

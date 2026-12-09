@@ -61,11 +61,10 @@ public class TechnicalDataBomPriceCheck {
       return transaction.execute(status -> {
         var scope = scope(productId, actor);
         var checked = editor.get(productId, null, actor).requirements();
-        update(scope, checked, actor);
+        var result = update(scope, checked, actor);
         // 已由同单其他产品填写的价格只保存引用，技术员无需再填一次。
         prices.prepareSharedReference(scope.task().getId(), actor);
-        return new Result(checked.issues().isEmpty(), (int) checked.items().stream().filter(row -> row.requiresEntry()).count(),
-            (int) checked.items().stream().filter(row -> "SHARED".equals(row.status())).count(), checked.issues());
+        return result;
       });
     } catch (TechnicalDataTaskException exception) {
       throw exception;
@@ -79,9 +78,7 @@ public class TechnicalDataBomPriceCheck {
       return transaction.execute(status -> {
         var scope = scope(productId, actor);
         var checked = requirements.checkAfterBomFailure(scope.task(), scope.product(), message);
-        update(scope, checked, actor);
-        return new Result(false, (int) checked.items().stream().filter(row -> row.requiresEntry()).count(),
-            (int) checked.items().stream().filter(row -> "SHARED".equals(row.status())).count(), checked.issues());
+        return update(scope, checked, actor);
       });
     }
   }
@@ -102,30 +99,43 @@ public class TechnicalDataBomPriceCheck {
     return new Scope(task, product, price);
   }
 
-  private void update(Scope scope, TechnicalDataPriceRequirementsResponse checked, TechnicalDataActor actor) {
+  private Result update(Scope scope, TechnicalDataPriceRequirementsResponse checked, TechnicalDataActor actor) {
     var price = scope.price();
-    boolean shared = checked.items().stream().anyMatch(row -> "SHARED".equals(row.status()));
+    int sharedCount = (int) checked.items().stream().filter(row -> "SHARED".equals(row.status())).count();
+    boolean shared = sharedCount > 0;
     boolean assigned = checked.items().stream().anyMatch(row -> "ASSIGNED".equals(row.status()));
-    long missing = checked.items().stream().filter(row -> row.requiresEntry()).count();
+    var entries = checked.items().stream().filter(row -> row.requiresEntry()).toList();
+    var draft = priceDraft(price);
+    var filled = new HashSet<String>();
+    if (draft != null && draft.items() != null) {
+      for (var item : draft.items()) {
+        if (TechnicalDataPriceRules.validate(item).isEmpty()) filled.add(item.itemKey());
+      }
+    }
+    int missing = (int) entries.stream().filter(row -> !filled.contains(row.itemKey())).count();
     boolean failed = !checked.issues().isEmpty();
-    boolean required = missing > 0 || shared || assigned;
+    boolean required = !entries.isEmpty() || shared || assigned;
     boolean otherOwner = price.getAssigneeUserId() != null && !Objects.equals(price.getAssigneeUserId(), actor.userId());
     // 已有价格负责人继续办理；不会被保存制造件的其他人员抢走。
-    Long user = otherOwner ? price.getAssigneeUserId() : actor.canFillUnassigned(scope.task()) ? null : actor.userId();
-    String name = otherOwner ? price.getAssigneeName() : user == null ? null : actor.name();
+    Long user = otherOwner ? price.getAssigneeUserId() : actor.admin() ? scope.task().getAssigneeUserId() : actor.userId();
+    String name = otherOwner ? price.getAssigneeName() : actor.admin() ? scope.task().getAssigneeName() : actor.name();
+    if (actor.admin() && user == null && !actor.canFillUnassigned(scope.task()))
+      throw invalid("价格缺口尚无明确办理人，请先分派价格板块");
     if (!otherOwner && scope.task().getOaAssignmentVersion() != null && scope.task().getOaAssignmentVersion() > 0)
-      recipients.manufacturingPriceScope(scope.task().getId(), actor.userId(), required);
+      recipients.manufacturingPriceScope(scope.task().getId(), user, required);
     String availability = required ? "MISSING" : failed ? "ERROR" : "AVAILABLE";
     String reason = failed ? "TECHNICAL_BOM_PRICE_FAILED" : shared && missing == 0 && !assigned
         ? "TECHNICAL_BOM_PRICE_SHARED" : "TECHNICAL_BOM_PRICE_CHECKED";
     String message = failed ? String.join("；", checked.issues()) : missing > 0 ? "实际计价物料中有 " + missing + " 项需补价"
         : assigned ? "缺价已由原任务办理，请在原任务补齐，无需重复填写"
+        : !entries.isEmpty() ? "本轮价格资料已填齐，待提交"
         : shared ? "已沿用其他产品填好的价格，无需重复补录" : "实际计价物料已有可用价格，无需补录";
-    String status = failed ? "PENDING" : !required ? "NOT_REQUIRED" : !failed && !assigned && complete(price, checked) ? "READY"
+    String status = failed ? "PENDING" : !required ? "NOT_REQUIRED" : !assigned && missing == 0 && draft != null && draft.items() != null ? "READY"
         : price.getCurrentVersionId() == null ? "PENDING" : "EDITING";
     if (modules.refreshBomPrice(price.getId(), price.getRowVersion(), required, status, reason, message,
         availability, demandEvidence(checked), LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE), user, name) != 1)
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "价格检查期间资料已变化，请重试");
+    return new Result(!failed, missing, sharedCount, checked.issues());
   }
 
   private String demandEvidence(TechnicalDataPriceRequirementsResponse checked) {
@@ -139,13 +149,11 @@ public class TechnicalDataBomPriceCheck {
     }
   }
 
-  private boolean complete(QuoteTechModule price, TechnicalDataPriceRequirementsResponse checked) {
-    if (price.getCurrentVersionId() == null) return false;
+  private com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Prices priceDraft(QuoteTechModule price) {
+    if (price.getCurrentVersionId() == null) return null;
     var version = repository.findVersion(price.getCurrentVersionId()).orElseThrow();
-    if (!Objects.equals(version.getProductId(), price.getProductId()) || !"DRAFT".equals(version.getVersionStatus())) return false;
-    var saved = content.prices(version);
-    return saved != null && saved.items() != null && checked.items().stream().filter(row -> row.requiresEntry())
-        .allMatch(row -> saved.items().stream().anyMatch(item -> row.itemKey().equals(item.itemKey()) && TechnicalDataPriceRules.validate(item).isEmpty()));
+    if (!Objects.equals(version.getProductId(), price.getProductId()) || !"DRAFT".equals(version.getVersionStatus())) return null;
+    return content.prices(version);
   }
 
   private record Scope(QuoteTechTask task, QuoteTechProduct product, QuoteTechModule price) {}

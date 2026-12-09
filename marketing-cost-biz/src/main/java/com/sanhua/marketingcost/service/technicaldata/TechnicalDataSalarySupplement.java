@@ -8,6 +8,12 @@ final class TechnicalDataSalarySupplement {
 
   private TechnicalDataSalarySupplement() {}
 
+  static boolean indirectOnly(TechnicalDataModuleRequirement row) {
+    return "SALARY".equals(row.moduleType()) && "SALARY_SOURCE_AVAILABLE".equals(row.reasonCode())
+        && "沿用本产品已有单项生效工资".equals(row.reason()) && row.sourceReference() != null
+        && row.sourceReference().contains("SALARY_INDIRECT");
+  }
+
   /** 旧检查也按当前补录规则展示；不改写原检查、指纹、成本或已办理资料。 */
   static TechnicalDataSourceCheckResponse apply(TechnicalDataSourceCheckResponse check) {
     var modules = check.modules().stream().map(module -> {

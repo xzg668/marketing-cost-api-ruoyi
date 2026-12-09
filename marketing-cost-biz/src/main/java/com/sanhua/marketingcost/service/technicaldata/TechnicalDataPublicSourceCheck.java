@@ -20,6 +20,7 @@ public class TechnicalDataPublicSourceCheck {
   static final String MANUFACTURING_WAIT_FINANCE = "MANUFACTURING_WAIT_FINANCE";
   private final com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes;
   private final TechnicalBomSavedSourceQuery completeBoms;
+  private final TechnicalDataProductMaterialCheck productMaterials;
   private final TechnicalBomAbsenceQuery completeBomEntry;
   private final TechnicalDataSharedModules shared;
   private final CurrentU9BomGateway u9;
@@ -47,7 +48,9 @@ public class TechnicalDataPublicSourceCheck {
       com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope repriceBom,
       com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing drawingReuse,
       TechnicalBomSavedSourceQuery completeBoms, TechnicalBomAbsenceQuery completeBomEntry,
-      com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes) {
+      com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes,
+      TechnicalDataProductMaterialCheck productMaterials) {
+    this.productMaterials = productMaterials;
     this.productTypes = productTypes;
     this.completeBoms = completeBoms;
     this.completeBomEntry = completeBomEntry;
@@ -171,9 +174,17 @@ public class TechnicalDataPublicSourceCheck {
       try { complete = completeBoms.read(context); }
       catch (RuntimeException error) { completeError = Objects.toString(error.getMessage(), "完整BOM来源检查失败"); }
     }
-    var entry = selected.stream().anyMatch(type -> java.util.Set.of(TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER).contains(type))
-        && availability == TechnicalDataAvailability.MISSING && complete == null && completeError == null
+    boolean checksMaterials = selected.contains(TechnicalDataModuleType.PROFILE)
+        || selected.stream().anyMatch(TechnicalDataGalleryReturnMaterials.TYPES::contains);
+    var entry = checksMaterials && availability == TechnicalDataAvailability.MISSING && complete == null && completeError == null
         ? completeBomEntry.read(context) : null;
+    var savedDrawingRows = checksMaterials && availability == TechnicalDataAvailability.MISSING && complete == null
+        ? repriceBom.drawingRows(context) : null;
+    boolean localGallery = entry != null && "GALLERY".equals(entry.state());
+    var drawing = checksMaterials && savedDrawingRows == null && complete == null && completeError == null
+        && availability == TechnicalDataAvailability.MISSING
+        ? materialDrawing(context, localGallery) : null;
+    boolean gallery = savedDrawingRows != null || localGallery || drawing != null;
     for (var type :
         List.of(
             TechnicalDataModuleType.PROFILE,
@@ -181,16 +192,29 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.AUXILIARY,
             TechnicalDataModuleType.SOLDER)) {
       if (!selected.contains(type)) continue;
-      if (type == TechnicalDataModuleType.PROFILE
-          && (availability == TechnicalDataAvailability.AVAILABLE || bare && availability == TechnicalDataAvailability.MISSING)
-          && shared.requestedFees(context.oaFormItemId(), context.accountingMonth()) != null) {
-        facts.add(fact(context, type, TechnicalDataAvailability.MISSING, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,
-            "本报价已申请补录新品单件费用", "JJB_PRODUCT_FEES:" + context.oaFormItemId() + ":" + context.accountingMonth()));
+      if (type == TechnicalDataModuleType.PROFILE) {
+        var profile = bare || gallery ? productMaterials.profile(context) : null;
+        boolean publicProfile = profile == null ? availability == TechnicalDataAvailability.AVAILABLE
+            : profile.availability() == TechnicalDataAvailability.AVAILABLE;
+        if (publicProfile && shared.requestedFees(context.oaFormItemId(), context.accountingMonth()) != null) {
+          facts.add(fact(context, type, TechnicalDataAvailability.MISSING, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,
+              "本报价已申请补录新品单件费用", "JJB_PRODUCT_FEES:" + context.oaFormItemId() + ":" + context.accountingMonth()));
+          continue;
+        }
+        if (profile != null) {
+          facts.add(profile);
+          continue;
+        }
+      }
+      if (type == TechnicalDataModuleType.AUXILIARY
+          && (availability == TechnicalDataAvailability.AVAILABLE || bare || gallery)) {
+        facts.add(productMaterials.auxiliary(context));
         continue;
       }
-      if (bare && type != TechnicalDataModuleType.DRAWING_BOM && availability == TechnicalDataAvailability.MISSING) {
-        facts.add(fact(context, type, TechnicalDataAvailability.AVAILABLE, "BARE_BODY_MATERIALS",
-            "已有裸品料号，本体物料和用量随 BOM 提供，无需单独补录本项", reference));
+      if ((bare || gallery) && type == TechnicalDataModuleType.SOLDER
+          && availability != TechnicalDataAvailability.ERROR && completeError == null) {
+        Long drawingVersion = drawing != null && drawing.compositionFingerprint() != null ? drawing.sourceVersionId() : null;
+        facts.add(productMaterials.solder(context, result, complete, drawingVersion, savedDrawingRows));
         continue;
       }
       if (entry != null && entry.allowsEntry()
@@ -224,6 +248,18 @@ public class TechnicalDataPublicSourceCheck {
       facts.add(fact(context, type, availability, "U9_ORIGINAL_" + status, reason, reference));
     }
     return availability;
+  }
+
+  private com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkContext materialDrawing(
+      QuoteBomReadContext context, boolean localGallery) {
+    var owner = localGallery ? null : shared.find(context.productCode(), context.oaFormItemId(), "DRAWING_BOM");
+    if (!localGallery && (owner == null || owner.versionId() == null
+        || !Objects.equals(owner.businessUnit(), context.businessUnitType())
+        || !Objects.equals(owner.organization(), context.priceOrgCode()))) return null;
+    var drawing = repriceBom.drawing(context, () -> drawingContexts.load(
+        owner == null ? context.oaFormItemId() : owner.quoteItemId(), context.businessUnitType(),
+        context.priceOrgCode(), owner == null ? context.accountingMonth() : owner.accountingMonth()));
+    return drawing != null && drawing.active() && drawing.sourceVersionId() != null ? drawing : null;
   }
 
   private TechnicalDataSourceFact checkDrawing(QuoteBomReadContext context, String u9Reference) {
@@ -379,11 +415,9 @@ public class TechnicalDataPublicSourceCheck {
 
   private TechnicalDataSourceFact checkSalary(QuoteBomReadContext context) {
     try {
-      var rows =
-          salary.read(
-              context.productCode(),
-              YearMonth.parse(context.accountingMonth()).getYear(),
-              context.businessUnitType());
+      int year = YearMonth.parse(context.accountingMonth()).getYear();
+      var rows = salary.read(context.productCode(), year, context.businessUnitType());
+      boolean lacksDirect = rows.stream().noneMatch(row -> "SALARY_DIRECT".equals(row.getSourceType()));
       boolean invalid =
           rows.stream()
                   .anyMatch(row -> row.getAmountYuan() == null || row.getAmountYuan().signum() < 0)
@@ -424,12 +458,21 @@ public class TechnicalDataPublicSourceCheck {
                   "financeDirectWageOverride", corrected, "cms", rows)));
         }
       }
-      if (financeWages != null && rows.stream().noneMatch(row -> "SALARY_DIRECT".equals(row.getSourceType()))) {
+      if (financeWages != null && lacksDirect) {
         var wage = financeWages.find(context.productCode(), YearMonth.parse(context.accountingMonth()).getYear());
         if (wage != null) {
           return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.AVAILABLE,
               "SALARY_SOURCE_AVAILABLE", "直接人工工资采用财务补录", codec.write(Map.of(
                   "financeDirectWage", wage, "cms", rows)));
+        }
+      }
+      if (lacksDirect && !rows.isEmpty()) {
+        var blocked = salary.unapprovedHours(context.productCode(), year, context.businessUnitType());
+        if (!blocked.isEmpty()) {
+          return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.MISSING,
+              "SALARY_HOURS_UNAPPROVED", "直接人工缺少生效工资，" + String.join("、", blocked)
+                  + " 的 CMS 工时未审批，请技术补录工资并送审",
+              codec.write(Map.of("unapprovedHoursPeriods", blocked, "effectiveWages", rows)));
         }
       }
       if (!rows.isEmpty()) {

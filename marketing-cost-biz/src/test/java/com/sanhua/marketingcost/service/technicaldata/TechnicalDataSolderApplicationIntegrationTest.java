@@ -33,6 +33,7 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
   @Autowired private TechnicalDataSolderApplicationService service;
+  @Autowired private EffectiveTechnicalDataQueryServiceImpl effectiveInputs;
   @Autowired private QuoteTechnicalDataPersistenceService persistence;
   @Autowired private QuoteTechnicalDataRepository repository;
   @Autowired private TechnicalDataSubmissionValidationService validation;
@@ -167,6 +168,30 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L)).hasMessageContaining("校验");
     assertThat(repository.findVersion(saved.draftVersionId()).orElseThrow().getUpdatedBy()).isEqualTo(101L);
     assertThatThrownBy(() -> service.save(productId, manual("WELD", "0.02", 0), WANG)).hasMessageContaining("其他会话");
+  }
+
+  @Test void choosingNoSolderReplacesEarlierRowsAndSurvivesSubmission() {
+    var previous = service.save(productId, reference(source(), 0), WANG);
+    var none = new TechnicalDataSolderSaveRequest();
+    none.setExpectedVersion(previous.expectedVersion());
+    none.setEntryMode("NONE");
+    none.setItems(List.of());
+    none.setReferenceMaterialNo(previous.content().reference().materialNo());
+    assertThatThrownBy(() -> service.save(productId, none, WANG)).hasMessageContaining("不需要焊料");
+    none.setReferenceMaterialNo(null);
+
+    var saved = service.save(productId, none, WANG);
+    assertThat(saved.moduleStatus()).isEqualTo("READY");
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.priceRequirements()).isEmpty();
+    assertThat(service.get(productId, null, WANG).content()).isEqualTo(saved.content());
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    var content = codec.solder(frozen);
+    assertThat(content.entryMode()).isEqualTo("NONE");
+    assertThat(content.items()).isEmpty();
+    assertThat(effectiveInputs.solderMaterials(content, frozen.getId())).isEmpty();
   }
 
   @Test void currentSourceChangesBlockSubmissionWithoutOverwritingDraftAndRespectBusinessScope() {

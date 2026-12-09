@@ -122,9 +122,16 @@ public class TechnicalDataCostingSources {
     this.modules = modules;
   }
 
-  private static String materialForSharedSources(com.sanhua.marketingcost.entity.OaFormItem item, QuoteBomReadContext context) {
+  private TechnicalDataSharedModuleRepository.Owner materialSource(com.sanhua.marketingcost.entity.OaFormItem item, QuoteBomReadContext context, String type) {
     String original = com.sanhua.marketingcost.util.QuoteProductIdentityUtils.resolveCostingCode(item);
-    return Objects.equals(original, context.productCode()) ? item.getMaterialNo() : context.productCode();
+    // 仅型号报价选定 U9 料号后，本行已分派的草稿仍以报价行标识保存。
+    if (QuoteModelBomProducts.modelOnly(item) && !Objects.equals(original, context.productCode())) {
+      var own = shared.find(null, context.oaFormItemId(), type);
+      if (own != null && own.quoteItemId() == context.oaFormItemId() && Objects.equals(own.accountingMonth(), context.accountingMonth())
+          && Objects.equals(own.organization(), context.priceOrgCode()) && Objects.equals(own.businessUnit(), context.businessUnitType())) return own;
+    }
+    String code = Objects.equals(original, context.productCode()) ? item.getMaterialNo() : context.productCode();
+    return shared.find(code, context.oaFormItemId(), type);
   }
 
   @Transactional
@@ -152,7 +159,7 @@ public class TechnicalDataCostingSources {
         continue;
       }
       try {
-        var owner = shared.find(materialForSharedSources(item, context), itemId, type);
+        var owner = materialSource(item, context, type);
         if (owner == null) {
           issues.add(new Issue(type, "TECH_DATA_EFFECTIVE_VERSION_MISSING", fact.reason()));
           continue;
@@ -182,7 +189,11 @@ public class TechnicalDataCostingSources {
   public Map<String, Source> preparationSources(Long itemId, String month, Set<String> requiredTypes) {
     var context = context(itemId, month);
     var item = items.selectById(itemId);
-    return preparationSources(context,item,requiredTypes,publicSources.checkDataSources(context),false);
+    var selected = java.util.EnumSet.noneOf(TechnicalDataModuleType.class);
+    for (var type : TechnicalDataModuleType.values()) {
+      if (requiredTypes.contains(type.name())) selected.add(type);
+    }
+    return preparationSources(context, item, requiredTypes, publicSources.checkDataSources(context, selected), false);
   }
 
   /** Preview retains independent confirmed modules and records unavailable dependencies without creating U9 cards. */
@@ -217,7 +228,7 @@ public class TechnicalDataCostingSources {
         }
         throw error(context, type, "TECH_DATA_SOURCE_NOT_CONFIRMED", fact.reason());
       }
-      var owner = shared.find(materialForSharedSources(item, context), itemId, type);
+      var owner = materialSource(item, context, type);
       if (owner == null) continue;
       if (!preview && "BARE_PACKAGE_MISSING".equals(fact.reasonCode())) {
         try {
@@ -257,13 +268,13 @@ public class TechnicalDataCostingSources {
   public Source sharedDrawing(Long itemId, String month) {
     var context = context(itemId, month);
     var item = items.selectById(itemId);
-    var owner = shared.find(materialForSharedSources(item, context), itemId, "DRAWING_BOM");
+    var owner = materialSource(item, context, "DRAWING_BOM");
     if (owner == null || Objects.equals(owner.quoteItemId(), itemId)
         && Objects.equals(owner.accountingMonth(), month)) return null;
     return requireSource(context, owner);
   }
 
-  private QuoteBomReadContext context(Long itemId, String month) {
+  QuoteBomReadContext context(Long itemId, String month) {
     var item = items.selectById(itemId);
     var form = item == null ? null : forms.selectById(item.getOaFormId());
     if (form == null) throw new IllegalArgumentException("报价产品行不存在：" + itemId);

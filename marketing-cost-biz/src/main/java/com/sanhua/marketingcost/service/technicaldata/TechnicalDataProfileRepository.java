@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 public interface TechnicalDataProfileRepository {
@@ -15,6 +16,8 @@ public interface TechnicalDataProfileRepository {
   Optional<QuoteTechTask> lockTask(Long taskId);
 
   Optional<QuoteTechModule> lockProfileModule(Long productId);
+
+  List<QuoteTechModule> lockModules(Long productId);
 
   Optional<QuoteTechDataVersion> lockVersion(Long versionId);
 

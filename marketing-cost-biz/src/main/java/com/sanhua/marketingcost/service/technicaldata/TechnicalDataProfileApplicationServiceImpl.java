@@ -82,7 +82,9 @@ public class TechnicalDataProfileApplicationServiceImpl
     QuoteTechModule profileModule = repository.lockProfileModule(product.getId())
         .orElseThrow(() -> error(
             TechnicalDataTaskErrorCode.PERSISTENCE_CONFLICT, "产品缺少PROFILE模块"));
-    if (!actor.canEditModule(task, profileModule)) {
+    if (!actor.canEditModule(task, profileModule)
+        || actor.canFillUnassignedProductFee(task, profileModule)
+            && !actor.canSubmitUnassignedProductFees(task, repository.lockModules(product.getId()))) {
       throw forbidden("当前产品资料模块未分派给本人，或 OA 分派尚未确认");
     }
     boolean feesOnly = TechnicalDataSharedModules.isRequestedFeeModule(profileModule);

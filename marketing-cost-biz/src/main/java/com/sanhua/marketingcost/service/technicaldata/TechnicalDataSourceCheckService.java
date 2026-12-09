@@ -1,5 +1,12 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sanhua.marketingcost.dto.priceprepare.PricePrepareCalculationResult;
+import com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateResult;
+import com.sanhua.marketingcost.entity.PricePrepareBatch;
+import com.sanhua.marketingcost.entity.PricePrepareItem;
+import com.sanhua.marketingcost.mapper.PricePrepareBatchMapper;
+import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest;
 import com.sanhua.marketingcost.entity.QuoteCostingWorkspace;
 import com.sanhua.marketingcost.enums.QuotePriceScenarioType;
@@ -29,6 +36,10 @@ public class TechnicalDataSourceCheckService {
   private final TechnicalDataPublicSourceCheck publicSources;
   private final PricePrepareService prices;
   private final OaMessageCodec codec;
+  @org.springframework.beans.factory.annotation.Autowired
+  private PricePrepareBatchMapper preparedBatches;
+  @org.springframework.beans.factory.annotation.Autowired
+  private PricePrepareItemMapper preparedItems;
 
   public TechnicalDataSourceCheckService(TechnicalDataPublicSourceCheck publicSources,
       PricePrepareService prices, OaMessageCodec codec, QuoteTechnicalDataRepository technicalData,
@@ -38,28 +49,34 @@ public class TechnicalDataSourceCheckService {
   }
 
   public Check check(QuoteBomReadContext context, QuoteCostingWorkspace workspace) {
-    return checkSources(context, workspace, null, false);
+    return check(context, workspace, null, null);
+  }
+
+  public Check check(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
+      String prepareNo, String sourceRevision) {
+    return checkSources(context, workspace, null, false, prepareNo, sourceRevision);
   }
 
   /** 历史待办仅按已保存月份只读复核，正式检查仍由check执行当前月份门禁。 */
   public Check preview(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
       java.util.Set<TechnicalDataModuleType> selected) {
-    return checkSources(context, workspace, selected, true);
+    return checkSources(context, workspace, selected, true, null, null);
   }
 
   private Check checkSources(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
-      java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview) {
+      java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview,
+      String prepareNo, String sourceRevision) {
     List<TechnicalDataSourceFact> facts = new ArrayList<>(selected == null
         ? publicSources.checkDataSources(context) : publicSources.checkDataSources(context, selected));
     Map<String, Object> evidence = new LinkedHashMap<>();
     if (selected == null || selected.contains(TechnicalDataModuleType.PRICE)) {
-      facts.add(checkPrice(context, workspace, evidence, technicalPreview));
+      facts.add(checkPrice(context, workspace, evidence, technicalPreview, prepareNo, sourceRevision));
     }
     return new Check(List.copyOf(facts), Map.copyOf(evidence));
   }
 
   private TechnicalDataSourceFact checkPrice(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
-      Map<String, Object> evidence, boolean technicalPreview) {
+      Map<String, Object> evidence, boolean technicalPreview, String prepareNo, String sourceRevision) {
     if (workspace == null || workspace.getCurrentBomBuildBatchId() == null) {
       return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.UNCONFIRMED,
           "PRICE_BOM_NOT_READY", "先确定本产品实际 BOM 及计价物料，再检查价格", null);
@@ -73,7 +90,10 @@ public class TechnicalDataSourceCheckService {
       request.setPeriodMonth(context.accountingMonth());
       request.setBusinessUnitType(context.businessUnitType());
       request.setScenarioType(QuotePriceScenarioType.OA_LOCKED);
-      var result = technicalPreview ? prices.calculateForTechnical(request) : prices.calculate(request);
+      var result = preparedResult(context, workspace, prepareNo, sourceRevision);
+      if (result == null) {
+        result = technicalPreview ? prices.calculateForTechnical(request) : prices.calculate(request);
+      }
       if (result == null || result.getSummary() == null || "FAILED".equals(result.getSummary().getStatus())
           || result.getItems().stream().anyMatch(row -> "FAILED".equals(row.getStatus()))) {
         return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.ERROR,
@@ -98,22 +118,6 @@ public class TechnicalDataSourceCheckService {
           .forEach(gap -> missingCodes.add(gap.getGapMaterialCode()));
       if (additional != null) additional.items().stream().filter(row -> "MISSING".equals(row.status()))
           .forEach(row -> missingCodes.add(row.materialNo()));
-      if (!missingCodes.isEmpty()) {
-        var otherOwners = missingCodes.stream().map(priceOwnership::find).filter(Objects::nonNull)
-            .filter(owner -> product.isEmpty() || !Objects.equals(owner.productId(), product.get().getId()))
-            .filter(owner -> Objects.equals(owner.businessUnit(), context.businessUnitType())
-                && Objects.equals(owner.organizationCode(), context.priceOrgCode()))
-            .filter(owner -> !"CANCELLED".equals(owner.taskStatus()) || TechnicalDataSubmissionState.submitted(owner.moduleStatus())).toList();
-        if (!otherOwners.isEmpty()) evidence.put("PRICE_OWNERS", otherOwners);
-        if (otherOwners.size() == missingCodes.size()) {
-          String owners = otherOwners.stream().map(owner -> owner.materialNo() + " 已由" + Objects.toString(owner.assigneeName(), "原技术员")
-              + "办理（任务 " + owner.taskId() + "）").collect(java.util.stream.Collectors.joining("；"));
-          return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.UNCONFIRMED,
-              otherOwners.stream().allMatch(owner -> owner.versionId() != null) ? "PRICE_SHARED_SAVED" : "PRICE_WAIT_ORIGINAL_OWNER",
-              owners + "，已有办理来源，无需重复补录", reference);
-        }
-        otherOwners.forEach(owner -> missingCodes.remove(owner.materialNo()));
-      }
       if (!missingCodes.isEmpty()) return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.MISSING,
           "PRICE_SOURCE_MISSING", "统一取价后仍有 " + missingCodes.size() + " 项物料缺少可用价格", reference);
       if (additional != null && !additional.issues().isEmpty()) {
@@ -135,6 +139,46 @@ public class TechnicalDataSourceCheckService {
       return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.ERROR,
           "PRICE_QUERY_FAILED", "价格来源查询失败，请核实后重新检查", null);
     }
+  }
+
+  private PricePrepareCalculationResult preparedResult(
+      QuoteBomReadContext context, QuoteCostingWorkspace workspace, String prepareNo, String sourceRevision) {
+    if (prepareNo == null || sourceRevision == null || !prepareNo.equals(workspace.getCurrentPrepareNo())) return null;
+    var batch = preparedBatches.selectOne(Wrappers
+        .lambdaQuery(PricePrepareBatch.class)
+        .eq(PricePrepareBatch::getPrepareNo, prepareNo));
+    if (batch == null || !"SUCCESS".equals(batch.getStatus()) || !"OA_LOCKED".equals(batch.getScenarioType())
+        || !Integer.valueOf(0).equals(batch.getGapCount())
+        || !Objects.equals(batch.getSourceRevision(), sourceRevision)
+        || !Objects.equals(batch.getOaFormItemId(), context.oaFormItemId())
+        || !Objects.equals(batch.getOaNo(), context.oaNo())
+        || !Objects.equals(batch.getPeriodMonth(), context.accountingMonth())
+        || !Objects.equals(batch.getBusinessUnitType(), context.businessUnitType())
+        || !Objects.equals(batch.getTopProductCode(), context.productCode())) return null;
+
+    var items = preparedItems.selectList(Wrappers
+        .lambdaQuery(PricePrepareItem.class)
+        .select(PricePrepareItem::getStatus,
+            PricePrepareItem::getSettlementKey,
+            PricePrepareItem::getMaterialCode,
+            PricePrepareItem::getUnitPrice,
+            PricePrepareItem::getPriceSource)
+        .eq(PricePrepareItem::getPrepareNo, prepareNo)
+        .eq(PricePrepareItem::getOaNo, context.oaNo())
+        .eq(PricePrepareItem::getOaFormItemId, context.oaFormItemId())
+        .eq(PricePrepareItem::getPeriodMonth, context.accountingMonth())
+        .eq(PricePrepareItem::getTopProductCode, context.productCode())
+        .eq(PricePrepareItem::getBusinessUnitType, context.businessUnitType())
+        .eq(PricePrepareItem::getCurrentFlag, 1)
+        .orderByAsc(PricePrepareItem::getId));
+    if (items.isEmpty() || !Objects.equals(batch.getTotalCount(), items.size())
+        || items.stream().anyMatch(item -> !"READY".equals(item.getStatus()) || item.getUnitPrice() == null)) return null;
+    var result = new PricePrepareCalculationResult();
+    var summary = new PricePrepareGenerateResult();
+    summary.setStatus(batch.getStatus());
+    result.setSummary(summary);
+    result.setItems(items);
+    return result;
   }
 
   private boolean transactionMarkedForRollback() {

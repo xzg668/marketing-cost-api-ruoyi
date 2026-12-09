@@ -68,9 +68,11 @@ public class TechnicalDataParticipantVersions {
   /** 管理员直接保存仍经过同一冻结校验和不可变版本复制，不生成 OA 待办或回执。 */
   public QuoteTechDataVersion freezeAdmin(QuoteTechProduct product, int expectedVersion, TechnicalDataActor actor) {
     var task = repository.lockTask(product.getTaskId()).orElseThrow();
-    if (!actor.canFillUnassigned(task)) throw conflict("只有未分派产品可以由管理员直接保存");
-    var draft = draft(product);
     var all = repository.lockModules(product.getId());
+    if (!actor.canFillUnassigned(task) && !actor.canSubmitUnassignedProductFees(task, all)) {
+      throw conflict("此任务当前不允许直接提交补录");
+    }
+    var draft = draft(product);
     var required = all.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())).toList();
     if (required.isEmpty() || required.stream().anyMatch(module -> !actor.canEditModule(task, module))) {
       throw conflict("产品模块已分派或已提交，请刷新后查看");

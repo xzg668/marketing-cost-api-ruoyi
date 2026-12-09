@@ -13,6 +13,12 @@ public class TechnicalDataSalarySaveRequest {
   private String referenceFingerprint;
   private String fileSha256;
   private Boolean hasIndirectSalary;
+  private TechnicalDataSalaryContent.Manual manual;
+  public TechnicalDataSalaryContent.Manual getManual() { return manual; }
+  public void setManual(TechnicalDataSalaryContent.Manual value) { manual=value; }
+  private TechnicalDataSalaryContent.DirectAdjustment directAdjustment;
+  public TechnicalDataSalaryContent.DirectAdjustment getDirectAdjustment() { return directAdjustment; }
+  public void setDirectAdjustment(TechnicalDataSalaryContent.DirectAdjustment value) { directAdjustment=value; }
   private final Map<String, Object> unknownFields = new LinkedHashMap<>();
 
   public Integer getExpectedVersion() { return expectedVersion; }

@@ -92,6 +92,46 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   record Fixture(long formId,List<Long> taskIds,String dispatchId) {}
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "P-740,YCQC06H802,SPEC-740,产品P-740",
+      ",YCQC06H802,SPEC-740,产品型号：YCQC06H802",
+      ",'  ',SPEC-740,产品规格：SPEC-740"
+  })
+  void documentSubmissionUsesSavedProductIdentity(String material, String model, String spec, String label) {
+    var fixture = dispatched(1, false, false, product -> {
+      product.setMaterialNo(material);
+      product.setSourceModel(model);
+      product.setSourceSpec(spec);
+      jdbc.update("UPDATE oa_form_item SET material_no=?,sunl_model=?,spec=? WHERE id=?",
+          material, model, spec, product.getOaFormItemId());
+    });
+    long task = fixture.taskIds().getFirst();
+    save(task, DING, "1.25");
+    clearInvocations(oa);
+    var result = documents.submit(fixture.formId(), request(fixture.formId(), DING), DING);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    verify(oa).submit(argThat(body -> body.path("remark").asText().contains(label + "：")));
+    assertThat(repository.findProducts(task).getFirst().getMaterialNo()).isEqualTo(material);
+    enterCostingNode(fixture);
+    materialActor();
+    var candidate=returns.candidates(List.of(task),ADMIN).getFirst();
+    assertThat("产品"+candidate.productNo()).isEqualTo(label);
+    doReturn(new OaWorkflowResult("reject-test",OaWorkflowResult.Status.REJECTED,
+        200,"1","测试首次退回失败","FLOW-"+fixture.formId(),null,1)).when(oa).reject(any());
+    var failed=returns.submit(returnRequest(task,"PROFILE"),ADMIN);
+    assertThat(failed.status()).isEqualTo("RETURN_FAILED");
+    verify(oa).submit(argThat(body -> "save".equals(body.at("/otherParams/src").asText())
+        && body.path("remark").asText().contains(label+" ")));
+    success(); clearInvocations(oa);
+    var retried=returns.retryRejection(failed.batchId(),failed.attempt(),
+        List.of(new TechnicalDataReturnService.Reason(task,"请修改产品资料")),ADMIN);
+    assertThat(retried.status()).isEqualTo("SUCCESS");
+    verify(oa).submit(argThat(body -> body.path("remark").asText().contains(label+" ")
+        && body.path("remark").asText().contains("请修改产品资料")));
+
+  }
+
   @Test void dispatchSendsAnOpenSupplementLinkWithTheExistingTechnicianField() {
     var fixture = dispatched(1, false);
     var request = batches.find(fixture.dispatchId(), false).request();
@@ -155,6 +195,11 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   protected Fixture dispatched(int dingProducts,boolean panProduct) { return dispatched(dingProducts,panProduct,false); }
   private Fixture dispatched(int dingProducts,boolean panProduct,boolean extraModule) {
+    return dispatched(dingProducts, panProduct, extraModule, product -> {});
+  }
+
+  private Fixture dispatched(int dingProducts, boolean panProduct, boolean extraModule,
+      java.util.function.Consumer<QuoteTechProduct> configureProduct) {
     long form=IDS.incrementAndGet(); String oaNo="FI-SC-005-CHAIN-"+form;
     jdbc.update("INSERT INTO oa_form(id,oa_no,process_code,business_unit_type,deleted) VALUES(?,?,'FI-SC-005','COMMERCIAL',0)",form,oaNo);
     jdbc.update("INSERT INTO lp_oa_quote_document(source_system,environment,external_document_id,oa_form_id,source_version,reject_to_node_id) VALUES('HZ_KG_OA_TST','TEST',?,?,1,'00034567890123456789')","FLOW-"+form,form);
@@ -167,6 +212,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
       task=persistence.createTask(task); ids.add(task.getId());
       var product=new QuoteTechProduct();product.setTaskId(task.getId());product.setOaFormItemId(item);product.setMaterialNo("P"+item);product.setProductName("测试产品");product.setQuoteNo(oaNo);product.setAccountingMonth(accountingMonth());product.setContentSchemaVersion(2);
       product.setSourceModel("PMM-NATIVE-" + item);
+      configureProduct.accept(product);
       product.setSourceSnapshotJson("{\"sourceModel\":\"PMM-NATIVE-" + item
           + "\",\"newProduct\":false,\"businessUnitType\":\"COMMERCIAL\",\"materialOrganizationCode\":\"COMMERCIAL\"}");
       product.setSourceFingerprint("b".repeat(64));product=persistence.createProduct(product);
@@ -525,11 +571,15 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     var fixture=dispatched(count,false,extraModule);
     for(long id:fixture.taskIds()) { save(id,DING,"2.50"); if(extraModule) saveRate(id,"0.3"); }
     assertThat(documents.submit(fixture.formId(),request(fixture.formId(),DING),DING).status()).isEqualTo("SUCCESS");
-    jdbc.update("INSERT INTO lp_oa_workflow_state(source_system,environment,workflow_request_id,applied_version,form_version,observed_form_version,state,active_work_items_json) VALUES('HZ_KG_OA_TST','TEST',?,1,1,1,'COSTING',?)",
-        "FLOW-"+fixture.formId(),"[{\"workItemId\":\"MATERIAL-1\",\"nodeRole\":\"COSTING\",\"employeeNo\":\"11101516\"}]");
+    enterCostingNode(fixture);
     materialActor(); clearInvocations(oa);
     return fixture;
   }
+  private void enterCostingNode(Fixture fixture) {
+    jdbc.update("INSERT INTO lp_oa_workflow_state(source_system,environment,workflow_request_id,applied_version,form_version,observed_form_version,state,active_work_items_json) VALUES('HZ_KG_OA_TST','TEST',?,1,1,1,'COSTING',?)",
+        "FLOW-"+fixture.formId(),"[{\"workItemId\":\"MATERIAL-1\",\"nodeRole\":\"COSTING\",\"employeeNo\":\"11101516\"}]");
+  }
+
   protected void saveRate(long taskId,String percent) {
     var product=repository.findProducts(taskId).getFirst();
     var req=new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataNetLossSaveRequest();
@@ -544,6 +594,85 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   @Autowired com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService costingSubmissions;
 
   @Autowired com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationService notices;
+
+
+  @org.springframework.boot.test.mock.mockito.SpyBean TechnicalBomAbsenceQuery bomAbsence;
+  @Autowired TechnicalDataPublicSourceCheck publicSources;
+  @Autowired TechnicalDataCostingSources costingSources;
+  @Autowired TechnicalDataAuxiliaryApplicationService auxiliary;
+  @Autowired TechnicalDataSolderApplicationService solder;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "true,true"})
+  void galleryMaterialsJoinOriginalReturnAndResubmission(boolean rechecked, boolean manualAuxiliary) throws Exception {
+    var fixture = dispatched(1,false);
+    long form = fixture.formId(), taskId = fixture.taskIds().getFirst();
+    var product = repository.findProducts(taskId).getFirst();
+    long productId = product.getId();
+    String code = product.getMaterialNo(), weld = code + "-W";
+    jdbc.update("UPDATE oa_form SET source_business_division='商用部品事业部' WHERE id=?",form);
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,organization_code,material_name,unit,
+          shape_attr,main_category_code,active_flag,source_type,import_batch_id)
+        VALUES(?,'COMMERCIAL','图库裸品','只','制造件','111001008',1,'EXCEL',?),
+              (?,'COMMERCIAL','焊丝','千克','采购件','181811432',1,'EXCEL',?)
+        """,code,code,weld,code);
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code='BARE_BODY_MATERIALS' WHERE product_id=? AND module_type IN ('AUXILIARY','SOLDER')",productId);
+    doReturn(new TechnicalBomAbsenceQuery.Result("GALLERY","DRAWING:103","已有电子图库明细")).when(bomAbsence).read(any());
+    var context = costingSources.context(product.getOaFormItemId(),accountingMonth());
+    var sourceFacts = publicSources.previewDataSources(context, Set.of(TechnicalDataModuleType.AUXILIARY,
+        TechnicalDataModuleType.SOLDER, TechnicalDataModuleType.PACKAGE, TechnicalDataModuleType.SALARY));
+    assertThat(sourceFacts).hasSize(4).allSatisfy(fact -> assertThat(fact.availability()).as(fact.toString()).isEqualTo(TechnicalDataAvailability.MISSING));
+    var required = new TechnicalDataModuleRequirementEvaluator().evaluate(sourceFacts).stream()
+        .filter(row -> TechnicalDataGalleryReturnMaterials.MISSING.equals(row.reasonCode())).toList();
+    assertThat(required).hasSize(2);
+    save(taskId,DING,"2.5");
+    assertThat(documents.submit(form,request(form,DING),DING).status()).isEqualTo("SUCCESS");
+    jdbc.update("INSERT INTO lp_oa_workflow_state(source_system,environment,workflow_request_id,applied_version,form_version,observed_form_version,state,active_work_items_json) VALUES('HZ_KG_OA_TST','TEST',?,1,1,1,'COSTING',?)",
+        "FLOW-"+form,"[{\"workItemId\":\"MATERIAL-1\",\"nodeRole\":\"COSTING\",\"employeeNo\":\"11101516\"}]");
+    materialActor();
+    if (rechecked) new TransactionTemplate(manager).executeWithoutResult(tx -> requirementRefresh.reconcile(
+        product.getOaFormItemId(),accountingMonth(),"210",required));
+    var candidates = returns.candidates(List.of(taskId),ADMIN).getFirst();
+    assertThat(candidates.modules()).extracting(TechnicalDataReturnService.Module::moduleType)
+        .containsExactlyInAnyOrder("PROFILE","AUXILIARY","SOLDER");
+    assertThat(people.current(taskId).getFirst().modules()).containsExactly("PROFILE");
+    var cmd = returnRequest(taskId,"PROFILE","AUXILIARY","SOLDER");
+    assertThat(returns.submit(cmd,ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(returns.submit(cmd,ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(taskId).getFirst().processingModules()).containsExactlyInAnyOrder("PROFILE","AUXILIARY","SOLDER");
+    assertThat(auxiliary.get(productId,null,DING).editable()).isTrue();
+    assertThat(solder.get(productId,null,DING).editable()).isTrue();
+    assertThat(documents.workbench(form,DING).canSubmit()).isFalse();
+    var aux = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliarySaveRequest();
+    aux.setExpectedVersion(auxiliary.get(productId,null,DING).expectedVersion());
+    if (manualAuxiliary) {
+      var item = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryItemRequest();
+      item.setItemKey("MANUAL_AUXILIARY");
+      item.setAmount(new java.math.BigDecimal("0.317"));
+      aux.setEntryMode("MANUAL");
+      aux.setItems(List.of(item));
+    } else {
+      var raw = new org.springframework.core.io.ClassPathResource("templates/technical-data/auxiliary.xlsx").getContentAsByteArray();
+      var parsed = auxiliary.preview(productId, "辅料.xlsx",raw,DING);
+      aux.setEntryMode("UPLOAD"); aux.setFileSha256(parsed.fileSha256());
+      aux.setItems(parsed.items().stream().map(row -> {
+        var value = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryItemRequest();
+        value.setItemKey(row.itemKey()); value.setAmount(row.amountPerProduct()); return value;
+      }).toList());
+    }
+    assertThat(auxiliary.save(productId,aux,DING).issues()).isEmpty();
+    assertThat(documents.workbench(form,DING).canSubmit()).isFalse();
+    var input = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSolderSaveRequest();
+    input.setExpectedVersion(solder.get(productId,null,DING).expectedVersion()); input.setEntryMode("MANUAL");
+    var line = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSolderSaveRequest.Item();
+    line.setMaterialNo(weld); line.setMaterialFingerprint(solder.material(productId,weld,DING).material().fingerprint());
+    line.setQuantityPerProduct(new java.math.BigDecimal("0.001")); input.setItems(List.of(line));
+    assertThat(solder.save(productId,input,DING).issues()).isEmpty();
+    assertThat(documents.submit(form,request(form,DING),DING).status()).isEqualTo("SUCCESS");
+    var submitted = submissionMapper.selectById(people.current(taskId).getFirst().latestSubmissionId());
+    assertThat(submitted.getModuleTypesJson()).contains("PROFILE","AUXILIARY","SOLDER");
+  }
 
   @Test void returnedTechnicianCanResubmitAndOriginalQuoterCanCostWithoutApprovalCallback() {
     var f=dispatched(1,false,true);
@@ -575,6 +704,29 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(taskMapper.selectById(task).getTaskStatus()).isEqualTo("SUBMITTED");
     assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().pendingModules()).isEmpty();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_notification WHERE flow_id=(SELECT id FROM lp_oa_workflow_state WHERE workflow_request_id=?)",Long.class,"FLOW-"+f.formId())).isEqualTo(1);
+  }
+
+  @Test void restartingFailedReturnShowsTheNewlyRequiredGalleryModulesBeforeSending() {
+    var fixture = submittedFixture(1, false);
+    long task = fixture.taskIds().getFirst();
+    var product = repository.findProducts(task).getFirst();
+    doReturn(new OaWorkflowResult("reject", OaWorkflowResult.Status.REJECTED, 200, "1200308",
+        "节点不可选", "FLOW-" + fixture.formId(), null, 1)).when(oa).reject(any());
+    var failed = returns.submit(returnRequest(task, "PROFILE"), ADMIN);
+    assertThat(failed.status()).isEqualTo("RETURN_FAILED");
+    assertThat(failed.canRetry()).isTrue();
+    jdbc.update("UPDATE oa_form SET source_business_division='商用部品事业部' WHERE id=?", fixture.formId());
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code='BARE_BODY_MATERIALS' WHERE product_id=? AND module_type IN ('AUXILIARY','SOLDER')",
+        product.getId());
+    doReturn(new TechnicalBomAbsenceQuery.Result("GALLERY","DRAWING:103","已有电子图库明细")).when(bomAbsence).read(any());
+    var preview = returns.candidates(List.of(task), ADMIN).getFirst();
+    assertThat(preview.lastReturn().canRetry()).isFalse();
+    var selection = preview.modules().stream().map(TechnicalDataReturnService.Module::moduleType).toList();
+    assertThat(selection).containsExactlyInAnyOrder("PROFILE", "AUXILIARY", "SOLDER");
+    assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("RETURN_PENDING");
+    success();
+    assertThat(returns.submit(returnRequest(task, selection.toArray(String[]::new)), ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(task).getFirst().processingModules()).containsExactlyInAnyOrder("PROFILE", "AUXILIARY", "SOLDER");
   }
 
   @Test void failedReturnKeepsSubmittedMaterialsAndOriginalCostAcceptance() {
@@ -769,6 +921,33 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThatThrownBy(()->returns.submit(returnRequest(task,"PROFILE"),ADMIN)).hasMessageContaining("尚未开放编辑");
     assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("RETURN_PENDING");
     assertThatThrownBy(()->save(task,DING,"99")).hasMessageContaining("未分派");
+  }
+
+  @Test void originalMainDataNodeAllowsHistoricalQuotationReturnWithoutRepush() {
+    var f = submittedFixture(1, false);
+    long form = f.formId();
+    var payload = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("requestId", "FLOW-" + form)
+        .put("formNo", "FI-SC-005-CHAIN-" + form).put("processCode", "FI-SC-005");
+    payload.withObject("/mainData").put("rejectNodeid", "1313853632869564681");
+    jdbc.update("""
+        INSERT INTO lp_oa_integration_message
+          (source_system,environment,direction,request_id,interface_type,schema_version,
+           occurred_at,raw_payload,payload_hash,allowed_business_units,status,result_json)
+        VALUES ('HZ_KG_OA_TST','TEST','INBOUND',?,'QUOTE_REQUEST',3,NOW(),?,SHA2(?,256),'COMMERCIAL',
+          'PROCESSED',JSON_OBJECT('data',JSON_OBJECT('quoteId',?,'status','SUCCEEDED')))
+        """, "FLOW-" + form, payload.toString(), payload.toString(), Long.toString(form));
+    jdbc.update("""
+        UPDATE lp_oa_quote_document SET reject_to_node_id=NULL,latest_message_id=(
+          SELECT id FROM lp_oa_integration_message WHERE source_system='HZ_KG_OA_TST'
+            AND environment='TEST' AND direction='INBOUND' AND request_id=?)
+        WHERE oa_form_id=?
+        """, "FLOW-" + form, form);
+    var result = returns.submit(returnRequest(f.taskIds().getFirst(), "PROFILE"), ADMIN);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    var order = inOrder(oa);
+    order.verify(oa).submit(argThat(body -> "save".equals(body.at("/otherParams/src").asText())));
+    order.verify(oa).reject(argThat(body -> body.path("RejectToNodeid").asText().equals("1313853632869564681")
+        && body.path("requestId").asText().equals("FLOW-" + form)));
   }
 
   @Test void missingSourceRejectionNodeStopsBeforeAnyOaCallOrTaskFreeze() {

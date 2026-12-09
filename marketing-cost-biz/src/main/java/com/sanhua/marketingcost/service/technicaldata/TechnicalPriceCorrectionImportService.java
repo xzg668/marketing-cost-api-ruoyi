@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 在既有导入事务内追加来源归属、实际计算及逐项回执，不修改技术批准快照。 */
 @Service
 public class TechnicalPriceCorrectionImportService {
+  @org.springframework.beans.factory.annotation.Autowired private TechnicalDataPricePublication publications;
   private final PriceLinkedItemMapper linked;
   private final FactorUploadBatchMapper batches;
   private final FactorUploadBatchService batchService;
@@ -53,7 +54,7 @@ public class TechnicalPriceCorrectionImportService {
 
   public static boolean canReuse(PriceLinkedItem source,
       java.util.function.Function<Long, FactorUploadBatch> findBatch) {
-    if (!"AVAILABLE".equals(source.getTechnicalPublicationStatus()) || source.getSourceUploadBatchId() == null)
+    if (!Set.of("AVAILABLE","QUOTE_ONLY").contains(Objects.toString(source.getTechnicalPublicationStatus(),"")) || source.getSourceUploadBatchId() == null)
       return false;
     var origin = findBatch.apply(source.getSourceUploadBatchId());
     return origin != null && "TECH_PRICE_CORRECTION".equals(origin.getImportPurpose())
@@ -169,9 +170,10 @@ public class TechnicalPriceCorrectionImportService {
                 .eq(PriceLinkedItem::getTechnicalVersionId, source.getTechnicalVersionId())
                 .eq(PriceLinkedItem::getTechnicalItemKey, source.getTechnicalItemKey())
                 .ne(PriceLinkedItem::getId, source.getId())
-                .eq(PriceLinkedItem::getTechnicalPublicationStatus, "AVAILABLE")
+                .in(PriceLinkedItem::getTechnicalPublicationStatus, List.of("AVAILABLE","QUOTE_ONLY"))
                 .set(PriceLinkedItem::getTechnicalPublicationStatus, "SUPERSEDED"));
-        source.setTechnicalPublicationStatus("AVAILABLE");
+        if (!Set.of("AVAILABLE","QUOTE_ONLY").contains(Objects.toString(source.getTechnicalPublicationStatus(),"")) || !canReuse(source))
+          source.setTechnicalPublicationStatus("QUOTE_ONLY");
       } else if (!"AVAILABLE".equals(source.getTechnicalPublicationStatus()))
         source.setTechnicalPublicationStatus("FAILED");
       source.setTechnicalPublicationMessage(
@@ -194,6 +196,7 @@ public class TechnicalPriceCorrectionImportService {
     response.setImportPurpose("TECH_PRICE_CORRECTION");
     response.setBusinessRowCount(plan.rows().size());
     response.setMatchedRowCount(plan.rows().size());
+    if(publications!=null) publications.confirmProduct(plan.scope().product().getId());
     boolean all =
         results.stream().allMatch(r -> Set.of("AVAILABLE", "REUSED").contains(r.status()));
     boolean any =

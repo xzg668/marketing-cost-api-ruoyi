@@ -55,12 +55,22 @@ public class MybatisTechnicalDataTaskRepository implements TechnicalDataTaskRepo
   @Override
   public Optional<QuoteTechTask> lockActiveTask(
       Long oaFormItemId, String accountingMonth) {
+    String confirmed = taskMapper.confirmedUncostedMonth(oaFormItemId);
+    if (confirmed != null && !confirmed.equals(accountingMonth)) {
+      throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT,
+          "当前生效核算月份为 " + confirmed + "，请刷新后在原产品继续补录");
+    }
     return Optional.ofNullable(
-        taskMapper.selectActiveForUpdate(oaFormItemId, accountingMonth));
+        taskMapper.selectForSupplement(oaFormItemId, accountingMonth));
   }
 
   @Override
   public Optional<QuoteTechTask> findTask(Long taskId) {
+    return Optional.ofNullable(taskMapper.selectWorkingTask(taskId));
+  }
+
+  @Override
+  public Optional<QuoteTechTask> findStoredTask(Long taskId) {
     return Optional.ofNullable(taskMapper.selectById(taskId));
   }
 
@@ -178,7 +188,7 @@ public class MybatisTechnicalDataTaskRepository implements TechnicalDataTaskRepo
   @Override
   public List<QuoteTechTask> findTasks(List<Long> taskIds) {
     return taskIds == null || taskIds.isEmpty()
-        ? List.of() : taskMapper.selectBatchIds(taskIds);
+        ? List.of() : taskMapper.selectWorkingTasks(taskIds);
   }
 
   private TechnicalDataTaskException persistence(String label, Long id) {

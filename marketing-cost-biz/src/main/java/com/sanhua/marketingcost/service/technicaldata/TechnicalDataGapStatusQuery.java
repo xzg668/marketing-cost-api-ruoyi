@@ -27,7 +27,7 @@ public class TechnicalDataGapStatusQuery {
   @Transactional(readOnly = true)
   public List<Status> forForm(long formId, Long itemId, String month) {
     var rows = jdbc.queryForList("""
-        SELECT t.id task_id,t.oa_form_item_id,t.accounting_month,t.applicable_org_code,
+        SELECT t.id task_id,t.oa_form_item_id,%1$s AS accounting_month,t.applicable_org_code,
           t.task_status,p.product_status,m.module_type,m.module_status,v.version_status,
           r.todo_status,r.return_reason,s.submission_status,
           COALESCE(s.source_form_version,0)=COALESCE(d.source_version,0) current_form,
@@ -49,11 +49,12 @@ public class TechnicalDataGapStatusQuery {
           AND s.task_id=t.id AND s.product_id=p.id AND s.recipient_id=r.id
         LEFT JOIN lp_oa_quote_document d ON d.oa_form_id=t.oa_form_id
         LEFT JOIN lp_quote_costing_workspace w ON w.oa_form_item_id=t.oa_form_item_id
-          AND w.period_month=t.accounting_month AND w.business_unit_type=t.business_unit_type
+          AND w.period_month=(%1$s) AND w.business_unit_type=t.business_unit_type
         WHERE t.oa_form_id=? AND (? IS NULL OR t.oa_form_item_id=?)
-          AND t.accounting_month=? AND t.active_flag=1
+          AND (%1$s)=? AND t.active_flag=1 AND %2$s
         ORDER BY t.id,m.id
-        """, formId, itemId, itemId, month);
+        """.formatted(com.sanhua.marketingcost.mapper.QuoteTechTaskScope.TASK_MONTH.replace("task.", "t."),
+            com.sanhua.marketingcost.mapper.QuoteTechTaskScope.VISIBLE_TASK.replace("task.", "t.")), formId, itemId, itemId, month);
     Map<Long, List<Map<String, Object>>> products = new LinkedHashMap<>();
     for (var row : rows) products.computeIfAbsent(number(row, "task_id"), ignored -> new ArrayList<>()).add(row);
     return products.values().stream().map(this::status).toList();

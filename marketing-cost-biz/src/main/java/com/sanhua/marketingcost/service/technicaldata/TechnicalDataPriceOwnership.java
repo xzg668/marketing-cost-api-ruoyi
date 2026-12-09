@@ -2,6 +2,10 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceOwner;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceRequirement;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem;
+import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
+import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,76 +17,107 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 public class TechnicalDataPriceOwnership {
   private final JdbcTemplate jdbc;
+  @org.springframework.beans.factory.annotation.Autowired private QuoteTechnicalDataRepository repository;
+  @org.springframework.beans.factory.annotation.Autowired private TechnicalDataOaWorkflowRepository workflows;
+  @org.springframework.beans.factory.annotation.Autowired private OaMessageCodec json;
+
   public TechnicalDataPriceOwnership(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
   public TechnicalDataPriceOwner find(String material) {
+    return find(material,false);
+  }
+
+  TechnicalDataPriceOwner lockedSource(String key,String org,String bu,String unit,String currency) {
+    return find(TechnicalDataPriceIdentity.effective(key,org,bu,unit,currency),true);
+  }
+
+  private TechnicalDataPriceOwner find(String material,boolean locked) {
     var rows = jdbc.query("""
         SELECT c.material_code,c.owner_module_id,m.product_id,p.task_id,m.assignee_name,m.module_status,
           t.task_status,m.current_version_id,c.organization_code,c.business_unit_type,c.price_unit,c.currency,p.material_no
         FROM lp_quote_tech_price_claim c JOIN lp_quote_tech_module m ON m.id=c.owner_module_id
         JOIN lp_quote_tech_product p ON p.id=m.product_id JOIN lp_quote_tech_task t ON t.id=p.task_id
         WHERE c.material_code=?
-        """, (r,n) -> new TechnicalDataPriceOwner(r.getString(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getString(5),
+        """ + (locked ? " FOR SHARE" : ""), (r,n) -> new TechnicalDataPriceOwner(r.getString(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getString(5),
             r.getString(6),r.getString(7),r.getObject(8,Long.class),r.getString(9),r.getString(10),r.getString(11),r.getString(12),r.getString(13)), material);
     return rows.isEmpty() ? null : rows.getFirst();
   }
 
-  @Transactional(propagation = Propagation.MANDATORY)
-  public void requireExisting(long moduleId, String businessUnit,
-      List<com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem> items) {
-    for (var item : items.stream().sorted(java.util.Comparator.comparing(
-        item -> item.claimKey(businessUnit))).toList()) {
-      var owners = jdbc.queryForList("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE", Long.class, item.claimKey(businessUnit));
-      var owner = find(item.claimKey(businessUnit));
-      if (owners.size() != 1 || owners.getFirst() != moduleId || owner == null
-          || !Objects.equals(owner.organizationCode(), item.organizationCode())
-          || !Objects.equals(owner.businessUnit(), businessUnit) || !Objects.equals(owner.unit(), item.unit())
-          || !Objects.equals(owner.currency(), item.currency())) {
-        throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.SHARED_MODULE_CONFLICT,
-            item.label() + " 的原补价归属或适用范围已变化，请核实后保存");
-      }
+  public TechnicalDataPriceOwner source(String key,String org,String bu,String unit,String currency) {
+    var selected=find(TechnicalDataPriceIdentity.effective(key,org,bu,unit,currency));
+    if (selected!=null) return selected;
+    var legacy=find(key);
+    return matches(legacy,org,bu,unit,currency) ? legacy : null;
+  }
+
+  private static boolean matches(TechnicalDataPriceOwner owner,String org,String bu,String unit,String currency) {
+    return owner!=null && Objects.equals(owner.organizationCode(),org) && Objects.equals(owner.businessUnit(),bu)
+        && Objects.equals(owner.unit(),unit) && Objects.equals(owner.currency(),currency);
+  }
+
+  @Transactional(propagation=Propagation.MANDATORY)
+  public void require(long moduleId,String bu,List<TechnicalDataPriceRequirement> requirements) {
+    long product=jdbc.queryForObject("SELECT product_id FROM lp_quote_tech_module WHERE id=? AND module_type='PRICE'",Long.class,moduleId);
+    for (var row:requirements.stream().filter(TechnicalDataPriceRequirement::requiresEntry)
+        .sorted(java.util.Comparator.comparing(r -> r.claimKey(bu))).toList()) {
+      reserve(TechnicalDataPriceIdentity.personal(product,row.claimKey(bu),row.organizationCode(),bu,row.unit(),row.currency()),
+          moduleId,row.organizationCode(),bu,row.unit(),row.currency());
     }
   }
 
-  @Transactional(propagation = Propagation.MANDATORY)
-  public void require(long moduleId, String businessUnit, List<TechnicalDataPriceRequirement> requirements) {
-    // 所有入口按料号排序加锁，两个产品含多项相同料号时保持同一锁序。
-    for (var item : requirements.stream().filter(TechnicalDataPriceRequirement::requiresEntry)
-        .sorted(java.util.Comparator.comparing(item -> item.claimKey(businessUnit))).toList()) {
-      jdbc.update("""
-          INSERT INTO lp_quote_tech_price_claim(material_code,owner_module_id,organization_code,business_unit_type,price_unit,currency)
-          VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE owner_module_id=lp_quote_tech_price_claim.owner_module_id
-          """, item.claimKey(businessUnit), moduleId, item.organizationCode(), businessUnit, item.unit(), item.currency());
-      long current = jdbc.queryForObject("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE", Long.class, item.claimKey(businessUnit));
-      var owner = find(item.claimKey(businessUnit));
-      if (current != moduleId) {
-        if ((!"CANCELLED".equals(owner.taskStatus()) || TechnicalDataSubmissionState.submitted(owner.moduleStatus()))
-            && !unassignedEmpty(owner.moduleId())) {
-          throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.SHARED_MODULE_CONFLICT,
-              item.label() + " 已由" + Objects.toString(owner.assigneeName(), "原技术员") + "办理，请查看原任务 " + owner.taskId() + "，不能重复补价");
-        }
-        jdbc.update("""
-            UPDATE lp_quote_tech_price_claim SET owner_module_id=?,organization_code=?,business_unit_type=?,price_unit=?,currency=?
-            WHERE material_code=? AND owner_module_id=?
-            """, moduleId,item.organizationCode(),businessUnit,item.unit(),item.currency(),item.claimKey(businessUnit),current);
-      } else if (!Objects.equals(owner.organizationCode(), item.organizationCode()) || !Objects.equals(owner.businessUnit(), businessUnit)
-          || !Objects.equals(owner.unit(), item.unit()) || !Objects.equals(owner.currency(), item.currency())) {
-        throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, item.label() + " 的适用组织或单位已变化，请核实原补录资料");
-      }
-    }
+  private void reserve(String key,long module,String org,String bu,String unit,String currency) {
+    jdbc.update("""
+        INSERT INTO lp_quote_tech_price_claim(material_code,owner_module_id,organization_code,business_unit_type,price_unit,currency)
+        VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE owner_module_id=lp_quote_tech_price_claim.owner_module_id
+        """,key,module,org,bu,unit,currency);
   }
 
-  private boolean unassignedEmpty(long moduleId) {
-    // Lock the current module/task state as well as the claim before transferring it.
-    return !jdbc.queryForList("""
-        SELECT m.id FROM lp_quote_tech_module m
-        JOIN lp_quote_tech_product p ON p.id=m.product_id
-        JOIN lp_quote_tech_task t ON t.id=p.task_id
-        WHERE m.id=? AND m.module_type='PRICE' AND m.module_status='PENDING'
-          AND m.assignee_user_id IS NULL AND m.current_version_id IS NULL
-          AND t.task_status='UNASSIGNED' AND t.active_flag=1
-          AND p.product_status='PENDING' AND p.active_flag=1 AND p.effective_version_id IS NULL
-        FOR UPDATE
-        """, moduleId).isEmpty();
+  public TechnicalDataPriceOwner personal(long product,PriceItem row,String bu) {
+    var local=find(TechnicalDataPriceIdentity.personal(product,row.claimKey(bu),row.organizationCode(),bu,row.unit(),row.currency()));
+    if (local!=null) return matches(local,row.organizationCode(),bu,row.unit(),row.currency()) && Objects.equals(product,local.productId()) ? local : null;
+    var legacy=find(row.claimKey(bu));
+    return matches(legacy,row.organizationCode(),bu,row.unit(),row.currency()) && Objects.equals(product,legacy.productId()) ? legacy : null;
+  }
+
+  boolean confirmed(TechnicalDataPriceOwner source) {
+    if (source==null || !TechnicalDataSubmissionState.submitted(source.moduleStatus())) return false;
+    var product=repository.findProduct(source.productId()).orElseThrow();
+    var task=repository.findTask(source.taskId()).orElseThrow();
+    if (product.getEffectiveVersionId()==null || !Integer.valueOf(1).equals(product.getActiveFlag())
+        || !Integer.valueOf(1).equals(task.getActiveFlag()) || !TechnicalDataSubmissionState.submitted(task.getTaskStatus())) return false;
+    if (TechnicalDataAdminDirectSave.isPublished(task)) return true;
+    if (task.getOaFlowId()==null) return false;
+    var flow=workflows.findFlow(task.getOaFlowId());
+    return flow!=null && flow.financeReady() && flow.confirmedFingerprint()!=null
+        && flow.confirmedFingerprint().equals(json.canonicalHash(workflows.submissionBasis(flow.id())));
+  }
+
+  /** Serialize independent approvals by the actual pricing scope. Old unsubmitted claims never win. */
+  @Transactional(propagation=Propagation.MANDATORY)
+  public long accept(TechnicalDataPriceOwner incoming,PriceItem row,String bu) {
+    String key=row.claimKey(bu);
+    var legacy=find(key);
+    boolean prior=matches(legacy,row.organizationCode(),bu,row.unit(),row.currency()) && confirmed(legacy)
+        && usable(legacy,row);
+    String scope=TechnicalDataPriceIdentity.effective(key,row.organizationCode(),bu,row.unit(),row.currency());
+    long proposal=prior ? legacy.moduleId() : incoming.moduleId();
+    var observed=find(scope);
+    reserve(scope,proposal,row.organizationCode(),bu,row.unit(),row.currency());
+    if (observed!=null && observed.moduleId()!=proposal && (!confirmed(observed) || !usable(observed,row))) {
+      // Only replace the stale pointer observed before taking the unique scope lock.
+      jdbc.update("UPDATE lp_quote_tech_price_claim SET owner_module_id=? WHERE material_code=? AND owner_module_id=?",
+          proposal,scope,observed.moduleId());
+    }
+    return jdbc.queryForObject("SELECT owner_module_id FROM lp_quote_tech_price_claim WHERE material_code=? FOR UPDATE",Long.class,scope);
+  }
+
+  private boolean usable(TechnicalDataPriceOwner owner,PriceItem row) {
+    if (owner.versionId()==null) return false;
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS(SELECT 1 FROM lp_price_fixed_item WHERE technical_version_id=? AND material_code=?
+          AND (material_code<>'' OR spec_model=?) AND unit=? AND technical_publication_status='AVAILABLE')
+          OR EXISTS(SELECT 1 FROM lp_price_linked_item WHERE technical_version_id=? AND material_code=?
+          AND (material_code<>'' OR spec_model=?) AND unit=? AND source_upload_batch_id IS NOT NULL AND technical_publication_status='AVAILABLE' AND deleted=0)
+        """,Boolean.class,owner.versionId(),row.materialNo(),row.specification(),owner.unit(),owner.versionId(),row.materialNo(),row.specification(),owner.unit()));
   }
 }

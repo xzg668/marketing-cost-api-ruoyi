@@ -5,7 +5,7 @@ import java.util.List;
 
 public record TechnicalDataSalaryResponse(Long taskId, Long productId, Integer expectedVersion,
     Long draftVersionId, String versionStatus, String moduleStatus, String entryMode,
-    boolean editable, boolean historical,
+    boolean editable, boolean historical, boolean manualEntryAllowed,
     @com.fasterxml.jackson.annotation.JsonFormat(shape = com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING) BigDecimal totalAmount,
     List<Item> items, List<String> issues) {
   public TechnicalDataSalaryResponse { items = List.copyOf(items); issues = List.copyOf(issues); }

@@ -90,7 +90,10 @@ public class TechnicalDataSubmissionSnapshotService {
     submission.setExpectedProductVersion(expectedProductVersion);
     submission.setContentSchemaVersion(codec.schemaVersion(frozen));
     submission.setContentFingerprint(frozen.getContentFingerprint());
-    submission.setContentSnapshotJson(codec.versionContentJson(frozen, modules, packages, auxiliaries, salaries));
+    var content = (com.fasterxml.jackson.databind.node.ObjectNode) messageCodec.read(
+        codec.versionContentJson(frozen, modules, packages, auxiliaries, salaries));
+    content.put("accountingMonth", task.getAccountingMonth());
+    submission.setContentSnapshotJson(messageCodec.write(content));
     submission.setPreviousSubmissionId(submissionMapper.selectLastSentId(taskId, person.userId()));
     var previous = submission.getPreviousSubmissionId() == null ? null
         : submissionMapper.selectById(submission.getPreviousSubmissionId());

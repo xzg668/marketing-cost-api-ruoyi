@@ -30,7 +30,14 @@ public class AcceptedBarePackaging {
           effective_version_id=VALUES(effective_version_id),content_fingerprint=VALUES(content_fingerprint)
       """;
 
-  public void confirmFlow(long flowId) { jdbc.update(CAPTURE + " AND t.oa_flow_id=?" + UPSERT, flowId); }
+  public boolean confirmFlow(long flowId) {
+    return jdbc.update(CAPTURE + """
+         AND t.oa_flow_id=? AND NOT EXISTS (
+           SELECT 1 FROM lp_quote_bare_package_accepted a WHERE a.product_id=p.id
+            AND a.module_version_id=m.current_version_id AND a.effective_version_id=v.id
+            AND a.content_fingerprint=BINARY v.content_fingerprint)
+        """ + UPSERT, flowId) > 0;
+  }
   public void confirmDirect(long productId) { jdbc.update(CAPTURE + " AND p.id=?" + UPSERT, productId); }
 
   TechnicalDataCostingSources.Source previous(QuoteBomReadContext context, TechnicalDataSharedModuleRepository.Owner owner,

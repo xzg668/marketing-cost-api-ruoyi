@@ -134,10 +134,23 @@ public class TechnicalManufacturingInputs {
     return input.completeBom()==null?null:completeBom.children(input.completeBom(),0L,parent.getPath());
   }
 
+  // 一个备价场景内按产品行和月份复用完整的路径表。图库路径只在对应产品范围内唯一。
+  public static final class Read {
+    private record ProductPeriod(Long itemId, String month) {}
+    private final Map<ProductPeriod, Map<String, Input>> paths = new java.util.HashMap<>();
+    private final Map<ProductPeriod, java.util.Optional<TechnicalDataCostingSources.Source>> drawings =
+        new java.util.HashMap<>();
+  }
+
   public Input forParent(BomCostingRow parent) {
+    return forParentInPlan(parent, new Read());
+  }
+
+  public Input forParentInPlan(BomCostingRow parent, Read read) {
     if (parent == null || parent.getOaFormItemId() == null) return null;
-    var input =
-        byParentPath(parent.getOaFormItemId(), parent.getPeriodMonth()).get(parent.getPath());
+    var key = new Read.ProductPeriod(parent.getOaFormItemId(), parent.getPeriodMonth());
+    var paths = read.paths.computeIfAbsent(key, k -> byParentPath(k.itemId(), k.month()));
+    var input = paths.get(parent.getPath());
     if (input != null
         && !Objects.equals(input.material().parentMaterialNo(), parent.getMaterialCode())) {
       throw new IllegalArgumentException("制造件计价对象与技术节点不一致");
@@ -146,9 +159,16 @@ public class TechnicalManufacturingInputs {
   }
 
   public java.util.List<com.sanhua.marketingcost.entity.BomU9Source> completeBomChildren(BomCostingRow parent) {
+    return completeBomChildrenInPlan(parent, new Read());
+  }
+
+  public java.util.List<com.sanhua.marketingcost.entity.BomU9Source> completeBomChildrenInPlan(
+      BomCostingRow parent, Read read) {
     if (parent == null || parent.getOaFormItemId() == null) return null;
-    var source = sources.preparationSources(parent.getOaFormItemId(), parent.getPeriodMonth(), java.util.Set.of("DRAWING_BOM")).get("DRAWING_BOM");
-    return completeBom.children(source, parent.getPath());
+    var key = new Read.ProductPeriod(parent.getOaFormItemId(), parent.getPeriodMonth());
+    var source = read.drawings.computeIfAbsent(key, k -> java.util.Optional.ofNullable(
+        sources.preparationSources(k.itemId(), k.month(), Set.of("DRAWING_BOM")).get("DRAWING_BOM")));
+    return source.isEmpty() ? null : completeBom.children(source.get(), parent.getPath());
   }
 
   public com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult byproducts(

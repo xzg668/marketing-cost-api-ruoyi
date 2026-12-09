@@ -1,5 +1,9 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT;
+import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_NAME;
+import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_SOURCE;
+
 import com.sanhua.marketingcost.dto.technicaldata.*;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.*;
 import com.sanhua.marketingcost.entity.*;
@@ -14,7 +18,7 @@ import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 辅料参考/上传的事务边界；原始资料服务端取证，技术只编辑本次金额。 */
+/** 辅料补录事务边界，原始依据由服务端生成或核实。 */
 @Service
 public class TechnicalDataAuxiliaryApplicationService {
   private final TechnicalDataUnchangedModuleReuse reuse;
@@ -27,6 +31,17 @@ public class TechnicalDataAuxiliaryApplicationService {
   private final TechnicalDataAuxiliarySourceQuery sources;
   private final TechnicalDataAuxiliaryUploadParser parser;
   private final TechnicalDataAttachmentLifecycle files;
+  @org.springframework.beans.factory.annotation.Value("${quote.technical-data.manual-auxiliary-enabled:true}")
+  private boolean manualEntryEnabled;
+
+  private boolean manualAllowed(TechnicalDataActor actor) {
+    return manualEntryEnabled && actor != null && actor.canEdit();
+  }
+
+  void checkManualRequest(TechnicalDataAuxiliarySaveRequest request, TechnicalDataActor actor) {
+    if (request != null && "MANUAL".equals(request.getEntryMode()) && !manualAllowed(actor))
+      throw forbidden("当前账号或环境未开放直接填写辅料");
+  }
 
   public TechnicalDataAuxiliaryApplicationService(QuoteTechnicalDataRepository repository,
       TechnicalDataTaskRepository tasks, TechnicalDataSourceSnapshotFactory snapshots,
@@ -56,14 +71,19 @@ public class TechnicalDataAuxiliaryApplicationService {
       return new TechnicalDataAuxiliaryResponse.Item(row.getId(), row.getLineNo(), row.getSourceReferenceId(),
           row.getAuxiliaryName(), original, row.getAmount(), evidence);
     }).toList();
-    String mode = rows.isEmpty() ? scope.module().getEntryMode() : "UPLOAD_AMOUNT".equals(rows.getFirst().getPricingMethod()) ? "UPLOAD" : "REFERENCE";
+    String mode = rows.isEmpty() ? scope.module().getEntryMode() : switch (rows.getFirst().getPricingMethod()) {
+      case MANUAL_AMOUNT -> "MANUAL";
+      case "UPLOAD_AMOUNT" -> "UPLOAD";
+      default -> "REFERENCE";
+    };
+    boolean editable = !historical && actor.canEditModule(scope.task(), scope.module());
     BigDecimal total = rows.stream().anyMatch(row -> row.getAmount() == null) ? null
         : rows.stream().map(QuoteTechAuxItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     return new TechnicalDataAuxiliaryResponse(scope.task().getId(), productId, scope.product().getMaterialNo(),
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
         scope.product().getAccountingMonth(), selected, version == null ? null : version.getVersionNo(), version == null ? null : version.getVersionStatus(),
         scope.product().getRowVersion(), scope.module().getModuleStatus(), mode,
-        !historical && actor.canEditModule(scope.task(), scope.module()), historical, total, items, issues);
+        editable, historical, editable && manualAllowed(actor), total, items, issues);
   }
 
   @Transactional(readOnly = true)
@@ -82,6 +102,13 @@ public class TechnicalDataAuxiliaryApplicationService {
   }
 
   @Transactional(readOnly = true)
+  public TechnicalDataAuxiliaryUploadResponse trialUpload(Long productId, String name, byte[] bytes, TechnicalDataActor actor) {
+    var scope = scope(productId, actor, null);
+    if (!actor.canTryAssignedModule(scope.task(), scope.module())) throw forbidden("无权试填此辅料表");
+    return parser.parse(name, bytes);
+  }
+
+  @Transactional(readOnly = true)
   public TechnicalDataAttachmentStore.StoredFile file(Long productId, Long versionId, TechnicalDataActor actor) {
     var response = get(productId, versionId, actor);
     var evidence = response.items().isEmpty() ? null : response.items().getFirst().source();
@@ -94,8 +121,10 @@ public class TechnicalDataAuxiliaryApplicationService {
   public TechnicalDataAuxiliaryResponse save(Long productId, TechnicalDataAuxiliarySaveRequest request, TechnicalDataActor actor) {
     if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
         || !request.getUnknownFields().isEmpty() || request.getItems() == null || request.getItems().size() > 5000
-        || !Set.of("REFERENCE", "UPLOAD").contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("辅料请求不完整或包含未知字段");
+        || !Set.of("REFERENCE", "UPLOAD", "MANUAL").contains(Objects.toString(request.getEntryMode(), "")))
+      throw invalid("辅料请求不完整或包含未知字段");
     var scope = scope(productId, actor, request.getExpectedVersion()); ensureEditable(scope, actor);
+    checkManualRequest(request, actor);
     sharedModules.requireOwnership(productId, "AUXILIARY");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     var prepared=previewInput(scope.task(),scope.product(),request);
@@ -111,10 +140,17 @@ public class TechnicalDataAuxiliaryApplicationService {
     var origin = origins.getFirst(); var module = scope.module();
     module.setEntryMode(request.getEntryMode()); module.setCurrentVersionId(draft.getId());
     module.setModuleStatus(issues.isEmpty() ? "READY" : "EDITING");
-    module.setReferenceSourceType(origin.cms() != null ? "CMS_AUX_SUBJECT" : "EXCEL_UPLOAD");
-    module.setReferenceSourceId(origin.cms() != null ? origin.cms().materialNo() : origin.upload().fileSha256());
-    module.setReferenceSourceVersion(origin.cms() != null ? scope.product().getAccountingMonth() : origin.upload().fileSha256());
-    module.setReferenceFingerprint(origin.cms() != null ? origin.cms().fingerprint() : origin.upload().fileSha256());
+    if ("MANUAL".equals(request.getEntryMode())) {
+      module.setReferenceSourceType(MANUAL_SOURCE);
+      module.setReferenceSourceId(null);
+      module.setReferenceSourceVersion(null);
+      module.setReferenceFingerprint(null);
+    } else {
+      module.setReferenceSourceType(origin.cms() != null ? "CMS_AUX_SUBJECT" : "EXCEL_UPLOAD");
+      module.setReferenceSourceId(origin.cms() != null ? origin.cms().materialNo() : origin.upload().fileSha256());
+      module.setReferenceSourceVersion(origin.cms() != null ? scope.product().getAccountingMonth() : origin.upload().fileSha256());
+      module.setReferenceFingerprint(origin.cms() != null ? origin.cms().fingerprint() : origin.upload().fileSha256());
+    }
     module.setReferenceSnapshotJson(codec.auxiliaryEvidenceJson(origin)); module.setReferencedAt(now);
     module.setLastValidationCode(issues.isEmpty() ? "AUXILIARY_VERIFIED" : "AUXILIARY_INCOMPLETE");
     module.setLastValidationMessage(issues.isEmpty() ? "辅料明细及本次金额完整" : String.join("；", issues));
@@ -128,7 +164,7 @@ public class TechnicalDataAuxiliaryApplicationService {
   public List<String> validateCurrent(QuoteTechProduct product, QuoteTechDataVersion version) {
     var rows = repository.findAuxItems(version.getId());
     var issues = new ArrayList<>(TechnicalDataAuxiliaryRules.validate(rows, codec));
-    if (!issues.isEmpty()) return issues;
+    if (!issues.isEmpty() || MANUAL_AMOUNT.equals(rows.getFirst().getPricingMethod())) return List.copyOf(issues);
     if (reuse.unchanged(product, version, "AUXILIARY")) return List.copyOf(issues);
     try {
       var first = codec.auxiliaryEvidence(rows.getFirst());
@@ -163,11 +199,14 @@ public class TechnicalDataAuxiliaryApplicationService {
       var source = evidence.cms().item(); item.setPricingMethod("CMS_AMOUNT");
       item.setSubjectCode(source.subjectCode()); item.setSubjectName(source.subjectName()); item.setAuxiliaryName(source.subjectName());
       item.setSourceReferenceVersion(source.sourcePeriod());
-    } else {
+    } else if (evidence.upload() != null) {
       var source = evidence.upload().item(); item.setPricingMethod("UPLOAD_AMOUNT");
       item.setAuxiliaryMaterialNo(source.materialNo()); item.setAuxiliaryName(source.name()); item.setRemark(source.remark());
       item.setSourceReferenceVersion(evidence.upload().fileSha256());
       // 原归类和二级科目建议保留在原表证据中，财务分类单独确认，不伪造已分类科目。
+    } else {
+      item.setPricingMethod(MANUAL_AMOUNT);
+      item.setAuxiliaryName(MANUAL_NAME);
     }
     return item;
   }
@@ -214,16 +253,19 @@ public class TechnicalDataAuxiliaryApplicationService {
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataAuxiliarySaveRequest request) {
     if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>5000
-        || !Set.of("REFERENCE","UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("辅料请求不完整或包含未知字段");
-    var scope=new Scope(task,product,null);
-    Long productId=product.getId();
+        || !Set.of("REFERENCE", "UPLOAD", "MANUAL").contains(Objects.toString(request.getEntryMode(), "")))
+      throw invalid("辅料请求不完整或包含未知字段");
     List<ItemEvidence> origins;
-    if ("REFERENCE".equals(request.getEntryMode())) {
+    if ("MANUAL".equals(request.getEntryMode())) {
+      if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null || request.getFileSha256() != null)
+        throw invalid("直接填写只需填写辅料合计");
+      origins = List.of(new ItemEvidence(MANUAL_SOURCE, null, null));
+    } else if ("REFERENCE".equals(request.getEntryMode())) {
       if (request.getFileSha256() != null) throw invalid("参考方式不能带入上传文件");
-      origins = cmsEvidence(sources.require(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint()));
+      origins = cmsEvidence(sources.require(task, product, request.getReferenceMaterialNo(), request.getReferenceFingerprint()));
     } else {
       if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null) throw invalid("上传方式不能带入参考成品");
-      origins = uploadEvidence(productId, request.getFileSha256());
+      origins = uploadEvidence(product.getId(), request.getFileSha256());
     }
     var inputs = new LinkedHashMap<String, TechnicalDataAuxiliaryItemRequest>();
     for (var input : request.getItems()) {

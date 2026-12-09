@@ -28,7 +28,7 @@ class TechnicalDataActorTest {
     }
   }
 
-  @Test void adminCanMaintainAssignedSalaryWithoutGrantingOtherModulesOrFrozenEdits() {
+  @Test void adminCanMaintainAssignedModulesButCannotEditFrozenData() {
     var admin = admin();
     var task = new QuoteTechTask(); task.setTaskStatus("PENDING"); task.setActiveFlag(1); task.setAssigneeUserId(101L);
     task.setOaAssignmentVersion(1); task.setExternalTaskStatus("PUBLISHED");
@@ -40,8 +40,50 @@ class TechnicalDataActorTest {
     salary.setModuleStatus("FROZEN"); assertThat(admin.canEditModule(task, salary)).isFalse();
     salary.setModuleStatus("SUBMITTED"); assertThat(admin.canEditModule(task, salary)).isFalse();
     salary.setModuleStatus("RETURNED"); assertThat(admin.canEditModule(task, salary)).isTrue();
-    salary.setModuleType("MANUFACTURING"); assertThat(admin.canEditModule(task, salary)).isFalse();
+    salary.setModuleType("MANUFACTURING"); assertThat(admin.canEditModule(task, salary)).isTrue();
   }
+  @Test void adminAndTechnicianEditTheSameOpenModules() {
+    var task = new QuoteTechTask();
+    task.setActiveFlag(1); task.setTaskStatus("IN_PROGRESS"); task.setExternalTaskStatus("PUBLISHED");
+    task.setAssigneeUserId(101L); task.setOaAssignmentVersion(1);
+    var module = new QuoteTechModule();
+    module.setModuleStatus("RETURNED"); module.setRequiredFlag(1); module.setAssigneeUserId(101L);
+    for (String type : List.of("PROFILE", "PACKAGE", "AUXILIARY", "SOLDER", "NET_LOSS", "PRICE")) {
+      module.setModuleType(type);
+      assertThat(admin().canTryAssignedModule(task, module)).isTrue();
+      assertThat(admin().canEditModule(task, module)).isTrue();
+      assertThat(actor("ingest:quote:cost-run:execute").canTryAssignedModule(task, module)).isFalse();
+    }
+    module.setModuleStatus("FROZEN");
+    assertThat(admin().canTryAssignedModule(task, module)).isFalse();
+    module.setModuleStatus("NOT_REQUIRED"); task.setExternalTaskStatus("SYNC_FAILED");
+    assertThat(admin().canTryAssignedModule(task, module)).isFalse();
+  }
+
+  @Test void adminUsesTheSameAssignmentAndStateGuardsAsTheTechnician() {
+    var admin = admin();
+    var technician = new TechnicalDataActor(101L, "技术员", Set.of("technical:data:task:edit"));
+    var task = new QuoteTechTask();
+    task.setActiveFlag(1); task.setTaskStatus("IN_PROGRESS"); task.setExternalTaskStatus("PUBLISHED");
+    task.setAssigneeUserId(101L); task.setOaAssignmentVersion(1);
+    var auxiliary = new QuoteTechModule();
+    auxiliary.setModuleType("AUXILIARY"); auxiliary.setModuleStatus("PENDING");
+    auxiliary.setRequiredFlag(1); auxiliary.setOaEditAllowed(1); auxiliary.setAssigneeUserId(101L);
+    auxiliary.setSourceAvailability("MISSING");
+    assertThat(admin.canEditModule(task, auxiliary)).isTrue();
+    assertThat(technician.canEditModule(task, auxiliary)).isTrue();
+    assertThat(admin.canFillUnassigned(task)).isFalse();
+    assertThat(actor("ingest:quote:cost-run:execute").canEditModule(task, auxiliary)).isFalse();
+    auxiliary.setSourceAvailability("AVAILABLE");
+    assertThat(admin.canEditModule(task, auxiliary)).isEqualTo(technician.canEditModule(task, auxiliary));
+    auxiliary.setSourceAvailability("MISSING"); auxiliary.setModuleStatus("FROZEN");
+    assertThat(admin.canEditModule(task, auxiliary)).isFalse();
+    auxiliary.setModuleStatus("PENDING"); auxiliary.setOaEditAllowed(0);
+    assertThat(admin.canEditModule(task, auxiliary)).isFalse();
+    auxiliary.setOaEditAllowed(1); auxiliary.setAssigneeUserId(null);
+    assertThat(admin.canEditModule(task, auxiliary)).isFalse();
+  }
+
   @Test void adminCanOnlyEditUnassignedProductsWithoutAnyOaDispatch() {
     var admin = admin();
     var task = new QuoteTechTask(); task.setTaskStatus("UNASSIGNED"); task.setActiveFlag(1);

@@ -64,10 +64,6 @@ public class TechnicalDataSharedModuleQuery {
             ? TechnicalDataAvailability.MISSING : row.availability(), row.reasonCode(), row.reason(),
         row.sourceReference(), row.checkedAt())).toList();
     var result = new ArrayList<>(describe(product, month, facts));
-    if (requirements.stream().anyMatch(row -> "PRICE".equals(row.moduleType()) && row.availability() != TechnicalDataAvailability.AVAILABLE)) {
-      var price = prices.savedSharedSource(itemId, month, form.getBusinessUnitType(), organization.priceOrgCode());
-      if (price != null) result.add(price);
-    }
     return List.copyOf(result);
   }
 
@@ -129,6 +125,10 @@ public class TechnicalDataSharedModuleQuery {
   public static List<TechnicalDataModuleRequirement> applySharedSources(
       List<TechnicalDataModuleRequirement> requirements, List<TechnicalDataSharedModuleInfo> shared) {
     return requirements.stream().map(requirement -> {
+      if ("PRICE".equals(requirement.moduleType()) && (Set.of("PRICE_SHARED_SAVED","PRICE_WAIT_ORIGINAL_OWNER").contains(Objects.toString(requirement.reasonCode(),""))
+          || Objects.toString(requirement.reasonCode(),"").startsWith("SHARED_MODULE_"))) {
+        return new TechnicalDataModuleRequirement("PRICE",true,"PRICE_RECHECK","重新检查本单适用价格，缺项可在本单补录",TechnicalDataAvailability.MISSING,null,requirement.checkedAt());
+      }
       var source = shared.stream().filter(row -> requirement.moduleType().equals(row.moduleType())).findFirst().orElse(null);
       if (source == null || !requirement.required() && !Objects.toString(requirement.reasonCode(), "").startsWith("SHARED_MODULE_")
           && !Set.of("PRICE_SHARED_SAVED", "PRICE_WAIT_ORIGINAL_OWNER").contains(Objects.toString(requirement.reasonCode(), ""))) return requirement;

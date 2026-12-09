@@ -73,9 +73,9 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     var other=new TechnicalDataPriceSaveRequest.Item();other.setItemKey("spec-b");other.setEntryMode("FIXED");other.setUnitPrice(new BigDecimal("4.5"));request.setItems(List.of(first,other));
     var saved=service.save(productId,request,admin);assertThat(saved.issues()).isEmpty();
     assertThat(saved.content().items()).extracting(row->row.specification()).containsExactly(material+"-A",material+"-B");
-    assertThat(saved.owners()).extracting(TechnicalDataPriceOwner::itemKey).containsExactly("spec-a","spec-b");
-    assertThat(ownership.find(a.claimKey("COMMERCIAL")).productId()).isEqualTo(productId);
-    assertThat(ownership.find(b.claimKey("COMMERCIAL")).productId()).isEqualTo(productId);
+    assertThat(saved.content().items()).extracting(row->row.itemKey()).containsExactly("spec-a","spec-b");
+    assertThat(personal(productId,a.claimKey("COMMERCIAL")).productId()).isEqualTo(productId);
+    assertThat(personal(productId,b.claimKey("COMMERCIAL")).productId()).isEqualTo(productId);
     assertThat(ownership.find("")).isNull();
     var result=adminDirect.save(task,new TechnicalDataAdminDirectSave.Request(saved.expectedVersion()),admin);assertThat(result.effectiveVersionId()).isNotNull();
     var rows=jdbc.queryForList("SELECT material_code,spec_model,unit,fixed_price FROM lp_price_fixed_item WHERE technical_version_id=? ORDER BY technical_item_key",result.effectiveVersionId());
@@ -92,7 +92,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     assertThat(saved.issues()).isEmpty(); assertThat(saved.moduleStatus()).isEqualTo("READY");
     assertThat(value.unitPrice()).isEqualByComparingTo("12.123456789");
     assertThat(value.formula()).isNull(); assertThat(value.reference()).isNull(); assertThat(value.parameters()).isNull();
-    assertThat(ownership.find(material).productId()).isEqualTo(productId);
+    assertThat(personal(productId,material).productId()).isEqualTo(productId);
     assertThat(codec.prices(repository.findVersion(saved.versionId()).orElseThrow())).isEqualTo(saved.content());
     verifyNoInteractions(references);
   }
@@ -109,7 +109,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     assertThat(result.effectiveVersionId()).isNotNull();
     assertThat(jdbc.queryForObject("SELECT fixed_price FROM lp_price_fixed_item WHERE technical_version_id=? AND material_code=? AND technical_publication_status='AVAILABLE'", BigDecimal.class,
         result.effectiveVersionId(), material)).isEqualByComparingTo("83.715929");
-    assertThat(ownership.find(material).versionId()).isEqualTo(result.effectiveVersionId());
+    assertThat(ownership.source(material,"210","COMMERCIAL","只","CNY").versionId()).isEqualTo(result.effectiveVersionId());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, taskId)).isZero();
     assertThat(service.get(productId, null, admin).editable()).isFalse();
   }
@@ -122,75 +122,87 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
         .anyMatch(message -> message.contains("必须大于 0"));
   }
 
-  @Test void batchSubmissionRecordsSharedPriceWithoutDuplicateEntryOrPublication() {
-    var request = input("FIXED", 0);
-    request.getItems().getFirst().setUnitPrice(new BigDecimal("23.45"));
-    var original = service.save(productId, request, WANG);
-    var owner = ownership.find(material);
-    Long consumer = product(101L, "王工", "2026-09");
-    when(requirements.check(any(), argThat(row -> row != null && consumer.equals(row.getId()))))
-        .thenReturn(check("SHARED", "shared-source"));
-    var consumerProduct = repository.findProduct(consumer).orElseThrow();
-
-    service.prepareSharedReference(consumerProduct.getTaskId(), WANG);
-
-    var saved = service.get(consumer, null, WANG);
-    assertThat(saved.content().items()).isEmpty();
-    assertThat(saved.issues()).isEmpty();
-    assertThat(saved.moduleStatus()).isEqualTo("READY");
-    assertThat(ownership.find(material)).isEqualTo(owner);
-    assertThat(repository.findVersion(original.versionId()).orElseThrow().getVersionStatus()).isEqualTo("DRAFT");
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_price_fixed_item WHERE material_code=?", Integer.class, material)).isZero();
-    assertThat(service.validateCurrent(repository.findProduct(consumer).orElseThrow(),
-        repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
-
-    var person = new com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient(
-        1L,consumerProduct.getTaskId(),1,101L,"王工","wang","FILL",List.of("PRICE"),1L,"todo","CONFIRMED","OPEN",
-        null,"工程部","leader","王总",null,0,0,null,true,null,null,"T-SHARED",null);
-    var frozen = versions.freeze(repository.lockProduct(consumer).orElseThrow(), person, saved.expectedVersion(), 101L);
-    clearInvocations(requirements);
-    var history = service.get(consumer, frozen.getId(), WANG);
-    assertThat(history.requirements().items()).extracting(TechnicalDataPriceRequirement::status).containsExactly("SHARED");
-    assertThat(history.owners()).containsExactly(owner);
-    assertThat(history.editable()).isFalse();
-    verifyNoInteractions(requirements);
+  @Test void bothSubmittedPricesKeepTheirDeclarationAndFirstEffectivePriceWins() {
+    var admin=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin","*:*:*"),null,"admin");
+    long second=product(102L,"李工","2026-12");
+    for (long id:List.of(productId,second)) {
+      jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?",
+          repository.findProduct(id).orElseThrow().getTaskId());
+      jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?",id);
+    }
+    var firstInput=input("FIXED",0);firstInput.getItems().getFirst().setUnitPrice(new BigDecimal("2.5"));
+    var secondInput=input("FIXED",0);secondInput.getItems().getFirst().setUnitPrice(new BigDecimal("1.8"));
+    var first=service.save(productId,firstInput,admin);
+    var later=service.save(second,secondInput,admin);
+    assertThat(ownership.source(material,"210","COMMERCIAL","只","CNY")).isNull();
+    var winner=adminDirect.save(later.taskId(),new TechnicalDataAdminDirectSave.Request(later.expectedVersion()),admin);
+    assertThat(winner.effectiveVersionId()).isNotNull();
+    var loser=adminDirect.save(first.taskId(),new TechnicalDataAdminDirectSave.Request(first.expectedVersion()),admin);
+    assertThat(loser.effectiveVersionId()).isNotNull();
+    assertThat(ownership.source(material,"210","COMMERCIAL","只","CNY").productId()).isEqualTo(second);
+    assertThat(ownership.source(material,"220","COMMERCIAL","只","CNY")).isNull();
+    assertThat(ownership.source(material,"210","COMMERCIAL","克","CNY")).isNull();
+    var laterApproved=repository.findVersion(loser.effectiveVersionId()).orElseThrow();
+    assertThat(codec.prices(laterApproved).items().getFirst().unitPrice()).isEqualByComparingTo("2.5");
+    assertThat(publication.statuses(laterApproved).getFirst().message()).contains("财务","1.8");
+    assertThat(publication.confirmProduct(productId)).isFalse();
+    assertThat(jdbc.queryForList("SELECT fixed_price FROM lp_price_fixed_item WHERE material_code=? AND technical_publication_status='AVAILABLE'",BigDecimal.class,material)).singleElement().satisfies(v->assertThat(v).isEqualByComparingTo("1.8"));
   }
 
-  @Test void returnedSharedPricesCanBeSubmittedAgainWithoutDuplicateDetails() {
-    var request = input("FIXED", 0);
-    request.getItems().getFirst().setUnitPrice(new BigDecimal("23.45"));
-    service.save(productId, request, WANG);
-    Long consumer = product(101L, "王工", "2026-09");
-    when(requirements.check(any(), argThat(row -> row != null && consumer.equals(row.getId()))))
-        .thenReturn(check("SHARED", "shared-source"));
-    var product = repository.findProduct(consumer).orElseThrow();
-    service.prepareSharedReference(product.getTaskId(), WANG);
-    var saved = service.get(consumer, null, WANG);
-    var person = new com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient(
-        1L, product.getTaskId(), 1, 101L, "王工", "wang", "FILL", List.of("PRICE"), 1L,
-        "todo", "CONFIRMED", "OPEN", null, "工程部", "leader", "王总", null, 0, 0, null, true, null, null, "T-SHARED", null);
-    var frozen = versions.freeze(repository.lockProduct(consumer).orElseThrow(), person, saved.expectedVersion(), 101L);
-    versions.restore(repository.lockProduct(consumer).orElseThrow(), person, frozen.getId(), 101L);
-    service.prepareSharedReference(product.getTaskId(), WANG);
-    assertThat(jdbc.queryForObject("SELECT last_validation_code FROM lp_quote_tech_module WHERE product_id=? AND module_type='PRICE'", String.class, consumer))
-        .isEqualTo("REUSED_SUBMITTED");
-    var checked = validation.validate(product.getTaskId(), WANG.userId(), WANG);
-    assertThat(checked.issues()).isEmpty();
-    assertThat(checked.valid()).isTrue();
-    var current = service.get(consumer, null, WANG);
-    assertThat(current.content().items()).isEmpty();
-    versions.freeze(repository.lockProduct(consumer).orElseThrow(), person, current.expectedVersion(), 101L);
-    assertThat(ownership.find(material).productId()).isEqualTo(productId);
-    versions.restore(repository.lockProduct(consumer).orElseThrow(), person, frozen.getId(), 101L);
-    when(requirements.check(any(), argThat(row -> row != null && consumer.equals(row.getId()))))
-        .thenReturn(check("ASSIGNED", "original-price-incomplete"));
-    var missing = validation.validate(product.getTaskId(), WANG.userId(), WANG);
-    assertThat(missing.valid()).isFalse();
-    assertThat(missing.issues()).anySatisfy(issue -> {
-      assertThat(issue.code()).isEqualTo("PRICE_INPUT_INVALID");
-      assertThat(issue.message()).contains(material, "原资料尚未补齐");
-    });
-    assertThat(missing.issues()).noneMatch(issue -> "DETAIL_REQUIRED".equals(issue.code()));
+  @Test void priceBecomingAvailableOnlyRemovesItsOwnDraftRowAtSubmission() {
+    var filled=input("FIXED",0);filled.getItems().getFirst().setUnitPrice(new BigDecimal("2"));
+    var saved=service.save(productId,filled,WANG);
+    when(requirements.check(any(),any())).thenReturn(check("AVAILABLE","effective"));
+    var product=repository.findProduct(productId).orElseThrow();var draft=repository.findVersion(saved.versionId()).orElseThrow();
+    assertThat(service.submissionContent(product,draft).items()).isEmpty();
+    assertThat(codec.prices(draft).items()).hasSize(1);
+    service.prepareSharedReference(product.getTaskId(),WANG);
+    assertThat(service.get(productId,null,WANG).moduleStatus()).isEqualTo("READY");
+  }
+
+  @Test
+  @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+  void concurrentApprovalsKeepBothDeclarationsAndOneEffectivePrice() throws Exception {
+    var admin=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin","*:*:*"),null,"admin");
+    var second=product(102L,"李工","2026-12");
+    var drafts=new ArrayList<TechnicalDataPriceResponse>();
+    for(long id:List.of(productId,second)) {
+      long task=repository.findProduct(id).orElseThrow().getTaskId();
+      jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?",task);
+      jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?",id);
+      var request=input("FIXED",0);request.getItems().getFirst().setUnitPrice(BigDecimal.TEN);
+      drafts.add(service.save(id,request,admin));
+    }
+    var start=new java.util.concurrent.CyclicBarrier(2);
+    try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var jobs=drafts.stream().map(d->pool.submit(()->{
+        start.await(10,java.util.concurrent.TimeUnit.SECONDS);
+        return adminDirect.save(d.taskId(),new TechnicalDataAdminDirectSave.Request(d.expectedVersion()),admin);
+      })).toList();
+      for(var job:jobs) assertThat(job.get(20,java.util.concurrent.TimeUnit.SECONDS).effectiveVersionId()).isNotNull();
+    }
+    assertThat(jdbc.queryForList("SELECT technical_publication_status FROM lp_price_fixed_item WHERE material_code=?",String.class,material))
+        .containsExactlyInAnyOrder("AVAILABLE","REUSED");
+  }
+
+  @Test void twoPreservedRowsAreReadyWhenThirdMissingPriceBecomesEffective() {
+    var a=check("MISSING","basis").items().getFirst();
+    var b=new TechnicalDataPriceRequirement("b",material+"B","B","","210","只","CNY",List.of("BOM"),"MISSING",null,"缺价");
+    var c=new TechnicalDataPriceRequirement("c",material+"C","C","","210","只","CNY",List.of("BOM"),"MISSING",null,"缺价");
+    when(requirements.check(any(),any())).thenReturn(new TechnicalDataPriceRequirementsResponse(List.of(a,b,c),List.of(),"basis"));
+    var request=input("FIXED",0);var first=request.getItems().getFirst();first.setUnitPrice(BigDecimal.ONE);
+    var second=new TechnicalDataPriceSaveRequest.Item();second.setItemKey("b");second.setEntryMode("FIXED");second.setUnitPrice(BigDecimal.TEN);request.setItems(List.of(first,second));
+    var saved=service.save(productId,request,WANG);assertThat(saved.moduleStatus()).isEqualTo("EDITING");
+    var cc=new TechnicalDataPriceRequirement("c",material+"C","C","","210","只","CNY",List.of("BOM"),"AVAILABLE",BigDecimal.ONE,"已生效");
+    when(requirements.check(any(),any())).thenReturn(new TechnicalDataPriceRequirementsResponse(List.of(a,b,cc),List.of(),"next"));
+    service.prepareSharedReference(saved.taskId(),WANG);
+    var current=service.get(productId,null,WANG);assertThat(current.moduleStatus()).isEqualTo("READY");
+    assertThat(current.content()).isEqualTo(saved.content());
+    assertThat(service.submissionContent(repository.findProduct(productId).orElseThrow(),repository.findVersion(saved.versionId()).orElseThrow())).isEqualTo(saved.content());
+  }
+
+  private TechnicalDataPriceOwner personal(long product,String materialKey) {
+    return ownership.find(TechnicalDataPriceIdentity.personal(product,materialKey,"210","COMMERCIAL","只","CNY"));
   }
 
   @Test void manualFormulaRemainsTextAndDoesNotCarryOldFixedOrReference() {
@@ -215,32 +227,14 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     assertThat(saved.content().items().getFirst().formula()).isEqualTo("PROCESS_FEE");
   }
 
-  @Test void otherQuoteAndMonthCannotClaimSameMaterial() {
-    service.save(productId,input("MANUAL",0),WANG);
-    Long second = product(102L,"李工","2026-12");
-    assertThatThrownBy(() -> service.save(second,input("FIXED",0),LI)).isInstanceOf(TechnicalDataTaskException.class)
-        .hasMessageContaining("王工").hasMessageContaining("不能重复补价");
-    assertThat(repository.findProduct(second).orElseThrow().getCurrentEditVersionId()).isNull();
-    assertThat(ownership.find(material).productId()).isEqualTo(productId);
-  }
-
-  @Test void dispatchTransfersOnlyAnUnassignedEmptyPriceClaim() {
-    var original = repository.findProduct(productId).orElseThrow();
-    service.claimForDispatch(productId);
-    jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?", original.getTaskId());
-    jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?", productId);
-    Long second = product(102L, "李工", "2026-09");
+  @Test void dispatchAndSaveRemainIndependentEvenWithAnOldUnfilledClaim() {
+    var module=jdbc.queryForObject("SELECT id FROM lp_quote_tech_module WHERE product_id=? AND module_type='PRICE'",Long.class,productId);
+    jdbc.update("INSERT INTO lp_quote_tech_price_claim(material_code,owner_module_id,organization_code,business_unit_type,price_unit,currency) VALUES(?,?,'210','COMMERCIAL','只','CNY')",material,module);
+    long second=product(102L,"李工","2026-12");
     service.claimForDispatch(second);
-    assertThat(ownership.find(material).productId()).isEqualTo(second);
-    assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
-    assertThat(repository.findTask(original.getTaskId()).orElseThrow().getTaskStatus()).isEqualTo("UNASSIGNED");
-  }
-
-  @Test void dispatchCannotTakeAnAssignedPriceClaimEvenWithoutADraft() {
-    service.claimForDispatch(productId);
-    Long second = product(102L, "李工", "2026-09");
-    assertThatThrownBy(() -> service.claimForDispatch(second)).isInstanceOf(TechnicalDataTaskException.class)
-        .hasMessageContaining("不能重复补价");
+    var input=input("FIXED",0);input.getItems().getFirst().setUnitPrice(BigDecimal.TEN);
+    assertThat(service.save(second,input,LI).issues()).isEmpty();
+    assertThat(personal(second,material).productId()).isEqualTo(second);
     assertThat(ownership.find(material).productId()).isEqualTo(productId);
   }
 
@@ -279,7 +273,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     versions.freeze(repository.lockProduct(productId).orElseThrow(), person, unchanged.expectedVersion(), 101L);
     assertThat(codec.prices(repository.findVersion(frozen.getId()).orElseThrow())).isEqualTo(saved.content());
     versions.restore(repository.lockProduct(productId).orElseThrow(), person, frozen.getId(), 101L);
-    jdbc.update("UPDATE lp_quote_tech_price_claim SET price_unit='kg' WHERE material_code=?", material);
+    jdbc.update("UPDATE lp_quote_tech_price_claim SET price_unit='kg' WHERE owner_module_id=?", personal(productId,material).moduleId());
     input.setExpectedVersion(service.get(productId, null, WANG).expectedVersion());
     assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("原补价归属或适用范围");
   }
@@ -292,13 +286,13 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
       var master=new MaterialMasterRaw(); master.setMaterialCode(material); master.setMaterialName("缺价料件"); master.setUnit("只");
       master.setOrganizationCode("COMMERCIAL"); master.setActiveFlag(1); master.setImportBatchId(material); master.setSourceType("EXCEL"); materials.insert(master);
       var request=input("FIXED",0); request.getItems().getFirst().setUnitPrice(new BigDecimal("12.123456789"));
-      var saved=service.save(productId,request,WANG);
-      var product=repository.lockProduct(productId).orElseThrow(); var task=repository.findTask(product.getTaskId()).orElseThrow();
-      var person=new com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient(1L,task.getId(),1,101L,"王工","wang","FILL",List.of("PRICE"),1L,"todo","CONFIRMED","OPEN",null,"工程部","leader","王总",null,0,0,null,true,null,null,"T-TEST", null);
-      var frozen=versions.freeze(product,person,saved.expectedVersion(),101L);
-      var approved=versions.transition(versions.transition(frozen,"SUBMITTED",101L),"APPROVED",101L);
-      versions.state(repository.lockProduct(productId).orElseThrow(),person,approved.getId(),"APPROVED");
-      publication.publish(task,product,approved); publication.publish(task,product,approved);
+      var admin=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin","*:*:*"),null,"admin");
+      var taskId=repository.findProduct(productId).orElseThrow().getTaskId();
+      jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL WHERE id=?",taskId);
+      jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?",productId);
+      var saved=service.save(productId,request,admin);
+      var accepted=adminDirect.save(taskId,new TechnicalDataAdminDirectSave.Request(saved.expectedVersion()),admin);
+      var approved=repository.findVersion(accepted.effectiveVersionId()).orElseThrow();
       var routes=router.listCandidates(material,"2027-12",java.time.LocalDate.of(2027,12,1), "210", "COMMERCIAL");
       assertThat(routes).hasSize(1); assertThat(routes.getFirst().supplemental()).isTrue();
       var item=new com.sanhua.marketingcost.dto.CostRunPartItemDto(); item.setPartCode(material); item.setPriceOrgCode("210");
@@ -322,14 +316,14 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   @Test void ownedSourceRevisionSavesNewInputWithoutPublishingOrTakingAnotherClaim() {
     var initial=input("FIXED",0); initial.getItems().getFirst().setUnitPrice(new BigDecimal("13.75"));
     var saved=service.save(productId,initial,WANG);
-    var owner=ownership.find(material);
+    var owner=personal(productId,material);
     when(requirements.check(any(),any())).thenReturn(check("REVISION","revision"));
     var revised=input("FIXED",saved.expectedVersion()); revised.setRequirementsFingerprint("revision");
     revised.getItems().getFirst().setUnitPrice(new BigDecimal("18.25"));
     var reopened=service.save(productId,revised,WANG);
     assertThat(reopened.content().items().getFirst().unitPrice()).isEqualByComparingTo("18.25");
     assertThat(reopened.issues()).isEmpty();
-    assertThat(ownership.find(material).moduleId()).isEqualTo(owner.moduleId());
+    assertThat(personal(productId,material).moduleId()).isEqualTo(owner.moduleId());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_price_fixed_item WHERE material_code=?",Integer.class,material)).isZero();
     assertThatThrownBy(()->service.save(productId,revised,LI)).isInstanceOf(TechnicalDataTaskException.class);
   }
@@ -402,7 +396,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
 
   @Test
   @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
-  void concurrentMaterialClaimsHaveExactlyOneOwner() throws Exception {
+  void concurrentDraftClaimsRemainIndependent() throws Exception {
     Long second = product(102L, "李工", "2026-12");
     Long firstModule = jdbc.queryForObject("SELECT id FROM lp_quote_tech_module WHERE product_id=? AND module_type='PRICE'", Long.class, productId);
     Long secondModule = jdbc.queryForObject("SELECT id FROM lp_quote_tech_module WHERE product_id=? AND module_type='PRICE'", Long.class, second);
@@ -421,9 +415,10 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
       })).toList();
       start.countDown();
       assertThat(List.of(futures.get(0).get(10, java.util.concurrent.TimeUnit.SECONDS), futures.get(1).get(10, java.util.concurrent.TimeUnit.SECONDS)))
-          .containsExactlyInAnyOrder("SUCCESS", "CONFLICT");
-      assertThat(ownership.find(material).moduleId()).isIn(firstModule, secondModule);
-      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_price_claim WHERE material_code=?", Integer.class, material)).isEqualTo(1);
+          .containsExactly("SUCCESS", "SUCCESS");
+      assertThat(personal(productId,material).moduleId()).isEqualTo(firstModule);
+      assertThat(personal(second,material).moduleId()).isEqualTo(secondModule);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_price_claim WHERE material_code=?", Integer.class, material)).isZero();
     }
   }
 

@@ -72,7 +72,20 @@ public class TechnicalDataOaWorkflowRepository {
 
   }
 
-  public void dispatchUnconfirmed(long taskId, boolean rejected, String error) {
+  public boolean dispatchUnconfirmed(long taskId, boolean rejected, String error) {
+    // 追加分派失败只撤销本次尝试。已生效的分派与原提交仍可办理。
+    if (rejected && jdbc.update("""
+        UPDATE lp_quote_tech_task t JOIN lp_quote_tech_oa_recipient active
+          ON active.id=(SELECT r.id FROM lp_quote_tech_oa_recipient r
+             WHERE r.task_id=t.id AND r.active_flag=1 AND r.dispatch_status='CONFIRMED'
+               AND r.action='ASSIGN' AND r.assignment_version<t.oa_assignment_version
+             ORDER BY (r.assignee_user_id=t.assignee_user_id) DESC,r.assignee_user_id LIMIT 1)
+        SET t.external_task_status='PUBLISHED',t.external_last_error=?,
+          t.assignee_user_id=active.assignee_user_id,t.assignee_name=active.assignee_name,
+          t.external_retry_count=t.external_retry_count+1,t.external_last_sync_at=NOW(3),
+          t.task_version=t.task_version+1,t.updated_at=NOW(3)
+        WHERE t.id=? AND t.active_flag=1
+        """, error,taskId) == 1) return true;
     jdbc.update("""
         UPDATE lp_quote_tech_task SET external_task_status=?,external_last_error=?,
           task_status=CASE WHEN ? THEN 'UNASSIGNED' ELSE task_status END,
@@ -81,6 +94,7 @@ public class TechnicalDataOaWorkflowRepository {
           external_retry_count=external_retry_count+1,external_last_sync_at=NOW(3),task_version=task_version+1,updated_at=NOW(3)
         WHERE id=?
         """, rejected ? "SYNC_FAILED" : "UNKNOWN", error, rejected, rejected, rejected, taskId);
+    return false;
   }
 
   public void invalidateFinance(Long flowId) {
@@ -139,7 +153,10 @@ public class TechnicalDataOaWorkflowRepository {
               (t.task_status NOT IN ('SUBMITTED','APPROVED','RETURN_PENDING') OR t.external_task_status<>'PUBLISHED'
                 OR p.effective_version_id IS NULL))
         """, Boolean.class, flowId, flowId));
-    jdbc.update("UPDATE lp_oa_technical_flow SET finance_ready=?,updated_at=NOW(3) WHERE id=?", ready ? 1 : 0, flowId);
+    // 相同的就绪状态保留原审批时间。该行也是技术报价核算输入版本的一部分。
+    int value = ready ? 1 : 0;
+    jdbc.update("UPDATE lp_oa_technical_flow SET finance_ready=?,updated_at=NOW(3) WHERE id=? AND NOT (finance_ready <=> ?)",
+        value, flowId, value);
     return ready;
   }
 

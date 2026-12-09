@@ -35,7 +35,7 @@ public class TechnicalDataVersionContentCodec {
   }
   public com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ItemEvidence salaryEvidence(QuoteTechSalaryItem item) {
     String source = item.getSourceReferenceId();
-    if (source == null || !(source.startsWith("CMS_SALARY:") || source.startsWith("SALARY_UPLOAD:")
+    if (source == null || !(source.startsWith("CMS_SALARY:") || source.startsWith("SALARY_UPLOAD:") || "TECH_SALARY_MANUAL".equals(source)
         || com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.NO_INDIRECT_SOURCE.equals(source))) return null;
     return read(item.getSourceSnapshotJson(), com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ItemEvidence.class);
   }
@@ -63,7 +63,9 @@ public class TechnicalDataVersionContentCodec {
 
   private static final int SNAPSHOT_SCHEMA_VERSION = 1;
   public com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence auxiliaryEvidence(QuoteTechAuxItem item) {
-    if (!"CMS_AMOUNT".equals(item.getPricingMethod()) && !"UPLOAD_AMOUNT".equals(item.getPricingMethod())) return null;
+    String method = item.getPricingMethod();
+    if (!"CMS_AMOUNT".equals(method) && !"UPLOAD_AMOUNT".equals(method)
+        && !com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(method)) return null;
     return read(item.getSourceSnapshotJson(), com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence.class);
   }
   public String auxiliaryEvidenceJson(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence value) { return write(value); }

@@ -149,27 +149,8 @@ public class QuoteCostingPreparationService {
     });
     var command = new ProductCostingRequest(oaNo, itemId, month, operatorName, request.force());
     var checkResult = pipeline.prepare(command);
-    List<ProductCostingResult> checks = List.of(checkResult);
-    if (!"READY".equals(checkResult.getPipelineStatus())) {
-      var current = state(oaNo, itemId);
-      boolean failed = "FAILED".equals(checkResult.getPipelineStatus());
-      String message = failed ? "1 个产品检查发生系统错误，请重试核算；具体原因见产品检查结果"
-          : "本产品资料尚未齐全，请处理缺口；需补录时可到补录工作台分派";
-      var technical = checkResult.getTechnicalDataCheck();
-      return new Outcome(
-          new State(
-              formId,
-              failed ? "FAILED" : "WAITING_INPUT",
-              current.oaState(),
-              current.canCost(),
-              current.hasSupplement() || (technical != null && technical.modules().stream().anyMatch(module -> module.required())),
-              1,
-              message, current.supplements()),
-          checks,
-          null,
-          null);
-    }
-    transaction.executeWithoutResult(status -> {
+    if (!"READY".equals(checkResult.getPipelineStatus())) return incomplete(oaNo, formId, itemId, checkResult);
+    boolean adoptedInputs = Boolean.TRUE.equals(transaction.execute(status -> {
       jdbc.queryForObject("SELECT id FROM oa_form WHERE id=? AND deleted=0 FOR UPDATE", Long.class, formId);
       access.requireCosting(formId);
       if (!items.equals(activeItems(formId)) || !scope.equals(access.costingScope(formId))) {
@@ -179,11 +160,42 @@ public class QuoteCostingPreparationService {
       if (!Objects.equals(checkResult.getSourceRevision(), currentRevisions.get(itemId))) {
         throw new IllegalArgumentException("产品 " + checkResult.getProductCode() + " 的核算资料已变化，请重新检查");
       }
-      technicalSubmissions.accept(formId, actorId, itemId);
-    });
+      return technicalSubmissions.accept(formId, actorId, itemId);
+    }));
+    var checked = checkResult;
+    if (adoptedInputs) {
+      // 采用新价格或包装后，预检会重建计价行。按重建后的输入核对再发起正式核算。
+      checked = pipeline.prepare(command);
+      if (!"READY".equals(checked.getPipelineStatus())) return incomplete(oaNo, formId, itemId, checked);
+      String currentRevision = contexts.resolveRevision(contexts.resolve(command)).sourceRevision();
+      if (!Objects.equals(currentRevision, checked.getSourceRevision())
+          || !items.equals(activeItems(formId)) || !scope.equals(access.costingScope(formId))) {
+        throw new IllegalArgumentException("补录确认后报价或核算资料已变化，请重新检查");
+      }
+    }
     access.requireCostPublication(formId, itemId);
-    return new Outcome(state(oaNo, itemId), checks, null,
-        pipeline.execute(command.afterPreparation(checkResult.getSourceRevision())));
+    return new Outcome(state(oaNo, itemId), List.of(checked), null,
+        pipeline.execute(command.afterPreparation(checked.getSourceRevision())));
+  }
+
+  private Outcome incomplete(String oaNo, long formId, long itemId, ProductCostingResult checkResult) {
+    var current = state(oaNo, itemId);
+    boolean failed = "FAILED".equals(checkResult.getPipelineStatus());
+    String message = failed ? "1 个产品检查发生系统错误，请重试核算；具体原因见产品检查结果"
+        : "本产品资料尚未齐全，请处理缺口；需补录时可到补录工作台分派";
+    var technical = checkResult.getTechnicalDataCheck();
+    return new Outcome(
+        new State(
+            formId,
+            failed ? "FAILED" : "WAITING_INPUT",
+            current.oaState(),
+            current.canCost(),
+            current.hasSupplement() || (technical != null && technical.modules().stream().anyMatch(module -> module.required())),
+            1,
+            message, current.supplements()),
+        List.of(checkResult),
+        null,
+        null);
   }
 
   /** 队列沿用单品完整审核链；其他产品待提交不阻断本产品。 */

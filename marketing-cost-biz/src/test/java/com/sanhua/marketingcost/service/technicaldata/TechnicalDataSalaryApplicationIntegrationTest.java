@@ -78,6 +78,52 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(repository.findProduct(productId).orElseThrow().getEffectiveVersionId()).isNull();
   }
 
+  @Autowired ApprovedReferenceWages approvedWages;
+
+  @Test void assignedTechnicianSavesManualReasonAndAmountAndFreezesBothWages() {
+    var req=new TechnicalDataSalarySaveRequest();
+    req.setExpectedVersion(0); req.setEntryMode("MANUAL"); req.setHasIndirectSalary(false);
+    req.setManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("7.199122"),"按试制工时复核"));
+    assertThat(service.get(productId,null,WANG).manualEntryAllowed()).isTrue();
+    assertThatThrownBy(() -> service.save(productId,req,ADMIN)).hasMessageContaining("未开放");
+    assertThatThrownBy(() -> service.save(productId,req,LI)).hasMessageContaining("未分派");
+    var saved=service.save(productId,req,WANG);
+    assertThat(saved.entryMode()).isEqualTo("MANUAL");
+    assertThat(saved.totalAmount()).isEqualByComparingTo("7.199122");
+    assertThat(saved.items().getFirst().source().manual().note()).isEqualTo("按试制工时复核");
+    assertThat(validation.validate(taskId,101L,WANG).valid()).isTrue();
+    req.setExpectedVersion(saved.expectedVersion());req.setHasIndirectSalary(true);
+    var ref=service.references(productId,key+"-REF","UPLOAD",WANG).getFirst();
+    req.setReferenceMaterialNo(ref.materialNo());req.setReferenceFingerprint(ref.fingerprint());
+    var withIndirect=service.save(productId,req,WANG);
+    assertThat(withIndirect.totalAmount()).isEqualByComparingTo("7.298722");
+    assertThat(validation.validate(taskId,101L,WANG).valid()).isTrue();
+    var frozen=versions.freeze(repository.lockProduct(productId).orElseThrow(),recipient(),withIndirect.expectedVersion(),101L);
+    var history=service.get(productId,frozen.getId(),WANG);
+    assertThat(history.manualEntryAllowed()).isFalse();
+    assertThat(history.items().getFirst().source().manual().note()).isEqualTo("按试制工时复核");
+    assertThatThrownBy(() -> new TechnicalDataSalaryContent.Manual(BigDecimal.ZERO,"   ")).hasMessageContaining("说明");
+  }
+
+  @Test void adjustedDirectSalaryIsRecomputedValidatedAndFrozenWithoutPublishingTheDraft() {
+    var req = request(0);
+    req.setDirectAdjustment(new TechnicalDataSalaryContent.DirectAdjustment("FACTOR",new BigDecimal("1.10")));
+    var saved = service.save(productId,req,WANG);
+    assertThat(saved.items().getFirst().sourceAmount()).isEqualByComparingTo("4.050877");
+    assertThat(saved.items().getFirst().amount()).isEqualByComparingTo("4.455965");
+    assertThat(saved.items().getLast().amount()).isEqualByComparingTo("0.099600");
+    assertThat(validation.validate(taskId,101L,WANG).valid()).isTrue();
+    assertThat(approvedWages.find(List.of(key+"-REF"),2026,"COMMERCIAL")).isEmpty();
+    var next = request(saved.expectedVersion());
+    next.setDirectAdjustment(new TechnicalDataSalaryContent.DirectAdjustment("AMOUNT",new BigDecimal("8")));
+    var changed = service.save(productId,next,WANG);
+    assertThat(changed.totalAmount()).isEqualByComparingTo("8.099600");
+    assertThat(validation.validate(taskId,101L,WANG).valid()).isTrue();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(),recipient(),changed.expectedVersion(),101L);
+    assertThat(repository.findSalaryItems(frozen.getId()).getFirst().getAmount()).isEqualByComparingTo("8");
+    assertThat(approvedWages.find(List.of(key+"-REF"),2026,"COMMERCIAL")).isEmpty();
+  }
+
   @Test void freezeReturnAndNewReferenceKeepOldPeriodAmountsAndFingerprint() {
     var saved = service.save(productId, request(0), WANG);
     var first = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);

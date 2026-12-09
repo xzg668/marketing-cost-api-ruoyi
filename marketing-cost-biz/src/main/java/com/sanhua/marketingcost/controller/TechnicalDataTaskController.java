@@ -116,13 +116,21 @@ public class TechnicalDataTaskController {
     return execute(() -> applicationService.detail(taskId, actorProvider.current()));
   }
 
+  @Autowired private com.sanhua.marketingcost.service.technicaldata.TechnicalDataGalleryReturnMaterials materialGaps;
+
+  @PreAuthorize(READ_PERMISSION)
+  @PostMapping("/tasks/{taskId}/open-material-gaps")
+  public CommonResult<java.util.List<String>> openMaterialGaps(@PathVariable long taskId) {
+    return execute(() -> materialGaps.reconcileOpenDraft(taskId, actorProvider.current()));
+  }
+
   @PreAuthorize(READ_PERMISSION)
   @GetMapping("/tasks/{taskId}/workflow")
   public CommonResult<TechnicalDataWorkflowService.Status> workflow(@PathVariable Long taskId) {
     return execute(() -> workflowService.status(taskId, actorProvider.current()));
   }
 
-  @PreAuthorize("@ss.hasPermi('technical:data:task:edit')")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','ingest:quote:cost-run:execute')")
   @PostMapping("/tasks/{taskId}/validate")
   public CommonResult<TechnicalDataTaskValidationResponse> validate(@PathVariable Long taskId) {
     return execute(() -> {

@@ -65,7 +65,7 @@ public class TechnicalDataPriceApplicationService {
     var issues = !historical && check != null ? issues(check, rowIssues) : List.<String>of();
     var owners = sharedSnapshot != null ? sharedSnapshot.owners() : check == null ? List.<TechnicalDataPriceOwner>of() : check.items().stream()
         .filter(row -> row.requiresEntry() || Set.of("SHARED", "ASSIGNED").contains(row.status()))
-        .map(row -> { var owner=ownership.find(row.claimKey(scope.task().getBusinessUnitType()));return owner==null?null:owner.forItem(row); }).filter(Objects::nonNull)
+        .map(row -> { var owner=ownership.find(row.claimKey(scope.task().getBusinessUnitType()));return owner==null || row.requiresEntry() && !Objects.equals(owner.productId(),productId)?null:owner.forItem(row); }).filter(Objects::nonNull)
         .filter(owner -> Objects.equals(owner.businessUnit(), scope.task().getBusinessUnitType())
             && Objects.equals(owner.organizationCode(), scope.task().getApplicableOrgCode())).toList();
     return new TechnicalDataPriceResponse(scope.task().getId(), productId, scope.product().getRowVersion(), selected,
@@ -96,19 +96,22 @@ public class TechnicalDataPriceApplicationService {
         || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前价格模块未分派给本人或已送审");
     if (current!=null && !Objects.equals(request.getRequirementsFingerprint(),current.fingerprint()))
       throw conflict("价格需求或来源已变化，请重新检查；本次输入仍保留");
-    if (reuse.save(scope.product(), scope.module(), request, actor.userId())) {
-      var saved = repository.findVersion(scope.product().getCurrentEditVersionId()).orElseThrow();
-      ownership.requireExisting(scope.module().getId(), scope.task().getBusinessUnitType(), codec.prices(saved).items());
+    var check = current==null?requirements.check(scope.task(), scope.product()):current;
+    if (!check.items().isEmpty() && check.items().stream().allMatch(r -> "REVISION".equals(r.status()))
+        && reuse.save(scope.product(),scope.module(),request,actor.userId())) {
+      var saved=codec.prices(repository.findVersion(scope.product().getCurrentEditVersionId()).orElseThrow());
+      for (var item:saved.items()) if (ownership.personal(productId,item,scope.task().getBusinessUnitType())==null)
+        throw conflict("原补价归属或适用范围已变化，请重新核对");
       return;
     }
-    var check = current==null?requirements.check(scope.task(), scope.product()):current;
     if (!Objects.equals(request.getRequirementsFingerprint(), check.fingerprint())) throw conflict("价格需求或来源已变化，请重新检查；本次输入仍保留");
     var missing = check.items().stream().filter(TechnicalDataPriceRequirement::requiresEntry).toList();
     if (missing.isEmpty() && !check.issues().isEmpty()) throw invalid(String.join("；", check.issues()));
-    boolean sharedOnly = missing.isEmpty() && check.items().stream().anyMatch(row -> "SHARED".equals(row.status()))
+    boolean sharedOnly = missing.isEmpty() && request.getItems().isEmpty() && !check.items().isEmpty()
         && check.items().stream().allMatch(row -> Set.of("AVAILABLE", "SHARED").contains(row.status()));
     if (missing.isEmpty() && !sharedOnly) throw conflict("当前已无缺价，无需继续补录，请重新检查资料");
-    ownership.require(scope.module().getId(), scope.task().getBusinessUnitType(), missing);
+
+    ownership.require(scope.module().getId(),scope.task().getBusinessUnitType(),missing);
     var content=previewContent(scope.task(),request,missing);
     var issues = issues(content, check);
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
@@ -119,7 +122,7 @@ public class TechnicalDataPriceApplicationService {
     module.setModuleStatus(issues.isEmpty() ? "READY" : "EDITING");
     module.setLastValidationCode(issues.isEmpty() ? sharedOnly ? "PRICE_SHARED_COMPLETE" : "PRICE_COMPLETE" : "PRICE_INCOMPLETE");
     module.setLastValidationMessage(issues.isEmpty() ? sharedOnly ? "已有资料，无需重复补录" : "缺价项填写完整，待确认提交" : validationSummary(issues));
-    var sharedRows = check.items().stream().filter(row -> "SHARED".equals(row.status())).toList();
+    var sharedRows = check.items().stream().filter(row -> "SHARED".equals(row.status()) || sharedOnly && "AVAILABLE".equals(row.status())).toList();
     if (!sharedRows.isEmpty()) {
       var sharedOwners = sharedRows.stream().map(row -> {var owner=ownership.find(row.claimKey(scope.task().getBusinessUnitType()));return owner==null?null:owner.forItem(row);}).filter(Objects::nonNull).toList();
       module.setReferenceSourceType("TECH_PRICE_SHARED");
@@ -160,8 +163,8 @@ public class TechnicalDataPriceApplicationService {
     var task = repository.findTask(product.getTaskId()).orElseThrow();
     var check = requirements.check(task, product);
     if (!check.issues().isEmpty()) throw invalid(String.join("；", check.issues()));
-    var module = tasks.findModules(productId).stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
-    ownership.require(module.getId(), task.getBusinessUnitType(), check.items());
+    var module=tasks.findModules(productId).stream().filter(m -> "PRICE".equals(m.getModuleType())).findFirst().orElseThrow();
+    ownership.require(module.getId(),task.getBusinessUnitType(),check.items());
   }
 
   /** 整单提交时只记录已有资料的引用，不要求消费产品再打开价格表保存一遍。 */
@@ -174,10 +177,21 @@ public class TechnicalDataPriceApplicationService {
     if (!actor.canEditModule(scope.task(), scope.module())) return;
     var version = product.getCurrentEditVersionId() == null ? null : repository.findVersion(product.getCurrentEditVersionId()).orElse(null);
     var current = codec.prices(version);
-    if (current != null && current.items() != null && !current.items().isEmpty()) return;
     var checked = requirements.check(scope.task(), product);
-    if (!checked.issues().isEmpty() || checked.items().stream().noneMatch(row -> "SHARED".equals(row.status()))
-        || checked.items().stream().anyMatch(row -> !Set.of("AVAILABLE", "SHARED").contains(row.status()))) return;
+    if (!checked.issues().isEmpty() || checked.items().isEmpty()) return;
+    if (checked.items().stream().anyMatch(TechnicalDataPriceRequirement::requiresEntry)) {
+      if (current==null || !"EDITING".equals(scope.module().getModuleStatus()) || !issues(current,checked).isEmpty()) return;
+      var module=scope.module();
+      module.setModuleStatus("READY");
+      module.setLastValidationCode("PRICE_COMPLETE");
+      module.setLastValidationMessage("当前缺价项填写完整，待确认提交");
+      if(repository.updateModule(module,module.getRowVersion(),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE))!=1)
+        throw conflict("价格模块已变化，请刷新后提交");
+      return;
+    }
+    if (checked.items().stream().anyMatch(row -> !Set.of("AVAILABLE","SHARED").contains(row.status()))) return;
+    if(current!=null && current.items().isEmpty() && "READY".equals(scope.module().getModuleStatus())
+        && checked.fingerprint().equals(scope.module().getReferenceFingerprint())) return;
     var request = new TechnicalDataPriceSaveRequest();
     request.setExpectedVersion(product.getRowVersion()); request.setRequirementsFingerprint(checked.fingerprint()); request.setItems(List.of());
     save(product.getId(), request, actor);
@@ -187,23 +201,10 @@ public class TechnicalDataPriceApplicationService {
     var task = repository.findTask(product.getTaskId()).orElseThrow();
     boolean shared = tasks.findModules(product.getId()).stream().anyMatch(module ->
         "PRICE".equals(module.getModuleType()) && "TECH_PRICE_SHARED".equals(module.getReferenceSourceType()));
-    // 空的本地输入并不能证明引用仍可用；退回重提时检查原产品当前保存的价格。
-    if (!shared && reuse.unchanged(product, version, "PRICE")) {
-      var saved = codec.prices(version);
-      var problems = new ArrayList<String>();
-      for (var row : saved.items()) {
-        problems.addAll(TechnicalDataPriceRules.validate(row));
-        var owner = ownership.find(row.claimKey(task.getBusinessUnitType()));
-        if (owner == null || !Objects.equals(owner.productId(), product.getId())) problems.add(row.label() + " 不属于本人原补录来源");
-      }
-      return List.copyOf(problems);
-    }
     var check = requirements.check(task, product);
     var content = applicableContent(codec.prices(version),check);
     var problems = new ArrayList<>(issues(content, check));
     if (content != null && content.items() != null) for (var row : content.items()) {
-      var owner = ownership.find(row.claimKey(task.getBusinessUnitType()));
-      if (owner == null || !Objects.equals(owner.productId(), product.getId())) problems.add(row.label() + " 不属于本人原补录来源");
       if (row.reference() != null) {
         try { references.require(task, row.reference().id(), row.reference().fingerprint()); }
         catch (RuntimeException exception) { problems.add(row.materialNo() + "：" + exception.getMessage()); }
@@ -215,8 +216,6 @@ public class TechnicalDataPriceApplicationService {
   /** Copies only the current applicable entries into a new submission; the working draft and history stay intact.
    * Original explicit corrections remain demands through ownedRevisions in the shared requirement service. */
   Prices submissionContent(QuoteTechProduct product,QuoteTechDataVersion version) {
-    // Original returned submissions keep their validated snapshot when neither input nor dependencies changed.
-    if (reuse.unchanged(product, version, "PRICE")) return codec.prices(version);
     var task=repository.findTask(product.getTaskId()).orElseThrow();
     var check=requirements.check(task,product);
     if(!check.issues().isEmpty()) throw conflict(String.join("；",check.issues()));

@@ -16,6 +16,8 @@ public interface TechnicalDataTaskRepository {
 
   Optional<QuoteTechTask> findTask(Long taskId);
 
+  Optional<QuoteTechTask> findStoredTask(Long taskId);
+
   int assignUnassignedTask(
       Long taskId,
       Integer expectedVersion,

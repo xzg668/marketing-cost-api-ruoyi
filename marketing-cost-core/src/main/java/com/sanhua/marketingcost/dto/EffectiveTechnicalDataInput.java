@@ -93,7 +93,13 @@ public record EffectiveTechnicalDataInput(
   }
 
   public record ModuleSource(String moduleType, Long productId, Long versionId,
-      Long approvedModuleVersionId, String contentFingerprint) {}
+      Long approvedModuleVersionId, String contentFingerprint,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+      boolean suppliesStandardClassification) {
+    public ModuleSource(String moduleType, Long productId, Long versionId, Long approvedModuleVersionId, String contentFingerprint) {
+      this(moduleType, productId, versionId, approvedModuleVersionId, contentFingerprint, false);
+    }
+  }
 
   /** 待进入正常 BOM/部品计价的数量，不在资料读取阶段复制参考单价或预算金额。 */
   public record MaterialLine(String moduleType, String itemKey, String materialNo, String name,
@@ -146,5 +152,14 @@ public record EffectiveTechnicalDataInput(
       Long id,
       Integer lineNo,
       String laborType,
-      BigDecimal amount) {}
+      BigDecimal amount,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      FinanceSalaryPeriod financePeriod) {
+    public SalaryLine(Long id, Integer lineNo, String laborType, BigDecimal amount) {
+      this(id, lineNo, laborType, amount, null);
+    }
+  }
+
+  public record FinanceSalaryPeriod(String materialNo, String period, Long effectiveId,
+      String operator, CostAmountComposition composition) {}
 }

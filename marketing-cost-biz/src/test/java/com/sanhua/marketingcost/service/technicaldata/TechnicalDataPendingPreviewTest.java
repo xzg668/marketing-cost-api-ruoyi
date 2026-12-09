@@ -61,6 +61,12 @@ class TechnicalDataPendingPreviewTest {
     verify(checks).preview(any(), any(), eq(Set.of(TechnicalDataModuleType.SALARY)));
   }
 
+  @Test void legacyBareExemptionRechecksTheProductAttribute() {
+    saved("PROFILE",false,"BARE_BODY_MATERIALS");
+    reader.preview(7L,"2026-11");
+    verify(checks).preview(any(),any(),eq(Set.of(TechnicalDataModuleType.PROFILE)));
+  }
+
   @Test void uncertainMixedPriceKeepsTheCompleteSourceCheckAndFingerprintBasis() {
     saved("PRICE",false,"PRICE_BASIS_UNCONFIRMED");
     reader.preview(7L,"2026-11");

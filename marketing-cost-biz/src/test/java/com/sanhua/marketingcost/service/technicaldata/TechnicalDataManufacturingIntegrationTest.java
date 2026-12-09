@@ -169,7 +169,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       });
     }
     String manual = key + "-UNLISTED";
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", manual, scrap);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", manual, scrap);
     assertThat(service.options(productId, manual, true, WANG)).isEmpty();
     assertThat(service.options(productId, manual, true, true, WANG)).singleElement().satisfies(row -> {
       assertThat(row.manualRaw()).isTrue();
@@ -241,7 +241,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     request.getItems().getFirst().setNoScrap(true);
     assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("缺少回收废料映射");
     assertThat(service.read(productId, null, WANG).saved()).isNull();
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw,scrap);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw,scrap);
     assertThat(httpBoundary(() -> service.quoteScrapGaps(itemId,"2026-09",ADMIN))).isEmpty();
     assertThat(service.read(productId,null,WANG).scrapMappingGaps()).singleElement().satisfies(row -> {
       assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.missing()).isFalse();
@@ -320,7 +320,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     long first=nodes.getFirst().sourceNodeId(), second=nodes.getLast().sourceNodeId();
     String spec="TECH"+first+"X", candidate=key+"-S", raw=key+"-MISS";
     jdbc.update("UPDATE lp_electronic_drawing_source_node SET material=? WHERE id=?",spec,first);
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-SOURCE",spec,candidate);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-SOURCE",spec,candidate);
     sqlSession.clearCache();
     var state=service.read(productId,null,WANG);
     var parent=state.source().nodes().stream().filter(node -> node.sourceNodeId().equals(first)).findFirst().orElseThrow();
@@ -359,7 +359,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
         state.source().sourceVersionId(),state.source().fingerprint(),node,spec,"SPEC",List.of(), "NOTIFY", null);
     assertThat(httpBoundary(() -> service.reportScrapGap(productId,gap,WANG)).missing()).isTrue();
     assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("缺少回收废料映射");
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,'SUS301 0.50',?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-OTHER",scrap);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,'SUS301 0.50',?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-OTHER",scrap);
     assertThat(httpBoundary(() -> service.quoteScrapGaps(itemId,"2026-09",ADMIN))).isEmpty();
     raw.setScrapMaterialNo(key+"-FORGED");
     assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("对应的一项废料");
@@ -628,7 +628,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   void onlyActuallyMissingRawAndScrapPricesNeedEntry(boolean rawPriced, boolean scrapPriced) {
     String raw = key + "-RAW", scrap = key + "-SCRAP";
     material(scrap, key + "-DS", "采购件", "kg");
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw, scrap);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw, scrap);
     if (rawPriced) jdbc.update("INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at) VALUES('210',?,'raw','kg',66,0,'TEST','2026-09-01','2027-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())", raw);
     if (scrapPriced) jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) VALUES('COMMERCIAL','2026-09',?,'scrap','FIXED',5,'{}','IMPORT','2026-09',?,'TEST',NOW(),'TEST',NOW())", scrap, "f".repeat(64));
     var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
@@ -734,7 +734,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
 
   @Test void directSaveRejectsAssignedTasksAndNonAdminWithoutPublishingAnything() {
     var input = new TechnicalDataAdminDirectSave.Request(repository.findProduct(productId).orElseThrow().getRowVersion());
-    assertThatThrownBy(() -> adminDirect.save(taskId, input, ADMIN)).hasMessageContaining("已分派");
+    assertThatThrownBy(() -> adminDirect.save(taskId, input, ADMIN)).isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("分派");
     assertThatThrownBy(() -> adminDirect.save(taskId, input, WANG)).hasMessageContaining("只有管理员");
     assertThatThrownBy(() -> adminDirect.save(taskId, input,
         new TechnicalDataActor(1L, "OA", Set.of("*:*:*"), repository.findTask(taskId).orElseThrow().getOaFormId())))
@@ -963,7 +963,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
         + "VALUES('210',?,'gram purchase','克',0.066,0,'MPP12-S','2026-09-01','2027-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())",key+"-RAW");
     jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) "
         + "VALUES('COMMERCIAL','2026-09',?,'kg scrap','FIXED',5,'{}','IMPORT','2026-09',?,'MPP12',NOW(),'MPP12',NOW())",scrap,"e".repeat(64));
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'克',1,'COMMERCIAL',NOW(),NOW())",key+"-RAW",scrap);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,'克',1,'COMMERCIAL',NOW(),NOW())",key+"-RAW",scrap);
     confirmC();
     var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     assertThat(saved.issues()).isEmpty();
@@ -1157,7 +1157,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     raw.setRawMaterialNo(key + "-MANUAL-RAW"); raw.setRawUnit(unit); raw.setProcessType(processType);
     raw.setGrossWeightKg(new BigDecimal("0.005")); raw.setNetWeightG(BigDecimal.TEN);
     String scrapCode = key + "-MANUAL-SCRAP";
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES(?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",raw.getRawMaterialNo(),scrapCode);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",raw.getRawMaterialNo(),scrapCode);
     raw.setScrapMaterialNo(scrapCode);
     var input = new TechnicalDataManufacturingApplicationService.SupplyRequest(current.expectedVersion(), sourceId,
         current.source().fingerprint(), target.sourceNodeId(), mode, target.drawingNo(), raw);
