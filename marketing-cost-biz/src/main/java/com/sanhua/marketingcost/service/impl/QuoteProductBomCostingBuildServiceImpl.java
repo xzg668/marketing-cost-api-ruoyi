@@ -254,13 +254,13 @@ public class QuoteProductBomCostingBuildServiceImpl
   private List<PreparedLine> effectiveLines(QuoteBomPreparationRecord record,
       List<QuoteEffectiveBomNode> nodes, Long snapshotId) {
     Map<Long, com.sanhua.marketingcost.entity.BomRawHierarchy> rawById = new HashMap<>();
-    QuoteBomStatus status = record.getQuoteBomStatusId() == null
-        ? null : statusMapper.selectById(record.getQuoteBomStatusId());
-    List<com.sanhua.marketingcost.entity.BomRawHierarchy> frozen =
-        snapshotId != null ? monthlyDetails.load(snapshotId)
-            : nodes.stream().anyMatch(node->com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(node.getSourceBomType()))
-                ? monthlyDetails.load(nodes.getFirst().getOriginMonthlySnapshotId())
-                : status == null ? List.of() : monthlyDetails.load(status.getSyncRecordId());
+    // 后续 U9 同步会更新准备状态。已生成的有效 BOM 应按该批次自己的快照取证。
+    Long sourceSnapshotId = snapshotId != null ? snapshotId : nodes.getFirst().getOriginMonthlySnapshotId();
+    if (sourceSnapshotId == null && record.getQuoteBomStatusId() != null) {
+      QuoteBomStatus status = statusMapper.selectById(record.getQuoteBomStatusId());
+      if (status != null) sourceSnapshotId = status.getSyncRecordId();
+    }
+    List<com.sanhua.marketingcost.entity.BomRawHierarchy> frozen = monthlyDetails.load(sourceSnapshotId);
     if (!frozen.isEmpty()) {
       for (com.sanhua.marketingcost.entity.BomRawHierarchy row : frozen) {
         if (row.getId() != null) rawById.put(row.getId(), row);

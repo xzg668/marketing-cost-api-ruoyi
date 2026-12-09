@@ -164,6 +164,27 @@ class QuoteEffectiveBomToCostingRowsTest {
   }
 
   @Test
+  void previewUsesTheBuildsFrozenSnapshotAfterStatusResync() {
+    var refreshed = status();
+    refreshed.setSyncRecordId(12L);
+    when(statusMapper.selectById(101L)).thenReturn(refreshed);
+    when(effectiveRepository.findNodesByBuildBatchId("qeb_BUILD_1"))
+        .thenReturn(List.of(root(), selectedAlternative()));
+    when(monthlyDetails.load(11L)).thenReturn(List.of(raw(1L, "P"), raw(2L, "T")));
+    var latest = raw(2L, "T");
+    latest.setBuildBatchId("RAW-2");
+    when(monthlyDetails.load(12L)).thenReturn(List.of(latest));
+
+    var rows = service.previewFromEffectiveBom(10L, "qeb_BUILD_1").rows();
+
+    assertThat(rows).singleElement().satisfies(row ->
+        assertThat(row.getRawHierarchyNodeId()).isEqualTo(2L));
+    verify(monthlyDetails).load(11L);
+    verify(monthlyDetails, never()).load(12L);
+    verifyNoInteractions(costingRowMapper, sourceRefMapper, subRefMapper);
+  }
+
+  @Test
   void previewUsesTheSameEffectiveInputsWithoutWritingAnyRows() {
     var record = preparation();
     record.setCostingBuildBatchId("BEFORE-PREVIEW");
