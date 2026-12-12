@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.dto.PriceTypeRoute;
 import com.sanhua.marketingcost.entity.PriceFixedItem;
 import com.sanhua.marketingcost.enums.PriceTypeEnum;
 import com.sanhua.marketingcost.mapper.PriceFixedItemMapper;
+import com.sanhua.marketingcost.service.pricing.monthly.PurchasePriceApproval;
 import com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceReader;
 import com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceRequest;
 import com.sanhua.marketingcost.util.SupplierSupplyRatioNormalizeUtils;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -78,8 +80,13 @@ public class FixedPriceResolver implements PriceResolver {
     SupplierPriceScope scope = new SupplierPriceScope(businessUnit, oaNo, itemId,
         context == null ? null : context.getPricingMonth(), priceDate, orgCode, code, "FIXED");
     var activeRatios=supplierPriceSelectionService.activeRatios(scope);
+    YearMonth month = StringUtils.hasText(context.getPricingMonth())
+        ? YearMonth.parse(context.getPricingMonth()) : YearMonth.from(priceDate);
+    var approved = selectRows(code, orgCode, context).stream()
+        .filter(row -> PurchasePriceApproval.availableBefore(row.getRemark(), month))
+        .toList();
     List<PriceFixedItem> rows = SupplyPriceDatePolicy.preferCurrentOrLatestPeriod(
-        selectRows(code, orgCode, context), priceDate,
+        approved, priceDate,
         PriceFixedItem::getEffectiveFrom, PriceFixedItem::getEffectiveTo);
     rows = SupplierRatioPricePolicy.forPrimarySupplier(rows, activeRatios,
         PriceFixedItem::getSupplierCode, PriceFixedItem::getSupplierName);
@@ -111,6 +118,8 @@ public class FixedPriceResolver implements PriceResolver {
   }
 
   private int compareVersion(PriceFixedItem a, PriceFixedItem b) {
+    int approval = PurchasePriceApproval.compareDates(a.getRemark(), b.getRemark());
+    if (approval != 0) return approval;
     return Comparator.comparing(PriceFixedItem::getEffectiveFrom,Comparator.nullsFirst(Comparator.naturalOrder()))
         .thenComparing(PriceFixedItem::getEffectiveTo,Comparator.nullsFirst(Comparator.naturalOrder())).compare(a, b);
   }

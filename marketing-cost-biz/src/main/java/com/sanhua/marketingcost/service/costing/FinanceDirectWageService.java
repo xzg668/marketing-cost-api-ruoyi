@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class FinanceDirectWageService {
   public record State(BigDecimal cmsAmount, FinanceDirectWageMapper.Wage entry,
-      FinanceDirectWageMapper.Correction correction, long cmsChangeId) {
+      FinanceDirectWageMapper.Correction correction, long cmsChangeId, String cmsPeriod) {
     // Preserve the original numeric display field; compare the exact decimal value the editor opened.
     @com.fasterxml.jackson.annotation.JsonProperty
     public String cmsAmountText() { return cmsAmount == null ? null : cmsAmount.toPlainString(); }
@@ -48,18 +48,20 @@ public class FinanceDirectWageService {
         || current.getFirst().getAmountYuan().signum() < 0)) throw new IllegalArgumentException("CMS 直接人工来源异常，请核实");
     BigDecimal cmsAmount = current.isEmpty() ? null : current.getFirst().getAmountYuan();
     return new State(cmsAmount, wages.find(code, year),
-        wages.latestCorrection(code, year, unit), wages.lastCmsChange(code, year, unit, cmsAmount));
+        wages.latestCorrection(code, year, unit), wages.lastCmsChange(code, year, unit, cmsAmount),
+        current.isEmpty() ? null : current.getFirst().getPeriod());
   }
 
-  @Transactional
+  @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
   public State save(long itemId, String code, int year, Input input, String operator) {
+    String unit = BusinessUnitContext.getCurrentBusinessUnitType();
+    cms.lockCurrentCorrection(year, unit, code);
     var state = read(itemId, code, year);
     if (input == null || input.amount() == null || input.amount().signum() < 0
         || input.amount().scale() > 6 || input.amount().compareTo(new BigDecimal("1000000000000")) >= 0)
       throw new IllegalArgumentException("请输入非负的元/件金额，最多六位小数");
     if (input.note() == null || input.note().isBlank() || input.note().strip().length() > 500)
       throw new IllegalArgumentException("请填写 1 至 500 字的补录说明");
-    String unit = BusinessUnitContext.getCurrentBusinessUnitType();
     String note = input.note().strip();
     boolean correcting = state.cmsAmount() != null || state.correction() != null && state.correction().active();
     if (correcting || input.expectedCmsChangeId() != null) {
@@ -69,7 +71,8 @@ public class FinanceDirectWageService {
       if (input.expectedRevision() == null || input.expectedRevision() != revision) throw conflict();
       BigDecimal baseline = state.cmsAmount() == null ? state.correction().cmsAmount() : state.cmsAmount();
       try {
-        wages.addCorrection(code, year, unit, input.amount(), note, revision + 1, baseline, state.cmsChangeId(), operator);
+        wages.addCorrection(code, year, unit, input.amount(), note, revision + 1, baseline, state.cmsChangeId(), operator,
+            state.cmsAmount() == null ? state.correction().cmsPeriod() : state.cmsPeriod());
       } catch (DuplicateKeyException ex) { throw conflict(); }
     } else {
       saveMissing(code, year, input, operator, state.entry(), note);

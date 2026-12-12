@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.costing;
 import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareWorkbenchResponse;
 import com.sanhua.marketingcost.entity.PricePrepareGap;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceSelectionService;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.stream.Collectors;
 
 /** 上方核算提示与下方缺口明细使用同一展示口径，不执行取价、不改变业务缺口。 */
 public final class PricePrepareGapPresentation {
+  public static final String INQUIRY_RANGE_MISSING = "INQUIRY_RANGE_MISSING";
   private static final String FEE_CONFIRMATION_REQUIRED = "OUTSOURCE_FEE_CONFIRMATION_REQUIRED";
   private static final String FEE_CONFIRMATION_LABEL = "委外加工费待财务确认";
   private PricePrepareGapPresentation() {}
@@ -28,6 +30,8 @@ public final class PricePrepareGapPresentation {
       boolean priceGap = Set.of("MISSING_PRICE", "PRICE_SOURCE_ERROR").contains(text(gap.getGapType()));
       if (FEE_CONFIRMATION_REQUIRED.equals(gap.getReasonCode())) {
         view(gap, FEE_CONFIRMATION_REQUIRED, FEE_CONFIRMATION_LABEL, gap.getMessage(), "在「取价来源」确认加工费来源");
+      } else if (review != null && SupplierPriceSelectionService.SRM_PURCHASE.equals(review.scope().priceType())) {
+        view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", "待补供货比率", review.message(), "请财务补齐供货比率");
       } else if ((priceGap && review != null) || "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getReasonCode())) {
         boolean absent = review == null || review.candidates() == null || review.candidates().stream().allMatch(c -> c.supplyRatio() == null);
         view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", absent ? "缺少供货比率" : "供货比率不足",
@@ -35,6 +39,8 @@ public final class PricePrepareGapPresentation {
                 ? "已有供应商报价，等待财务导入供货比率后取价"
                 : "已有多个供应商报价，供货比率无法确定取价；请财务维护供货比率或确认取价方式",
             "维护供货比率或确认取价方式");
+      } else if ("MISSING_PRICE".equals(gap.getGapType()) && text(gap.getMessage()).contains("未命中询价区间")) {
+        view(gap, INQUIRY_RANGE_MISSING, "缺价格", gap.getMessage(), "核对该物料的询价档位");
       } else if ("MISSING_RAW_PRICE".equals(gap.getReasonCode())) {
         view(gap, "MISSING_RAW_PRICE", "原料价格待核对", priceMessage(gap, "材料" + code + "本次未取得可用价格，请核对各价格来源"), "核对原料价格来源");
       } else if ("MISSING_SCRAP_PRICE".equals(gap.getReasonCode())) {
@@ -60,6 +66,7 @@ public final class PricePrepareGapPresentation {
         + (entry.getValue().size() > 8 ? "等" + entry.getValue().size() + "种物料" : ""))
         .collect(Collectors.joining("；"));
     if (groups.containsKey("缺少供货比率") || groups.containsKey("供货比率不足")) message += "；供货比率请财务维护或确认取价方式";
+    if (groups.containsKey("待补供货比率")) message += "；请财务补齐供货比率后重新核算";
     if (groups.containsKey(FEE_CONFIRMATION_LABEL)) message += "；请财务在「取价来源」完成确认后再核算";
     return message;
   }

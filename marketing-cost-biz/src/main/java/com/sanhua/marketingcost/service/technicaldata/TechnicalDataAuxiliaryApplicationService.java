@@ -13,8 +13,10 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -168,8 +170,13 @@ public class TechnicalDataAuxiliaryApplicationService {
     if (reuse.unchanged(product, version, "AUXILIARY")) return List.copyOf(issues);
     try {
       var first = codec.auxiliaryEvidence(rows.getFirst());
-      var expected = first.cms() != null ? cmsEvidence(sources.require(repository.findTask(product.getTaskId()).orElseThrow(),
-          product, first.cms().materialNo(), first.cms().fingerprint())) : uploadEvidence(product.getId(), first.upload().fileSha256());
+      if (first.cms() != null) {
+        var current = sources.current(repository.findTask(product.getTaskId()).orElseThrow(), product, first.cms().materialNo());
+        var saved = rows.stream().map(codec::auxiliaryEvidence).map(item -> item.cms().item()).toList();
+        if (!subjects(saved).equals(subjects(current.items()))) issues.add("CMS 辅料科目、期间或原金额已变化，请重新选取");
+        return List.copyOf(issues);
+      }
+      var expected = uploadEvidence(product.getId(), first.upload().fileSha256());
       if (expected.size() != rows.size()) issues.add("辅料来源明细不完整，请重新选取");
       else for (int index = 0; index < rows.size(); index++) {
         if (!codec.sameAuxiliaryEvidence(expected.get(index), codec.auxiliaryEvidence(rows.get(index)))) {
@@ -178,6 +185,14 @@ public class TechnicalDataAuxiliaryApplicationService {
       }
     } catch (RuntimeException exception) { issues.add(exception.getMessage() == null ? "辅料来源检查失败" : exception.getMessage()); }
     return List.copyOf(issues);
+  }
+
+  private record Subject(String code, String period, BigDecimal amount) {}
+
+  private Map<Subject, Long> subjects(List<TechnicalDataAuxiliaryCmsSource.Item> items) {
+    return items.stream().collect(Collectors.groupingBy(
+        item -> new Subject(item.subjectCode(), item.sourcePeriod(), item.sourceAmount().stripTrailingZeros()),
+        Collectors.counting()));
   }
 
   private List<ItemEvidence> cmsEvidence(TechnicalDataAuxiliaryCmsSource source) {

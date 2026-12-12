@@ -16,7 +16,11 @@ public record TechnicalDataActor(
     String name,
     Set<String> authorities,
     Long scopedFormId,
-    String username) {
+    String username,
+    boolean localAssignedDirectEnabled) {
+  public TechnicalDataActor(Long userId, String name, Set<String> authorities, Long scopedFormId, String username) {
+    this(userId, name, authorities, scopedFormId, username, false);
+  }
   public TechnicalDataActor(Long userId, String name, Set<String> authorities, Long scopedFormId) {
     this(userId, name, authorities, scopedFormId, null);
   }
@@ -103,6 +107,17 @@ public record TechnicalDataActor(
   /** 管理员仅可填写尚未进入任何 OA 分派的产品。 */
   public boolean canFillUnassigned(QuoteTechTask task) {
     return admin() && unassignedForLocalEntry(task);
+  }
+
+  public boolean canSubmitAssignedDirect(QuoteTechTask task) {
+    return localAssignedDirectEnabled && admin() && userId != null && canAccessTask(task)
+        && Integer.valueOf(1).equals(task.getActiveFlag()) && task.getAssigneeUserId() != null
+        && "PUBLISHED".equals(task.getExternalTaskStatus())
+        && Set.of("PENDING", "IN_PROGRESS", "PARTIALLY_RETURNED").contains(task.getTaskStatus());
+  }
+
+  public boolean canSubmitAdminDirect(QuoteTechTask task) {
+    return canFillUnassigned(task) || canSubmitAssignedDirect(task);
   }
 
   public boolean canFillUnassignedProductFee(QuoteTechTask task, QuoteTechModule module) {

@@ -51,6 +51,9 @@ public interface CostRunCacheLookupService {
   /** 按年度 + 业务单元 + 产品料号取产品属性，并按年度规则计算系数；无返 null。 */
   ProductProperty findProductProperty(String productCode, Integer propertyYear, String businessUnitType);
 
+  /** 查询同一年度、业务单元内该型号的全部属性记录。 */
+  List<ProductProperty> findProductPropertiesByModel(String productModel, int propertyYear, String businessUnitType);
+
   /** 已批准属性也使用同年度公共属性规则，不在补录中另定系数。 */
   BigDecimal findProductPropertyCoefficient(String productAttr, Integer propertyYear, String businessUnitType);
 }

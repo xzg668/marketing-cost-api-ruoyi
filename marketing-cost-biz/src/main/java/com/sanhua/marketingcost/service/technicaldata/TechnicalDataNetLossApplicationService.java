@@ -115,7 +115,15 @@ public class TechnicalDataNetLossApplicationService {
       var task = repository.findTask(product.getTaskId()).orElseThrow();
       requireMissing(task, product);
       if ("REFERENCE".equals(content.entryMode())) {
-        requireReference(task, product, content.reference().source().materialNo(), content.reference().fingerprint());
+        var saved = content.reference().source();
+        var current = currentReference(task, product, saved.materialNo());
+        if (!Objects.equals(saved.materialNo(), current.materialNo())
+            || !Objects.equals(saved.bareMaterialNo(), current.bareMaterialNo())
+            || !Objects.equals(saved.organizationCode(), current.organizationCode())
+            || !Objects.equals(saved.businessUnitType(), current.businessUnitType())
+            || saved.year() != current.year() || saved.rate().compareTo(current.rate()) != 0) {
+          issues.add("参考净损失率或料品关系已变化，请重新查询；本次输入仍保留");
+        }
       }
     } catch (RuntimeException exception) { issues.add(exception.getMessage() == null ? "净损失率来源检查失败，请重试" : exception.getMessage()); }
     return List.copyOf(issues);
@@ -129,14 +137,19 @@ public class TechnicalDataNetLossApplicationService {
   }
 
   private TechnicalDataNetLossReference requireReference(QuoteTechTask task, QuoteTechProduct product, String code, String fingerprint) {
+    var source = currentReference(task, product, code);
+    String current = json.canonicalHash(source);
+    if (!Objects.equals(current, fingerprint)) throw conflict("参考净损失率或料品关系已变化，请重新查询；本次输入仍保留");
+    return new TechnicalDataNetLossReference(source, current);
+  }
+
+  private NetLossRateQuery.Source currentReference(QuoteTechTask task, QuoteTechProduct product, String code) {
     if (code == null || code.isBlank() || code.length() > 64) throw invalid("请选择参考成品");
     var found = sources.search("CODE", code.trim(), materialOrg(task), year(product), task.getBusinessUnitType());
     if (found.size() != 1) throw invalid("参考成品不属于当前组织的有效成品档案，请重新查询");
     var source = found.getFirst();
     if (!"AVAILABLE".equals(source.status())) throw invalid(source.message());
-    String current = json.canonicalHash(source);
-    if (!Objects.equals(current, fingerprint)) throw conflict("参考净损失率或料品关系已变化，请重新查询；本次输入仍保留");
-    return new TechnicalDataNetLossReference(source, current);
+    return source;
   }
   private static int year(QuoteTechProduct product) { return YearMonth.parse(product.getAccountingMonth()).getYear(); }
   private static String materialOrg(QuoteTechTask task) { return MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode()).getCode(); }

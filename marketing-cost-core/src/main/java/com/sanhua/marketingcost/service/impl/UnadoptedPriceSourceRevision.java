@@ -70,10 +70,12 @@ final class UnadoptedPriceSourceRevision {
     return hash(observed);
   }
 
-  ScrapDependencies scrapDependencies(String unit, Collection<String> materials) {
-    var rows = materials.isEmpty()
-        ? jdbc.queryForList("SELECT * FROM lp_material_scrap_ref WHERE business_unit_type=? ORDER BY id", unit)
-        : scoped("lp_material_scrap_ref", "material_code", materials, "business_unit_type=?", unit);
+  ScrapDependencies scrapDependencies(String unit, String month, Collection<String> materials) {
+    String scope = materials.isEmpty() ? "" : " AND material_code IN (:codes)";
+    String sql = com.sanhua.marketingcost.mapper.MonthlyScrapRefSql.select(":unit", ":month", "NULL", scope, false);
+    var named = new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc);
+    var rows = named.queryForList(sql, new org.springframework.jdbc.core.namedparam.MapSqlParameterSource()
+        .addValue("unit", unit).addValue("month", month).addValue("codes", materials));
     var codes = new TreeSet<String>();
     rows.forEach(row -> { var code = value(row, "scrap_code"); if (code != null) codes.add(code.toString()); });
     return new ScrapDependencies(hash(rows), Set.copyOf(codes));

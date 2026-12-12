@@ -1,6 +1,6 @@
 package com.sanhua.marketingcost.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.dto.CmsCostExcelParseError;
 import com.sanhua.marketingcost.dto.CmsCostExcelParseResult;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportRequest;
@@ -50,7 +50,28 @@ public class CmsMaterialScrapRefImportServiceImpl implements CmsMaterialScrapRef
     CmsMaterialScrapRefImportRequest request = new CmsMaterialScrapRefImportRequest();
     request.setBusinessUnitType(businessUnitType);
     request.setSourceRows(parseResult.getRows());
-    return importSourceRows(request);
+    var result = importSourceRows(request);
+    if (result.getSourceRowCount() == 0)
+      throw new IllegalArgumentException("未读到映射数据。请在「废料映射」数据表的表头下填写物料料号和回收料号。");
+    if (result.getSkippedRowCount() > 0) {
+      List<String> reasons = new ArrayList<>();
+      for (var row : parseResult.getRows()) {
+        if (row.isCurrentMappingCandidate()) continue;
+        List<String> fields = new ArrayList<>();
+        if (normalizedMaterialCode(row).isEmpty()) fields.add("缺原材料料号");
+        if (normalizedScrapCode(row).isEmpty()) fields.add("缺回收料号");
+        if (CmsFieldNormalizeUtils.isInvalidSequenceStatus(row.getSequenceStatus()))
+          fields.add("单据状态为「" + row.getSequenceStatus() + "」");
+        reasons.add("第 " + row.getRowNo() + " 行：" + String.join("、", fields));
+        if (reasons.size() == 30) break;
+      }
+      if (result.getSkippedRowCount() > reasons.size()) reasons.add("仅显示前 30 行");
+      result.setSkippedRowReasons(reasons);
+    }
+    if (result.getUpdatedMappingCount() == 0)
+      throw new IllegalArgumentException("读取 " + result.getSourceRowCount() + " 行，生效 0 条。"
+          + String.join("；", result.getSkippedRowReasons()));
+    return result;
   }
 
   @Override
@@ -65,11 +86,22 @@ public class CmsMaterialScrapRefImportServiceImpl implements CmsMaterialScrapRef
     List<Candidate> candidates = toCandidates(sourceRows);
     Map<MappingKey, Candidate> selected = selectCurrentCandidates(candidates);
 
+    String importMonth = CostPricingPeriodUtils.currentPricingMonth();
     for (Candidate candidate : selected.values()) {
-      upsertCurrentMapping(candidate, businessUnitType);
+      upsertCurrentMapping(candidate, businessUnitType, importMonth);
     }
 
     return buildResponse(sourceRows, candidates, selected.values(), STATUS_IMPORTED);
+  }
+
+  @Override
+  @Transactional
+  public void addManualMapping(String materialCode, String scrapCode, String businessUnitType) {
+    String material = CmsFieldNormalizeUtils.normalize(materialCode);
+    String scrap = CmsFieldNormalizeUtils.normalize(scrapCode);
+    if (material.isEmpty() || scrap.isEmpty() || material.length() > 64 || scrap.length() > 64)
+      throw new IllegalArgumentException("请填写原材料料号和回收料号，每个料号最多 64 个字符");
+    materialScrapRefMapper.addManualMapping(material, scrap, normalizeBusinessUnit(businessUnitType));
   }
 
   private List<Candidate> toCandidates(List<CmsMaterialScrapRefSourceRow> sourceRows) {
@@ -134,22 +166,10 @@ public class CmsMaterialScrapRefImportServiceImpl implements CmsMaterialScrapRef
     return Comparator.nullsFirst(Comparator.naturalOrder());
   }
 
-  private void upsertCurrentMapping(Candidate candidate, String businessUnitType) {
-    MaterialScrapRef existing =
-        materialScrapRefMapper.selectOne(
-            Wrappers.lambdaQuery(MaterialScrapRef.class)
-                .eq(MaterialScrapRef::getBusinessUnitType, businessUnitType)
-                .eq(MaterialScrapRef::getMaterialCode, candidate.materialCode())
-                .eq(MaterialScrapRef::getScrapCode, candidate.scrapCode())
-                .last("LIMIT 1"));
-    MaterialScrapRef current = existing == null ? new MaterialScrapRef() : existing;
-
+  private void upsertCurrentMapping(Candidate candidate, String businessUnitType, String month) {
+    MaterialScrapRef current = new MaterialScrapRef();
     applyCurrentFields(current, candidate, businessUnitType);
-    if (existing == null) {
-      materialScrapRefMapper.insert(current);
-    } else {
-      materialScrapRefMapper.updateById(current);
-    }
+    materialScrapRefMapper.saveFinance(current, month);
   }
 
   private void applyCurrentFields(MaterialScrapRef current, Candidate candidate, String businessUnitType) {

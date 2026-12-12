@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import org.springframework.core.io.ClassPathResource;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalWorkbookRequiredHeaders;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -82,7 +82,7 @@ public class TechnicalDataSalaryController {
     return download(() -> {
       applicationService.get(productId, null, actorProvider.current());
       try { return new TechnicalDataAttachmentStore.StoredFile("工时模板2026第一版.xlsx", null,
-          new ClassPathResource("templates/technical-data/salary.xlsx").getContentAsByteArray()); }
+          TechnicalWorkbookRequiredHeaders.salaryTemplate()); }
       catch (IOException exception) { throw new IllegalStateException("工时模板无法读取", exception); }
     });
   }

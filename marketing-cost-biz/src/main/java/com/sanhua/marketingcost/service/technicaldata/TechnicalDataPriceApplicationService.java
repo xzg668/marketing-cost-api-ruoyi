@@ -206,7 +206,7 @@ public class TechnicalDataPriceApplicationService {
     var problems = new ArrayList<>(issues(content, check));
     if (content != null && content.items() != null) for (var row : content.items()) {
       if (row.reference() != null) {
-        try { references.require(task, row.reference().id(), row.reference().fingerprint()); }
+        try { references.verifySaved(task, row.reference()); }
         catch (RuntimeException exception) { problems.add(row.materialNo() + "：" + exception.getMessage()); }
       }
     }

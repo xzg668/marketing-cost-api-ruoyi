@@ -134,7 +134,7 @@ public class BomFlattenServiceImpl implements BomFlattenService {
         .map(row -> toSettlementNode(row, buType, packageFlags))
         .toList();
     BomByproductSettlementReadResult byproductRead =
-        byproductSettlementAdapter.read(nodes, asOf, organization.priceOrgCode(), buType, purpose);
+        byproductSettlementAdapter.read(nodes, asOf, organization.priceOrgCode(), buType, purpose, periodMonth);
 
     String buildBatchId = generateFlattenBatchId();
     LocalDateTime builtAt = LocalDateTime.now();

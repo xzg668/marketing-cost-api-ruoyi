@@ -5,7 +5,9 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryUploadRe
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,13 +32,18 @@ public class TechnicalDataAuxiliaryUploadParser {
     try (var workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
       var formatter = new DataFormatter(Locale.CHINA);
       var evaluator = workbook.getCreationHelper().createFormulaEvaluator();
-      var matching = new ArrayList<Sheet>();
-      for (Sheet sheet : workbook) if (headers(sheet, formatter).keySet().containsAll(HEADERS)) matching.add(sheet);
-      if (matching.size() != 1) {
-        issues.add(new Issue(null, 3, "表头", "请保留一张辅料明细表，第 3 行须为完整模板表头；原归类和二级科目名称不能互相替代"));
+      var sheets = new ArrayList<SheetHeaders>();
+      for (Sheet sheet : workbook) sheets.add(headers(sheet, formatter));
+      var matching = sheets.stream().filter(SheetHeaders::complete).toList();
+      if (matching.isEmpty()) {
+        issues.add(headerIssue(sheets));
+      } else if (matching.size() > 1) {
+        String names = String.join("、", matching.stream().map(row -> row.sheet().getSheetName()).toList());
+        issues.add(new Issue(null, 3, "表头", "发现多张辅料明细表（" + names + "），请只保留一张"));
       } else {
-        Sheet sheet = matching.getFirst(); sheetName = sheet.getSheetName();
-        var columns = headers(sheet, formatter); Set<Integer> sequences = new HashSet<>();
+        var selected = matching.getFirst();
+        Sheet sheet = selected.sheet(); sheetName = sheet.getSheetName();
+        var columns = selected.columns(); Set<Integer> sequences = new HashSet<>();
         if (sheet.getLastRowNum() > 5002) throw new IllegalArgumentException("辅料明细不能超过 5000 行");
         for (int index = 3; index <= sheet.getLastRowNum(); index++) {
           Row row = sheet.getRow(index); if (row == null) continue;
@@ -75,13 +82,35 @@ public class TechnicalDataAuxiliaryUploadParser {
     return new TechnicalDataAuxiliaryUploadResponse(fileName, TechnicalDataAttachmentStore.sha256(bytes), sheetName, List.copyOf(items), List.copyOf(issues));
   }
 
-  private Map<String, Integer> headers(Sheet sheet, DataFormatter formatter) {
-    var result = new LinkedHashMap<String, Integer>(); Row row = sheet.getRow(2);
+  private SheetHeaders headers(Sheet sheet, DataFormatter formatter) {
+    var columns = new LinkedHashMap<String, Integer>();
+    var duplicates = new java.util.LinkedHashSet<String>();
+    Row row = sheet.getRow(2);
     if (row != null) for (Cell cell : row) {
-      String header = normalize(formatter.formatCellValue(cell));
-      if (!header.isEmpty() && result.putIfAbsent(header, cell.getColumnIndex()) != null) return Map.of();
+      String header = normalizeHeader(formatter.formatCellValue(cell));
+      if (!header.isEmpty() && columns.putIfAbsent(header, cell.getColumnIndex()) != null) duplicates.add(header);
     }
-    return result;
+    var missing = HEADERS.stream().filter(header -> !columns.containsKey(header)).toList();
+    return new SheetHeaders(sheet, columns, missing, List.copyOf(duplicates));
+  }
+
+  private Issue headerIssue(List<SheetHeaders> sheets) {
+    var closest = sheets.stream().filter(row -> row.missing().size() < HEADERS.size())
+        .min(Comparator.comparingInt(row -> row.missing().size())).orElse(null);
+    if (closest == null) {
+      return new Issue(null, 3, "表头", "未找到辅料明细表，请使用技术补录的辅料模板，表头位于第 3 行");
+    }
+    var details = new ArrayList<String>();
+    if (!closest.missing().isEmpty()) {
+      details.add("缺少列：" + String.join("、", closest.missing().stream()
+          .map(name -> "归类".equals(name) ? "归类（原归类）" : name).toList()));
+    }
+    if (!closest.duplicates().isEmpty()) details.add("列名重复：" + String.join("、", closest.duplicates()));
+    return new Issue(closest.sheet().getSheetName(), 3, "表头", String.join("；", details));
+  }
+
+  private record SheetHeaders(Sheet sheet, Map<String, Integer> columns, List<String> missing, List<String> duplicates) {
+    boolean complete() { return missing.isEmpty() && duplicates.isEmpty(); }
   }
 
   private String text(Row row, Map<String, Integer> headers, String name, DataFormatter formatter, FormulaEvaluator evaluator) {
@@ -127,8 +156,14 @@ public class TechnicalDataAuxiliaryUploadParser {
     return number.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros();
   }
 
-  private String normalize(String value) {
-    return value.replaceAll("\\s+", "").replace('（', '(').replace('）', ')').replace('／', '/');
+  private String normalizeHeader(String value) {
+    String header = Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("(?U)\\s+", "");
+    if (header.endsWith("*")) header = header.substring(0, header.length() - 1);
+    return switch (header) {
+      case "原归类" -> "归类";
+      case "二级名称" -> "二级科目名称";
+      default -> header;
+    };
   }
 
   private boolean hasDetailInput(Row row, Map<String, Integer> columns) {

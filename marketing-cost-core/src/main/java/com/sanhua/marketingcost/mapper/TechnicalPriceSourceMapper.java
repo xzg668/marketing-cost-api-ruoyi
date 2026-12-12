@@ -53,17 +53,20 @@ public interface TechnicalPriceSourceMapper {
       @Param("org") String org, @Param("date") java.time.LocalDate date);
 
   @Select("""
-      SELECT p.price_type AS priceType,p.id AS recordId FROM (
-        SELECT 'FIXED' price_type,id,material_code,business_unit_type,technical_version_id,technical_publication_status
+      SELECT DISTINCT p.price_type AS priceType,p.id AS recordId FROM (
+        SELECT 'FIXED' price_type,id,material_code,org_code,unit,business_unit_type,technical_version_id,technical_publication_status
           FROM lp_price_fixed_item WHERE source_kind='TECH_SUPPLEMENTAL'
         UNION ALL
-        SELECT 'LINKED' price_type,id,material_code,business_unit_type,technical_version_id,technical_publication_status
+        SELECT 'LINKED' price_type,id,material_code,org_code,unit,business_unit_type,technical_version_id,technical_publication_status
           FROM lp_price_linked_item WHERE source_kind='TECH_SUPPLEMENTAL' AND deleted=0
-      ) p JOIN lp_quote_tech_price_claim c ON c.material_code=p.material_code
-      JOIN lp_quote_tech_module m ON m.id=c.owner_module_id AND m.current_version_id=p.technical_version_id
+      ) p JOIN lp_quote_tech_module m ON m.current_version_id=p.technical_version_id AND m.module_type='PRICE'
+      JOIN lp_quote_tech_price_claim c ON c.owner_module_id=m.id AND c.organization_code=p.org_code
+        AND c.business_unit_type=p.business_unit_type AND c.price_unit=p.unit
+        AND (c.material_code=p.material_code OR c.material_code LIKE 'EFF:%')
       JOIN lp_quote_tech_data_version v ON v.id=p.technical_version_id
       WHERE p.material_code=#{code} AND p.business_unit_type=#{businessUnit}
-        AND p.technical_publication_status='AVAILABLE' AND m.module_status IN ('SUBMITTED','APPROVED') AND v.version_status IN ('SUBMITTED','APPROVED')
+        AND (#{org} IS NULL OR p.org_code=#{org}) AND p.technical_publication_status='AVAILABLE' AND m.module_status IN ('SUBMITTED','APPROVED') AND v.version_status IN ('SUBMITTED','APPROVED')
       """)
-  List<Source> supplemental(@Param("code") String code, @Param("businessUnit") String businessUnit);
+  List<Source> supplementalForOrg(@Param("code") String code, @Param("businessUnit") String businessUnit,@Param("org") String org);
+  default List<Source> supplemental(String code,String businessUnit) { return supplementalForOrg(code,businessUnit,null); }
 }

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceKind;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingMaterialMatcher;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Component;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
@@ -74,6 +75,7 @@ public class TechnicalDataManufacturingSourceQuery {
   private final TechnicalDataManufacturingAdoptedBom adoptedBom;
   private final ElectronicDrawingSourceNodeRepository sources;
   private final ElectronicDrawingBomScope scope;
+  private final ElectronicDrawingMaterialMatcher matcher;
   private final OaMessageCodec codec;
   private final QuoteBomSupplementVersionMapper versions;
   private final MaterialMasterRawMapper materials;
@@ -83,11 +85,13 @@ public class TechnicalDataManufacturingSourceQuery {
       ElectronicDrawingBomScope scope, OaMessageCodec codec,
       QuoteBomSupplementVersionMapper versions, MaterialMasterRawMapper materials,
       com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing drawingReuse,
-      com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper details) {
+      com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper details,
+      ElectronicDrawingMaterialMatcher matcher) {
     this.adoptedBom = new TechnicalDataManufacturingAdoptedBom(details);
     this.drawingReuse = drawingReuse;
     this.sources = sources; this.scope = scope; this.codec = codec; this.versions = versions;
     this.materials = materials;
+    this.matcher = matcher;
   }
 
   public Assessment inspect(ElectronicDrawingWorkContext context) {
@@ -108,6 +112,10 @@ public class TechnicalDataManufacturingSourceQuery {
     try {
       var adopted = adoptedBom.read(context, version, rows);
       if (adopted != null) return assessment(context, withRecipes(context, adopted, rows), null);
+      if (!context.published() && "DRAFT".equals(version.getVersionStatus())) {
+        rows = ElectronicDrawingMaterialMatcher.project(
+            rows, matcher.changedAutomaticMatches(context.materialOrgCode(), rows));
+      }
       var plan = scope.inspect(context, rows, effectiveDate);
       var reused = drawingReuse.read(context).stream().map(row -> row.nodeId()).collect(java.util.stream.Collectors.toSet());
       var materialWeights = missingDrawingWeights(context, plan);

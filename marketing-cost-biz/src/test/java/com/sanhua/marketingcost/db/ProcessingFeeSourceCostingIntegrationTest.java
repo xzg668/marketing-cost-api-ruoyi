@@ -37,7 +37,8 @@ class ProcessingFeeSourceCostingIntegrationTest extends MonthlyRepriceCostingFix
   @Test void financeConfirmationRecalculatesOnlyUpperProcessingFeeAndPreservesSavedExcel() throws Exception {
     new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
         new org.springframework.core.io.ClassPathResource("db/V409__finance_direct_wage.sql"),
-        new org.springframework.core.io.ClassPathResource("db/V410__finance_direct_wage_override.sql"))
+        new org.springframework.core.io.ClassPathResource("db/V410__finance_direct_wage_override.sql"),
+        new org.springframework.core.io.ClassPathResource("db/V412__finance_direct_wage_successor_period.sql"))
         .execute(jdbc.getDataSource());
     unit = materialOrg = "COMMERCIAL";
     priceOrg = "210";

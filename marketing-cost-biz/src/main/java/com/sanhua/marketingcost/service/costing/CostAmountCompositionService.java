@@ -18,13 +18,15 @@ import org.springframework.transaction.annotation.Transactional;
 public class CostAmountCompositionService {
   public record View(Long versionId, String costRunNo, String versionNo, String productCode,
       String pricingMonth, String costCode, String costName, String baseAmount, String rate,
-      String amount, String referenceAmount, String difference, String calculation, CostAmountComposition composition) {}
+      String amount, String referenceAmount, String difference, String calculation, CostAmountComposition composition,
+      List<TechnicalAmountReferenceReader.Reference> technicalReferences) {}
   private final JjbVersionAccess access;
   private final MonthlyCostVersionService versions;
   private final CmsCostSourceEffectiveMapper salaries;
   private final AuxCostItemMapper auxiliary;
   private final CmsCompositionReader raw;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private TechnicalAmountReferenceReader technicalReferences;
   @Autowired private com.sanhua.marketingcost.service.impl.PackageAmountCompositionReader packaging;
   public CostAmountCompositionService(JjbVersionAccess access, MonthlyCostVersionService versions,
       CmsCostSourceEffectiveMapper salaries, AuxCostItemMapper auxiliary, CmsCompositionReader raw) {
@@ -47,7 +49,8 @@ public class CostAmountCompositionService {
       row.put("priceSource",part.getPriceSource()); row.put("period",v.getPricingMonth());
       var evidence=new CostAmountComposition("SAVED_ROWS","本次部品金额＝保存的采用单价×保存的BOM用量；焊料按实际部品逐项列示，只计入一次。",
           number(part.getAmount()),"0",null,List.of(),List.of(row));
-      return view(v,part.getPartCode(),part.getPartName(),null,null,part.getAmount(),evidence);
+      return view(v,part.getPartCode(),part.getPartName(),null,null,part.getAmount(),evidence,
+          technicalReferences==null?List.of():technicalReferences.forPart(saved,part));
     }
     var item=saved.costs().stream().filter(row->costItemId.equals(row.getId())).findFirst()
         .orElseThrow(()->new AccessDeniedException("费用不属于此成本版本"));
@@ -61,7 +64,8 @@ public class CostAmountCompositionService {
     if(Set.of("OTHER_EXP_PACKAGE","BOM_BUCKET_PACKAGE").contains(item.getCostCode()) && packaging!=null)
       evidence=packaging.read(saved,item,evidence);
     if (evidence==null) evidence=currentReference(v,item,saved.costs(),base,rate);
-    return view(v,item.getCostCode(),item.getCostName(),base,rate,item.getAmount(),evidence);
+    return view(v,item.getCostCode(),item.getCostName(),base,rate,item.getAmount(),evidence,
+        technicalReferences==null?List.of():technicalReferences.forCost(saved,item,evidence));
   }
 
   private CostAmountComposition currentReference(QuoteCostRunVersion v, CostRunCostItem item, List<CostRunCostItem> costs,
@@ -145,7 +149,7 @@ public class CostAmountCompositionService {
   }
 
   private static View view(QuoteCostRunVersion v,String code,String name,BigDecimal base,BigDecimal rate,
-      BigDecimal amount,CostAmountComposition evidence) {
+      BigDecimal amount,CostAmountComposition evidence,List<TechnicalAmountReferenceReader.Reference> references) {
     BigDecimal reference=null;
     if(!evidence.sources().isEmpty() && evidence.sources().stream().allMatch(s->s.rowIds()!=null && !s.rowIds().isBlank())) {
       if(code.startsWith("AUX_")) reference=decimal(evidence.sourceAmount()).subtract(decimal(evidence.excludedAmount()))
@@ -183,7 +187,7 @@ public class CostAmountCompositionService {
       }
     }
     return new View(v.getId(),v.getCostRunNo(),v.getVersionNo(),v.getProductCode(),v.getPricingMonth(),code,name,
-        number(base),number(rate),number(amount),number(reference),reference==null||amount==null?"":number(reference.subtract(amount)),calculation,evidence);
+        number(base),number(rate),number(amount),number(reference),reference==null||amount==null?"":number(reference.subtract(amount)),calculation,evidence,references);
   }
   private static String number(BigDecimal value) { return CmsCostCompositions.number(value); }
   private static BigDecimal decimal(String value) { return value==null||value.isBlank()?BigDecimal.ZERO:new BigDecimal(value); }

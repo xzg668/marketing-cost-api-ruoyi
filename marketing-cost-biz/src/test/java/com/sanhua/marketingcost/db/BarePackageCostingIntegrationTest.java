@@ -136,7 +136,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
         """,product,item,"MODEL:"+product,month);
     var checked = sourceReader.recheck(item, month);
     assertThat(checked.modules()).filteredOn(row -> row.required()).extracting(row -> row.moduleType())
-        .doesNotContain("PROFILE", "SOLDER", "AUXILIARY", "DRAWING_BOM").contains("PACKAGE");
+        .contains("PROFILE", "SOLDER", "AUXILIARY", "PACKAGE").doesNotContain("DRAWING_BOM");
     var page = workbench.getWorkbench(product,item);
     assertThat(page.getBomRows()).isNotEmpty();
     assertThat(page.getCostingWorkspace().getProductCode()).isEqualTo(product);
@@ -248,6 +248,8 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
   }
 
   @Test void formalMaterialAfterMissingModelUsesNestedBareBodyAndRechecksMissingMonthlyBom() {
+    seedBarePublicMaterials(product);
+    addCmsAuxiliary(product, 0);
     String finished = product + "-BOXED";
     jdbc.update("UPDATE oa_form_item SET material_no=NULL,sunl_model='S12BH-30L-16' WHERE id=?", item);
     preparation.prepareByOaFormItem(item, date.toLocalDate(), month);
@@ -288,6 +290,8 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
   }
 
   @Test void bodyTreeAndPriceChecksExistBeforePackagingAndApprovedPackagingIsCostedExactlyOnce() {
+    seedBarePublicMaterials(product);
+    addCmsAuxiliary(product, 0);
     var missing=pipeline.execute(new ProductCostingRequest(product,item,month,"bare-package-test",true));
     assertThat(missing.getBlockingStatus()).isEqualTo("WAIT_TECH_DATA");
     assertThat(missing.getTechnicalDataCheck().modules()).anySatisfy(m -> {
@@ -332,6 +336,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
         """, subject);
     jdbc.update("INSERT INTO cms_sync_publish_signal(batch_no,cost_year,business_unit_type,status) VALUES(?,?,'COMMERCIAL','SUCCESS')",
         product, date.getYear());
+    seedBarePublicMaterials(bare);
     addCmsSalary(bare, subject, 4, 1);
     addCmsAuxiliary(bare, 11);
 
@@ -360,6 +365,14 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     var repeated = pipeline.execute(new ProductCostingRequest(product,item,month,"finished-code-cms",false));
     assertThat(repeated.getCostVersionId()).isEqualTo(version);
     assertThat(snapshot(version)).isEqualTo(snapshot);
+  }
+
+  private void seedBarePublicMaterials(String propertyCode) {
+    jdbc.update("INSERT INTO lp_product_property(business_unit_type,property_year,product_code,product_attr,business_division) VALUES('COMMERCIAL',?,?,'标准品','测试')",
+        date.getYear(), propertyCode);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432',unit='千克' WHERE material_code=?",material);
+    jdbc.update("UPDATE lp_bom_u9_source SET stock_unit='千克',issue_unit='千克' WHERE child_material_no=? AND parent_material_no=?",material,product);
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='千克' WHERE material_code=?",material);
   }
 
   private void addCmsSalary(String code, String subject, int direct, int indirect) {
@@ -445,7 +458,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     var result=pipeline.prepare(new ProductCostingRequest(product,item,month,"bare-package-test",true));
     assertThat(trees.getEffectiveBom(product,item).nodes()).hasSize(2);
     assertThat(result.getTechnicalDataCheck().modules().stream().filter(m -> m.required()).map(m -> m.moduleType()))
-        .contains("PACKAGE","SALARY","NET_LOSS","PRICE");
+        .contains("PROFILE","AUXILIARY","SOLDER","PACKAGE","SALARY","NET_LOSS","PRICE");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",Integer.class,item)).isZero();
   }
 

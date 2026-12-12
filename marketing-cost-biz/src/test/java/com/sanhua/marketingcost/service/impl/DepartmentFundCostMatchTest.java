@@ -14,6 +14,7 @@ import com.sanhua.marketingcost.dto.CostRunCostItemDto;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.CostRunCacheLookupService;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Year;
@@ -178,12 +179,18 @@ class DepartmentFundCostMatchTest {
         }
         return null;
       });
+      var lookup = mock(CostRunCacheLookupService.class);
+      var property = new ProductProperty();
+      property.setProductAttr("标准品");
+      property.setCoefficient(BigDecimal.ONE);
+      int propertyYear = Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+      when(lookup.findProductProperty("P-1", propertyYear, "COMMERCIAL")).thenReturn(property);
       var service = new CostRunCostItemServiceImpl(mock(CostRunCostItemMapper.class), formMapper,
           itemMapper, salaryMapper, departmentMapper, mock(AuxCostItemMapper.class),
           mock(CostRunPartItemMapper.class), mock(QualityLossRateMapper.class), manufactureMapper,
           mock(ThreeExpenseRateMapper.class), mock(OtherExpenseRateMapper.class),
           mock(MaterialMasterMapper.class), rawMapper, mock(BomRawHierarchyMapper.class),
-          mock(CostRunCacheLookupService.class));
+          lookup);
       var context = CostRunContext.quote(form.getOaNo(), 2L, "P-1", null, null,
           "COMMERCIAL", "2026-10", "TEST");
       context.setPriceOrgCode("210"); context.setMaterialOrganizationCode("COMMERCIAL");

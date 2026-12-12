@@ -125,6 +125,9 @@ public class SupplierPriceReviewWorkflow {
 
   private SupplierPriceDecision save(SupplierPriceReview review, Confirmation request, String actor, boolean deferred) {
     var scope = review.scope();
+    if (SupplierPriceSelectionService.SRM_PURCHASE.equals(scope.priceType())) {
+      throw new IllegalArgumentException("请导入供货比率后重新取价");
+    }
     String choice = request.hasNewApproval() ? SupplierPriceSelectionService.WAIT_IMPORT
         : SupplierPriceSelectionService.FALLBACK_HIGH;
     var latest = decisions.latest(review.scopeKey());

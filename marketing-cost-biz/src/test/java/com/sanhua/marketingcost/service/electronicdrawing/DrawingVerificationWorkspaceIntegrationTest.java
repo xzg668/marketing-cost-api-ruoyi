@@ -90,6 +90,34 @@ class DrawingVerificationWorkspaceIntegrationTest extends BomMapperTestBase {
   }
 
   @Test
+  void zeroDifferenceWithoutRowsKeepsTheResponseButDoesNotAcceptIt() throws Exception {
+    String drawing = key + "-DRAW-MX";
+    var empty = DrawingVerificationFixtures.drawing("empty-" + UUID.randomUUID(), drawing, java.util.List.of());
+    doReturn(codec.parse(empty.toString())).when(client).verify(any());
+    String restart = json.writeValueAsString(Map.of("action", "RESTART", "expectedTaskId", task.getId()));
+    var current = read(admin(post(path).contentType(MediaType.APPLICATION_JSON).content(restart))).path("current");
+    long id = current.path("localTaskId").asLong();
+    long resultId = current.path("currentResultId").asLong();
+    assertThat(current.path("taskState").asText()).isEqualTo("FAILED");
+    assertThat(current.path("consumptionState").asText()).isEqualTo("NOT_READY");
+    assertThat(current.hasNonNull("differenceCount")).isFalse();
+    assertThat(current.path("errorMessage").asText()).contains("未返回本产品明细");
+    assertThat(tasks.selectById(id).getConsumedResultId()).isNull();
+    var detail = read(admin(get(path + "/results/" + resultId)));
+    assertThat(detail.path("adoption").asText()).isEqualTo("NO_DETAILS");
+    assertThat(detail.path("summary")).isEqualTo(empty);
+    assertThat(detail.path("productGroupKey").asText()).isEqualTo(drawing);
+
+    jdbc.update("UPDATE lp_drawing_verification_task SET task_state='RECEIVED',"
+        + " consumption_state='FAILED', difference_count=0, error_code='CONSUMPTION_FAILED' WHERE id=?", id);
+    var legacy = read(admin(get(path))).path("current");
+    assertThat(legacy.path("taskState").asText()).isEqualTo("FAILED");
+    assertThat(legacy.hasNonNull("differenceCount")).isFalse();
+    assertThat(tasks.selectById(id).getTaskState()).isEqualTo("RECEIVED");
+    verify(client, times(2)).verify(any());
+  }
+
+  @Test
   void savedSingleUnknownGroupIsProjectedUsingRequestAndPlmWithoutRewritingOrRefetching() throws Exception {
     String drawing = key + "-DRAW-MX";
     var body = DrawingVerificationFixtures.drawing("single-unknown-" + UUID.randomUUID(), drawing,

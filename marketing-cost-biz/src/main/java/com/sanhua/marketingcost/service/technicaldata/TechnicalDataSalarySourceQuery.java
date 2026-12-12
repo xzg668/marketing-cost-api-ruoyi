@@ -53,11 +53,16 @@ public class TechnicalDataSalarySourceQuery {
 
   public TechnicalDataSalaryCmsSource requireReference(QuoteTechTask task, QuoteTechProduct product,
       String code, String fingerprint, String entryMode) {
+    var source = currentReference(task, product, code, entryMode);
+    if (!Objects.equals(source.fingerprint(), fingerprint)) throw new TechnicalDataTaskException(
+        TechnicalDataTaskErrorCode.VERSION_CONFLICT, "CMS 工资来源已变化，请重新查询；本次选择仍保留");
+    return source;
+  }
+
+  TechnicalDataSalaryCmsSource currentReference(QuoteTechTask task, QuoteTechProduct product, String code, String entryMode) {
     if (code == null || code.isBlank() || code.trim().length() > 64) throw new IllegalArgumentException("请选择工资参考成品");
     var source = references(task, product, List.of(code.trim()), entryMode).getFirst();
     if (!source.issues().isEmpty()) throw new IllegalArgumentException(String.join("；", source.issues()));
-    if (!Objects.equals(source.fingerprint(), fingerprint)) throw new TechnicalDataTaskException(
-        TechnicalDataTaskErrorCode.VERSION_CONFLICT, "CMS 工资来源已变化，请重新查询；本次选择仍保留");
     return source;
   }
 

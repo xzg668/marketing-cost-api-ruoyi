@@ -38,6 +38,8 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   @Autowired com.sanhua.marketingcost.service.impl.TechnicalPriceSourceResolverImpl priceCalculator;
   @Autowired com.sanhua.marketingcost.mapper.PriceFixedItemMapper fixed;
   @Autowired com.sanhua.marketingcost.mapper.PriceLinkedItemMapper linked;
+  @Autowired com.sanhua.marketingcost.mapper.PriceVariableBindingMapper bindings;
+  @Autowired com.sanhua.marketingcost.integration.oa.OaMessageCodec messages;
   @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
   @Autowired com.sanhua.marketingcost.mapper.MaterialMasterRawMapper materials;
@@ -362,14 +364,26 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     jdbc.update("INSERT INTO oa_form(oa_no,business_unit_type) VALUES(?,?)",task.getOaNo(),"COMMERCIAL");
     var original=new PriceLinkedItem(); original.setMaterialCode("REFERENCE-"+material); original.setBusinessUnitType("COMMERCIAL");
     original.setPricingMonth("2026-09"); original.setFormulaExpr("[process_fee]"); original.setProcessFee(new BigDecimal("99"));
-    original.setEffectiveFrom(java.time.LocalDate.of(2026,9,1)); original.setTaxIncluded(0); original.setUnit("只"); original.setSupplierName("原供应商"); original.setDeleted(0); linked.insert(original);
-    var reference=new TechnicalDataPriceReference(original.getId(),original.getMaterialCode(),"原料","型号","只","210","COMMERCIAL","2026-09",
-        "[process_fee]","加工费",null,0,"原供应商",null,"reference",List.of());
-    when(references.require(any(),eq(original.getId()),eq("reference"))).thenReturn(reference);
+    original.setEffectiveFrom(java.time.LocalDate.of(2026,9,1)); original.setTaxIncluded(0); original.setUnit("只"); original.setSupplierName("原供应商"); original.setDeleted(0);
+    original.setRuleStatus("ACTIVE"); original.setOrgCode("210"); linked.insert(original);
+    var actualReferences = new TechnicalDataPriceReferences(linked, messages, bindings);
+    var reference = actualReferences.search(task, "CODE", original.getMaterialCode()).getFirst();
+    when(references.require(any(), eq(original.getId()), eq(reference.fingerprint()))).thenAnswer(call ->
+        actualReferences.require(task, original.getId(), reference.fingerprint()));
+    doAnswer(call -> { actualReferences.verifySaved(task, call.getArgument(1)); return null; })
+        .when(references).verifySaved(any(), any());
     var request=input("REFERENCE",0); var input=request.getItems().getFirst();
-    input.setReferenceId(original.getId()); input.setReferenceFingerprint("reference");
+    input.setReferenceId(original.getId()); input.setReferenceFingerprint(reference.fingerprint());
     input.setParameters(new TechnicalDataSupplementContent.PriceParameters(null,null,null,new BigDecimal("12"),null,"元/只"));
-    var approved=approve(service.save(productId,request,WANG));
+    var saved=service.save(productId,request,WANG);
+    var draft = repository.findVersion(saved.versionId()).orElseThrow();
+    original.setMaterialName("原料显示名已更新"); linked.updateById(original);
+    assertThatThrownBy(() -> actualReferences.require(task, original.getId(), reference.fingerprint())).hasMessageContaining("已变化");
+    assertThat(service.validateCurrent(product, draft)).isEmpty();
+    original.setFormulaExpr("[process_fee] + 1"); linked.updateById(original);
+    assertThat(service.validateCurrent(product, draft)).anyMatch(issue -> issue.contains("参考公式已变化"));
+    original.setFormulaExpr("[process_fee]"); linked.updateById(original);
+    var approved=approve(saved);
     var status=publication.statuses(approved).getFirst();
     assertThat(status.status()).withFailMessage(status.message()).isEqualTo("WAIT_FINANCE");
     var published=linked.selectList(com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery(PriceLinkedItem.class).eq(PriceLinkedItem::getTechnicalVersionId,approved.getId())).getFirst();

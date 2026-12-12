@@ -66,7 +66,7 @@ public class ElectronicDrawingManufacturingInputs {
       };
       if (netG.signum() <= 0 || grossG.compareTo(netG) < 0)
         throw new IllegalArgumentException("图库制造件重量不完整或毛重小于净重：" + original.getDrawingCode());
-      var mapping = scraps.listMappings(raw.getMaterialCode(), context.businessUnitType()).stream()
+      var mapping = scraps.listMappings(raw.getMaterialCode(), context.businessUnitType(), context.accountingMonth()).stream()
           .map(row -> new ManufacturingScrap(row.getScrapCode(), row.getScrapName(), row.getScrapUnit())).toList();
       var confirmation = mapping.isEmpty()
           ? noScrap.findEffective(raw.getMaterialCode(), context.accountingMonth(), context.businessUnitType()) : null;

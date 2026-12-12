@@ -14,6 +14,7 @@ public interface ProductPropertyService {
       String businessDivision,
       String productCode,
       String productName,
+      String productModel,
       String productAttr,
       String businessUnitType,
       int page,

@@ -142,6 +142,21 @@ class TechnicalDataActorTest {
     assertThat(actor("technical:data:admin:operate").admin()).isFalse();
   }
 
+  @Test void assignedDirectSubmissionRequiresLocalModeAndTheAdminAccount() {
+    var task = new QuoteTechTask();
+    task.setActiveFlag(1);
+    task.setTaskStatus("IN_PROGRESS");
+    task.setExternalTaskStatus("PUBLISHED");
+    task.setAssigneeUserId(101L);
+    var localAdmin = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin"), null, "admin", true);
+    var localTechnician = new TechnicalDataActor(101L, "技术员", Set.of("technical:data:task:edit"), null, "tech", true);
+    assertThat(localAdmin.canSubmitAssignedDirect(task)).isTrue();
+    assertThat(admin().canSubmitAssignedDirect(task)).isFalse();
+    assertThat(localTechnician.canSubmitAssignedDirect(task)).isFalse();
+    task.setTaskStatus("SUBMITTED");
+    assertThat(localAdmin.canSubmitAssignedDirect(task)).isFalse();
+  }
+
   private TechnicalDataActor admin() {
     return new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
   }

@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.service.SysUserService;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -14,6 +15,8 @@ import org.springframework.util.StringUtils;
 @Component
 public class SecurityTechnicalDataActorProvider implements TechnicalDataActorProvider {
   private final SysUserService userService;
+  @Value("${quote.technical-data.local-assigned-admin-direct:false}")
+  private boolean localAssignedDirectEnabled;
 
   public SecurityTechnicalDataActorProvider(SysUserService userService) {
     this.userService = userService;
@@ -37,7 +40,7 @@ public class SecurityTechnicalDataActorProvider implements TechnicalDataActorPro
         .map(authority -> authority.getAuthority())
         .collect(Collectors.toUnmodifiableSet());
     return new TechnicalDataActor(
-        user.getUserId(), name, authorities, null, user.getUserName());
+        user.getUserId(), name, authorities, null, user.getUserName(), localAssignedDirectEnabled);
   }
 
   private SysUser resolveUser(Authentication authentication) {

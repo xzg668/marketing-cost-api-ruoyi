@@ -3,6 +3,9 @@ package com.sanhua.marketingcost.service.impl;
 import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
+import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.service.CostInputRevisionService;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
@@ -89,6 +92,62 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
           + " AND n.shape_resolution_source='QUOTATION_SELECTION'"
           + " AND n.effective_material_shape='PURCHASE' LIMIT 1";
 
+  // 旧计价树按批次冻结。重建以后仍可识别同一来源曾经重复计价，连续核算的输入修订保持稳定。
+  static final String DRAWING_PURCHASE_SCOPE_SQL = """
+      SELECT 1 FROM lp_quote_costing_workspace w
+      JOIN lp_quote_effective_bom_node root ON root.build_batch_id=w.current_bom_build_batch_id
+        AND root.node_level=0 AND root.source_bom_type='E_DRAWING'
+      JOIN lp_quote_effective_bom_node upper_row ON upper_row.top_product_code=root.top_product_code
+        AND upper_row.cost_period_month=root.cost_period_month AND upper_row.price_org_code=root.price_org_code
+        AND upper_row.source_bom_batch_id=root.source_bom_batch_id AND upper_row.source_bom_type='E_DRAWING'
+        AND upper_row.effective_material_shape='PURCHASE' AND upper_row.node_key LIKE 'SOURCE:E_DRAWING|%'
+      JOIN lp_quote_effective_bom_node lower_row ON lower_row.build_batch_id=upper_row.build_batch_id
+        AND lower_row.material_code=upper_row.material_code AND lower_row.price_org_code=upper_row.price_org_code
+        AND lower_row.qty_per_top=upper_row.qty_per_top AND lower_row.node_level>upper_row.node_level
+        AND lower_row.source_bom_type='E_DRAWING' AND lower_row.effective_material_shape='PURCHASE'
+      JOIN lp_quote_effective_bom_node make_node ON make_node.build_batch_id=lower_row.build_batch_id
+        AND make_node.effective_material_shape='MANUFACTURE' AND make_node.node_level>=upper_row.node_level
+        AND make_node.node_level<lower_row.node_level
+        AND LEFT(lower_row.node_path,CHAR_LENGTH(make_node.node_path))=make_node.node_path
+      JOIN lp_quote_effective_bom_node parent ON parent.build_batch_id=upper_row.build_batch_id
+        AND parent.node_key=upper_row.parent_node_key
+        AND LEFT(make_node.node_path,CHAR_LENGTH(parent.node_path))=parent.node_path
+      WHERE w.oa_form_item_id=? AND w.period_month=? AND upper_row.qty_per_top>0
+        AND upper_row.material_code<>''
+      LIMIT 1
+      """;
+
+  static final String DRAWING_REMOVALS_SQL = """
+      SELECT id FROM lp_business_change_log WHERE biz_domain='QUOTE_BOM' AND biz_type='DRAWING_PURCHASE_REMOVAL'
+        AND biz_id=? AND oa_no=? AND SUBSTRING_INDEX(before_value,'|',1)=? ORDER BY id
+      """;
+
+  static final String DRAWING_DRAFT_REMOVAL_SCOPE_SQL = """
+      SELECT 1 FROM lp_business_change_log WHERE biz_domain='QUOTE_BOM' AND biz_type='DRAWING_PURCHASE_REMOVAL'
+        AND biz_id=? AND oa_no=? AND before_value LIKE CONCAT(?, '|', ?, '|ED!_DRAFT:%') ESCAPE '!'
+      LIMIT 1
+      """;
+
+  static final String DRAWING_MANUFACTURE_SCOPE_SQL = """
+      SELECT 1 FROM lp_quote_costing_workspace w
+      JOIN lp_quote_effective_bom_node root ON root.build_batch_id=w.current_bom_build_batch_id
+        AND root.node_level=0 AND root.source_bom_type='E_DRAWING'
+      JOIN lp_quote_effective_bom_node upper_row ON upper_row.top_product_code=root.top_product_code
+        AND upper_row.cost_period_month=root.cost_period_month AND upper_row.price_org_code=root.price_org_code
+        AND upper_row.source_bom_batch_id=root.source_bom_batch_id AND upper_row.source_bom_type='E_DRAWING'
+        AND upper_row.effective_material_shape='MANUFACTURE' AND upper_row.node_key LIKE 'SOURCE:E_DRAWING|%'
+      JOIN lp_quote_effective_bom_node assembly ON assembly.build_batch_id=upper_row.build_batch_id
+        AND assembly.parent_node_key=upper_row.parent_node_key AND assembly.effective_material_shape='MANUFACTURE'
+        AND assembly.node_key<>upper_row.node_key AND assembly.source_bom_type='E_DRAWING'
+      JOIN lp_quote_effective_bom_node lower_row ON lower_row.build_batch_id=assembly.build_batch_id
+        AND lower_row.parent_node_key=assembly.node_key AND lower_row.node_key LIKE 'SOURCE:U9_EXPANDED|%'
+        AND lower_row.material_code=upper_row.material_code AND lower_row.price_org_code=upper_row.price_org_code
+        AND lower_row.qty_per_top=upper_row.qty_per_top AND lower_row.effective_material_shape='MANUFACTURE'
+        AND lower_row.source_bom_type='E_DRAWING'
+      WHERE w.oa_form_item_id=? AND w.period_month=? AND upper_row.qty_per_top>0
+      LIMIT 1
+      """;
+
   // 这些表按料号定价。其他产品的补价不应使本产品的成本版本失效。
   private static final List<String> MATERIAL_PRICE_TABLES =
       List.of(
@@ -157,6 +216,8 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
   private com.sanhua.marketingcost.service.costing.OemProductConfigStore oemProducts;
   @Autowired(required=false)
   private NetLossRateQuery netLossRates;
+  @Autowired
+  private MaterialMasterRawMapper propertyMaterials;
 
   @Autowired
   public CostInputRevisionServiceImpl(
@@ -263,6 +324,12 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "makePartWeightPolicy", "U9_BOM_WEIGHT_SINGLE_OR_CMS_MATCH_V6");
     append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
+    if (!com.sanhua.marketingcost.util.QuoteProductIdentityUtils.hasFormalMaterialNo(item)
+        && org.springframework.util.StringUtils.hasText(item.getSunlModel())) {
+      append(canonical, "productPropertyModelPolicy", "ANNUAL_MODEL_COEFFICIENT_V1");
+    } else {
+      appendPropertyFallbackRevision(canonical, form, item);
+    }
     appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
@@ -305,6 +372,32 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     if (!jdbcTemplate.queryForList(PURCHASE_LAYER_SCRAP_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "purchaseLayerScrapPolicy", "SOLE_QUOTATION_PURCHASE_NO_PROCESSING_RECOVERY_V1");
     }
+    if (!jdbcTemplate.queryForList("""
+        SELECT 1 FROM lp_bom_costing_row b
+        JOIN lp_bom_costing_row_source_ref s ON s.costing_row_id=b.id
+        JOIN lp_bom_raw_hierarchy h ON h.id=s.source_raw_hierarchy_id
+        WHERE b.oa_form_item_id=? AND b.period_month=? AND b.unit='卷'
+          AND h.source_line_key LIKE 'E_DRAWING|%' LIMIT 1
+        """, item.getId(), pricingMonth).isEmpty()) {
+      append(canonical, "drawingReelUsagePolicy", "U9_DIRECT_PARENT_ISSUE_PER_BASE_V1");
+    }
+    if (!jdbcTemplate.queryForList(DRAWING_PURCHASE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
+      append(canonical, "drawingPurchaseWithinManufacture", "FINANCE_REMOVES_SELECTED_OCCURRENCE_V1");
+    }
+    var drawingRemovals = jdbcTemplate.queryForList(DRAWING_REMOVALS_SQL, item.getId(), form.getOaNo(), pricingMonth);
+    if (!drawingRemovals.isEmpty()) {
+      append(canonical, "drawingPurchaseRemovalsSameCompositionV2", drawingRemovals);
+      String priceOrg = MaterialOrganization.quoteDataForQuoteProduct(form.getProcessCode(), form.getOaNo(),
+          item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), productCode).priceOrgCode();
+      if (!jdbcTemplate.queryForList(DRAWING_DRAFT_REMOVAL_SCOPE_SQL, item.getId(), form.getOaNo(),
+          pricingMonth, priceOrg).isEmpty()) {
+        // 旧程序发布图库时可能遗漏草稿删除。下次核算不能沿用当时的准备价和成功结果。
+        append(canonical, "drawingPurchaseRemovalDraftPublication", "V1");
+      }
+    }
+    if (!jdbcTemplate.queryForList(DRAWING_MANUFACTURE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
+      append(canonical, "drawingManufactureWithinAssembly", "MATCH_FULL_BRANCH_V1");
+    }
     var partCostRules = jdbcTemplate.queryForList(
         "SELECT id,revision,product_code,part_code,part_model,shape,manufacture_rate FROM lp_product_part_cost_rule"
             + " WHERE business_unit_type=? AND product_code=? ORDER BY id",
@@ -344,6 +437,39 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     appendForm(canonical, form);
     appendItem(canonical, item);
     return sha256(canonical.toString());
+  }
+
+  static final String PROPERTY_FALLBACK_SQL = """
+      SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM lp_product_property
+          WHERE business_unit_type=? AND property_year=? AND product_code=?)
+        AND (EXISTS (SELECT 1 FROM lp_product_property
+          WHERE business_unit_type=? AND property_year=? AND product_code=?)
+          OR EXISTS (SELECT 1 FROM lp_product_property
+          WHERE business_unit_type=? AND property_year=? AND product_model=?))
+      """;
+
+  // 仅新增匹配路径可能生效的产品需要在下次核算时放弃旧结果复用。
+  private void appendPropertyFallbackRevision(StringBuilder canonical, OaForm form, OaFormItem item) {
+    if (propertyMaterials == null || !StringUtils.hasText(item.getMaterialNo())) return;
+    String unit = StringUtils.hasText(item.getBusinessUnitType()) ? item.getBusinessUnitType() : form.getBusinessUnitType();
+    if (!StringUtils.hasText(unit)) return;
+    String product = item.getMaterialNo().trim();
+    String org;
+    try {
+      org = MaterialOrganization.quoteDataForQuoteProduct(form.getProcessCode(), form.getOaNo(),
+          item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), product).materialOrganizationCode();
+    } catch (IllegalArgumentException missingOrganization) {
+      // 与净损失率一致，缺失组织时交由核算入口校验。
+      return;
+    }
+    var codes = ProductPropertyCoefficients.lookupCodes(product, propertyMaterials.selectActiveBareCode(product, org));
+    String model = StringUtils.hasText(item.getSunlModel()) ? item.getSunlModel().trim() : null;
+    if (codes.size() == 1 && model == null) return;
+    int year = java.time.Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+    if (!jdbcTemplate.queryForList(PROPERTY_FALLBACK_SQL, unit, year, codes.getFirst(),
+        unit, year, product, unit, year, model).isEmpty()) {
+      append(canonical, "productPropertyFallback", List.of("BARE_FINISHED_MODEL_V1", year, codes.getFirst()));
+    }
   }
 
   private void appendBomNetLossRevision(StringBuilder canonical, OaForm form, OaFormItem item, String month) {
@@ -522,7 +648,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     if (!legacyRuleIds.isEmpty() || legacyRange) append(canonical, "legacyInputs", inputs.legacyFormula(unit, month, legacyRuleIds));
     var scrapCodes = new TreeSet<String>(materials);
     // Both ordinary legacy formulas and MAKE use these material-to-scrap dependencies.
-    var dependencies = inputs.scrapDependencies(unit, materials);
+    var dependencies = inputs.scrapDependencies(unit, month, materials);
     append(canonical, "scrapMappings", dependencies.revision());
     scrapCodes.addAll(dependencies.materialCodes());
     // No BOM/preparation scope means all inquiry sources must remain observable;

@@ -3,9 +3,13 @@ package com.sanhua.marketingcost.service.ingest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.sanhua.marketingcost.dto.ingest.QuoteCostResultHistoryResponse;
 import com.sanhua.marketingcost.dto.ingest.QuoteMonthlyCostResultDetailResponse;
 import com.sanhua.marketingcost.entity.MonthlyRepriceBatch;
@@ -26,6 +30,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -114,6 +119,49 @@ class QuoteCostResultHistoryServiceImplTest {
     assertThat(rows).extracting("versionId").containsExactly(9L, 8L, 7L);
     assertThat(rows).extracting("resultTypeLabel")
         .containsExactly("报价重新核算结果", "报价重新核算结果", "原报价结果");
+  }
+
+  @Test
+  void queriesTheExactSavedLineEvenWhenCostingResolvesAModelToAnotherMaterialCode() {
+    OaFormItem modelOnly = item();
+    modelOnly.setMaterialNo(null);
+    modelOnly.setSunlModel("S211AL-300M2-01");
+    when(itemMapper.selectById(9L)).thenReturn(modelOnly);
+    TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), QuoteCostRunVersion.class);
+
+    QuoteCostRunVersion saved = quoteVersion();
+    saved.setProductCode("1053100052587");
+    when(versionMapper.selectList(any())).thenAnswer(call -> {
+      Wrapper<?> query = call.getArgument(0);
+      assertThat(query.getSqlSegment()).contains("oa_form_item_id =", "OR product_code =");
+      return List.of(saved);
+    });
+    var results = service.listHistory(form().getOaNo(), 9L).getResults();
+    assertThat(results).extracting("versionId").containsExactly(saved.getId());
+
+    when(itemMapper.selectCount(any())).thenReturn(2L);
+    doAnswer(call -> {
+      Wrapper<?> query = call.getArgument(0);
+      assertThat(query.getSqlSegment()).contains("oa_form_item_id =").doesNotContain("product_code =");
+      return List.of(saved);
+    }).when(versionMapper).selectList(any());
+    assertThat(service.listHistory(form().getOaNo(), 9L).getResults())
+        .extracting("versionId").containsExactly(saved.getId());
+  }
+
+  @Test
+  void readsSavedHistoryWhenSpecificationIsTheOnlyQuoteProductIdentity() {
+    OaFormItem specificationOnly = item();
+    specificationOnly.setMaterialNo(null);
+    specificationOnly.setSpec("050~060 卷宽");
+    when(itemMapper.selectById(9L)).thenReturn(specificationOnly);
+    QuoteCostRunVersion saved = quoteVersion();
+    when(versionMapper.selectList(any())).thenReturn(List.of(saved));
+
+    var result = service.listHistory(form().getOaNo(), 9L);
+
+    assertThat(result.getProductCode()).isEqualTo("SPEC:050~060 卷宽");
+    assertThat(result.getResults()).extracting("versionId").containsExactly(saved.getId());
   }
 
   @Test

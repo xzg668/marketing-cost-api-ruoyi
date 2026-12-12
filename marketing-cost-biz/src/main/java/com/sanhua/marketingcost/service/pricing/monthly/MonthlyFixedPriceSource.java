@@ -33,8 +33,15 @@ public final class MonthlyFixedPriceSource {
   Candidates readLegacyProcessingFees(Context context, Set<MonthlyPriceRequest> requests) {
     return read(context,requests,null,true,true);
   }
+  Candidates collectPurchaseQuotes(Context context, Set<MonthlyPriceRequest> requests, MonthlyPurchaseQuotes quotes) {
+    return read(context, requests, null, false, false, quotes);
+  }
   private Candidates read(Context context,Set<MonthlyPriceRequest> requests,Boolean currentOnly,
       boolean processingFee,boolean allowExpiredFee){
+    return read(context, requests, currentOnly, processingFee, allowExpiredFee, null);
+  }
+  private Candidates read(Context context,Set<MonthlyPriceRequest> requests,Boolean currentOnly,
+      boolean processingFee,boolean allowExpiredFee,MonthlyPurchaseQuotes quotes){
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();
     var groups=new TreeMap<String,Map<String,List<MonthlyPriceRequest>>>();
     for(var request:requests){
@@ -66,22 +73,30 @@ public final class MonthlyFixedPriceSource {
           try{
             String requested=SupplierSupplyRatioNormalizeUtils.normalizeToNull(request.family().requestedSupplierCode());
             var scoped=requested==null?candidates:candidates.stream().filter(row->requested.equals(SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode()))).toList();
+            if (quotes != null) {
+              var asOf = context.priceAsOfTime().toLocalDate();
+              scoped = scoped.stream().filter(row -> row.getEffectiveFrom() == null || !row.getEffectiveFrom().isAfter(asOf))
+                  .filter(row -> row.getUnit() == null || request.family().unit().equals(row.getUnit().strip())).toList();
+            }
             var preferred=SupplyPriceDatePolicy.preferCurrentOrLatestPeriod(scoped,context.priceAsOfTime().toLocalDate(),PriceFixedItem::getEffectiveFrom,PriceFixedItem::getEffectiveTo);
-            preferred=SupplierRatioPricePolicy.forPrimarySupplier(preferred,ratios.getOrDefault(code,List.of()),PriceFixedItem::getSupplierCode,PriceFixedItem::getSupplierName);
+            var actualRatios=ratios.getOrDefault(code,List.of());
+            if (quotes != null) {
+              collectQuotes(request, quotes, preferred, actualRatios);
+              continue;
+            }
+            preferred=SupplierRatioPricePolicy.forPrimarySupplier(preferred,actualRatios,PriceFixedItem::getSupplierCode,PriceFixedItem::getSupplierName);
             var versions=versions(preferred);
             if(versions.isEmpty())continue;
             var active=List.copyOf(versions.values());for(var row:active)validateBasis(request,row);
             var supplierCandidates=versions.entrySet().stream().map(entry->new SupplierPriceCandidate(entry.getKey(),entry.getKey(),entry.getValue().getSupplierName(),entry.getValue().getFixedPrice(),entry.getValue().getEffectiveFrom(),entry.getValue().getEffectiveTo())).toList();
-            var scope=scope(context,organization.getKey(),code);var actualRatios=ratios.getOrDefault(code,List.of());
+            var scope=scope(context,organization.getKey(),code);
             var selected=suppliers.selectPrepared(scope,supplierCandidates,actualRatios,decisions.get(SupplierPriceSelectionService.scopeKey(scope)),context.supplierReviews());
             if(selected.review()!=null)context.supplierReviews().forOrganization(request.priceOrgCode()).add(selected.review());
             if(selected.candidate()==null){problems.put(request,new Problem(SupplierPriceSelectionService.NO_PRIMARY_SUPPLIER_PRICE.equals(selected.rule())?Failure.MISSING:Failure.WAITING,selected.message()));continue;}
             var chosen=versions.get(selected.candidate().key());
-            var snapshot=new Snapshot(1,"PURCHASE_FIXED",new Source(chosen,active,actualRatios,selected.rule()),new Basis(request.family().unit(),"CNY",request.family().taxBasis(),"IDENTITY","EXISTING_CNY_COST_PRICE_CONTRACT","IDENTITY"));
-            var fact=PriceFact.normal(chosen.getFixedPrice(),SourceEvidence.ofJson(codec.unwrap(codec.encode(snapshot))),Set.of());
-            if(selected.review()!=null)context.supplierReviews().forOrganization(request.priceOrgCode()).add(selected.review(),fact.evidence().sha256());
-            var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),QuantityInterval.all(),ConditionDomain.any()));
-            values.put(request,new Candidate(new Selection(null,coverage,fact),null));
+            var candidate = candidate(request, chosen, active, actualRatios, selected.rule());
+            if(selected.review()!=null)context.supplierReviews().forOrganization(request.priceOrgCode()).add(selected.review(),candidate.selection().fact().evidence().sha256());
+            values.put(request,candidate);
           }catch(IllegalArgumentException | IllegalStateException invalid){problems.put(request,new Problem(Failure.INVALID_INPUT,"固定采购来源无效："+invalid.getMessage()));}
         }
       }
@@ -89,6 +104,31 @@ public final class MonthlyFixedPriceSource {
     for(var request:requests) if(!values.containsKey(request))
       problems.putIfAbsent(request,new Problem(Failure.MISSING,"没有适用的固定采购价格"));
     return new Candidates(values,problems);
+  }
+
+  private void collectQuotes(MonthlyPriceRequest request, MonthlyPurchaseQuotes quotes,
+      List<PriceFixedItem> rows, List<SupplierSupplyRatio> ratios) {
+    var applicable = versions(rows);
+    for (var row : applicable.values()) validateBasis(request, row);
+    for (var entry : applicable.entrySet()) {
+      var row = entry.getValue();
+      var supplier = new SupplierPriceCandidate(entry.getKey(), entry.getKey(), row.getSupplierName(),
+          row.getFixedPrice(), row.getEffectiveFrom(), row.getEffectiveTo());
+      quotes.add(request, new MonthlyPurchaseQuotes.Quote(MonthlyPurchaseQuotes.Source.FIXED, supplier,
+          PurchasePriceApproval.parse(row.getRemark()),
+          candidate(request, row, List.of(row), ratios, "SINGLE")), ratios);
+    }
+  }
+
+  private Candidate candidate(MonthlyPriceRequest request, PriceFixedItem chosen, List<PriceFixedItem> candidates,
+      List<SupplierSupplyRatio> ratios, String rule) {
+    var snapshot = new Snapshot(1, "PURCHASE_FIXED", new Source(chosen, candidates, ratios, rule),
+        new Basis(request.family().unit(), "CNY", request.family().taxBasis(), "IDENTITY",
+            "EXISTING_CNY_COST_PRICE_CONTRACT", "IDENTITY"));
+    var fact = PriceFact.normal(chosen.getFixedPrice(), SourceEvidence.ofJson(codec.unwrap(codec.encode(snapshot))), Set.of());
+    var coverage = MonthlyPriceApplicability.of(new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),
+        QuantityInterval.all(), ConditionDomain.any()));
+    return new Candidate(new Selection(null, coverage, fact), null);
   }
   private static boolean isSrmContract(PriceFixedItem row, Context context, MonthlyPriceRequest request,
       boolean allowExpired) {

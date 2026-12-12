@@ -233,6 +233,52 @@ class TechnicalDataSourceCheckServiceTest {
     }
   }
 
+  @Test void modelOnlyPropertyCheckUsesAgreedCoefficientsAndPromptsForMissingOrConflictingData() {
+    var model = "MODEL";
+    var code = com.sanhua.marketingcost.util.QuoteProductIdentityUtils.resolveCostingCode(null, model, null);
+    var modelOnly = new QuoteBomReadContext(1L, 2L, "OA-1", "2026-09", "COMMERCIAL", code,
+        "产品", "SPEC", model, "210", "211", context.bomEffectiveDate(), context.scanAt());
+    assertThat(productMaterials.profile(modelOnly).reason()).contains("请补录产品属性对照表");
+    var standard = new com.sanhua.marketingcost.entity.ProductProperty();
+    standard.setId(1L);
+    standard.setProductAttr("标准品");
+    var nonstandard = new com.sanhua.marketingcost.entity.ProductProperty();
+    nonstandard.setId(2L);
+    nonstandard.setProductAttr("非标品");
+    when(propertyTable.findProductPropertiesByModel(eq(model), anyInt(), eq("COMMERCIAL")))
+        .thenReturn(List.of(standard, nonstandard));
+    when(propertyTable.findProductPropertyCoefficient(eq("标准品"), anyInt(), eq("COMMERCIAL")))
+        .thenReturn(java.math.BigDecimal.ONE);
+    when(propertyTable.findProductPropertyCoefficient(eq("非标品"), anyInt(), eq("COMMERCIAL")))
+        .thenReturn(new java.math.BigDecimal("1.05"));
+    assertThat(productMaterials.profile(modelOnly).reason()).contains("系数不一致", "请补录产品属性对照表");
+    when(propertyTable.findProductPropertyCoefficient(eq("非标品"), anyInt(), eq("COMMERCIAL")))
+        .thenReturn(new java.math.BigDecimal("1.00"));
+    assertThat(productMaterials.profile(modelOnly).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    when(propertyTable.findProductPropertyCoefficient(eq("非标品"), anyInt(), eq("COMMERCIAL")))
+        .thenReturn(new java.math.BigDecimal("1.05"));
+    nonstandard.setEstimatedAnnualUsageWan(java.math.BigDecimal.TEN);
+    assertThat(productMaterials.profile(modelOnly).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    when(masters.selectActiveBareCode("PRODUCT", "211")).thenReturn("BODY");
+    assertThat(productMaterials.profile(context).reason()).contains("按型号 MODEL 匹配");
+    nonstandard.setEstimatedAnnualUsageWan(new BigDecimal("9.99"));
+    assertThat(productMaterials.profile(context).reason()).contains("系数不一致");
+  }
+
+  @Test void productProfileStopsAtTheFirstMaintainedCodeEvenWhenOtherCandidatesDisagree() {
+    when(masters.selectActiveBareCode("PRODUCT", "211")).thenReturn(" BODY ");
+    var finished = new ProductProperty();
+    finished.setProductAttr("非标品");
+    when(propertyTable.findProductProperty(eq("PRODUCT"), anyInt(), eq("COMMERCIAL"))).thenReturn(finished);
+    assertThat(productMaterials.profile(context).reason()).contains("非标品");
+    var bare = new ProductProperty();
+    bare.setProductAttr("标准品");
+    when(propertyTable.findProductProperty(eq("BODY"), anyInt(), eq("COMMERCIAL"))).thenReturn(bare);
+    assertThat(productMaterials.profile(context).reason()).contains("标准品");
+    verify(propertyTable, times(1)).findProductProperty(eq("PRODUCT"), anyInt(), eq("COMMERCIAL"));
+    verify(propertyTable, never()).findProductPropertiesByModel(anyString(), anyInt(), anyString());
+  }
+
   @Test void pendingPriceStillUsesTheActualCalculatorAndDoesNotPretendMissingPriceWasResolved() {
     when(prices.calculateForTechnical(any())).thenReturn(priceResult(List.of(), "READY"));
     var result = service.preview(context, workspace, java.util.Set.of(TechnicalDataModuleType.PRICE));

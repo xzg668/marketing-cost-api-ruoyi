@@ -121,7 +121,7 @@ class ElectronicDrawingProductLookupTest {
     item.setMaterialNo("MISSING");
     item.setSunlModel("MODEL");
     item.setSpec("SPEC");
-    assertThatThrownBy(() -> lookup.requireDrawing(context, null)).hasMessageContaining("未查到");
+    assertThat(lookup.requireDrawing(context, null)).isEqualTo("SPEC-MX");
     verify(materials).selectDrawingProductCandidates("MISSING", null, null, "COMMERCIAL");
     verifyNoMoreInteractions(materials);
   }
@@ -176,7 +176,7 @@ class ElectronicDrawingProductLookupTest {
     item.setSpec("SPEC");
     when(materials.selectDrawingProductCandidates(null, "MODEL", "SPEC", "COMMERCIAL"))
         .thenReturn(List.of(material("P1", "MODEL", null)));
-    assertThatThrownBy(() -> lookup.requireDrawing(context, null)).hasMessageContaining("未查到");
+    assertThat(lookup.requireDrawing(context, null)).isEqualTo("SPEC-MX");
     verify(materials, never()).selectDrawingProductCandidates(null, "MODEL", null, "COMMERCIAL");
   }
 
@@ -287,11 +287,30 @@ class ElectronicDrawingProductLookupTest {
   }
 
   @Test
-  void missingDrawingOnMatchedMasterDoesNotBecomeAModelFallback() {
+  void missingDrawingAndBlankSpecificationUseTheQuoteModelForDrawingOnly() {
     item().setSunlModel("MODEL");
     when(materials.selectDrawingProductCandidates(null, "MODEL", null, "COMMERCIAL"))
         .thenReturn(List.of(material("P1", "MODEL", null)));
-    assertThatThrownBy(() -> lookup.requireDrawing(context, null)).hasMessageContaining("未查到");
+    assertThat(lookup.requireDrawing(context, null)).isEqualTo("MODEL-MX");
+    assertThat(lookup.options(context)).isEmpty();
+  }
+
+  @Test
+  void newProductWithoutAnyCatalogEntryUsesItsSpecificationThenItsModel() {
+    var item = item();
+    item.setSunlModel("NEW-VALVE");
+    item.setSpec(" VALVE-SPEC-MX ");
+    assertThat(lookup.requireDrawing(context, null)).isEqualTo("VALVE-SPEC-MX");
+    item.setSpec(" ");
+    assertThat(lookup.requireDrawing(context, null)).isEqualTo("NEW-VALVE-MX");
+    assertThat(lookup.drawingOptions(context)).singleElement().satisfies(option ->
+        assertThat(option.materialNo()).isNull());
+    assertThat(lookup.options(context)).isEmpty();
+    assertThatThrownBy(() -> lookup.requireDrawing(context, "OTHER-MX")).hasMessageContaining("唯一图号");
+    assertThat(item.getMaterialNo()).isNull();
+    item.setSunlModel(null);
+    item.setSpec("ONLY-SPEC");
+    assertThat(lookup.requireDrawing(context, null)).isEqualTo("ONLY-SPEC-MX");
   }
 
   @Test

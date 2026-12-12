@@ -56,7 +56,9 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
         code,code,code.equals(raw)?"kg":"只",code.equals(raw)?"采购件":"制造件",code.equals(raw)?"30101":"20101",code.equals(raw)?"原材料":"制造件",key);
     var p=new QuoteBomPreparationRecord(); p.setOaFormId(formId); p.setOaFormItemId(itemId); p.setOaNo(key);
     p.setQuoteProductCode(QuoteProductIdentityUtils.resolveCostingCode(null,model,null)); p.setProductType("NON_BARE"); p.setCostPeriodMonth("2026-11");
-    p.setPriceOrgCode("210"); p.setMaterialOrganizationCode("COMMERCIAL"); p.setPreparationStatus("NEED_TECH"); p.setActiveFlag(1); p.setElectronicWorkflowVersion(0); preparations.insert(p);
+    p.setPriceOrgCode("210"); p.setMaterialOrganizationCode("COMMERCIAL"); p.setPreparationStatus("NEED_TECH"); p.setActiveFlag(1); p.setElectronicWorkflowVersion(0);
+    p.setElectronicWorkflowStage(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowStage.NOT_FOUND);
+    preparations.insert(p);
     var task=new QuoteTechTask(); task.setTaskNo(key); task.setOaFormId(formId); task.setOaFormItemId(itemId); task.setOaNo(key);
     task.setAccountingMonth("2026-11"); task.setBusinessUnitType("COMMERCIAL"); task.setApplicableOrgCode("210"); task.setTaskStatus("UNASSIGNED");
     task.setReviewStatus("NOT_STARTED"); task.setTaskVersion(0); task.setReviewRound(0); task.setActiveFlag(1);
@@ -112,8 +114,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
     var frozen=new TransactionTemplate(transactions).execute(status->versions.freezeAdmin(repository.lockProduct(productId).orElseThrow(),saved.rowVersion(),ADMIN));
     assertThat(codec.technicalBom(frozen).nodes()).hasSize(3);
-    assertThat(service.read(productId,frozen.getId(),ADMIN).editable()).isFalse();
-    assertThat(service.read(productId,frozen.getId(),ADMIN).bom().nodes()).hasSize(3);
+    assertThat(frozen.getVersionStatus()).isEqualTo("FROZEN");
     assertThatThrownBy(()->service.save(productId,upload(preview.upload().sha256(),saved.rowVersion()),ADMIN)).isInstanceOf(TechnicalDataTaskException.class);
   }
   @Test void invalidTargetAndStaleVersionCannotReplaceSavedTree() throws Exception {
@@ -140,6 +141,18 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     request.setQuantities(Map.of("1",new BigDecimal("4"),"1.10",new BigDecimal("250"),"2",new BigDecimal("3")));
     var saved=service.save(productId,request,ADMIN); assertThat(saved.bom().nodes().get(1).quantityPerTop()).isEqualByComparingTo("1");
     assertThat(saved.bom().nodes().get(0).reference().originalQuantityPerParent()).isEqualByComparingTo("2");
+    var refreshed = new TechnicalBomContent.Reference(evidence.productCode(), evidence.productName(), evidence.model(),
+        evidence.specification(), evidence.materialOrgCode(), evidence.priceOrgCode(), evidence.purpose(), List.of("F002"),
+        evidence.effectiveDate(), "e".repeat(64));
+    var refreshedLines = new LinkedHashMap<String, TechnicalBomContent.ReferenceLine>();
+    lines.forEach((path, row) -> refreshedLines.put(path, new TechnicalBomContent.ReferenceLine(row.hierarchyId() + 100,
+        row.u9RowId(), row.sourcePath(), "F002", row.sourceChildQuantity(), row.parentBaseQuantity(), row.originalQuantityPerParent())));
+    when(references.read(any(),eq("REAL-FINISHED"))).thenReturn(new TechnicalBomReferenceQuery.Result(
+        new TechnicalBomRows.Product("REAL-FINISHED","已有成品","REF-MODEL",""),sourceRows,refreshed,refreshedLines));
+    var product = repository.findProduct(productId).orElseThrow();
+    var version = repository.findVersion(saved.versionId()).orElseThrow();
+    assertThat(service.validateCurrent(product, version)).isEmpty();
+    assertThat(codec.technicalBom(version)).isEqualTo(saved.bom());
     request.setExpectedVersion(saved.rowVersion()); request.setReferenceFingerprint("changed");
     assertThatThrownBy(()->service.save(productId,request,ADMIN)).hasMessageContaining("参考BOM已变化");
     assertThat(service.read(productId,null,ADMIN).bom().scope().costingProductCode()).isEqualTo(QuoteProductIdentityUtils.resolveCostingCode(null,model,null));

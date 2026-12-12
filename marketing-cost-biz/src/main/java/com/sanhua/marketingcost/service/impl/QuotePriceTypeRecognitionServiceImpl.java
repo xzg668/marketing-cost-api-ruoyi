@@ -261,16 +261,12 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     }
     Map<Long, List<BomCostingRowSubRef>> rollupChildrenByRowId =
         loadSpecialRollupChildren(plans);
-    List<MakePartPriceCalcRow> makePartStructureRows = List.of();
-    if (plans.stream()
-        .anyMatch(
-            plan ->
-                PricePrepareItemClassifierImpl.ITEM_TYPE_MAKE_PART.equals(plan.getItemType())
-                    && !isSpecialRollupParent(plan))) {
-      makePartStructureRows =
-          makePartPriceGenerationService.previewStructureByOa(
-              scope.oaNo(), scope.businessUnitType(), scope.periodMonth());
-    }
+    var makeParents = plans.stream()
+        .filter(plan -> PricePrepareItemClassifierImpl.ITEM_TYPE_MAKE_PART.equals(plan.getItemType())
+            && !isSpecialRollupParent(plan))
+        .map(PricePreparePlanItem::getBomRow).toList();
+    var structures = makeParents.isEmpty() ? Map.<BomCostingRow, List<MakePartPriceCalcRow>>of()
+        : makePartPriceGenerationService.previewStructureForRows(makeParents, scope.businessUnitType(), scope.periodMonth());
     List<QuotePriceTypeRecognitionRow> result = new ArrayList<>();
     for (PricePreparePlanItem plan : plans) {
       String type = trimToNull(plan.getItemType());
@@ -281,7 +277,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
             makeParentRow(
                 scope,
                 plan,
-                makePartStructureRows,
+                structures.getOrDefault(plan.getBomRow(), List.of()),
                 plan.getBomRow().getCurrentSubRefs() != null ? plan.getBomRow().getCurrentSubRefs()
                     : rollupChildrenByRowId.getOrDefault(plan.getBomRowId(), List.of())));
       } else {
@@ -423,20 +419,13 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     }
     BomCostingRow row = plan.getBomRow();
     QuotePriceTypeRecognitionRow parent = parentRow(row, OBJECT_MAKE_PARENT, plan.getMaterialCode(), plan.getMaterialName());
-    List<MakePartPriceCalcRow> calcRows =
-        (structureRows == null ? List.<MakePartPriceCalcRow>of() : structureRows).stream()
-            .filter(
-                calcRow ->
-                    plan.getMaterialCode() != null
-                        && plan.getMaterialCode().equals(calcRow.getParentMaterialNo()))
-            .toList();
-    if (calcRows.isEmpty()) {
+    if (structureRows.isEmpty()) {
       parent.setTypeStatus(STATUS_CHILD_GAP);
       parent.setMessage("缺制造件价格生成结果，无法展开原材料/废料");
       return parent;
     }
     Map<String, QuotePriceTypeRecognitionRow> children = new LinkedHashMap<>();
-    for (MakePartPriceCalcRow calcRow : calcRows) {
+    for (MakePartPriceCalcRow calcRow : structureRows) {
       String rawCode = trimToNull(calcRow.getChildMaterialNo());
       if (rawCode != null) {
         children.putIfAbsent(
@@ -517,7 +506,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
               plan.getBomRowId(),
               raw.quantity(row.getQtyPerTop())));
       List<MaterialScrapRef> mappings =
-          makePartScrapMappingService.listMappings(raw.materialCode, scope.businessUnitType());
+          makePartScrapMappingService.listMappings(raw.materialCode, scope.businessUnitType(), scope.periodMonth());
       for (MaterialScrapRef mapping :
           mappings == null ? List.<MaterialScrapRef>of() : mappings) {
         String scrapCode = trimToNull(mapping == null ? null : mapping.getScrapCode());

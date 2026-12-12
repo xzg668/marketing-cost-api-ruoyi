@@ -62,6 +62,22 @@ class OaQuotationIntegrationTest extends BomMapperTestBase {
   @SpyBean OaMessageRepository repository;
   @Autowired com.sanhua.marketingcost.integration.oa.workflow.OaTechnicalReturnClient returnClient;
 
+  @Test void mainDataNodePersistsOnReceiveAndChangesOnRevisionOfTheSameFlow() throws Exception {
+    var source = request(1);
+    var main = source.withObject("/mainData");
+    main.put("rejectNodeid", "1313853632869564681");
+    var receipt = service.receive(PEER, source.toString());
+    long formId = receipt.at("/data/quoteId").asLong();
+    String query = "SELECT reject_to_node_id FROM lp_oa_quote_document WHERE oa_form_id=?";
+    assertThat(jdbc.queryForObject(query, String.class, formId)).isEqualTo("1313853632869564681");
+    main.put("rejectNodeid", "000024");
+    service.receive(PEER, source.toString());
+    assertThat(jdbc.queryForObject(query, String.class, formId)).isEqualTo("000024");
+    main.remove("rejectNodeid");
+    service.receive(PEER, source.toString());
+    assertThat(jdbc.queryForObject(query, String.class, formId)).isEqualTo("000024");
+  }
+
   @Test void rejectionNodeCanBeAddedAndUpdatedOnTheSameWorkflow() throws Exception {
     var source = request(1);
     var response = http.perform(post(URL).header("Authorization", TOKEN)

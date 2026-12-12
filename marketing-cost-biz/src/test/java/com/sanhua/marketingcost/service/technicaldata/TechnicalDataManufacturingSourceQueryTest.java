@@ -11,6 +11,8 @@ import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingMatchRules;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingMaterialMatcher;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceNodeRepository;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.*;
@@ -27,11 +29,12 @@ class TechnicalDataManufacturingSourceQueryTest {
   private final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
   private final ElectronicDrawingU9SubBomPort u9 = mock(ElectronicDrawingU9SubBomPort.class);
   private final QuoteBomSupplementVersionMapper versions = mock(QuoteBomSupplementVersionMapper.class);
+  private final DrawingMatchRules rules = mock(DrawingMatchRules.class);
   private final com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper details = mock(com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper.class);
   private final TechnicalDataManufacturingSourceQuery query = new TechnicalDataManufacturingSourceQuery(
       sources, com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingTestScope.create(materials, u9),
       new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), versions, materials, mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class),
-      details);
+      details, new ElectronicDrawingMaterialMatcher(materials, rules));
   private final ElectronicDrawingWorkContext context = new ElectronicDrawingWorkContext(11L, 2, 21L, 31L,
       10L, 11L, "TASK", "OA", "TOP", null, null, null, null, null, "FULL_BOM", "2026-09",
       "210", "COMMERCIAL", "COMMERCIAL", "210", true, true, "EDITING", "MATERIALS_MATCHED", null, null, null);
@@ -43,6 +46,40 @@ class TechnicalDataManufacturingSourceQueryTest {
     version.setActiveFlag(1); version.setBomSource("ELECTRONIC_DRAWING_EXCEL");
     version.setEffectiveFrom(LocalDate.of(2026, 9, 3));
     when(versions.selectById(31L)).thenReturn(version);
+  }
+
+  @Test void draftRefreshUsesCurrentDrawingRuleAndRetainsActualManufacturingGaps() {
+    version.setVersionStatus("DRAFT");
+    var seal = node(1, "201800067", null);
+    seal.setDrawingCode("SHF-000-049204");
+    seal.setMatchStatus(ElectronicDrawingSourceNode.MATCH_AUTO);
+    var manual = node(2, "MANUAL", null);
+    var original = material("201800067"); original.setDrawingNo("SHF-000-049204");
+    var preferred = material("203240232"); preferred.setDrawingNo("SHF-000-049204（商用专用）");
+    when(sources.findByVersionId(31L)).thenReturn(List.of(seal, manual));
+    when(rules.enabledSuffixes("COMMERCIAL")).thenReturn(List.of("(商用专用)"), List.of());
+    when(materials.selectByDrawingNumbers(any(), eq("COMMERCIAL"))).thenAnswer(call -> {
+      java.util.Set<String> codes = call.getArgument(0);
+      return codes.contains(preferred.getDrawingNo()) ? List.of(original, preferred) : List.of(original);
+    });
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any()))
+        .thenReturn(List.of(original, preferred, material("MANUAL")));
+    when(u9.query(any())).thenAnswer(call -> {
+      SubBomQuery request = call.getArgument(0);
+      return "203240232".equals(request.parentMaterialCode()) ? available("203240232")
+          : SubBomResult.failure(Status.NOT_FOUND, request.parentMaterialCode(), "没有下级");
+    });
+
+    var refreshed = query.inspect(context);
+    assertThat(refreshed.nodes()).extracting(TechnicalDataManufacturingSourceQuery.Node::parentMaterialNo)
+        .containsExactly("203240232", "MANUAL");
+    assertThat(refreshed.nodes()).extracting(TechnicalDataManufacturingSourceQuery.Node::state)
+        .containsExactly(TechnicalDataManufacturingSourceQuery.State.U9_READY,
+            TechnicalDataManufacturingSourceQuery.State.MISSING_RAW);
+    assertThat(refreshed.nodes().getFirst().existingChildren()).isNotEmpty();
+    assertThat(seal.getResolvedMaterialCode()).isEqualTo("201800067");
+    assertThat(query.inspect(context).nodes().getFirst().state())
+        .isEqualTo(TechnicalDataManufacturingSourceQuery.State.MISSING_RAW);
   }
 
   @Test void storedAmbiguousRecipesUseExactModelsAndSpecsWithoutInventingComponentQuantities() {

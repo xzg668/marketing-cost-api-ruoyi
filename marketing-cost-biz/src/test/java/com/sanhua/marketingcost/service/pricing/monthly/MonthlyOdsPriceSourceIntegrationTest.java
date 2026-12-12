@@ -17,21 +17,28 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Tag("integration")
 class MonthlyOdsPriceSourceIntegrationTest {
   static JdbcTemplate jdbc;static MonthlyOdsPriceSource source;static MonthlyMaterialPriceService operation;
   static MonthlyPriceDocumentCodec codec;static boolean useTiers;static AtomicInteger sourceCalls=new AtomicInteger();
+  static MonthlyTierData monthlyTiers;
   @BeforeAll static void start() throws Exception {
     MonthlyFixedPriceSourceIntegrationTest.database();jdbc=MonthlyFixedPriceSourceIntegrationTest.jdbc;
     var ds=jdbc.getDataSource();
-    new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/ods-price-source-schema.sql")).execute(ds);
+    new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/ods-price-source-schema.sql"),
+        new ClassPathResource("db/V421__monthly_tier_data.sql")).execute(ds);
     var config=new org.apache.ibatis.session.Configuration();config.setMapUnderscoreToCamelCase(true);
     for(var type:List.of(MonthlyOdsPriceSourceMapper.class,MonthlySupplierInputMapper.class,MonthlyPriceStorageMapper.class,MonthlyPriceLinkMapper.class))config.addMapper(type);
     var factory=new SqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(config);
     var sql=new SqlSessionTemplate(factory.getObject());codec=new MonthlyPriceDocumentCodec(new ObjectMapper());
     source=new MonthlyOdsPriceSource(sql.getMapper(MonthlyOdsPriceSourceMapper.class),sql.getMapper(MonthlySupplierInputMapper.class),new SupplierPriceSelectionService(null,null),codec);
     var storage=new MonthlyPriceStorage(sql.getMapper(MonthlyPriceStorageMapper.class),codec,sql.getMapper(MonthlyPriceLinkMapper.class));
+    monthlyTiers=new MonthlyTierData(jdbc,codec);
+    ReflectionTestUtils.setField(source,"monthlyTiers",monthlyTiers);
+    ReflectionTestUtils.setField(storage,"monthlyTiers",monthlyTiers);
     operation=new MonthlyMaterialPriceService(storage,new DataSourceTransactionManager(ds),codec,(context,requests,dependencies)->{
       sourceCalls.incrementAndGet();return useTiers?source.tiers(context,requests):source.orders(context,requests);
     });
@@ -47,6 +54,58 @@ class MonthlyOdsPriceSourceIntegrationTest {
   static void ratio(String code,String supplier,String value){jdbc.update("INSERT INTO lp_supplier_supply_ratio(business_unit_type,material_code,material_name,spec_model,supplier_name,supplier_code,supply_ratio,is_active,deleted,source_batch_no) VALUES('COMMERCIAL',?,'fixture','SPEC',?,?,?,1,0,'ODS-TEST')",code,supplier,supplier,new BigDecimal(value));}
   static Selection selected(Candidates result,MonthlyPriceRequest request){assertThat(result.problems()).isEmpty();return result.values().get(request).selection();}
   static MonthlyAdoptionPlan plan(MonthlyPriceRequest request,Selection selected){return new MonthlyAdoptionPlan(Map.of(request,selected),List.of(new Use("finished/material",request,BigDecimal.ONE)),Set.of());}
+
+  @Test void financeCanAdoptOneSavedMonthlyBandAndClearItWithoutRewritingTheOldCost() throws Exception {
+    String material=code();
+    tier(material,"S1","2026-01-01","2026-12-31","1","100","10");
+    tier(material,"S1","2026-01-01","2026-12-31","100","1000","8");
+    tier(material,"S1","2026-01-01","2026-12-31","1000",null,"6");
+    var context=context("600","PIECES");
+    var request=request(material,"600");
+    var original=selected(source.tiers(context,Set.of(request)),request);
+    assertThat(original.fact().price()).isEqualByComparingTo("10");
+    long lock=operation.adopt(context,plan(request,original)).plan().selections().get(request).monthlyPriceId();
+    assertThat(monthlyTiers.list("COMMERCIAL","2026-10",material)).isEmpty();
+    jdbc.update("INSERT INTO lp_quote_cost_run_version(cost_run_no,oa_no,oa_form_item_id,product_code,pricing_month,result_period,status,business_unit_type) "
+        +"VALUES(?, 'ODS-TEST',1,'FINISHED-ONE','2026-10','2026-10','RUNNING','COMMERCIAL')",material);
+    long version=jdbc.queryForObject("SELECT id FROM lp_quote_cost_run_version WHERE cost_run_no=?",Long.class,material);
+    jdbc.update("INSERT INTO lp_cost_run_part_item(oa_no,oa_form_item_id,cost_run_version_id,cost_run_no,business_unit_type,product_code,"
+        +"part_code,price_org_code,monthly_price_id,monthly_pricing_type,unit_price) "
+        +"VALUES('ODS-TEST',1,?,?,'COMMERCIAL','FINISHED-ONE',?,'210',?,'NORMAL',10)",version,material,material,lock);
+    jdbc.update("UPDATE lp_quote_cost_run_version SET status='SUCCESS' WHERE id=?",version);
+    var group=monthlyTiers.list("COMMERCIAL","2026-10",material).getFirst();
+    assertThat(group.document().bands()).hasSize(3).allMatch(band->!band.adopted());
+    assertThat(monthlyTiers.list("COMMERCIAL","2026-11",material)).isEmpty();
+    var out=new java.io.ByteArrayOutputStream();
+    MonthlyTierWorkbook.write(List.of(group),out);
+    var imported=MonthlyTierWorkbook.read(new java.io.ByteArrayInputStream(out.toByteArray())).getFirst();
+    assertThat(imported.scope()).isEqualTo(group.document().scope());
+    assertThat(imported.bands()).hasSize(3).allMatch(band->!band.adopted());
+
+    var transaction=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+    boolean changed=transaction.execute(status->monthlyTiers.select("COMMERCIAL",
+        new MonthlyTierData.Selection(imported.scope(),0,2),"finance"));
+    assertThat(changed).isTrue();
+    assertThat(operation.lookup(Set.of(request)).values()).isEmpty();
+    assertThatThrownBy(()->operation.adopt(context,plan(request,original)))
+        .isInstanceOf(MonthlyPriceProblem.class).hasMessageContaining("阶梯数据已更新");
+    var noUsage=request(material,null);
+    var forced=selected(source.tiers(context(null,null),Set.of(noUsage)),noUsage);
+    assertThat(forced.fact().price()).isEqualByComparingTo("6");
+    long selectedLock=operation.adopt(context(null,null),plan(noUsage,forced)).plan().selections().get(noUsage).monthlyPriceId();
+    assertThat(selectedLock).isNotEqualTo(lock);
+    assertThat(jdbc.queryForObject("SELECT unit_price FROM lp_cost_run_part_item WHERE cost_run_version_id=?",BigDecimal.class,version))
+        .isEqualByComparingTo("10");
+
+    var updated=List.of(new MonthlyTierData.Band(new BigDecimal("1"),new BigDecimal("100"),new BigDecimal("9.95"),false),
+        imported.bands().get(1),imported.bands().get(2));
+    int published=transaction.execute(status->monthlyTiers.importGroups("COMMERCIAL",
+        List.of(new MonthlyTierData.ImportGroup(imported.scope(),imported.approvalNo(),updated)),"finance"));
+    assertThat(published).isEqualTo(1);
+    assertThat(operation.lookup(Set.of(noUsage)).values()).isEmpty();
+    var automatic=selected(source.tiers(context,Set.of(request)),request);
+    assertThat(automatic.fact().price()).isEqualByComparingTo("9.95");
+  }
 
   @Test void latestApprovalWinsEvenWhenItsPurchaseOrderIsOlderAndItsPriceIsLower() {
     String material=code();order(material,"MAIN",null,"1102.6549");order(material,"MAIN",null,"1094.6903");ratio(material,"MAIN","1");
@@ -97,6 +156,17 @@ class MonthlyOdsPriceSourceIntegrationTest {
     var router=new MonthlyPriceSources(fixture.priorities,fixture.household,fixed,fixture.settlement,fixture.linked,
         fixture.originalLinked,fixture.range,fixture.originalRange,fixture.quantities,fixture.rangeRows,fixture.supplemental,
         fixture.scrap,source,fixture.invoices,fixture.inquiries,fixture.historical);
+    var missingRatio = router.resolve(c, Set.of(r), MonthlyPriceSourcesTest::missing);
+    assertThat(missingRatio.values()).isEmpty();
+    assertThat(missingRatio.problems().get(r).reason()).isEqualTo(Failure.WAITING);
+    assertThat(c.supplierReviews().reviews()).singleElement().satisfies(review -> {
+      assertThat(review.scope().priceType()).isEqualTo(SupplierPriceSelectionService.SRM_PURCHASE);
+      assertThat(review.status()).isEqualTo(SupplierPriceSelectionService.WAIT_IMPORT);
+      assertThat(review.candidates()).extracting(candidate -> candidate.price().supplierCode())
+          .containsExactly("S1", "S2");
+    });
+    ratio(material,"S1","0.75");
+    ratio(material,"S2","0.25");
     var winner=selected(router.resolve(c,Set.of(r),MonthlyPriceSourcesTest::missing),r);
     assertThat(winner.fact().price()).isEqualByComparingTo("84.17");
     assertThat(winner.fact().evidence().json()).contains("DDJGCG05202609110001","ODS_ORDER");
@@ -115,6 +185,10 @@ class MonthlyOdsPriceSourceIntegrationTest {
     var small=request(material,"120");
     var cheaperBand=selected(router.resolve(context("120","PIECES"),Set.of(small),MonthlyPriceSourcesTest::missing),small);
     assertThat(cheaperBand.fact().price()).isEqualByComparingTo("89");
+    jdbc.update("UPDATE lp_supplier_supply_ratio SET supply_ratio=1-supply_ratio WHERE material_code=?",material);
+    var other = selected(router.resolve(context("1200","PIECES"), Set.of(r), MonthlyPriceSourcesTest::missing), r);
+    assertThat(other.fact().price()).isEqualByComparingTo("888");
+    assertThat(other.fact().evidence().json()).contains("DDJGCG05202609300002", "\"selectionRule\":\"RATIO_MAX\"");
   }
 
   @Test void mainSupplierContinuesPastFixedToItsOrderPrice() {
@@ -324,7 +398,8 @@ class MonthlyOdsPriceSourceIntegrationTest {
     var result=tierSource?source.tiers(context("360000","PIECES"),requests):source.orders(context("360000","PIECES"),requests);
     long elapsed=(System.nanoTime()-start)/1_000_000;int sql=MonthlyFixedPriceSourceIntegrationTest.prepared.get();
     assertThat(result.values()).hasSize(1000);assertThat(result.problems()).isEmpty();
-    assertThat(sql).as("SQL count for 1000 materials, including supplier inputs").isLessThanOrEqualTo(8);
+    assertThat(sql).as("SQL count for 1000 materials, including supplier inputs and one monthly tier lookup")
+        .isLessThanOrEqualTo(tierSource ? 9 : 8);
     assertThat(elapsed).as("1000 ODS candidates, milliseconds").isLessThan(15000);
   }
 

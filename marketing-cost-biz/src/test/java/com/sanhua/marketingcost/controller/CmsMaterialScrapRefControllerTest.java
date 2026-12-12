@@ -89,15 +89,15 @@ class CmsMaterialScrapRefControllerTest {
   void pageCurrentPassesFiltersToQueryService() {
     MaterialScrapRef row = new MaterialScrapRef();
     row.setMaterialCode("301050066");
-    when(queryService.pageCurrent("301050066", "301990317", "铜", 1, 20, "HOUSEHOLD"))
+    when(queryService.pageAtMonth("301050066", "301990317", "铜", 1, 20, "HOUSEHOLD", "2026-12"))
         .thenReturn(new CmsMaterialScrapRefPageResponse<>(1, List.of(row)));
 
     CommonResult<CmsMaterialScrapRefPageResponse<MaterialScrapRef>> result =
-        controller.pageCurrent("301050066", "301990317", "铜", " HOUSEHOLD ", 1, 20);
+        controller.pageCurrent("301050066", "301990317", "铜", " HOUSEHOLD ", "2026-12", 1, 20);
 
     assertThat(result.isSuccess()).isTrue();
     assertThat(result.getData().getTotal()).isEqualTo(1);
-    verify(queryService).pageCurrent("301050066", "301990317", "铜", 1, 20, "HOUSEHOLD");
+    verify(queryService).pageAtMonth("301050066", "301990317", "铜", 1, 20, "HOUSEHOLD", "2026-12");
   }
 
   @Test
@@ -110,7 +110,7 @@ class CmsMaterialScrapRefControllerTest {
             String.class);
     Method currentMethod =
         CmsMaterialScrapRefController.class.getMethod(
-            "pageCurrent", String.class, String.class, String.class, String.class, int.class, int.class);
+            "pageCurrent", String.class, String.class, String.class, String.class, String.class, int.class, int.class);
 
     var expression = new SpelExpressionParser().parseExpression(importMethod.getAnnotation(PreAuthorize.class).value());
     var context = new StandardEvaluationContext();

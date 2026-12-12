@@ -65,6 +65,8 @@ class CmsSyncDirectEtlMysqlTest {
     jdbc = new JdbcTemplate(source);
     transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
     new ResourceDatabasePopulator(new ClassPathResource("sql/cms-default-source-sync-schema.sql"),
+        new ClassPathResource("db/V410__finance_direct_wage_override.sql"),
+        new ClassPathResource("db/V412__finance_direct_wage_successor_period.sql"),
         new ClassPathResource("db/V178__cms_sync_publish_signal.sql")).execute(source);
     String schema = new ClassPathResource("db/V64__cms_cost_source_schema.sql")
         .getContentAsString(StandardCharsets.UTF_8);
@@ -95,7 +97,7 @@ class CmsSyncDirectEtlMysqlTest {
       jdbc.execute("DROP TABLE IF EXISTS tmp_" + table);
       jdbc.update("DELETE FROM " + table);
     }
-    for (String table : List.of("cms_sync_publish_signal", "cms_cost_source_effective", "cms_cost_source_effective_log",
+    for (String table : List.of("lp_finance_direct_wage_override", "cms_sync_publish_signal", "cms_cost_source_effective", "cms_cost_source_effective_log",
         "lp_material_scrap_ref", "tmp_lp_material_scrap_ref")) {
       jdbc.update("DELETE FROM " + table);
     }
@@ -174,6 +176,40 @@ class CmsSyncDirectEtlMysqlTest {
     verify(pending).changed(new TechnicalDataPendingState.Change(java.util.Set.of("SALARY","PRICE"),
         "COMMERCIAL",java.util.Set.of(),java.util.Set.of()));
     assertThat(jdbc.queryForObject("SELECT status FROM cms_sync_publish_signal", String.class)).isEqualTo("SUCCESS");
+  }
+
+  @Test
+  void readyHandoffAndWagePeriodCommitTogetherAndNextReadyKeepsTheAdoptedMonth() {
+    assertThat(run().getStatus()).isEqualTo("SUCCESS");
+    jdbc.update("""
+        INSERT INTO lp_finance_direct_wage_override(product_code,cost_year,business_unit_type,amount_yuan,
+          note,revision,cms_amount,cms_log_id,updated_by,cms_period)
+        SELECT 'A',2026,'COMMERCIAL',11,'财务修正',1,1,MAX(id),'tester','2026-01'
+        FROM cms_cost_source_effective_log
+        """);
+    jdbc.update("""
+        INSERT INTO cms_plan_cost_raw(import_batch_id,row_no,parent_code,effective_period,business_unit_type,period)
+        VALUES (8,1,'A','2026-11','COMMERCIAL','2026-11')
+        """);
+    jdbc.update("""
+        INSERT INTO cms_workshop_labor_raw(import_batch_id,row_no,period,parent_code,source_row_id,working_cost_cent,business_unit_type)
+        VALUES (8,1,'2026-11','A','november',1200,'COMMERCIAL')
+        """);
+    var failing = mock(CmsAuxSubjectSourceEffectiveService.class);
+    when(failing.synchronizeDefaultSources(2026,"SYSTEM_CMS_SYNC","COMMERCIAL"))
+        .thenThrow(new IllegalStateException("测试事务回滚"));
+    service = publisher(failing);
+    assertThat(run().getStatus()).isEqualTo("FAILED");
+    assertThat(jdbc.queryForObject("SELECT adopted_period FROM lp_finance_direct_wage_override",String.class)).isNull();
+    assertThat(jdbc.queryForObject("SELECT period FROM cms_cost_source_effective WHERE source_type='SALARY_DIRECT'",String.class))
+        .isEqualTo("2026-01");
+
+    service = publisher(auxiliary);
+    assertThat(run().getStatus()).isEqualTo("SUCCESS");
+    assertThat(run().getEffectiveUpdatedCount()).isZero();
+    assertThat(jdbc.queryForObject("SELECT adopted_period FROM lp_finance_direct_wage_override",String.class)).isEqualTo("2026-11");
+    assertThat(jdbc.queryForObject("SELECT amount_yuan FROM cms_cost_source_effective WHERE source_type='SALARY_DIRECT'",java.math.BigDecimal.class))
+        .isEqualByComparingTo("12");
   }
 
   @Test

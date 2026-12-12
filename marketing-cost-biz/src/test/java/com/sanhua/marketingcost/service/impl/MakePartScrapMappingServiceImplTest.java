@@ -29,7 +29,7 @@ class MakePartScrapMappingServiceImplTest {
   void listMappingsReturnsMultipleScraps() {
     MaterialScrapRefMapper mapper = mock(MaterialScrapRefMapper.class);
     MakePartScrapMappingServiceImpl service = new MakePartScrapMappingServiceImpl(mapper);
-    when(mapper.selectList(any(Wrapper.class)))
+    when(mapper.listCurrent(any(Wrapper.class)))
         .thenReturn(
             List.of(
                 scrap(1L, "RAW-001", "SCRAP-A"),

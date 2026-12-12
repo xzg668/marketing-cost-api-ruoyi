@@ -46,18 +46,43 @@ public class TechnicalDataProductMaterialCheck {
     try {
       int year = Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
       String code = context.productCode();
-      if (StringUtils.hasText(code)) {
-        code = ProductPropertyCoefficients.lookupCode(code, materials.selectActiveBareCode(code, context.materialOrganizationCode()));
-        var property = properties.findProductProperty(code, year, context.businessUnitType());
-        if (property != null && ProductPropertyCoefficients.isStandardClassification(property.getProductAttr()))
+      String model = context.productModel();
+      if (StringUtils.hasText(code) && !ProductPropertyCoefficients.isModelOnly(code, model)) {
+        String bare = materials.selectActiveBareCode(code.trim(), context.materialOrganizationCode());
+        for (String candidate : ProductPropertyCoefficients.lookupCodes(code, bare)) {
+          var property = properties.findProductProperty(candidate, year, context.businessUnitType());
+          if (property == null) continue;
+          if (!ProductPropertyCoefficients.isStandardClassification(property.getProductAttr())) {
+            return missingProperty(context, year, candidate, "");
+          }
           return fact(context, type, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE,
               "产品属性对照表已维护" + property.getProductAttr(), "PRODUCT_PROPERTY:" + property.getId() + ":" + property.getProductAttr());
+        }
       }
-      return fact(context, type, TechnicalDataAvailability.MISSING, PROPERTY_MISSING,
-          "产品属性对照表缺少标准品或非标品分类，请补录产品信息", context.businessUnitType() + ":" + year + ":" + code);
+      if (StringUtils.hasText(model)) {
+        model = model.trim();
+        var candidates = properties.findProductPropertiesByModel(model, year, context.businessUnitType());
+        var match = ProductPropertyCoefficients.byModel(candidates,
+            attribute -> properties.findProductPropertyCoefficient(attribute, year, context.businessUnitType()));
+        if (match.suppliesClassification()) {
+          var source = candidates.stream().map(row -> String.valueOf(row.getId())).collect(Collectors.joining(","));
+          return fact(context, type, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE,
+              "产品属性对照表按型号 " + model + " 匹配，系数 " + match.coefficient().stripTrailingZeros().toPlainString(),
+              "PRODUCT_PROPERTY_MODEL:" + model + ":" + source);
+        }
+        if (match.conflicting()) {
+          return missingProperty(context, year, model, "型号 " + model + " 对应多条产品属性且系数不一致，");
+        }
+      }
+      return missingProperty(context, year, model == null ? code : model, "");
     } catch (RuntimeException error) {
       return error(context, type, "产品属性对照表查询失败，请重查");
     }
+  }
+
+  private TechnicalDataSourceFact missingProperty(QuoteBomReadContext context, int year, String identity, String reason) {
+    return fact(context, TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.MISSING, PROPERTY_MISSING,
+        reason + ProductPropertyCoefficients.MISSING_MESSAGE, context.businessUnitType() + ":" + year + ":" + identity);
   }
 
   TechnicalDataSourceFact auxiliary(QuoteBomReadContext context) {

@@ -52,6 +52,14 @@ public class ElectronicDrawingWorkflowOrchestrator {
 
   /** 单品、整单和恢复消费者共用；此方法只消费已存结果，不发起核验 POST。 */
   public WorkflowResult process(WorkflowCommand command) {
+    return process(command, false);
+  }
+
+  public WorkflowResult processForCosting(WorkflowCommand command) {
+    return process(command, true);
+  }
+
+  private WorkflowResult process(WorkflowCommand command, boolean refreshRules) {
     ValidCommand valid = validate(command);
     var context =
         load(
@@ -101,6 +109,12 @@ public class ElectronicDrawingWorkflowOrchestrator {
       if (autoPublicationService.isPublished(context)) {
         return result(
             context, ElectronicDrawingWorkflowStage.PUBLISHED, "电子图库 BOM 已发布并进入后续核算", true, 0);
+      }
+      if (refreshRules && !context.published() && task != null
+          && verifications.importedForContinuation(context).isPresent()
+          && resolutionService.applyCurrentRulesForCosting(context)) {
+        context = load(context.workflowId(), context.businessUnitType(),
+            context.applicableOrgCode(), context.accountingMonth());
       }
       if (context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))
         return publish(context, 0);
@@ -251,9 +265,25 @@ public class ElectronicDrawingWorkflowOrchestrator {
   /** 财务分批保存选择后，仅在全部物料已就绪时继续合成，不重复调用电子图库接口。 */
   public WorkflowResult resumeAfterMaterialSelection(
       Long workflowId, String businessUnitType, String applicableOrgCode, String accountingMonth) {
+    return resumeAfterMaterialSelection(workflowId, businessUnitType, applicableOrgCode,
+        accountingMonth, false);
+  }
+
+  /** 技术已按当前规则核实制造件，组树前将相同的自动匹配应用到可编辑草稿。 */
+  public WorkflowResult resumeAfterManufacturingSave(
+      Long workflowId, String businessUnitType, String applicableOrgCode, String accountingMonth) {
+    return resumeAfterMaterialSelection(workflowId, businessUnitType, applicableOrgCode,
+        accountingMonth, true);
+  }
+
+  private WorkflowResult resumeAfterMaterialSelection(Long workflowId, String businessUnitType,
+      String applicableOrgCode, String accountingMonth, boolean applyCurrentRules) {
     ElectronicDrawingWorkContext context =
         load(workflowId, businessUnitType, applicableOrgCode, accountingMonth);
     try {
+      if (applyCurrentRules && resolutionService.applyCurrentRulesForCosting(context)) {
+        context = load(workflowId, businessUnitType, applicableOrgCode, accountingMonth);
+      }
       ElectronicDrawingMaterialResolutionResponse resolution =
           resolutionService.autoMatch(
               context.workflowId(),

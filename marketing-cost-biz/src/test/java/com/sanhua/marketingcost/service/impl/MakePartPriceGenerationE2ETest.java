@@ -213,15 +213,15 @@ class MakePartPriceGenerationE2ETest {
               "");
         });
 
-    when(scrapMappingService.listMappings("RAW-203250582-A", BU))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-203250582-A"), org.mockito.ArgumentMatchers.eq(BU), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-T11-A"), scrap("SCRAP-T11-B")));
-    when(scrapMappingService.listMappings("BLANK-203250582-B", BU))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("BLANK-203250582-B"), org.mockito.ArgumentMatchers.eq(BU), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-T11-A")));
-    when(scrapMappingService.listMappings("RAW-MISSING-WEIGHT", BU))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-MISSING-WEIGHT"), org.mockito.ArgumentMatchers.eq(BU), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-T11-A")));
-    when(scrapMappingService.listMappings("RAW-MISSING-ROUTE", BU))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-MISSING-ROUTE"), org.mockito.ArgumentMatchers.eq(BU), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-T11-A")));
-    when(scrapMappingService.listMappings("RAW-MISSING-SCRAP-PRICE", BU))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-MISSING-SCRAP-PRICE"), org.mockito.ArgumentMatchers.eq(BU), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-MISSING-PRICE")));
 
     when(priceResolveService.calculateMaterialUnitPrice(
@@ -234,7 +234,7 @@ class MakePartPriceGenerationE2ETest {
         });
 
     var manufacturingInputs = mock(com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.class);
-    when(manufacturingInputs.completeBomChildren(any())).thenReturn(null);
+    when(manufacturingInputs.completeBomChildrenInPlan(any(), any())).thenReturn(null);
     return new MakePartPriceGenerationServiceImpl(
         sourceDataService,
         mock(BomCostingRowSubRefMapper.class),

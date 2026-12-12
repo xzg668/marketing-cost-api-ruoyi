@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** 原始候选树、替代选择和形态判断组成的不可变构建请求。 */
 public record EffectiveBomBuildRequest(
@@ -14,7 +15,14 @@ public record EffectiveBomBuildRequest(
     List<BomAlternativeGroup> alternativeGroups,
     Map<String, String> selectedMaterialCodeByGroupKey,
     Map<String, EffectiveBomShapeDecision> shapeDecisionByMaterialCode,
-    int maxDepth) {
+    int maxDepth,
+    boolean reviewDrawingPurchases,
+    Set<String> removedDrawingPurchasePaths) {
+
+  public EffectiveBomBuildRequest(List<BomRawHierarchy> nodes, List<BomAlternativeGroup> groups,
+      Map<String, String> selections, Map<String, EffectiveBomShapeDecision> shapes, int maxDepth) {
+    this(nodes, groups, selections, shapes, maxDepth, false, Set.of());
+  }
 
   public EffectiveBomBuildRequest {
     nodes = nodes == null ? List.of() : nodes.stream().filter(Objects::nonNull).toList();
@@ -24,6 +32,7 @@ public record EffectiveBomBuildRequest(
             : alternativeGroups.stream().filter(Objects::nonNull).toList();
     selectedMaterialCodeByGroupKey = immutableMap(selectedMaterialCodeByGroupKey);
     shapeDecisionByMaterialCode = immutableMap(shapeDecisionByMaterialCode);
+    removedDrawingPurchasePaths = Set.copyOf(removedDrawingPurchasePaths);
     if (maxDepth <= 0) {
       throw new IllegalArgumentException("BOM最大层级必须大于0");
     }

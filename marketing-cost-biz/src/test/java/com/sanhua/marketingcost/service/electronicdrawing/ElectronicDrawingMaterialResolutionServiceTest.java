@@ -7,9 +7,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -102,7 +104,7 @@ class ElectronicDrawingMaterialResolutionServiceTest {
     }
     verify(sourceNodeRepository, never()).updateResolution(any(), any(), any(), any(), any(), any());
     verify(contextPort, never()).touch(any(), any(), any(), any(), any());
-    verifyNoInteractions(matcher);
+    verify(matcher, times(2)).changedAutomaticMatches(eq("COMMERCIAL"), anyList());
   }
 
   @Test

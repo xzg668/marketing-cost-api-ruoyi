@@ -123,10 +123,11 @@ class QuoteEffectiveBomToCostingRowsTest {
             monthlyDetails,
             manufacturingInputs,
             noHouseholdPrices(objectMapper),
-            mock(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.class));
+            mock(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.class),
+            mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingPreparationSource.class));
     when(settlementRules.listEnabledCandidates()).thenReturn(List.of());
     when(byproductRules.listEnabledCandidates()).thenReturn(List.of());
-    when(byproductAdapter.read(any(), any(), any(), any(), any()))
+    when(byproductAdapter.read(any(), any(), any(), any(), any(), any()))
         .thenReturn(new BomByproductSettlementReadResult(List.of(), List.of(), List.of()));
     when(preparationMapper.selectOne(any())).thenReturn(preparation());
     when(statusMapper.selectById(101L)).thenReturn(status());

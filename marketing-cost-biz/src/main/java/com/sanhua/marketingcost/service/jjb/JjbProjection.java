@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.mapper.FactorUploadBatchMapper;
 import com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Stored;
 import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import com.sanhua.marketingcost.service.costing.ProductFeeContract;
+import com.sanhua.marketingcost.service.costing.TechnicalAmountReferenceReader;
 import java.math.*;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -133,8 +134,7 @@ public class JjbProjection {
       if ("OTHER_INDEPENDENT".equals(cost.getCostCode()) && cost.getAmount() != null && BigDecimal.ZERO.compareTo(cost.getAmount()) == 0) continue;
       rows.add(cost(cost, "MATERIAL_DETAIL").cmsSourceNote(cmsSourceNotes.get(cost.getCostCode())).build());
     }
-    rows = packagingDetails(rows, preparations, traces, warnings,
-        snapshot == null || snapshot.pricingBom() == null ? List.of() : snapshot.pricingBom().nodes());
+    rows = packagingDetails(rows, preparations, traces, warnings, stored);
     for (String code : ORDINARY) addCost(rows, costMap, code, "ORDINARY", calc, warnings, cmsSourceNotes);
     for (String code : THREE) addCost(rows, costMap, code, "THREE_EXPENSES", calc, warnings, cmsSourceNotes);
     rows.add(subtotal("THREE_SUBTOTAL", "THREE_EXPENSES", "三项费用小计", THREE.stream()
@@ -330,15 +330,14 @@ public class JjbProjection {
 
   /** 包装母件是取价依据，包装费才是含系数后的材料贡献；读取保存依据，不重算历史。 */
   private ArrayList<Row> packagingDetails(List<Row> rows, List<PricePrepareItem> preparations,
-      List<CostRunTraceSnapshot> traces, List<String> warnings,
-      List<com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse> savedBom) {
+      List<CostRunTraceSnapshot> traces, List<String> warnings, Stored saved) {
     var fees = rows.stream().filter(row -> "OTHER_EXP_PACKAGE".equals(row.code())).toList();
     var buckets = rows.stream().filter(row -> "BOM_BUCKET_PACKAGE".equals(row.code())).toList();
     Row fee = fees.size() == 1 ? fees.getFirst() : fees.isEmpty() && buckets.size() == 1 ? buckets.getFirst() : null;
     if (fee == null || fee.amount() == null) return new ArrayList<>(rows);
     Row duplicate = fees.size() == 1 && buckets.size() == 1
         && Objects.equals(fee.amount(), buckets.getFirst().amount()) ? buckets.getFirst() : null;
-    var packagePreparations = new HashSet<Long>();
+    var packagePreparations = new HashSet<>(TechnicalAmountReferenceReader.materialBindings(saved, "PACKAGE").keySet());
     for (var prepared : preparations) {
       var snapshot = tree(prepared.getInputSnapshotJson());
       if (snapshot.has("document")) snapshot = tree(new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec(json)
@@ -368,7 +367,9 @@ public class JjbProjection {
             || row.paths().stream().anyMatch(path -> componentPaths.stream().anyMatch(parent -> path.startsWith(parent + "/")))))
         .toList();
     var evidence = new ArrayList<Row>(hidden); evidence.add(fee);
-    var identities = JjbPackagingIdentity.from(componentRows, savedBom);
+    var snapshot = saved.snapshot();
+    var identities = JjbPackagingIdentity.from(componentRows,
+        snapshot == null || snapshot.pricingBom() == null ? List.of() : snapshot.pricingBom().nodes());
     var result = new ArrayList<Row>();
     for (var row : rows) {
       if (hidden.contains(row)) continue;

@@ -61,6 +61,9 @@ public interface MakePartPriceGenerationService {
   /**
    * 只读取制造件结构、废料映射和无废料确认，不生成价格、不写计算批次或缺口表。
    */
+  java.util.Map<com.sanhua.marketingcost.entity.BomCostingRow, List<MakePartPriceCalcRow>> previewStructureForRows(
+      List<com.sanhua.marketingcost.entity.BomCostingRow> parents, String businessUnitType, String period);
+
   List<MakePartPriceCalcRow> previewStructureByOa(
       String oaNo, String businessUnitType, String period);
 

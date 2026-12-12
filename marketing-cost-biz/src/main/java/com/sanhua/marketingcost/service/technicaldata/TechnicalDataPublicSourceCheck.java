@@ -193,7 +193,10 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.SOLDER)) {
       if (!selected.contains(type)) continue;
       if (type == TechnicalDataModuleType.PROFILE) {
-        var profile = bare || gallery ? productMaterials.profile(context) : null;
+        boolean modelOnly = com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients
+            .isModelOnly(context.productCode(), context.productModel());
+        var profile = bare || gallery || modelOnly || availability == TechnicalDataAvailability.MISSING
+            ? productMaterials.profile(context) : null;
         boolean publicProfile = profile == null ? availability == TechnicalDataAvailability.AVAILABLE
             : profile.availability() == TechnicalDataAvailability.AVAILABLE;
         if (publicProfile && shared.requestedFees(context.oaFormItemId(), context.accountingMonth()) != null) {

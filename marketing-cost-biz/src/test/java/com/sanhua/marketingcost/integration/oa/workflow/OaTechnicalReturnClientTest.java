@@ -103,8 +103,14 @@ class OaTechnicalReturnClientTest {
     when(workflow.submit(any())).thenReturn(new OaWorkflowResult("test", OaWorkflowResult.Status.SUCCESS,
         200, "0", "成功", "FLOW-1", null, 1));
     var body = client.preview(command);
+    assertThat(body.at("/otherParams/src").asText()).isEqualTo("save");
+    body.withObject("/otherParams").put("src", "submit");
+    var historical = body.deepCopy();
     client.updateTechnicians(body);
-    verify(workflow).submit(argThat(actual -> actual.at("/otherParams/src").asText().equals("save")));
+    var expected = historical.deepCopy();
+    expected.withObject("/otherParams").put("src", "save");
+    verify(workflow).submit(expected);
+    assertThat(body).isEqualTo(historical);
     assertThat(OaTechnicalPeopleRequest.build(new ObjectMapper(), "jsy", "FLOW-1", "00101516",
         List.of("001234"), "分派技术员").at("/otherParams/src").asText()).isEqualTo("submit");
   }

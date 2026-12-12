@@ -307,6 +307,23 @@ class CmsCostExcelParseServiceImplTest {
   }
 
   @Test
+  void findsReorderedMarkedScrapHeadersAfterTitleAndSkipsOnlyRepeatedHeaders() {
+    var parsed = service.parseMaterialScrapRef(workbook(List.of(
+        List.of("2026-12 缺废料关系"), List.of(""), List.of("备注"),
+        List.of("＊ 废料料号", "品名", "原材料料号 *"),
+        List.of("00042", "带材", "00121"),
+        List.of("recycleMaterialCode", "materialName", "materialCode"),
+        List.of("00043", "带材", "00122"))));
+    assertThat(parsed.getErrors()).isEmpty();
+    assertThat(parsed.getRows()).extracting(CmsMaterialScrapRefSourceRow::getMaterialCode)
+        .containsExactly("00121", "00122");
+    assertThat(parsed.getRows()).extracting(CmsMaterialScrapRefSourceRow::getRecycleMaterialCode)
+        .containsExactly("00042", "00043");
+    assertThat(parsed.getRows()).extracting(CmsMaterialScrapRefSourceRow::getRowNo)
+        .containsExactly(5, 7);
+  }
+
+  @Test
   void parsesMaterialScrapStandardFixture() throws IOException {
     CmsCostExcelParseResult<CmsMaterialScrapRefSourceRow> result;
     try (InputStream input = CmsWorkbookFixtures.materialScrapWorkbook()) {

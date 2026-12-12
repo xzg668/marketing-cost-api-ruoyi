@@ -156,7 +156,23 @@ class OaWorkflowClientTest {
     assertThat(calls.get()).isEqualTo(1);
   }
 
-  @Test void saveBeforeRejectionAlsoIncludesTheFlagWithoutChangingItsOperation() throws Exception {
+  @Test void quoterReturnSavesPeopleBeforeRejecting() throws Exception {
+    var adapter = new OaTechnicalReturnClient(json, client, properties);
+    var stored = request();
+    stored.withObject("/otherParams").put("src", "submit");
+    assertThat(adapter.updateTechnicians(stored).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(path).isEqualTo(OaWorkflowClient.SUBMIT_PATH);
+    var sent = json.readTree(requestBody);
+    assertThat(sent.at("/otherParams/src").asText()).isEqualTo("save");
+    assertThat(sent.path("formSaveFailInterdictFlow").booleanValue()).isTrue();
+    assertThat(stored.at("/otherParams/src").asText()).isEqualTo("submit");
+    var reject = adapter.previewRejection("00123", "0001", "1313853632869564681");
+    assertThat(adapter.reject(reject).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(path).isEqualTo(OaWorkflowClient.REJECT_PATH);
+    assertThat(json.readTree(requestBody)).isEqualTo(reject);
+  }
+
+  @Test void explicitSaveKeepsItsOperationAndIncludesTheFlag() throws Exception {
     var request = request();
     request.withObject("/otherParams").put("src", "save");
     assertThat(client.submit(request).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);

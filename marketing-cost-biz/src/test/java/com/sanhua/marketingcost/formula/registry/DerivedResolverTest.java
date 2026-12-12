@@ -82,7 +82,7 @@ class DerivedResolverTest {
     MaterialScrapRef ref = new MaterialScrapRef();
     ref.setScrapCode("铜沫");
     ref.setRatio(new BigDecimal("0.92"));
-    when(materialScrapRefMapper.selectList(any())).thenReturn(java.util.List.of(ref));
+    when(materialScrapRefMapper.forMonth(any(), any(), any(), any())).thenReturn(java.util.List.of(ref));
 
 
     PriceLinkedItem item = new PriceLinkedItem();
@@ -107,7 +107,7 @@ class DerivedResolverTest {
   @Test
   @DisplayName("SCRAP_REF：映射表无记录返回 empty")
   void scrapRefMissingMapping() {
-    when(materialScrapRefMapper.selectList(any())).thenReturn(java.util.List.of());
+    when(materialScrapRefMapper.forMonth(any(), any(), any(), any())).thenReturn(java.util.List.of());
 
     PriceLinkedItem item = new PriceLinkedItem();
     item.setMaterialCode("未知部品");
@@ -125,7 +125,7 @@ class DerivedResolverTest {
     MaterialScrapRef ref = new MaterialScrapRef();
     ref.setScrapCode("铜沫");
     ref.setRatio(null);
-    when(materialScrapRefMapper.selectList(any())).thenReturn(java.util.List.of(ref));
+    when(materialScrapRefMapper.forMonth(any(), any(), any(), any())).thenReturn(java.util.List.of(ref));
 
 
     PriceLinkedItem item = new PriceLinkedItem();
@@ -140,7 +140,7 @@ class DerivedResolverTest {
   @Test
   void declaredInclusiveVariableUsesConfiguredVatOnceAndRejectsAmbiguousMappings() {
     var ref = new MaterialScrapRef(); ref.setScrapCode("SCRAP");
-    when(materialScrapRefMapper.selectList(any())).thenReturn(java.util.List.of(ref));
+    when(materialScrapRefMapper.forMonth(any(), any(), any(), any())).thenReturn(java.util.List.of(ref));
     var item = new PriceLinkedItem(); item.setMaterialCode("RAW");
     var context = new VariableContext().pricingMonth("2026-10").linkedItem(item);
     var variable = var("scrap_price_incl"); variable.setTaxMode("INCL");
@@ -151,7 +151,7 @@ class DerivedResolverTest {
     assertThatThrownBy(() -> resolver.resolve(variable, context, Map.of("strategy", "SCRAP_REF"), code -> Optional.empty()))
         .hasMessageContaining("vat_rate");
     var second = new MaterialScrapRef(); second.setScrapCode("OTHER");
-    when(materialScrapRefMapper.selectList(any())).thenReturn(java.util.List.of(ref, second));
+    when(materialScrapRefMapper.forMonth(any(), any(), any(), any())).thenReturn(java.util.List.of(ref, second));
     assertThatThrownBy(() -> resolver.resolve(variable, context, Map.of("strategy", "SCRAP_REF"), null))
         .hasMessageContaining("多个有效映射");
     org.mockito.Mockito.verifyNoInteractions(financeQuery);

@@ -174,6 +174,12 @@ public class OaWorkflowNotificationHandler {
 
   public boolean apply(OaMessageRepository.Message message, OaWorkflowNotification event,
       OaWorkflowNotificationRepository.Document document, OaWorkflowNotificationRepository.Flow flow, Scope scope) {
+    if ("COSTING".equals(event.eventType()) && flow.appliedVersion() == 0 && scope.resultId() == null
+        && scope.recipientIds().isEmpty() && notifications.noPreviousHandling(document.id())) {
+      notifications.initialCosting(flow, document, event.reason());
+      // 初次到达待核算，不创建人员待办或退回轮次。接收服务照常保存消息及幂等回执。
+      return false;
+    }
     String state = switch (event.eventType()) {
       case "TECHNICAL" -> technical(message, event, document, flow, scope) ? "TECHNICAL" : null;
       case "COSTING" -> costing(message, event, document, flow, scope);
@@ -197,9 +203,7 @@ public class OaWorkflowNotificationHandler {
 
   private String costing(OaMessageRepository.Message message, OaWorkflowNotification event,
       OaWorkflowNotificationRepository.Document document, OaWorkflowNotificationRepository.Flow flow, Scope scope) {
-    // COSTING只表示进入核算环节；保留保存金额和版本，不能让旧成功覆盖本轮待办。
-    jdbc.update("UPDATE oa_form SET calc_status='待核算' WHERE id=?", document.id());
-    jdbc.update("UPDATE oa_form_item SET calc_status='待核算' WHERE oa_form_id=? AND deleted=0", document.id());
+    // OA 只通知办理节点。每个产品的核算状态由实际核算维护。
     var previous = scope.resultId() == null ? null : results.find(scope.resultId());
     // COSTING 是节点，不是审批动作；未提交过成本（含明确发送失败）也可以进入待核算。
     // 此处不审批技术资料，资料是否齐全仍由既有核算检查判断。

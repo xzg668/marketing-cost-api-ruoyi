@@ -137,12 +137,49 @@ class MonthlyPriceSourcesTest {
     when(settlement.read(any(),anyMap())).thenAnswer(call->missing(((Map<MonthlyPriceRequest,?>)call.getArgument(1)).keySet()));
     when(ods.orders(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
     when(ods.tiers(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
+    when(fixed.collectPurchaseQuotes(any(),anySet(),any())).thenAnswer(call -> collectMock(
+        fixed.read(call.getArgument(0), call.getArgument(1)), call.getArgument(2), MonthlyPurchaseQuotes.Source.FIXED));
+    when(ods.collectPurchaseQuotes(any(),anySet(),anyBoolean(),anyBoolean(),any())).thenAnswer(call -> {
+      if (call.getArgument(3, Boolean.class)) return missing(call.getArgument(1));
+      boolean tier = call.getArgument(2);
+      var result = tier ? ods.tiers(call.getArgument(0), call.getArgument(1))
+          : ods.orders(call.getArgument(0), call.getArgument(1));
+      return collectMock(result, call.getArgument(4), tier ? MonthlyPurchaseQuotes.Source.TIER : MonthlyPurchaseQuotes.Source.ORDER);
+    });
     when(invoices.read(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
     when(inquiries.read(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
     when(inquiries.readModelFallback(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
     when(supplemental.read(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
   }
+  private static Candidates collectMock(Candidates input, MonthlyPurchaseQuotes quotes, MonthlyPurchaseQuotes.Source source) {
+    var problems = new LinkedHashMap<>(input.problems());
+    input.values().forEach((request, candidate) -> {
+      var supplier = new com.sanhua.marketingcost.service.pricing.SupplierPriceCandidate(
+          "TEST", "TEST", "fixture", candidate.selection().fact().price(), null, null);
+      quotes.add(request, new MonthlyPurchaseQuotes.Quote(source, supplier, null, candidate), List.of());
+      problems.put(request, new Problem(Failure.MISSING, "collected"));
+    });
+    return new Candidates(Map.of(), problems);
+  }
   Candidates read(Set<MonthlyPriceRequest> requests){return sources.resolve(context,requests,ignored->{throw new AssertionError("No formula dependency expected");});}
+  @Test void eligibleModelInquiryPrecedesAnExistingTechnicalFallback() {
+    var request = request("supplement-and-inquiry");
+    when(supplemental.read(any(), eq(Set.of(request)))).thenReturn(found(request, "TECH_FIXED"));
+    when(inquiries.readModelFallback(any(), eq(Set.of(request)))).thenReturn(found(request, "MODEL_INQUIRY"));
+    var prices = read(Set.of(request));
+    assertThat(prices.problems()).isEmpty();
+    assertThat(prices.values().get(request).selection().fact().evidence().json()).contains("MODEL_INQUIRY");
+  }
+
+  @Test void eligiblePublicPriceInTheFallbackOrganizationPrecedesLocalSupplement() {
+    var request = inOrganization(request("supplement-and-public"), "220");
+    when(supplemental.read(any(), eq(Set.of(request)))).thenReturn(found(request, "TECH_FIXED"));
+    when(originalLinked.read(any(), anySet())).thenAnswer(call -> inOrganization(call.getArgument(1), "210", "LINKED"));
+    var prices = read(Set.of(request));
+    assertThat(prices.problems()).isEmpty();
+    assertThat(prices.values().get(request).selection().fact().evidence().json()).contains("LINKED");
+  }
+
   @Test void modelInquiryOnlyFillsMaterialCodesAfterAllEligibleCodedSources() {
     var coded=request("coded-price");
     var model=request("model-price");
@@ -342,7 +379,7 @@ class MonthlyPriceSourcesTest {
     var request=request("supplemental");when(supplemental.read(any(),anySet())).thenReturn(found(request,"TECH_FIXED"));
     assertThat(read(Set.of(request)).values().get(request).selection().fact().evidence().json()).contains("TECH_FIXED");
     verify(fixed).read(context,Set.of(request));verify(linked).read(eq(context),eq(Set.of(request)),any());
-    verify(settlement,times(2)).read(eq(context),anyMap());verify(quantities).read(context,Set.of(request));
+    verify(settlement,times(4)).read(eq(context),anyMap());verify(quantities).read(context,Set.of(request));
   }
   @Test void waitingForAnExistingPriceNeverFallsBackToSupplementalOrPersistsZero() {
     var request=request("waiting");when(linked.read(any(),anySet(),any())).thenReturn(new Candidates(Map.of(),Map.of(request,new Problem(Failure.WAITING,"finance not ready"))));

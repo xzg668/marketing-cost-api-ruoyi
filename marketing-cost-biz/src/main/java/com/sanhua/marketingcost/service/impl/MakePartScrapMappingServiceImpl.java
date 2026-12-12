@@ -21,6 +21,13 @@ public class MakePartScrapMappingServiceImpl implements MakePartScrapMappingServ
   }
 
   @Override
+  public List<MaterialScrapRef> listMappings(String material, String unit, String month) {
+    if (!StringUtils.hasText(month) || !StringUtils.hasText(unit)) return listMappings(material, unit);
+    if (!StringUtils.hasText(material)) return List.of();
+    return materialScrapRefMapper.forMonth(unit, month, null, List.of(material.trim()));
+  }
+
+  @Override
   public List<MaterialScrapRef> listMappings(String childMaterialNo, String businessUnitType) {
     if (!StringUtils.hasText(childMaterialNo)) {
       return List.of();
@@ -33,7 +40,7 @@ public class MakePartScrapMappingServiceImpl implements MakePartScrapMappingServ
     if (StringUtils.hasText(businessUnitType)) {
       query.eq(MaterialScrapRef::getBusinessUnitType, businessUnitType.trim());
     }
-    List<MaterialScrapRef> rows = materialScrapRefMapper.selectList(query);
+    List<MaterialScrapRef> rows = materialScrapRefMapper.listCurrent(query);
     if (rows == null || rows.isEmpty()) {
       return List.of();
     }

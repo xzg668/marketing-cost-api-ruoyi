@@ -36,7 +36,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
           + "material_org_code VARCHAR(30),quote_product_code VARCHAR(64),electronic_drawing_no VARCHAR(64),version_status VARCHAR(16),active_flag INT,drawing_result_id BIGINT,composition_fingerprint VARCHAR(64))",
       "oa_form(id BIGINT,business_unit_type VARCHAR(32))",
       "lp_quote_bom_preparation_record(oa_form_id BIGINT,oa_form_item_id BIGINT,cost_period_month CHAR(7),electronic_source_version_id BIGINT,active_flag INT)",
-      "lp_quote_tech_task(id BIGINT,oa_form_id BIGINT,oa_form_item_id BIGINT,accounting_month CHAR(7),active_flag INT,task_status VARCHAR(32),source_system VARCHAR(40),assignee_user_id BIGINT,oa_flow_id BIGINT,oa_dispatch_message_id BIGINT,oa_assignment_version INT,external_task_id VARCHAR(30),external_task_status VARCHAR(20),applicable_org_code VARCHAR(12), business_unit_type VARCHAR(32))",
+      "lp_quote_tech_task(id BIGINT,oa_form_id BIGINT,oa_form_item_id BIGINT,accounting_month CHAR(7),active_flag INT,task_status VARCHAR(32),source_system VARCHAR(40),assignee_user_id BIGINT,oa_flow_id BIGINT,oa_dispatch_message_id BIGINT,oa_assignment_version INT,external_task_id VARCHAR(30),external_task_status VARCHAR(20),created_at DATETIME,applicable_org_code VARCHAR(12), business_unit_type VARCHAR(32))",
       "lp_quote_tech_product(id BIGINT,task_id BIGINT,oa_form_item_id BIGINT,accounting_month CHAR(7),active_flag INT,product_status VARCHAR(32),effective_version_id BIGINT)",
       "lp_quote_tech_module(id BIGINT,product_id BIGINT,module_type VARCHAR(40),required_flag INT,assignee_user_id BIGINT,current_version_id BIGINT,module_status VARCHAR(40))",
       "lp_quote_tech_data_version(id BIGINT,product_id BIGINT,content_fingerprint CHAR(64),version_status VARCHAR(32),manufacturing_json JSON,price_items_json JSON)",
@@ -49,6 +49,10 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
       "lp_oa_integration_message(id BIGINT,direction VARCHAR(32),interface_type VARCHAR(32),status VARCHAR(32),raw_payload LONGTEXT,technical_batch_id VARCHAR(32))",
       "lp_oa_technical_batch(id VARCHAR(32),operation VARCHAR(16),status VARCHAR(32))",
       "lp_quote_final_submission(id BIGINT,oa_form_id BIGINT)",
+      "lp_quote_tech_shared_module(owner_module_id BIGINT)",
+      "lp_quote_tech_price_claim(owner_module_id BIGINT)",
+      "lp_quote_cost_run_version(oa_form_item_id BIGINT,reprice_no VARCHAR(64),status VARCHAR(32),created_at DATETIME,trial_finished_at DATETIME,total_cost DECIMAL(18,6))",
+      "lp_monthly_reprice_batch(pricing_month CHAR(7),business_unit_type VARCHAR(32),contract_version INT,confirmed_at DATETIME)",
       "lp_quote_costing_workspace(oa_form_item_id BIGINT,period_month CHAR(7),business_unit_type VARCHAR(32),technical_check_json JSON,gap_count INT)");
   @BeforeAll static void start() {
     db.start();
@@ -65,7 +69,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     jdbc.update("INSERT INTO oa_form VALUES(1,'COMMERCIAL')");
     jdbc.update("INSERT INTO lp_electronic_drawing_source_node(id,supplement_version_id,match_status,technical_item_no,drawing_code,resolved_material_code) VALUES(81,80,'TECH_OUTSOURCE','OLD-P','PRINT',NULL)");
     jdbc.update("INSERT INTO lp_quote_bom_preparation_record VALUES(1,2,?,80,1)",MONTH);
-    jdbc.update("INSERT INTO lp_quote_tech_task VALUES(3,1,2,?,1,'SUBMITTED','OA',9,10,11,1,'T-7','ACTIVE','210','COMMERCIAL')",MONTH);
+    jdbc.update("INSERT INTO lp_quote_tech_task VALUES(3,1,2,?,1,'SUBMITTED','OA',9,10,11,1,'T-7','ACTIVE',NOW(),'210','COMMERCIAL')",MONTH);
     jdbc.update("INSERT INTO lp_quote_tech_product VALUES(4,3,2,?,1,'SUBMITTED',6)",MONTH);
     jdbc.update("INSERT INTO lp_quote_tech_module VALUES(5,4,'MANUFACTURING',1,9,6,'SUBMITTED'),(15,4,'PRICE',1,9,6,'SUBMITTED')");
     jdbc.update("""

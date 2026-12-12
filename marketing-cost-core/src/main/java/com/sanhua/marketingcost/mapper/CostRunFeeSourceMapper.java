@@ -124,6 +124,18 @@ public interface CostRunFeeSourceMapper {
       """)
   List<PropertyRow> readProperty(@Param("reads") List<Read<CostRunFeeQuery.Property>> reads);
 
+  @Select("""
+      <script>
+      <foreach collection="reads" item="r" separator=" UNION ALL ">
+        SELECT #{r.slot} AS read_slot,e.* FROM lp_product_property e
+        WHERE e.property_year=#{r.query.year} AND e.business_unit_type=#{r.query.businessUnitType}
+          AND e.product_model=#{r.query.productModel}
+      </foreach>
+      ORDER BY read_slot,id ASC
+      </script>
+      """)
+  List<PropertyRow> readPropertyModel(@Param("reads") List<Read<CostRunFeeQuery.PropertyModel>> reads);
+
   @lombok.Getter @lombok.Setter
   class PropertyRuleRow extends ProductPropertyRule implements Slotted { private Integer readSlot; }
 

@@ -46,6 +46,8 @@ public class ElectronicDrawingMaterialResolutionService {
   private final QuoteBomSupplementVersionMapper versionMapper;
   private final ElectronicDrawingSourceNodeRepository sourceNodeRepository;
   private final ElectronicDrawingMaterialMatcher matcher;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ElectronicDrawingHybridBomService hybridBom;
   private final MaterialMasterRawMapper materialMapper;
   private final ElectronicDrawingActorProvider actorProvider;
   private final ElectronicDrawingBomScope scope;
@@ -136,7 +138,36 @@ public class ElectronicDrawingMaterialResolutionService {
       Long workflowId, String accountingMonth) {
     ElectronicDrawingWorkContext context = userContext(workflowId, accountingMonth);
     Target target = target(context, false);
-    return response(context, target.version(), target.nodes());
+    var nodes = target.nodes();
+    if (!context.published() && VERSION_DRAFT.equals(target.version().getVersionStatus())) {
+      nodes = ElectronicDrawingMaterialMatcher.project(
+          nodes, matcher.changedAutomaticMatches(context.materialOrgCode(), nodes));
+    }
+    return response(context, target.version(), nodes);
+  }
+
+  /** Apply the same choices as the workbench preview when the user can start costing. */
+  @Transactional
+  public boolean applyCurrentRulesForCosting(ElectronicDrawingWorkContext context) {
+    Target target = target(context, false);
+    if (context.published() || !VERSION_DRAFT.equals(target.version().getVersionStatus())) return false;
+    var replacements = matcher.changedAutomaticMatches(context.materialOrgCode(), target.nodes());
+    if (replacements.isEmpty()) return false;
+    LocalDateTime now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
+    for (var entry : replacements.entrySet()) {
+      var match = entry.getValue();
+      boolean selected = match.selectedMaterialCode() != null;
+      if (!sourceNodeRepository.updateResolution(entry.getKey(), ElectronicDrawingSourceNode.MATCH_AUTO,
+          match.status().name(), match.selectedMaterialCode(), selected ? "SYSTEM" : null, selected ? now : null)) {
+        throw conflict();
+      }
+    }
+    if (target.version().getCompositionFingerprint() != null) {
+      hybridBom.invalidateDraftComposition(context);
+    } else {
+      touch(context, target.version().getId(), 0L, "SYSTEM", now);
+    }
+    return true;
   }
 
   @Transactional(readOnly = true)

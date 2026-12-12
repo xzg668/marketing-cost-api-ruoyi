@@ -256,6 +256,7 @@ class DrawingVerificationOrchestrationIntegrationTest extends BomMapperTestBase 
   void absentOrAmbiguousProductDrawingNeverCreatesTaskOrCallsHttp() {
     jdbc.update(
         "UPDATE lp_material_master_raw SET drawing_no=NULL WHERE material_code=?", material);
+    jdbc.update("UPDATE oa_form_item SET sunl_model=NULL WHERE id=?", itemId);
     assertThatThrownBy(() -> service.start(scope(), null)).hasMessageContaining("未查到");
     jdbc.update(
         "UPDATE lp_material_master_raw SET drawing_no='YCQB05L89' WHERE material_code=?", material);
@@ -265,7 +266,7 @@ class DrawingVerificationOrchestrationIntegrationTest extends BomMapperTestBase 
             + " VALUES(?,'COMMERCIAL','热力膨胀阀',?,'OTHER-DRAW',1,'U9_API','EDP-04')",
         material + "B",
         model);
-    jdbc.update("UPDATE oa_form_item SET material_no=NULL WHERE id=?", itemId);
+    jdbc.update("UPDATE oa_form_item SET material_no=NULL,sunl_model=? WHERE id=?", model, itemId);
     assertThatThrownBy(() -> service.start(scope(), null)).hasMessageContaining("唯一图号");
     verifyNoInteractions(client);
     assertThat(taskCount()).isZero();

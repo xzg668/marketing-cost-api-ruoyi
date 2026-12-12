@@ -14,6 +14,17 @@ class OaQuotationRequestMapperTest {
   final OaQuotationRequestMapper mapper = new OaQuotationRequestMapper(new OaMessageCodec(JSON));
 
   @Test
+  void acceptsTheNodeFromTheQuotationMainData() throws Exception {
+    var root = sample(1);
+    root.withObject("/mainData").put("rejectNodeid", "001313853632869564681");
+    assertThat(mapper.map(root, PEER).quote().rejectToNodeId()).isEqualTo("001313853632869564681");
+    root.put("rejectNodeid", "001313853632869564681");
+    assertThat(mapper.map(root, PEER).quote().rejectToNodeId()).isEqualTo("001313853632869564681");
+    root.put("rejectNodeid", "OTHER");
+    assertThatThrownBy(() -> mapper.map(root, PEER)).hasMessageContaining("不一致");
+  }
+
+  @Test
   void rejectionNodeIsAnOpaqueSourceIdentifier() throws Exception {
     var root = sample(1).put("rejectNodeid", "001327000000123456789");
     assertThat(mapper.map(root, PEER).quote().rejectToNodeId()).isEqualTo("001327000000123456789");

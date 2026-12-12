@@ -33,7 +33,7 @@ class CmsMaterialScrapRefQueryServiceImplTest {
     Page<MaterialScrapRef> returned = new Page<>(1, 20);
     returned.setTotal(1);
     returned.setRecords(List.of(mapping("301050066", "301990317", "拉制铜管", "废紫铜沫")));
-    when(materialScrapRefMapper.selectPage(any(Page.class), any(Wrapper.class))).thenReturn(returned);
+    when(materialScrapRefMapper.effectivePage(any(Page.class), any(), any(), any())).thenReturn(returned);
 
     var response = service.pageCurrent(" 301 050066", "301 990317", "紫铜", 1, 20, "COMMERCIAL");
 
@@ -82,9 +82,9 @@ class CmsMaterialScrapRefQueryServiceImplTest {
 
   @SuppressWarnings({"unchecked", "rawtypes"})
   private Wrapper<?> capturedSelectPageWrapper() {
-    ArgumentCaptor<Wrapper> captor = ArgumentCaptor.forClass(Wrapper.class);
+    var captor = ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.QueryWrapper.class);
     verify(materialScrapRefMapper, org.mockito.Mockito.atLeastOnce())
-        .selectPage(any(Page.class), captor.capture());
+        .effectivePage(any(Page.class), any(), any(), captor.capture());
     return captor.getValue();
   }
 }

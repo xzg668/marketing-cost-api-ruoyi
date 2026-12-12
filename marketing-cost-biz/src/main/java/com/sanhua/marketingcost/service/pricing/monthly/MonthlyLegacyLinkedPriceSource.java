@@ -134,7 +134,7 @@ public final class MonthlyLegacyLinkedPriceSource {
     var scrapCodes=new TreeSet<String>();
     requirements.forEach((request,needs)->{if(needs.scrapRequired() && captured.containsKey(request))scrapCodes.add(request.materialCode());});
     var references=new HashMap<String,List<MaterialScrapRef>>();
-    for(var batch:batches(scrapCodes))inputs.scrapReferences(context.businessUnitType(),context.priceAsOfTime().toLocalDate(),batch)
+    for(var batch:batches(scrapCodes))inputs.scrapReferences(context.businessUnitType(),context.month().toString(),context.priceAsOfTime().toLocalDate(),batch)
         .forEach(row->references.computeIfAbsent(row.getRequestedMaterialCode(),ignored->new ArrayList<>()).add(row.reference()));
     requirements.forEach((request,needs)->{if(needs.scrapRequired() && captured.containsKey(request))
       mappings.put(request,references.getOrDefault(request.materialCode(),List.of()));});
@@ -206,6 +206,7 @@ public final class MonthlyLegacyLinkedPriceSource {
     for(var organization:organizations.entrySet()) {
       var month=specialMonth==null?months.select(context.businessUnitType(),organization.getKey(),context.month().toString()):new PriceMonthSelection(context.month().toString(),specialMonth);
       if(month==null)month=new PriceMonthSelection(context.month().toString(),context.month().toString());
+      boolean localCorrections=context.oaFormItemId()!=null && rules.hasLocalCorrections(context.businessUnitType(),organization.getKey(),context.month().toString());
       for(var batch:batches(organization.getValue().keySet())) {
         var byCode=new HashMap<String,List<PriceLinkedItem>>();
         var found=new ArrayList<PriceLinkedItem>();
@@ -213,6 +214,11 @@ public final class MonthlyLegacyLinkedPriceSource {
         if(!codes.isEmpty())found.addAll(rules.rules(context.businessUnitType(),organization.getKey(),month.sourceMonth(),context.month().toString(),context.priceAsOfTime().toLocalDate(),codes));
         if(batch.contains(""))for(var specs:batches(organization.getValue().get("").stream().map(request->request.family().specification()).toList()))
           found.addAll(rules.specifications(context.businessUnitType(),organization.getKey(),month.sourceMonth(),context.month().toString(),context.priceAsOfTime().toLocalDate(),specs));
+        if (localCorrections) {
+          if (!codes.isEmpty()) found.addAll(rules.ownRules(context.oaFormItemId(),context.month().toString(),context.businessUnitType(),organization.getKey(),context.priceAsOfTime().toLocalDate(),codes));
+          if (batch.contains("")) for(var specs:batches(organization.getValue().get("").stream().map(r->r.family().specification()).toList()))
+            found.addAll(rules.ownSpecs(context.oaFormItemId(),context.month().toString(),context.businessUnitType(),organization.getKey(),context.priceAsOfTime().toLocalDate(),specs));
+        }
         found.stream().filter(row->specialMonth==null||specialMonth.equals(row.getPricingMonth())).forEach(row->byCode.computeIfAbsent(Objects.toString(row.getMaterialCode(),"").trim(),ignored->new ArrayList<>()).add(row));
         var ratioCodes = byCode.keySet().stream().map(SupplierSupplyRatioNormalizeUtils::normalizeToNull).filter(Objects::nonNull)
             .collect(java.util.stream.Collectors.toCollection(TreeSet::new));

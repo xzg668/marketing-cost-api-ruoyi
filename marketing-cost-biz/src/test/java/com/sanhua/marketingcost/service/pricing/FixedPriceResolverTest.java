@@ -57,6 +57,21 @@ class FixedPriceResolverTest {
     assertThat(result.unitPrice()).isEqualByComparingTo("12");
     verify(ratios).selectList(any(Wrapper.class));
   }
+  @Test void fixedApprovalsUseTheLatestDocumentStrictlyBeforeTheAccountingMonth() {
+    var march = row("S001135","0.8558","2026-04-01","2027-03-31");
+    march.setRemark("固定价GDJGCG05202603160015");
+    var april = row("S001135","0.7127","2026-04-01","2027-03-31");
+    april.setRemark("固定价GDJGCG05202604150003");
+    var may = row("S001135","0.6000","2026-04-01","2027-03-31");
+    may.setRemark("固定价GDJGCG05202605010001");
+    var rows = List.of(may, april, march);
+    context.setPricingMonth("2026-04");
+    assertThat(resolve(rows).unitPrice()).isEqualByComparingTo("0.8558");
+    context.setPricingMonth("2026-05");
+    assertThat(resolve(rows).unitPrice()).isEqualByComparingTo("0.7127");
+    context.setPricingMonth("2026-06");
+    assertThat(resolve(rows).unitPrice()).isEqualByComparingTo("0.6000");
+  }
   @Test void latestExpiredPriceIsStillEligible() {
     var result=resolve(List.of(row("A","12","2026-01-01","2026-10-08")));
     assertThat(result.unitPrice()).isEqualByComparingTo("12");

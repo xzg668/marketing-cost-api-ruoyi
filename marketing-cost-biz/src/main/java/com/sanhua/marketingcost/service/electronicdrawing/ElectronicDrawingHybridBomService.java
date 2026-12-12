@@ -43,6 +43,8 @@ public class ElectronicDrawingHybridBomService {
       List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> currentManufacturing) {
     var version=validateVersion(context);
     var sources=sourceNodeRepository.findByVersionId(version.getId());
+    sources = ElectronicDrawingMaterialMatcher.project(sources,
+        matcher.changedAutomaticMatches(context.materialOrgCode(), sources));
     var plan=scope.inspect(context,sources,effectiveDate(version,context));
     var issues=new java.util.ArrayList<ElectronicDrawingHybridBomAssembler.PreviewIssue>();
     plan.branches().forEach((id,branch)-> {
@@ -64,6 +66,7 @@ public class ElectronicDrawingHybridBomService {
   private final ElectronicDrawingHybridBomAssembler assembler;
   private final TechnicalDataManufacturingBomSource manufacturing;
   private final ElectronicDrawingBomScope scope;
+  private final ElectronicDrawingMaterialMatcher matcher;
 
   public ElectronicDrawingHybridBomService(
       ElectronicDrawingWorkflowContextPort contextPort,
@@ -72,7 +75,8 @@ public class ElectronicDrawingHybridBomService {
       ElectronicDrawingSourceNodeRepository sourceNodeRepository,
       ElectronicDrawingHybridBomAssembler assembler,
       TechnicalDataManufacturingBomSource manufacturing,
-      ElectronicDrawingBomScope scope) {
+      ElectronicDrawingBomScope scope,
+      ElectronicDrawingMaterialMatcher matcher) {
     this.contextPort = contextPort;
     this.versionMapper = versionMapper;
     this.detailMapper = detailMapper;
@@ -80,6 +84,7 @@ public class ElectronicDrawingHybridBomService {
     this.assembler = assembler;
     this.manufacturing = manufacturing;
     this.scope = scope;
+    this.matcher = matcher;
   }
 
   @Transactional

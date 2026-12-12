@@ -129,7 +129,9 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
      assertThat(materials.state(oaNo).canCost()).isTrue();
      assertThatThrownBy(()->access.requireCostPublication(formId)).hasMessageContaining("技术资料已更新");
      org.mockito.Mockito.verifyNoInteractions(nativeWorkflow);
-     var outcome=materials.prepareAndCost(oaNo,new com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Request(null,null,false),"admin");
+     long item=jdbc.queryForObject("SELECT oa_form_item_id FROM lp_quote_tech_task WHERE id=?",Long.class,f.taskId());
+     org.mockito.Mockito.when(costingContexts.resolveRevision(org.mockito.ArgumentMatchers.any())).thenAnswer(call->call.getArgument(0));
+     var outcome=materials.prepareAndCost(oaNo,new com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Request(item,null,false),"admin");
      assertThat(outcome.preparation().status()).isEqualTo("AVAILABLE");
      org.mockito.Mockito.verifyNoInteractions(nativeWorkflow);
      assertThat(jdbc.queryForObject("SELECT finance_confirmed_fingerprint FROM lp_oa_technical_flow WHERE oa_form_id=?",String.class,formId)).isNotBlank();
@@ -283,6 +285,35 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    assertThat(jdbc.queryForMap("SELECT * FROM lp_quote_final_submission WHERE id=?",cost.submissionId())).isEqualTo(original);
    receive(notice);assertThat(flowVersion(a.flow())).isEqualTo(sequence+1);
  }
+ @Test void rejectedAdditionalDispatchKeepsSubmittedOwnerAndRepairsLegacyReturn() throws Exception {
+   var f=technical(null,1,"001001");
+   long task=f.taskId();
+   technicalFlows.acceptSubmission(f.submissionId(),f.flow());
+   people.state(f.personId(),f.submissionId(),"PREPARED","SUBMITTED",null);
+   var prior=people.current(task).getFirst();
+   int next=prior.assignmentVersion()+1;
+   long message=outgoing(UUID.randomUUID().toString(),"TASK_DISPATCH");
+   people.insert(task,next,prior.userId(),prior.name(),prior.externalUserId(),"ASSIGN",List.of("PROFILE"),message,"T-"+UUID.randomUUID());
+   people.unconfirmed(message,true,"追加分派未通过");
+   jdbc.update("UPDATE lp_quote_tech_task SET oa_assignment_version=?,external_task_status='SYNC_PENDING' WHERE id=?",next,task);
+   assertThat(technicalFlows.dispatchUnconfirmed(task,true,"追加分派未通过")).isTrue();
+   people.refreshTask(task);
+   assertThat(taskMapper.selectById(task).getAssigneeUserId()).isEqualTo(prior.userId());
+   assertThat(taskMapper.selectById(task).getTaskStatus()).isEqualTo("SUBMITTED");
+   assertThat(taskMapper.selectById(task).getExternalTaskStatus()).isEqualTo("PUBLISHED");
+   jdbc.update("UPDATE lp_quote_tech_task SET task_status='UNASSIGNED',assignee_user_id=NULL,assignee_name=NULL,external_task_status='SYNC_FAILED' WHERE id=?",task);
+   long returned=outgoing(UUID.randomUUID().toString(),"TECH_RETURN");
+   people.requestReturn(prior.id(),f.submissionId(),returned,1,"重新填写");
+   people.refreshTask(task);
+   var repaired=taskMapper.selectById(task);
+   assertThat(repaired.getTaskStatus()).isEqualTo("RETURN_PENDING");
+   assertThat(repaired.getAssigneeUserId()).isEqualTo(prior.userId());
+   assertThat(repaired.getAssigneeName()).isEqualTo(prior.name());
+   assertThat(repaired.getExternalTaskStatus()).isEqualTo("PUBLISHED");
+   assertThat(people.current(task)).extracting(row->row.latestSubmissionId()).containsExactly(f.submissionId());
+   assertThat(people.find(task,next).getFirst().dispatchStatus()).isEqualTo("REJECTED");
+ }
+
  @ParameterizedTest @ValueSource(strings={"REJECTED","NOT_SENT"})
  void costingNodeDoesNotInventAReturnForUnsuccessfulCostDelivery(String status) throws Exception {
    var f=finalSubmission();
@@ -302,10 +333,24 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    assertThat(costingSubmissions.hasPendingSubmissions(form)).isTrue();
    assertThatThrownBy(()->costingSubmissions.requireSubmitted(form)).hasMessageContaining("尚未全部成功提交");
  }
- @Test void costingNodeWithoutAKnownQuoterRollsBack() throws Exception {
+ @Test void salesQuoteFirstCostingNotificationIsRecordedWithoutAnAssignee() throws Exception {
    String f=flow();quote(f);
-   assertThatThrownBy(()->receive(event(f,"COSTING"))).hasMessageContaining("缺少明确的报价员");
-   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_state WHERE workflow_request_id=?",Long.class,f)).isZero();
+   var event=event(f,"COSTING");
+   long form=jdbc.queryForObject("SELECT oa_form_id FROM lp_oa_quote_document WHERE external_document_id=?",Long.class,f);
+   long lines=jdbc.queryForObject("SELECT COUNT(*) FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
+   for(int i=0;i<2;i++) {
+     http.perform(post(URL).header("Authorization",TOKEN).contentType("application/json").content(event.toString()))
+         .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUCCEEDED"));
+     assertThat(flowState(f)).isEqualTo("COSTING");
+     assertThat(flowVersion(f)).isZero();
+   }
+   assertThat(jdbc.queryForObject("SELECT JSON_LENGTH(active_work_items_json) FROM lp_oa_workflow_state WHERE workflow_request_id=?",Integer.class,f)).isZero();
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_integration_message WHERE interface_type='WORKFLOW_EVENT' AND status='PROCESSED' AND JSON_UNQUOTE(JSON_EXTRACT(raw_payload,'$.requestId'))=?",Integer.class,f)).isOne();
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_technical_batch WHERE oa_form_id=?",Integer.class,form)).isZero();
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_final_submission WHERE oa_form_id=?",Integer.class,form)).isZero();
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM oa_form_item WHERE oa_form_id=?",Long.class,form)).isEqualTo(lines);
+   assertThat(access.view(form).canArrange()).isFalse();
+   assertThatThrownBy(()->access.quoterNode(form)).isInstanceOf(IllegalArgumentException.class);
  }
  @Test void concurrentCostingNodeNotificationsApplyOnce() throws Exception {
    var f=technical();accepted(f);var notice=event(f.flow(),"COSTING");
@@ -356,14 +401,22 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  }
  @Test void resultReturnKeepsFrozenCostsAndCompletionNeedsAResubmission() throws Exception {
    var f=finalSubmission();jdbc.update("UPDATE sys_user SET employee_no='001001' WHERE user_id=1");
-   var returned=event(f.flow(),"COSTING");
-   assertThat(receive(returned)).isEqualTo("SUCCEEDED");assertThat(flowState(f.flow())).isEqualTo("RECOSTING");
-   assertThat(jdbc.queryForObject("SELECT status FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo("RETURNED");
-   assertThat(jdbc.queryForObject("SELECT cost_snapshot_json FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo(f.snapshot());
-   long formId=jdbc.queryForObject("SELECT oa_form_id FROM lp_quote_final_submission WHERE id=?",Long.class,f.submissionId());
-   assertThat(jdbc.queryForList("SELECT calc_status FROM oa_form_item WHERE oa_form_id=? AND deleted=0",String.class,formId)).allMatch("待核算"::equals);
-   assertThat(jdbc.queryForObject("SELECT calc_status FROM oa_form WHERE id=?",String.class,formId)).isEqualTo("待核算");
+   long formId = f.formId();
+   jdbc.update("UPDATE oa_form SET calc_status='已核算' WHERE id=?", formId);
+   jdbc.update("UPDATE oa_form_item SET calc_status='已核算',confirmed_cost_version_id=123 WHERE oa_form_id=?", formId);
+   jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,product_name,business_unit_type,calc_status,deleted) VALUES(?,99,'PART-B','产品B','COMMERCIAL','未核算',0)", formId);
+   String rows = "SELECT id,calc_status,calc_at,confirmed_cost_version_id FROM oa_form_item WHERE oa_form_id=? AND deleted=0 ORDER BY id";
+   var before = jdbc.queryForList(rows, formId);
+   assertThat(before).hasSizeGreaterThanOrEqualTo(2);
+   var returned = event(f.flow(),"COSTING").put("reason","请调整产品B");
+   assertThat(receive(returned)).isEqualTo("SUCCEEDED");
+   assertThat(flowState(f.flow())).isEqualTo("RECOSTING");
    long version=flowVersion(f.flow());receive(returned);assertThat(flowVersion(f.flow())).isEqualTo(version);
+   assertThat(jdbc.queryForObject("SELECT status FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo("RETURNED");
+   assertThat(jdbc.queryForObject("SELECT return_reason FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo("请调整产品B");
+   assertThat(jdbc.queryForObject("SELECT cost_snapshot_json FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo(f.snapshot());
+   assertThat(jdbc.queryForList(rows, formId)).isEqualTo(before);
+   assertThat(jdbc.queryForObject("SELECT calc_status FROM oa_form WHERE id=?",String.class,formId)).isEqualTo("已核算");
    assertThatThrownBy(()->receive(event(f.flow(),"COMPLETED"))).hasMessageContaining("须重新提交");
  }
  @Test void completionIsFinalAndDoesNotDeleteCostHistory() throws Exception {
@@ -378,7 +431,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  }
 
  @Autowired com.sanhua.marketingcost.integration.oa.workflow.OaTechnicalBatchRepository nativeBatches;
- @Test void returnResolvesUnknownNativeBatchAndLateHttpCannotDowngradeIt() throws Exception {
+ @Test void technicalNoticeWaitsForActualSubmissionReceiptWhenDeliveryIsUnknown() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");
    long form=jdbc.queryForObject("SELECT oa_form_id FROM lp_quote_tech_task WHERE id=?",Long.class,a.taskId());
    String batch=UUID.randomUUID().toString();
@@ -387,12 +440,13 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
      jdbc.update("UPDATE lp_quote_tech_submission SET submission_status='UNKNOWN' WHERE id=?",f.submissionId());
      jdbc.update("UPDATE lp_oa_integration_message SET technical_batch_id=? WHERE id=(SELECT outbound_message_id FROM lp_quote_tech_submission WHERE id=?)",batch,f.submissionId());
    }
-   receive(event(a.flow(),"TECHNICAL","001001"));
-   assertThat(nativeBatches.find(batch,false).status()).isEqualTo("SUCCESS");
-   assertThat(submissionState(a)).isEqualTo("RETURNED");assertThat(submissionState(b)).isEqualTo("RETURNED");
-   new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx->nativeBatches.received(batch,
-     new com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowResult("late",com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowResult.Status.UNKNOWN,null,"TIMEOUT","迟到超时",a.flow(),null,1)));
-   assertThat(nativeBatches.find(batch,false).status()).isEqualTo("SUCCESS");
+   var notice=event(a.flow(),"TECHNICAL","001001");
+   assertThat(receive(notice)).isEqualTo("SUCCEEDED");
+   assertThat(receive(notice)).isEqualTo("SUCCEEDED");
+   assertThat(nativeBatches.find(batch,false).status()).isEqualTo("UNKNOWN");
+   assertThat(submissionState(a)).isEqualTo("UNKNOWN");
+   assertThat(submissionState(b)).isEqualTo("UNKNOWN");
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_integration_message WHERE technical_batch_id=? AND direction='INBOUND' AND status='WAITING_HANDLER'",Integer.class,batch)).isOne();
  }
  @Test void personnelNoticeCannotExpandAnAlreadyConfirmedI05ProductScope() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");accepted(a);accepted(b);
@@ -431,6 +485,10 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(authentication);
    try {
      assertThat(access.view(form).state()).isEqualTo("COSTING");
+     assertThat(access.quoterNode(form).workItemId()).startsWith("LOCAL-INITIAL:");
+     access.requireCostPublication(form);
+     assertThat(receive(event(f,"COSTING"))).isEqualTo("SUCCEEDED");
+     assertThat(access.view(form).canArrange()).isTrue();
      assertThat(access.quoterNode(form).workItemId()).startsWith("LOCAL-INITIAL:");
      access.requireCostPublication(form);
    } finally {org.springframework.security.core.context.SecurityContextHolder.clearContext();}

@@ -118,8 +118,21 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
         direct.put(key(aggregate.parentCode, aggregate.period), aggregate);
       }
     }
-    applyAggregates(response, year, SALARY_DIRECT, direct, operator, unit, updateExistingDefault, sync);
-    applyAggregates(response, year, SALARY_INDIRECT, indirect, operator, unit, updateExistingDefault, sync);
+    var corrections = new LinkedHashMap<String, CmsCostSourceEffectiveMapper.CorrectedPeriod>();
+    for (var correction : effectiveMapper.correctedPeriods(year, normalizeBusinessUnit(unit))) {
+      corrections.put(correction.productCode(), correction);
+      String floor = correction.adoptedPeriod() != null ? correction.adoptedPeriod() : correction.originalPeriod();
+      if (floor == null) continue;
+      // 对被纠正的料号，后续月份也可以有单月审批明确的计划零工资。
+      for (var period : CmsSourcePeriod.months(year)) {
+        String key = key(correction.productCode(), period);
+        if (period.compareTo(floor) < 0 || direct.containsKey(key) || indirect.containsKey(key)) continue;
+        var zero = planEligibilityService.confirmedZeroSalaryPlans(List.of(period), unit, correction.productCode());
+        if (!zero.isEmpty()) direct.put(key, zeroPlan(zero.getFirst()));
+      }
+    }
+    applyAggregates(response, year, SALARY_DIRECT, direct, operator, unit, updateExistingDefault, sync, corrections);
+    applyAggregates(response, year, SALARY_INDIRECT, indirect, operator, unit, updateExistingDefault, sync, Map.of());
   }
 
   private Aggregate zeroPlan(CmsPlanCostRaw plan) {
@@ -289,7 +302,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
       String operator,
       String businessUnitType,
       boolean updateExistingDefault,
-      CmsDefaultSourceSync sync) {
+      CmsDefaultSourceSync sync, Map<String, CmsCostSourceEffectiveMapper.CorrectedPeriod> corrections) {
     Map<String, List<Aggregate>> byParent = new LinkedHashMap<>();
     for (Aggregate aggregate : aggregates.values()) {
       byParent.computeIfAbsent(aggregate.parentCode, ignored -> new ArrayList<>()).add(aggregate);
@@ -298,6 +311,20 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     for (Map.Entry<String, List<Aggregate>> entry : byParent.entrySet()) {
       List<Aggregate> candidates = entry.getValue();
       candidates.sort(Comparator.comparing(aggregate -> aggregate.period));
+      var correction = corrections.get(entry.getKey());
+      if (correction != null) {
+        if (!Long.valueOf(correction.correctionId()).equals(
+            effectiveMapper.lockCurrentCorrection(costYear, normalizeBusinessUnit(businessUnitType), entry.getKey()))) {
+          throw new java.util.ConcurrentModificationException("同步期间财务工资修正已更新，请重试");
+        }
+        String floor = correction.adoptedPeriod() != null ? correction.adoptedPeriod() : correction.originalPeriod();
+        if (floor != null) candidates.removeIf(candidate -> candidate.period.compareTo(floor) < 0
+            || !candidate.planZero && !candidate.hasDirectAmount);
+        if (correction.adoptedPeriod() == null && floor != null) {
+          // 稳定排序保留月份升序。优先尝试与原错价不同的工资，再核对各自月份的工时审批。
+          candidates.sort(Comparator.comparing(candidate -> candidate.amount.compareTo(correction.originalAmount()) == 0));
+        }
+      }
       Aggregate selected = null;
       PlanEligibility selectedEligibility = null;
       for (Aggregate candidate : candidates) {
@@ -322,17 +349,24 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
       }
       CmsCostSourceEffective existing =
           findExisting(costYear, sourceType, selected.parentCode, businessUnitType);
-      if (existing != null
+      boolean adopting = correction != null && correction.originalPeriod() != null
+          && correction.adoptedPeriod() == null && selected.amount.compareTo(correction.originalAmount()) != 0;
+      if (!adopting && existing != null
           && (Integer.valueOf(0).equals(existing.getDefaultFlag()) || !updateExistingDefault)) {
         response.setSkippedCount(response.getSkippedCount() + 1);
         continue;
       }
       CmsCostSourceEffective oldSnapshot = copyEffective(existing);
+      String reason = adopting ? "财务临时修正后采用已审批的 CMS 工资" : selectedEligibility.getReason();
       CmsCostSourceEffective saved =
-          upsert(existing, costYear, sourceType, selected, 1, selectedEligibility.getReason(), operator, businessUnitType);
+          upsert(existing, costYear, sourceType, selected, 1, reason, operator, businessUnitType);
       if (saved == null) {
+        if (correction != null) throw new java.util.ConcurrentModificationException("同步期间工资采用期间已更新，请重试");
         response.setSkippedCount(response.getSkippedCount() + 1);
         continue;
+      }
+      if (adopting) {
+        effectiveMapper.adoptCorrectedPeriod(correction.correctionId(), correction.originalPeriod(), selected.period);
       }
       if (sync != null) {
         sync.recordSelection(oldSnapshot, saved, response);
@@ -342,7 +376,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
         } else {
           response.setUpdatedCount(response.getUpdatedCount() + 1);
         }
-        insertLog(saved.getId(), costYear, sourceType, selected, oldSnapshot, "DEFAULT", selectedEligibility.getReason(), operator, businessUnitType);
+        insertLog(saved.getId(), costYear, sourceType, selected, oldSnapshot, "DEFAULT", reason, operator, businessUnitType);
       }
     }
   }
@@ -381,6 +415,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
   }
 
   private void addDirectRow(Aggregate aggregate, CmsWorkshopLaborRaw row) {
+    if (row.getWorkingCostCent() != null) aggregate.hasDirectAmount = true;
     aggregate.amount = aggregate.amount.add(toYuan(row.getWorkingCostCent()));
     aggregate.rowIds.add(row.getId());
     aggregate.fillSubject(DIRECT_LABOR_SUBJECT_CODE, DIRECT_LABOR_SUBJECT_NAME);
@@ -461,6 +496,9 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
       String operator,
       String businessUnitType) {
     CmsCostSourceEffective effective = existing == null ? new CmsCostSourceEffective() : existing;
+    Integer previousFlag = effective.getDefaultFlag();
+    String previousPeriod = effective.getPeriod();
+    BigDecimal previousAmount = effective.getAmountYuan();
     effective.setCostYear(costYear);
     effective.setSourceType(sourceType);
     effective.setParentCode(aggregate.parentCode);
@@ -479,7 +517,8 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     } else if (defaultFlag == 1) {
       // A finance update can replace a default after the synchronization read it.
       int written = effectiveMapper.update(effective, new QueryWrapper<CmsCostSourceEffective>()
-          .eq("id", effective.getId()).eq("default_flag", 1));
+          .eq("id", effective.getId()).eq("default_flag", previousFlag)
+          .eq("period", previousPeriod).eq("amount_yuan", previousAmount));
       if (written == 0) return null;
     } else {
       effectiveMapper.updateById(effective);
@@ -617,6 +656,7 @@ public class CmsSalaryCostSourceEffectiveServiceImpl implements CmsSalaryCostSou
     private final String parentCode;
     private final String period;
     private boolean planZero;
+    private boolean hasDirectAmount;
     private final List<Long> rowIds = new ArrayList<>();
     private BigDecimal amount = BigDecimal.ZERO;
     private String productName;

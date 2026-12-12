@@ -7,6 +7,8 @@ import static org.mockito.Mockito.*;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,7 @@ class ElectronicDrawingPreparationSourceTest {
       mock(com.sanhua.marketingcost.service.QuoteProductBomPreparationService.class);
   final QuoteBomPreparationRecordMapper preparations = mock(QuoteBomPreparationRecordMapper.class);
   final DrawingVerificationService verifications = mock(DrawingVerificationService.class);
+  final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
   final ElectronicDrawingPreparationSource service =
       new ElectronicDrawingPreparationSource(
           contexts,
@@ -40,9 +43,71 @@ class ElectronicDrawingPreparationSourceTest {
           new com.sanhua.marketingcost.integration.oa.OaMessageCodec(
               new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()),
           sourceNodes,
-          verifications);
+          verifications,
+          materials,
+          mock(com.sanhua.marketingcost.mapper.OaFormItemMapper.class),
+          mock(ElectronicDrawingMaterialMatcher.class));
   QuoteBomSupplementVersion version;
   final QuoteTechTask sourceTask = new QuoteTechTask();
+
+  @Test
+  void projectsTheRealU9CodeForAnApprovedPurchaseEnteredBySpecification() {
+    var row = purchase("US9075-800-A");
+    var unmatched = purchase("UNKNOWN");
+    var existing = purchase("ALREADY-MATCHED");
+    existing.setMaterialCode("332150013");
+    var chip = new MaterialMasterRaw();
+    chip.setMaterialCode("332150012");
+    chip.setMaterialSpec("US9075-800-A");
+    when(materials.selectDrawingRecipeCandidates(java.util.Set.of("US9075-800-A", "UNKNOWN"), "COMMERCIAL"))
+        .thenReturn(List.of(chip));
+
+    var projected = service.resolvePurchaseMaterials(List.of(row, unmatched, existing), "COMMERCIAL");
+    assertThat(projected.getFirst().getMaterialCode()).isEqualTo("332150012");
+    assertThat(projected.getFirst().getMaterialSpec()).isEqualTo("US9075-800-A");
+    assertThat(projected.getFirst().getFrozenPricingUnit()).isEqualTo("件");
+    assertThat(projected.getFirst().getPath()).isEqualTo(row.getPath());
+    assertThat(row.getMaterialCode()).isEqualTo("DRAW-P:US9075-800-A");
+    assertThat(projected.get(1)).isSameAs(unmatched);
+    assertThat(projected.get(2)).isSameAs(existing);
+  }
+
+  @Test
+  void projectsReelConsumptionAndPreservesTheApprovedDrawingQuantities() {
+    var reel = purchase("301340017");
+    reel.setMaterialCode("301340017");
+    reel.setSourceCategory(null);
+    reel.setSourceLineKey("E_DRAWING|99|23");
+    reel.setPath("/MODEL:YCQC06H802/ED:2298/ED:2309/");
+    reel.setParentCode("201850330");
+    reel.setPriceOrgCode("210");
+    reel.setQtyPerParent(new BigDecimal("2"));
+    reel.setQtyPerTop(new BigDecimal("6"));
+    var usage = mock(ElectronicDrawingU9UsageMapper.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "usage", usage);
+    var day = LocalDate.of(2026, 12, 7);
+    when(usage.reelUsage(List.of(new ElectronicDrawingU9UsageMapper.DrawingOccurrence(
+        2309L, "201850330", "301340017", "210")), day)).thenReturn(List.of(
+            new ElectronicDrawingU9UsageMapper.ReelUsage(2309L, new BigDecimal("0.000074"))));
+
+    var projected = service.projectCostingRows(List.of(reel), "COMMERCIAL", day).getFirst();
+    assertThat(projected.getQtyPerParent()).isEqualByComparingTo("0.000074");
+    assertThat(projected.getQtyPerTop()).isEqualByComparingTo("0.000222");
+    assertThat(reel.getQtyPerParent()).isEqualByComparingTo("2");
+    assertThat(reel.getQtyPerTop()).isEqualByComparingTo("6");
+  }
+
+  private static BomRawHierarchy purchase(String number) {
+    var row = new BomRawHierarchy();
+    row.setMaterialCode(ElectronicDrawingSupplyMode.costingCode("PURCHASE", number));
+    row.setMaterialSpec(ElectronicDrawingSupplyMode.priceSpecification("PURCHASE", number));
+    row.setSourceCategory(ElectronicDrawingBomScope.DRAWING_NODE);
+    row.setShapeAttr("采购件");
+    row.setIsLeaf(1);
+    row.setFrozenPricingUnit("件");
+    row.setPath("/TOP/CHIP/");
+    return row;
+  }
 
   @Test
   void oldDraftIsReportedAsAGapBeforeAnyRowsReachPricing() {

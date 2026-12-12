@@ -167,12 +167,16 @@ public class TechnicalDataSalaryApplicationService {
       var indirect = rows.stream().filter(row -> "INDIRECT".equals(row.getLaborType())).findFirst().orElseThrow();
       var upload = codec.salaryEvidence(direct).upload();
       var selected = codec.salaryEvidence(indirect).reference();
-      var current = selected == null ? null : sources.requireReference(repository.findTask(product.getTaskId()).orElseThrow(), product,
-          selected.materialNo(), selected.fingerprint(), upload == null && codec.salaryEvidence(direct).manual()==null ? "REFERENCE" : "UPLOAD");
       var manual = codec.salaryEvidence(direct).manual();
+      var current = selected == null ? null : sources.currentReference(repository.findTask(product.getTaskId()).orElseThrow(), product,
+          selected.materialNo(), upload == null && manual == null ? "REFERENCE" : "UPLOAD");
       var expected = manual!=null ? manualItems(manual,current) : upload == null ? referenceItems(current,codec.salaryEvidence(direct).directAdjustment()) : uploadItems(product.getId(), upload.fileSha256(), current);
       for (int index = 0; index < rows.size(); index++) {
-        if (!codec.sameSourceEvidence(codec.salaryEvidence(expected.get(index)), codec.salaryEvidence(rows.get(index)))) {
+        var latest = expected.get(index);
+        var saved = rows.get(index);
+        if (!Objects.equals(latest.getLaborType(), saved.getLaborType())
+            || latest.getAmount().compareTo(saved.getAmount()) != 0
+            || !codec.sameSourceEvidence(codec.salaryEvidence(latest).upload(), codec.salaryEvidence(saved).upload())) {
           issues.add("工资原始依据已变化或不完整，请重新选择参考成品"); break;
         }
       }

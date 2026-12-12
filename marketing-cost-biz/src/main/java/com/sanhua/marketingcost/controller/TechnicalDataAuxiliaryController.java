@@ -8,7 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.function.Supplier;
-import org.springframework.core.io.ClassPathResource;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalWorkbookRequiredHeaders;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -63,7 +63,7 @@ public class TechnicalDataAuxiliaryController {
     return download(() -> {
       applicationService.get(productId, null, actorProvider.current());
       try { return new TechnicalDataAttachmentStore.StoredFile("辅料模板_含二级科目.xlsx", null,
-          new ClassPathResource("templates/technical-data/auxiliary.xlsx").getContentAsByteArray()); }
+          TechnicalWorkbookRequiredHeaders.auxiliaryTemplate()); }
       catch (IOException exception) { throw new IllegalStateException("辅料模板无法读取", exception); }
     });
   }

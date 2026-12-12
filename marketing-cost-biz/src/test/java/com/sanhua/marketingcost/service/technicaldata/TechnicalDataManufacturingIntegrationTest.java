@@ -135,10 +135,12 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code LIKE ?", Long.class, key + "%")).isZero();
   }
 
-  @Test void siblingBomAutomaticallyReferencesSavedPriceWithoutRepeatedEntry() throws Exception {
+  @Test void siblingBomCanSaveItsOwnPriceWhileTheFirstPriceIsStillDraft() throws Exception {
     confirmC();
     saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
     completePrice(WANG);
+    long original = productId;
+    var originalPrice = priceEntry.get(original, null, WANG).content();
     String raw = key + "-RAW";
     createSibling(); fixedPrice(key + "-A", "只");
     var input = request(service.read(productId, null, WANG), true);
@@ -147,12 +149,14 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     var checked = priceEntry.get(productId, null, WANG);
     assertThat(checked.requirements().issues()).isEmpty();
     assertThat(checked.requirements().items()).anySatisfy(row -> {
-      assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.status()).isEqualTo("SHARED");
+      assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.status()).isEqualTo("MISSING");
     });
-    assertThat(checked.moduleStatus()).isEqualTo("READY");
-    assertThat(checked.issues()).isEmpty();
-    assertThat(checked.content().items()).isEmpty();
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_price_claim WHERE material_code=?", Long.class, raw)).isEqualTo(1);
+    completePrice(WANG);
+    var sibling = priceEntry.get(productId, null, WANG);
+    assertThat(sibling.moduleStatus()).isEqualTo("READY");
+    assertThat(sibling.issues()).isEmpty();
+    assertThat(sibling.content().items()).anyMatch(row -> raw.equals(row.materialNo()));
+    assertThat(priceEntry.get(original, null, WANG).content()).isEqualTo(originalPrice);
     assertThat(repository.findProduct(productId).orElseThrow().getEffectiveVersionId()).isNull();
   }
 
@@ -453,7 +457,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     jdbc.update("INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at) VALUES('210',?,'test',?,10,0,'TEST','2026-09-01','2027-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())", material, unit);
   }
 
-  @Test void threeRolledUpManufacturingProductsRecoverWithOneSavedPrice() throws Exception {
+  @Test void threeRolledUpManufacturingProductsRecoverTheirIndependentDraftPrices() throws Exception {
     // 与正式资料相同：特殊原料上卷为制造母件，取价要穿过制造件计算，不能只测普通采购行。
     String raw = key + "-RAW";
     jdbc.update("UPDATE lp_material_master_raw SET material_name='不锈钢板带' WHERE material_code=?", raw);
@@ -467,7 +471,9 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       createSibling(); fixedPrice(key + "-A", "只");
       var input = request(service.read(productId, null, WANG), true);
       input.getItems().forEach(row -> row.setRawMaterialNo(raw));
-      saveAndCheck(productId, input, WANG); ids.add(productId);
+      saveAndCheck(productId, input, WANG);
+      completePrice(WANG);
+      ids.add(productId);
     }
     for (long id : ids) jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='PENDING',source_availability='ERROR',requirement_reason_code='TECHNICAL_BOM_PRICE_FAILED',requirement_reason='检查失败' WHERE product_id=? AND module_type='PRICE'", id);
     sqlSession.clearCache();
@@ -478,11 +484,10 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       var price = priceEntry.get(id, null, actors.current());
       assertThat(price.moduleStatus()).isEqualTo("READY"); assertThat(price.issues()).isEmpty();
       if (id == original) assertThat(price.content()).isEqualTo(savedPrice);
-      else assertThat(price.requirements().items()).anySatisfy(row -> {
-        assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.status()).isEqualTo("SHARED");
+      else assertThat(price.content().items()).anySatisfy(row -> {
+        assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.unitPrice()).isEqualByComparingTo("10");
       });
     }
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_price_claim WHERE material_code=?", Long.class, raw)).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?", Long.class, raw)).isZero();
     var submissions = new java.util.ArrayList<TechnicalDataSubmissionRemark.SubmittedProduct>();
     for (long id : ids) {
@@ -497,7 +502,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     }
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
     var remark = new TechnicalDataSubmissionRemark(mapper).generateDocument(submissions);
-    assertThat(remark).contains("引用");
+    assertThat(remark).contains("价格");
     var client = new com.sanhua.marketingcost.integration.oa.workflow.OaTechnicalSubmissionClient(mapper, null);
     var payload = client.preview(new com.sanhua.marketingcost.integration.oa.workflow.OaTechnicalSubmissionClient.Request(
         "FLOW-TEST", "101", remark));

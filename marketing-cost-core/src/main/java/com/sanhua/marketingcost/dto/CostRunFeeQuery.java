@@ -19,6 +19,7 @@ public final class CostRunFeeQuery {
   public record Property(Integer year, String productCode, String businessUnitType) {
     public Property { businessUnitType = optionalUnit(businessUnitType); }
   }
+  public record PropertyModel(int year, String productModel, String businessUnitType) {}
   public record PropertyRule(int year, String productAttr, String businessUnitType) {}
   public record QualityLoss(int year, String bareProductCode, String businessUnitType) {}
   public record Dimension(String dimensionType, String sourceSystem, String sourceValue, String businessUnitType) {}

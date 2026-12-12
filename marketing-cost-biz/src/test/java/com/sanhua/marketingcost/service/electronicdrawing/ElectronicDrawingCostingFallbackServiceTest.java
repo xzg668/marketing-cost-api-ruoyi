@@ -83,7 +83,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
     assertThat(result.stage()).isEqualTo(ElectronicDrawingWorkflowStage.WAIT_REVIEW);
     assertThat(result.costingCanContinue()).isFalse();
     verify(verifications).start(work, null);
-    verify(orchestrator, never()).process(any());
+    verify(orchestrator, never()).processForCosting(any());
   }
 
   @Test
@@ -92,7 +92,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
     task.setTaskState("RECEIVED");
     task.setDrawingNo("VERIFIED-MASTER-DRAWING");
     when(verifications.start(work, null)).thenReturn(java.util.Optional.of(task));
-    when(orchestrator.process(any()))
+    when(orchestrator.processForCosting(any()))
         .thenReturn(
             new ElectronicDrawingWorkflowOrchestrator.WorkflowResult(
                 10L, 1, 91L, ElectronicDrawingWorkflowStage.MAPPING_PENDING, "物料待选择", false, 0));
@@ -101,7 +101,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
     assertThat(result.costingCanContinue()).isFalse();
     var command =
         ArgumentCaptor.forClass(ElectronicDrawingWorkflowOrchestrator.WorkflowCommand.class);
-    verify(orchestrator).process(command.capture());
+    verify(orchestrator).processForCosting(command.capture());
     assertThat(command.getValue().drawingNo()).isEqualTo("VERIFIED-MASTER-DRAWING");
   }
 
@@ -109,7 +109,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
   void composedSourceResumesAfterClassificationWithoutCustomerDrawing() {
     when(preparation.composedDrawingNo(10L, "2026-08", "COMMERCIAL", "210"))
         .thenReturn("TECH-CONFIRMED-DRAWING");
-    when(orchestrator.process(any()))
+    when(orchestrator.processForCosting(any()))
         .thenReturn(
             new ElectronicDrawingWorkflowOrchestrator.WorkflowResult(
                 10L, 4, 91L, ElectronicDrawingWorkflowStage.PUBLISHED, "电子图库BOM已发布", true, 12));
@@ -119,7 +119,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
     assertThat(result.costingCanContinue()).isTrue();
     var command =
         ArgumentCaptor.forClass(ElectronicDrawingWorkflowOrchestrator.WorkflowCommand.class);
-    verify(orchestrator).process(command.capture());
+    verify(orchestrator).processForCosting(command.capture());
     assertThat(command.getValue().drawingNo()).isEqualTo("TECH-CONFIRMED-DRAWING");
     assertThat(command.getValue().accountingMonth()).isEqualTo("2026-08");
   }
@@ -128,7 +128,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
   void submittedRawRevisionResumesCompositionWithoutAcquiringAnotherSource() {
     when(preparation.composedDrawingNo(10L, "2026-08", "COMMERCIAL", "210"))
         .thenReturn("REVISION-DRAWING");
-    when(orchestrator.process(any()))
+    when(orchestrator.processForCosting(any()))
         .thenReturn(
             new ElectronicDrawingWorkflowOrchestrator.WorkflowResult(
                 10L, 5, 92L, ElectronicDrawingWorkflowStage.PUBLISHED, "修订已发布", true, 12));
@@ -136,14 +136,14 @@ class ElectronicDrawingCostingFallbackServiceTest {
     assertThat(result.costingCanContinue()).isTrue();
     var command =
         ArgumentCaptor.forClass(ElectronicDrawingWorkflowOrchestrator.WorkflowCommand.class);
-    verify(orchestrator).process(command.capture());
+    verify(orchestrator).processForCosting(command.capture());
     assertThat(command.getValue().drawingNo()).isEqualTo("REVISION-DRAWING");
   }
 
   @Test
   void publishedElectronicBomCanContinueTheSameCostingRun() {
     when(preparation.composedDrawingNo(10L, "2026-08", "COMMERCIAL", "210")).thenReturn("DRAW-001");
-    when(orchestrator.process(any()))
+    when(orchestrator.processForCosting(any()))
         .thenReturn(
             new ElectronicDrawingWorkflowOrchestrator.WorkflowResult(
                 10L, 4, 91L, ElectronicDrawingWorkflowStage.PUBLISHED, "电子图库BOM已发布", true, 12));
@@ -154,7 +154,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
     assertThat(result.costingCanContinue()).isTrue();
     ArgumentCaptor<ElectronicDrawingWorkflowOrchestrator.WorkflowCommand> command =
         ArgumentCaptor.forClass(ElectronicDrawingWorkflowOrchestrator.WorkflowCommand.class);
-    verify(orchestrator).process(command.capture());
+    verify(orchestrator).processForCosting(command.capture());
     assertThat(command.getValue().workflowId()).isEqualTo(10L);
     assertThat(command.getValue().oaFormItemId()).isEqualTo(10L);
     assertThat(command.getValue().applicableOrgCode()).isEqualTo("210");
@@ -164,7 +164,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
   @Test
   void retryIsPersistedAsWaitingInsteadOfFailingTheCostingRequest() {
     when(preparation.composedDrawingNo(10L, "2026-08", "COMMERCIAL", "210")).thenReturn("DRAW-001");
-    when(orchestrator.process(any()))
+    when(orchestrator.processForCosting(any()))
         .thenThrow(new ElectronicDrawingWorkflowRetryException("电子图库后台重试"));
 
     ElectronicDrawingCostingFallbackService.AttemptResult result =
@@ -199,7 +199,7 @@ class ElectronicDrawingCostingFallbackServiceTest {
     assertThat(result.costingCanContinue()).isFalse();
     assertThat(result.stage()).isEqualTo(ElectronicDrawingWorkflowStage.WAIT_REVIEW);
     verify(verifications).restart(published, null, 31L);
-    verify(orchestrator, never()).process(any());
+    verify(orchestrator, never()).processForCosting(any());
   }
 
   private OaFormItem item(String drawing) {

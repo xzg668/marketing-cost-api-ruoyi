@@ -12,6 +12,15 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class PricePrepareGapPresentationTest {
+  @Test void inquiryGapKeepsItsFinancialAndCustomerExplanation() {
+    var item = gap("WIRE", "MISSING_PRICE", "MISSING");
+    item.setMessage("物料 WIRE 缺价：财务未税单价 8.686 元/根，客户侧行情价120000元/吨未命中询价区间，材料差异待核价");
+    PricePrepareGapPresentation.enrich(response(List.of(item), List.of()));
+    assertThat(item.getDisplayReasonCode()).isEqualTo(PricePrepareGapPresentation.INQUIRY_RANGE_MISSING);
+    assertThat(item.getDisplayMessage()).isEqualTo(item.getMessage());
+    assertThat(item.getDisplayGapType()).isEqualTo("缺价格");
+  }
+
   @Test void actualSupplierRestrictionSurvivesOrdinaryAndRawPricePresentation() {
     var ordinary=gap("A","MISSING_PRICE","MISSING");
     var raw=gap("B","MISSING_PRICE","MISSING_RAW_PRICE");

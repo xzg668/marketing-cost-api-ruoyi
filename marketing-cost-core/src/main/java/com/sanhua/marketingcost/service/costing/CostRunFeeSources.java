@@ -54,6 +54,10 @@ public final class CostRunFeeSources {
     return read(queries, mapper::readProperty, row -> copy(row, ProductProperty::new));
   }
 
+  public List<List<ProductProperty>> readPropertyModel(List<CostRunFeeQuery.PropertyModel> queries) {
+    return read(queries, mapper::readPropertyModel, row -> copy(row, ProductProperty::new));
+  }
+
   public List<List<ProductPropertyRule>> readPropertyRule(List<CostRunFeeQuery.PropertyRule> queries) {
     return read(queries, mapper::readPropertyRule, row -> copy(row, ProductPropertyRule::new));
   }

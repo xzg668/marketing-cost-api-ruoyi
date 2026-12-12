@@ -32,7 +32,7 @@ class CmsMaterialScrapRefImportServiceImplTest {
         new CmsMaterialScrapRefImportServiceImpl(
             materialScrapRefMapper,
             new CmsCostExcelParseServiceImpl());
-    when(materialScrapRefMapper.selectOne(any())).thenReturn(null);
+
   }
 
   @Test
@@ -51,7 +51,7 @@ class CmsMaterialScrapRefImportServiceImplTest {
     assertThat(response.getUpdatedMappingCount()).isEqualTo(6);
 
     ArgumentCaptor<MaterialScrapRef> currentCaptor = ArgumentCaptor.forClass(MaterialScrapRef.class);
-    verify(materialScrapRefMapper, times(6)).insert(currentCaptor.capture());
+    verify(materialScrapRefMapper, times(6)).saveFinance(currentCaptor.capture(), org.mockito.ArgumentMatchers.matches("[0-9]{4}-[0-9]{2}"));
     assertThat(currentCaptor.getAllValues())
         .extracting(row -> row.getMaterialCode() + "->" + row.getScrapCode())
         .containsExactly(
@@ -78,7 +78,7 @@ class CmsMaterialScrapRefImportServiceImplTest {
     assertThat(response.getEffectiveRowCount()).isEqualTo(2);
     assertThat(response.getConflictRowCount()).isZero();
     assertThat(response.getUpdatedMappingCount()).isEqualTo(2);
-    verify(materialScrapRefMapper, times(2)).insert(any(MaterialScrapRef.class));
+    verify(materialScrapRefMapper, times(2)).saveFinance(any(MaterialScrapRef.class), any());
   }
 
   @Test
@@ -101,7 +101,7 @@ class CmsMaterialScrapRefImportServiceImplTest {
     assertThat(response.getConflictRowCount()).isEqualTo(2);
     assertThat(response.getUpdatedMappingCount()).isEqualTo(1);
     ArgumentCaptor<MaterialScrapRef> currentCaptor = ArgumentCaptor.forClass(MaterialScrapRef.class);
-    verify(materialScrapRefMapper).insert(currentCaptor.capture());
+    verify(materialScrapRefMapper).saveFinance(currentCaptor.capture(), org.mockito.ArgumentMatchers.matches("[0-9]{4}-[0-9]{2}"));
     assertThat(currentCaptor.getValue().getSourceDocNo()).isEqualTo("SEQ-6");
     assertThat(currentCaptor.getValue().getMaterialCode()).isEqualTo("301050066");
   }
@@ -117,7 +117,7 @@ class CmsMaterialScrapRefImportServiceImplTest {
     assertThat(response.getEffectiveRowCount()).isZero();
     assertThat(response.getSkippedRowCount()).isEqualTo(1);
     assertThat(response.getUpdatedMappingCount()).isZero();
-    verify(materialScrapRefMapper, times(0)).insert(any(MaterialScrapRef.class));
+    verify(materialScrapRefMapper, times(0)).saveFinance(any(MaterialScrapRef.class), any());
   }
 
   private CmsMaterialScrapRefImportRequest request(CmsMaterialScrapRefSourceRow firstRow) {

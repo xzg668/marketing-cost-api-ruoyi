@@ -43,7 +43,8 @@ final class TechnicalDataSavedModuleInput {
       QuoteTechnicalDataRepository repository, TechnicalDataVersionContentCodec codec) {
     var saved = codec.packaging(version);
     if (saved == null || !input.getUnknownFields().isEmpty() || !Objects.equals(input.getEntryMode(), saved.entryMode())
-        || !number(input.getParentBaseQuantity(), saved.parentBaseQuantity())) return false;
+        || !number(input.getParentBaseQuantity(), saved.parentBaseQuantity())
+        || !number(input.getDirectAmount(), saved.directAmount())) return false;
     var source = saved.source();
     if (!Objects.equals(input.getReferenceParentNodeId(), source == null ? null : source.parentNodeId())
         || !Objects.equals(input.getReferenceFingerprint(), source == null ? null : source.fingerprint())) return false;

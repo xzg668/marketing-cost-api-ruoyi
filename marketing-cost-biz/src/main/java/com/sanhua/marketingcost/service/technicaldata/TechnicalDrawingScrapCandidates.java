@@ -1,12 +1,15 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.mapper.EffectiveScrapSql;
 import java.text.Normalizer;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /** 根据图库材质提供可供技术确认的回收料，独立于料号的精确映射。 */
@@ -19,15 +22,15 @@ public class TechnicalDrawingScrapCandidates {
   private static final Pattern SEPARATORS = Pattern.compile("[\\s,，、_-]+");
   private static final Pattern DIMENSION = Pattern.compile("(?:T|D|L|W|R|H)[0-9]+");
   private static final Pattern SPEC_DETAIL = Pattern.compile("(?<![A-Z0-9])(?:[A-Z]+[0-9]*(?:[.][0-9]+)?)(?![A-Z0-9])");
-  private final JdbcTemplate jdbc;
+  private final NamedParameterJdbcTemplate jdbc;
 
-  public TechnicalDrawingScrapCandidates(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+  public TechnicalDrawingScrapCandidates(JdbcTemplate jdbc) { this.jdbc = new NamedParameterJdbcTemplate(jdbc); }
 
   public record Candidate(String materialNo, String name, String unit, String matchedSpecification, boolean exactSpecification) {}
 
-  public List<Candidate> find(String businessUnit, String materialText) {
+  public List<Candidate> find(String businessUnit, String month, String materialText) {
     String text = normalized(materialText);
-    if (businessUnit == null || businessUnit.isBlank() || text.isEmpty()) return List.of();
+    if (businessUnit == null || businessUnit.isBlank() || month == null || month.isBlank() || text.isEmpty()) return List.of();
     String key = grade(text);
     var word = (key.isEmpty() ? WORD : DIGITS).matcher(key.isEmpty() ? text : key);
     if (!word.find()) return List.of();
@@ -35,11 +38,12 @@ public class TechnicalDrawingScrapCandidates {
     if (key.isEmpty() && text.codePoints().noneMatch(Character::isLetter)) return List.of();
     var rows = jdbc.query("""
         SELECT material_name, material_spec, scrap_code, scrap_name, scrap_unit
-          FROM lp_material_scrap_ref
-         WHERE business_unit_type = ? AND scrap_code IS NOT NULL AND TRIM(scrap_code) <> ''
-           AND (LOCATE(?, UPPER(material_name)) > 0 OR LOCATE(?, UPPER(material_spec)) > 0)
+          FROM (%s) effective
+         WHERE scrap_code IS NOT NULL AND TRIM(scrap_code) <> ''
+           AND (LOCATE(:term, UPPER(material_name)) > 0 OR LOCATE(:term, UPPER(material_spec)) > 0)
          ORDER BY id DESC
-        """, (rs, i) -> {
+        """.formatted(EffectiveScrapSql.rows(":month", " AND business_unit_type=:unit")),
+        Map.of("month", month, "unit", businessUnit, "term", term), (rs, i) -> {
       String spec = rs.getString("material_spec");
       String name = rs.getString("material_name");
       boolean exact = sameSpec(text, spec) || sameSpec(text, name);
@@ -51,7 +55,7 @@ public class TechnicalDrawingScrapCandidates {
       }
       return matches ? new Candidate(rs.getString("scrap_code").trim(), rs.getString("scrap_name"), rs.getString("scrap_unit"),
           spec == null || spec.isBlank() ? name : spec, exact) : null;
-    }, businessUnit, term, term);
+    });
     var unique = new LinkedHashMap<String, Candidate>();
     rows.stream().filter(java.util.Objects::nonNull)
         .sorted(Comparator.comparing(Candidate::exactSpecification).reversed()

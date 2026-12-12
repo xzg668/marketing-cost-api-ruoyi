@@ -216,6 +216,9 @@ public class EffectiveTechnicalDataQueryServiceImpl
         .distinct().sorted(java.util.Comparator.comparing(EffectiveTechnicalDataInput.ModuleSource::moduleType)
             .thenComparing(EffectiveTechnicalDataInput.ModuleSource::productId)).toList();
     var materials = materialItems(sources);
+    var packaging = sources.get("PACKAGE");
+    var packageContent = packaging == null ? null : contentCodec.packaging(packaging.version());
+    var packageAmount = TechnicalDataPackageRules.isDirectAmount(packageContent) ? packageContent.directAmount() : null;
     var auxiliary = sources.get("AUXILIARY");
     List<EffectiveTechnicalDataInput.AuxiliaryLine> auxiliaryLines = auxiliary == null ? List.of()
         : auxiliaryClassification.costingLines(auxiliary.version(), auxItemMapper.selectByVersionId(auxiliary.version().getId()),
@@ -235,8 +238,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
         materials, auxiliaryLines, salaryLines, fees, lossRate, priceInputs));
     return new EffectiveTechnicalDataInput(anchor.getProductId(), anchor.getId(), anchor.getVersionNo(),
         selection.context().accountingMonth(), EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,
-        fingerprint, LocalDateTime.now(), false, auxiliary != null, salary != null,
-        null, auxiliaryLines.stream().map(EffectiveTechnicalDataInput.AuxiliaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add),
+        fingerprint, LocalDateTime.now(), packageAmount != null, auxiliary != null, salary != null,
+        packageAmount, auxiliaryLines.stream().map(EffectiveTechnicalDataInput.AuxiliaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add),
         salaryLines.stream().map(EffectiveTechnicalDataInput.SalaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add),
         List.of(), auxiliaryLines, salaryLines, fees, lossRate,
         profile == null ? null : profile.version().getProductProperty(), moduleSources, materials, priceInputs,

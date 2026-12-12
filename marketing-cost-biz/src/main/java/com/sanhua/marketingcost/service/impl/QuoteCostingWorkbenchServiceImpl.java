@@ -36,6 +36,7 @@ import com.sanhua.marketingcost.mapper.QuoteBomStatusMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostingWorkbenchSummaryMapper;
 import com.sanhua.marketingcost.service.QuoteCostRunVersionInvalidationService;
 import com.sanhua.marketingcost.service.CostInputRevisionService;
+import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
 import com.sanhua.marketingcost.service.QuoteCostingWorkbenchService;
 import com.sanhua.marketingcost.service.QuoteCostingWorkspaceService;
 import com.sanhua.marketingcost.service.QuoteEffectiveBomCostingService;
@@ -160,6 +161,27 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public QuoteCostingWorkbenchResponse readCostingBom(String oaNo, Long itemId, String productCode, String month) {
+    OaForm form = requireForm(oaNo);
+    OaFormItem item = requireItem(form, itemId);
+    var status = latestBomStatus(form.getOaNo(), itemId);
+    var rows = loadSnapshot(form.getOaNo(), itemId, productCode, month);
+    var workspace = workspaceService.find(itemId, month).orElse(null);
+    return costingBomResponse(item, month, status, rows, workspace);
+  }
+
+  private QuoteCostingWorkbenchResponse costingBomResponse(OaFormItem item, String month,
+      QuoteBomStatus status, List<BomCostingRow> rows, QuoteCostingWorkspace workspace) {
+    var workflow = new QuoteCostingWorkflowStatusResponse();
+    workflow.setQuoteBomStatus(quoteBomStatus(rows, workspace));
+    var response = new QuoteCostingWorkbenchResponse();
+    response.setWorkflowStatus(workflow);
+    response.setBomStatus(toBomStatus(item, status, month));
+    return response;
+  }
+
+  @Override
   @Transactional(rollbackFor = Exception.class)
   @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=true)
   public void prepareModelProduct(String oaNo, Long itemId, String month, String model, String code) {
@@ -189,6 +211,16 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
   @Override
   @RetryOnConcurrency
   public QuoteCostingWorkbenchResponse launchWorkbench(String oaNo, Long oaFormItemId) {
+    return launch(oaNo, oaFormItemId, true);
+  }
+
+  @Override
+  @RetryOnConcurrency
+  public QuoteCostingWorkbenchResponse launchCostingBom(String oaNo, Long oaFormItemId) {
+    return launch(oaNo, oaFormItemId, false);
+  }
+
+  private QuoteCostingWorkbenchResponse launch(String oaNo, Long oaFormItemId, boolean includePage) {
     // NEVER 也会建立空事务同步作用域，导致 MyBatis 在阶段间复用旧查询结果。
     // 入口只检查事务边界；每个读写阶段由 TransactionTemplate 独立提交和释放会话。
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -205,7 +237,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       electronic = electronicDrawingFallbackService.attempt(launch.form(), launch.item(), launch.month());
     }
     var result = electronic;
-    return transaction.execute(status -> finishLaunch(launch, result));
+    return transaction.execute(status -> finishLaunch(launch, result, includePage));
   }
 
   private Launch beginLaunch(String oaNo, Long itemId) {
@@ -222,7 +254,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
   }
 
   private QuoteCostingWorkbenchResponse finishLaunch(Launch launch,
-      ElectronicDrawingCostingFallbackService.AttemptResult electronic) {
+      ElectronicDrawingCostingFallbackService.AttemptResult electronic, boolean includePage) {
     oaFormItemMapper.selectForCostingWrite(launch.item().getId());
     OaForm form = requireForm(launch.form().getOaNo());
     OaFormItem item = requireItem(form, launch.item().getId());
@@ -273,6 +305,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     QuoteBomStatus status = latestBomStatus(form.getOaNo(), item.getId());
     List<BomCostingRow> rows = loadSnapshot(form.getOaNo(), item.getId(), productCode, periodMonth);
     QuoteCostingWorkspace workspace = workspaceService.find(item.getId(), periodMonth).orElse(null);
+    if (!includePage) return costingBomResponse(item, periodMonth, status, rows, workspace);
     return buildWorkbenchResponse(
         form, item, status, productCode, periodMonth, rows, generated, buildBatchId, workspace);
   }
@@ -348,8 +381,24 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       QuoteCostingWorkspace workspace, QuoteCostingWorkbenchResponse response) {
     if (workspace == null || com.sanhua.marketingcost.service.QuoteCostingStateProjection.hasCurrentAttemptState(workspace.getWorkspaceStatus())) return;
     String captured = firstText(workspace.getLastSuccessSourceRevision(), workspace.getSourceRevision());
-    if (!StringUtils.hasText(captured)
-        || captured.equals(inputRevisions.currentRevision(form, item, month))) return;
+    if (!StringUtils.hasText(captured)) return;
+    try {
+      if (captured.equals(inputRevisions.currentRevision(form, item, month))) return;
+    } catch (EffectiveTechnicalDataException missing) {
+      if (!List.of("TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED").contains(missing.errorCode()))
+        throw missing;
+      var view = response.getCostingWorkspace();
+      view.setWorkspaceStatus("WAIT_TECH_DATA");
+      view.setCurrentStep("TECHNICAL_DATA");
+      view.setLastErrorStep("TECHNICAL_DATA");
+      view.setLastErrorCode(missing.errorCode());
+      view.setLastErrorMessage(missing.getMessage());
+      var workflow = response.getWorkflowStatus();
+      workflow.setCurrentBlockedStep("TECHNICAL_DATA");
+      workflow.setCostRunStatus(TAB_BLOCKED);
+      workflow.setOverallStatus(TAB_BLOCKED);
+      return;
+    }
     var view = response.getCostingWorkspace();
     view.setInputChanged(true);
     view.setAttentionCode("INPUT_CHANGED");

@@ -75,7 +75,7 @@ public class TechnicalDataSalaryUploadParser {
     var result = new LinkedHashMap<String, Integer>();
     var row = sheet.getRow(1);
     if (row != null) for (Cell cell : row) {
-      String name = formatter.formatCellValue(cell).replaceAll("\\s+", "").trim();
+      String name = TechnicalWorkbookRequiredHeaders.unmarked(formatter.formatCellValue(cell)).replaceAll("\\s+", "").trim();
       if (!name.isEmpty() && result.putIfAbsent(name, cell.getColumnIndex()) != null) return Map.of();
     }
     return result;

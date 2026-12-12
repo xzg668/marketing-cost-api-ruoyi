@@ -2,21 +2,61 @@ package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.entity.ProductProperty;
 import com.sanhua.marketingcost.entity.ProductPropertyRule;
+import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.function.Function;
 
 /** Annual product-property coefficients used by master data and costing. */
 public final class ProductPropertyCoefficients {
   private static final BigDecimal STANDARD_USAGE_THRESHOLD_WAN = BigDecimal.TEN;
+  public static final String MISSING_MESSAGE = "请补录产品属性对照表";
 
   private ProductPropertyCoefficients() {}
 
-  /** 属性表按U9裸品码维护；未维护裸品关系的料品保留自身料号查询。 */
-  public static String lookupCode(String productCode, String bareCode) {
-    return bareCode == null || bareCode.isBlank() ? productCode.trim() : bareCode.trim();
+  /** 对照表先查同组织裸品，缺行才查成品。两个料号均未命中时才允许按型号查询。 */
+  public static List<String> lookupCodes(String productCode, String bareCode) {
+    if (productCode == null || productCode.isBlank()) return List.of();
+    String product = productCode.trim();
+    if (bareCode == null || bareCode.isBlank() || product.equals(bareCode.trim())) return List.of(product);
+    return List.of(bareCode.trim(), product);
   }
 
   public static boolean isStandardClassification(String attribute) {
     return "标准品".equals(attribute) || "非标品".equals(attribute);
+  }
+
+  /** 纯型号核算的临时身份不能当成真实料号查询。 */
+  public static boolean isModelOnly(String costingCode, String productModel) {
+    return productModel != null && !productModel.isBlank()
+        && (costingCode == null || costingCode.isBlank()
+            || costingCode.equals(QuoteProductIdentityUtils.resolveCostingCode(null, productModel, null)));
+  }
+
+  public record ModelMatch(BigDecimal coefficient, String attribute, boolean conflicting) {
+    public boolean suppliesClassification() {
+      return coefficient != null && (attribute == null || isStandardClassification(attribute));
+    }
+  }
+
+  /** 型号重复时只采用一致的有效系数，类别不一致时保留共同系数和型号来源。 */
+  public static ModelMatch byModel(List<ProductProperty> candidates, Function<String, BigDecimal> annualCoefficient) {
+    if (candidates.isEmpty()) return new ModelMatch(null, null, false);
+    BigDecimal common = null;
+    var ruleCoefficients = new HashMap<String, BigDecimal>();
+    var attributes = new LinkedHashSet<String>();
+    for (var candidate : candidates) {
+      boolean standardByUsage = qualifiesAsStandardByUsage(candidate);
+      var coefficient = standardByUsage ? BigDecimal.ONE
+          : ruleCoefficients.computeIfAbsent(candidate.getProductAttr(), annualCoefficient);
+      if (coefficient == null) return new ModelMatch(null, null, false);
+      if (common != null && common.compareTo(coefficient) != 0) return new ModelMatch(null, null, true);
+      common = coefficient;
+      attributes.add(standardByUsage ? "标准品" : candidate.getProductAttr());
+    }
+    return new ModelMatch(common, attributes.size() == 1 ? attributes.getFirst() : null, false);
   }
 
   public static boolean usesSupplementalClassification(ProductProperty property,

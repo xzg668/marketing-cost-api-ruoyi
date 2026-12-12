@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sanhua.marketingcost.dto.ProductPropertyImportResult;
@@ -120,6 +121,40 @@ class ProductPropertyServiceImplTest {
     assertThat(result.getErrors()).anyMatch(error -> error.contains("2027") && error.contains("2026"));
     assertThat(result.getErrors()).anyMatch(error -> error.contains("预计年用量（万只）"));
     verify(propertyMapper, never()).upsertBatch(anyList(), anyBoolean());
+  }
+
+  @Test
+  void rejectsLegacyFullImportBeforeReadingOrWritingProductProperties() throws Exception {
+    var result = service.importExcel(new ByteArrayInputStream(workbookWithAnnualUsage(2026, "5")),
+        "产品属性数据.xlsx", 2026, "COMMERCIAL", "FULL");
+
+    assertThat(result.isSuccess()).isFalse();
+    assertThat(result.getErrors()).singleElement().asString().contains("仅支持增量导入");
+    verifyNoInteractions(propertyMapper, ruleMapper, materialMapper);
+  }
+
+  @Test
+  void updatesMatchingProductAndWritesOnlyProductsInTheWorkbook() throws Exception {
+    ProductProperty existing = new ProductProperty();
+    existing.setProductCode("000101");
+    ProductProperty absentFromWorkbook = new ProductProperty();
+    absentFromWorkbook.setProductCode("000102");
+    when(propertyMapper.selectList(any())).thenReturn(List.of(existing, absentFromWorkbook));
+
+    var result = service.importExcel(new ByteArrayInputStream(workbookWithAnnualUsage(2026, "5")),
+        "产品属性数据.xlsx", 2026, "COMMERCIAL", "INCREMENTAL");
+
+    assertThat(result.isSuccess()).isTrue();
+    assertThat(result.getInserted()).isZero();
+    assertThat(result.getUpdated()).isEqualTo(1);
+    assertThat(result.getRemoved()).isZero();
+    ArgumentCaptor<List<ProductProperty>> captor = ArgumentCaptor.forClass(List.class);
+    verify(propertyMapper).upsertBatch(captor.capture(), eq(true));
+    assertThat(captor.getValue()).singleElement().satisfies(row -> {
+      assertThat(row.getProductCode()).isEqualTo("000101");
+      assertThat(row.getEstimatedAnnualUsageWan()).isEqualByComparingTo("5");
+    });
+    verify(propertyMapper, never()).deleteByIds(anyList());
   }
 
   private byte[] workbookWithAnnualUsage(int year, String annualUsage) throws Exception {

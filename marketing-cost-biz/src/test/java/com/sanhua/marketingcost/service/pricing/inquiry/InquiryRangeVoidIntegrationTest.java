@@ -23,7 +23,7 @@ class InquiryRangeVoidIntegrationTest extends MonthlyInquiryPriceIntegrationTest
     var projection = new MonthlyPriceScenarios(codec, null, null, null, null, null, null, null);
     var pair = projection.calculate(Map.of(request, adopted), new BigDecimal("100000")).get(adopted.monthlyPriceId());
     assertThat(pair.financialPrice()).isEqualByComparingTo("2");
-    assertThat(pair.customerPrice()).isEqualByComparingTo("3");
+    assertThat(pair.customerPrice()).isEqualByComparingTo("2");
     var voids = new InquiryImportVoidService(db.repository, db.jdbc, codec, mock(TechnicalDataPendingState.class));
     var tx = new TransactionTemplate(db.manager);
     var result = tx.execute(status -> voids.voidBatch("COMMERCIAL", current.batchId(), "finance-test"));
@@ -40,7 +40,7 @@ class InquiryRangeVoidIntegrationTest extends MonthlyInquiryPriceIntegrationTest
     var next = prices.adopt(context(), new MonthlyAdoptionPlan(Map.of(request, repaired),
         List.of(new Use("root", request, BigDecimal.ONE)), Set.of())).plan().selections().get(request);
     assertThat(next.monthlyPriceId()).isNotEqualTo(adopted.monthlyPriceId());
-    assertThat(projection.calculate(Map.of(request, next), new BigDecimal("100000")).get(next.monthlyPriceId()).customerPrice()).isEqualByComparingTo("5");
+    assertThat(projection.calculate(Map.of(request, next), new BigDecimal("100000")).get(next.monthlyPriceId()).customerPrice()).isEqualByComparingTo("4");
     assertThat(db.service.original("COMMERCIAL", current.batchId()).bytes()).isNotEmpty();
   }
 

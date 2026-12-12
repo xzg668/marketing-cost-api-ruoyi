@@ -58,7 +58,9 @@ class CmsDefaultSourceSyncIntegrationTest {
     var source = new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
     jdbc = new JdbcTemplate(source);
     transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
-    new ResourceDatabasePopulator(new ClassPathResource("sql/cms-default-source-sync-schema.sql"))
+    new ResourceDatabasePopulator(new ClassPathResource("sql/cms-default-source-sync-schema.sql"),
+        new ClassPathResource("db/V410__finance_direct_wage_override.sql"),
+        new ClassPathResource("db/V412__finance_direct_wage_successor_period.sql"))
         .execute(source);
     var configuration = new MybatisConfiguration();
     configuration.setMapUnderscoreToCamelCase(true);

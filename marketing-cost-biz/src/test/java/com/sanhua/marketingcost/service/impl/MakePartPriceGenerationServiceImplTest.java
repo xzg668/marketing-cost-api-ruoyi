@@ -73,7 +73,7 @@ class MakePartPriceGenerationServiceImplTest {
     when(noScrapConfirmationService.findEffective(any(), any(), any())).thenReturn(null);
     manufacturingInputs =
         mock(com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.class);
-    when(manufacturingInputs.completeBomChildren(any())).thenReturn(null);
+    when(manufacturingInputs.completeBomChildrenInPlan(any(), any())).thenReturn(null);
     service =
         new MakePartPriceGenerationServiceImpl(
             sourceDataService,
@@ -127,7 +127,7 @@ class MakePartPriceGenerationServiceImplTest {
             new BigDecimal(".015"),
             new BigDecimal("120"),
             evidence);
-    when(manufacturingInputs.forParent(parent))
+    when(manufacturingInputs.forParentInPlan(eq(parent), any()))
         .thenReturn(
             new com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input(
                 84L, parent.getPath(), raw));
@@ -135,7 +135,7 @@ class MakePartPriceGenerationServiceImplTest {
         .thenReturn(List.of());
     var scrap = scrap("SCRAP");
     scrap.setScrapUnit("克");
-    when(scrapMappingService.listMappings("RAW", "COMMERCIAL")).thenReturn(List.of(scrap));
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap));
     when(priceResolveService.calculateMaterialUnitPrice(
             eq("RAW"), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
         .thenReturn(okPrice("RAW", blank ? "2.00" : ".066"));
@@ -199,13 +199,13 @@ class MakePartPriceGenerationServiceImplTest {
               gross,
               new BigDecimal("120"),
               evidence);
-      when(manufacturingInputs.forParent(parent))
+      when(manufacturingInputs.forParentInPlan(eq(parent), any()))
           .thenReturn(
               new com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input(
                   84L, parent.getPath(), raw));
       var scrap = scrap("SCRAP");
       scrap.setScrapUnit("kg");
-      when(scrapMappingService.listMappings(rawCode, "COMMERCIAL")).thenReturn(List.of(scrap));
+      when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq(rawCode), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap));
       when(priceResolveService.calculateMaterialUnitPrice(
               eq(rawCode), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
           .thenReturn(okPrice(rawCode, "66"));
@@ -248,7 +248,7 @@ class MakePartPriceGenerationServiceImplTest {
         .thenReturn(List.of(normalSibling, rollupRaw));
     when(bomCostingRowSubRefMapper.selectSpecialRollupChildren(List.of(501L)))
         .thenReturn(List.of(ref));
-    when(scrapMappingService.listMappings("301220046", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301220046"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990752")));
     when(weightService.resolveWeights(
             eq("2018000671211"),
@@ -283,8 +283,8 @@ class MakePartPriceGenerationServiceImplTest {
               assertThat(row.getQtyPerParent()).isEqualByComparingTo("0.00786000");
               assertThat(row.getScrapCode()).isEqualTo("301990752");
             });
-    verify(scrapMappingService).listMappings("301220046", "COMMERCIAL");
-    verify(scrapMappingService, never()).listMappings("203240247", "COMMERCIAL");
+    verify(scrapMappingService).listMappings(org.mockito.ArgumentMatchers.eq("301220046"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any());
+    verify(scrapMappingService, never()).listMappings(org.mockito.ArgumentMatchers.eq("203240247"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any());
     verify(priceResolveService, never())
         .calculateMaterialUnitPrice(eq("203240247"), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class));
   }
@@ -467,7 +467,7 @@ class MakePartPriceGenerationServiceImplTest {
             eq("COMMERCIAL"),
             anyBoolean()))
         .thenReturn(weight("RAW-001"));
-    when(scrapMappingService.listMappings("RAW-001", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-001"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-001")));
     when(priceResolveService.calculateMaterialUnitPrice(
             any(), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
@@ -495,7 +495,7 @@ class MakePartPriceGenerationServiceImplTest {
         .thenReturn(List.of(parent));
     when(sourceDataService.listDedupedChildren(eq("MAKE-001"), any(), eq("210")))
         .thenReturn(List.of(child));
-    when(scrapMappingService.listMappings("RAW-001", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-001"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-001")));
 
     List<MakePartPriceCalcRow> rows =
@@ -581,7 +581,7 @@ class MakePartPriceGenerationServiceImplTest {
     when(weightService.resolveWeights(
             "MAKE-001", child, "原材料加工", "2026-05", LocalDate.of(2026, 5, 31), "COMMERCIAL", false))
         .thenReturn(weight("RAW-001"));
-    when(scrapMappingService.listMappings("RAW-001", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-001"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-001")));
     when(priceResolveService.calculateMaterialUnitPrice(
             any(), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
@@ -628,9 +628,9 @@ class MakePartPriceGenerationServiceImplTest {
         .thenReturn(List.of(rawA, rawB));
     when(weightService.resolveWeights(any(), any(), any(), any(), any(), any(), anyBoolean()))
         .thenReturn(weight("RAW-A"), weight("RAW-B"));
-    when(scrapMappingService.listMappings("RAW-A", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-A"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-A1"), scrap("SCRAP-A2")));
-    when(scrapMappingService.listMappings("RAW-B", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-B"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-B1")));
     when(priceResolveService.calculateMaterialUnitPrice(
             any(), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
@@ -670,9 +670,9 @@ class MakePartPriceGenerationServiceImplTest {
         .thenReturn(List.of(rawA, rawB));
     when(weightService.resolveWeights(any(), any(), any(), any(), any(), any(), anyBoolean()))
         .thenReturn(weight("RAW-CU-A"), weight("RAW-CU-B"));
-    when(scrapMappingService.listMappings("RAW-CU-A", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-CU-A"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-CU-A")));
-    when(scrapMappingService.listMappings("RAW-CU-B", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-CU-B"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-CU-B")));
     PricePrepareScenarioContext context =
         new PricePrepareScenarioContext(
@@ -887,6 +887,67 @@ class MakePartPriceGenerationServiceImplTest {
     verify(gapItemMapper, never()).insert(any(MakePartPriceGapItem.class));
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"true,lp_material_scrap_ref", "false,MakePartWeightService"})
+  void workbenchIdentifiesTheInputBlockingPlateMaterialNetWeight(boolean hasByproducts, String source) {
+    var parent = parent("1053000306305");
+    parent.setId(501L);
+    parent.setOaFormItemId(686L);
+    parent.setPriceOrgCode("220");
+    parent.setPeriodMonth("2026-12");
+    var stainless = child("9810000083521", "千克");
+    stainless.setQtyPerParent(new BigDecimal("0.621"));
+    var copper = child("9810000083569", "千克");
+    for (var child : List.of(stainless, copper)) {
+      child.setParentMaterialNo(parent.getMaterialCode());
+      child.setPriceOrgCode("220");
+      child.setBomVersion("F001");
+    }
+    when(sourceDataService.listDedupedChildren(eq(parent.getMaterialCode()), any(), eq("220")))
+        .thenReturn(List.of(stainless, copper));
+    when(priceResolveService.calculateMaterialUnitPrice(any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(call -> okPrice(call.getArgument(0), "10"));
+    var byproducts = mock(com.sanhua.marketingcost.mapper.U9BomByproductMasterMapper.class);
+    when(byproducts.selectList(any())).thenReturn(hasByproducts
+        ? List.of(byproduct("301991071", "0.008"), byproduct("301990315", "0.001")) : List.of());
+    var weights = new MakePartWeightServiceImpl(mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class),
+        mock(com.sanhua.marketingcost.mapper.MakePartChildNetWeightMapper.class), scrapMappingService, byproducts);
+    var json = new com.fasterxml.jackson.databind.ObjectMapper();
+    var generation = new MakePartPriceGenerationServiceImpl(sourceDataService, bomCostingRowSubRefMapper,
+        new MakePartProcessTypePolicy(), weights, scrapMappingService, priceResolveService,
+        new MakePartPriceCalculator(), noScrapConfirmationService, calcRowMapper, gapItemMapper,
+        manufacturingInputs, new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec(json));
+    var preparation = new MakePartPricePrepareStrategyImpl(generation, json);
+    var item = new com.sanhua.marketingcost.dto.priceprepare.PricePreparePlanItem();
+    item.setBomRow(parent);
+    item.setMaterialCode(parent.getMaterialCode());
+    var date = LocalDateTime.of(2026, 12, 5, 10, 0);
+    var result = preparation.calculate(parent.getOaNo(), "COMMERCIAL", "2026-12", date, null, item);
+    assertThat(result.getGaps()).extracting(gap -> gap.getGapMaterialCode())
+        .containsExactly("9810000083521", "9810000083569");
+    assertThat(result.getGaps()).allSatisfy(gap -> {
+      assertThat(gap.getSourceTable()).isEqualTo(source);
+      assertThat(gap.getMessage()).contains(hasByproducts ? "废料料号" : "缺少净重");
+    });
+    if (hasByproducts) {
+      when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("9810000083521"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("301991071")));
+      when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("9810000083569"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("301990315")));
+      var rows = generation.calculateForBomRow(parent, date, null, false);
+      assertThat(rows).extracting(MakePartPriceCalcRow::getStatus).containsExactly("OK", "OK");
+      assertThat(rows.get(0).getNetWeightG()).isEqualByComparingTo("613");
+      assertThat(rows.get(1).getNetWeightG()).isEqualByComparingTo("79");
+    }
+    verify(calcRowMapper, never()).insert(any(MakePartPriceCalcRow.class));
+  }
+
+  private com.sanhua.marketingcost.entity.U9BomByproductMaster byproduct(String code, String weightKg) {
+    var row = new com.sanhua.marketingcost.entity.U9BomByproductMaster();
+    row.setByproductMaterialNo(code);
+    row.setOutputQty(new BigDecimal(weightKg));
+    row.setUnit("千克");
+    return row;
+  }
+
   @Test
   @DisplayName("301300339 无映射但有有效无废料确认：生成 OK 明细并按0抵扣")
   void noScrapConfirmedGeneratesOkRow() {
@@ -1071,7 +1132,7 @@ class MakePartPriceGenerationServiceImplTest {
       when(weightService.resolveWeights(
               eq(parentCode), eq(child), eq("原材料加工"), any(), any(), eq("COMMERCIAL"), anyBoolean()))
           .thenReturn(weight(child.getChildMaterialNo()));
-      when(scrapMappingService.listMappings(child.getChildMaterialNo(), "COMMERCIAL"))
+      when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq(child.getChildMaterialNo()), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
           .thenReturn(scraps);
     }
     when(priceResolveService.calculateMaterialUnitPrice(

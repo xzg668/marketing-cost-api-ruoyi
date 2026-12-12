@@ -102,8 +102,17 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
   private Read readInputs(Collection<Input> inputs) {
     var missing = new LinkedHashMap<Input, MonthlyQuotationPrices.Item>();
     var issues = new LinkedHashMap<Input, MonthlyMaterialPrices.Problem>();
-    for (var input : inputs) if (!values.containsKey(input)) {
-      var item = MonthlyQuotationPrices.item(input);
+    var unresolved = new LinkedHashMap<Input, MonthlyQuotationPrices.Item>();
+    for (var input : inputs) {
+      if (!values.containsKey(input)) unresolved.putIfAbsent(input, MonthlyQuotationPrices.item(input));
+    }
+    var scopeItems = unresolved.entrySet().stream()
+        .filter(entry -> entry.getKey().purpose() != Purpose.OUTSOURCE_PROCESS_FEE)
+        .map(Map.Entry::getValue).distinct().toList();
+    var shapeScopes = prices.priceScopes(context, scopeItems);
+    for (var entry : unresolved.entrySet()) {
+      var input = entry.getKey();
+      var item = entry.getValue();
       if (input.purpose() == Purpose.OUTSOURCE_PROCESS_FEE) {
         // Resolve the fee policy before reusing any captured whole-material price.
         missing.putIfAbsent(input, item);
@@ -111,7 +120,7 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
       }
       List<Value> matches;
       try {
-        matches = prices.requestsFor(context, item).stream()
+        matches = prices.requestsFor(context, item, shapeScopes.get(item)).stream()
             .map(this::captured).filter(Objects::nonNull).toList();
       } catch (MonthlyPriceProblem problem) {
         issues.put(input, new MonthlyMaterialPrices.Problem(problem.reason(), problem.getMessage()));
@@ -140,16 +149,17 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
       }
       captured.forEach((request, selected) -> dates.put(request, selected.monthlyPriceId() == null
           ? context.priceAsOfTime().toLocalDate() : Objects.requireNonNull(savedDates.get(selected.monthlyPriceId()))));
-      var paired = scenarios.previewMaterials(captured, customerPrices, dates);
+      var priceGaps = new HashMap<MonthlyPriceRequest, MonthlyMaterialPrices.Problem>();
+      var paired = scenarios.previewMaterials(captured, customerPrices, dates, priceGaps);
       captured.forEach((request, selected) -> {
         var pair = paired.get(request);
-        remember(new Value(request, selected, pair.financialPrice(), pair.customerPrice()));
+        if (pair != null) remember(new Value(request, selected, pair.financialPrice(), pair.customerPrice()));
       });
       missing.forEach((input, item) -> {
         var bound = batch.values().get(item);
-        if (bound != null) {
-          values.put(input, capturedValues.get(bound.request()));
-        } else issues.put(input, Objects.requireNonNull(batch.problems().get(item)));
+        if (bound == null) issues.put(input, Objects.requireNonNull(batch.problems().get(item)));
+        else if (priceGaps.containsKey(bound.request())) issues.put(input, priceGaps.get(bound.request()));
+        else values.put(input, Objects.requireNonNull(capturedValues.get(bound.request())));
       });
     }
     var result = new LinkedHashMap<Input, Value>();

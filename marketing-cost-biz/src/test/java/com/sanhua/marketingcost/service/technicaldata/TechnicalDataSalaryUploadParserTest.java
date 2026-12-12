@@ -8,6 +8,23 @@ import org.junit.jupiter.api.Test;
 class TechnicalDataSalaryUploadParserTest {
   private final TechnicalDataSalaryUploadParser parser = new TechnicalDataSalaryUploadParser();
 
+  @Test void markedDownloadKeepsOriginalInputsAndFormulas() throws Exception {
+    var data = TechnicalWorkbookRequiredHeaders.salaryTemplate();
+    try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(data))) {
+      var header = book.getSheetAt(0).getRow(1);
+      for (int column : new int[]{5, 6, 7}) {
+        var label = header.getCell(column).getRichStringCellValue();
+        assertThat(label.getString()).endsWith(" *");
+        assertThat(label.getFontAtIndex(label.length() - 1).getColor())
+            .isEqualTo(org.apache.poi.ss.usermodel.IndexedColors.RED.getIndex());
+      }
+    }
+    var parsed = parser.parse("带必填标识.xlsx", data);
+    assertThat(parsed.issues()).isEmpty();
+    assertThat(parsed.items()).hasSize(6);
+    assertThat(parsed.amountYuan()).isEqualByComparingTo("0.526034");
+  }
+
   @Test void actualSixRowsConvertFenToYuanOnceAndIgnoreUnusedFormulaRows() throws Exception {
     var parsed = parser.parse("工时模板2026第一版.xlsx", original());
     assertThat(parsed.issues()).isEmpty();

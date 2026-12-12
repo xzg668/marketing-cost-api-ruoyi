@@ -32,6 +32,19 @@ public class CmsMaterialScrapRefController {
     this.queryService = queryService;
   }
 
+  public record Mapping(String materialCode, String scrapCode) {}
+
+  @PreAuthorize("@ss.hasAnyPermi('cms:cost:import','cms:scrap-ref:import')")
+  @PostMapping
+  public CommonResult<Boolean> add(@org.springframework.web.bind.annotation.RequestBody Mapping mapping) {
+    try {
+      importService.addManualMapping(mapping.materialCode(), mapping.scrapCode(), BusinessUnitContext.getCurrentBusinessUnitType());
+      return CommonResult.success(true);
+    } catch (IllegalArgumentException error) {
+      return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), error.getMessage());
+    }
+  }
+
   @PreAuthorize("@ss.hasPermi('cms:cost:import') or (@ss.hasPermi('cms:scrap-ref:import') and (#businessUnitType == null or #businessUnitType == T(com.sanhua.marketingcost.security.BusinessUnitContext).getCurrentBusinessUnitType()))")
   @PostMapping("/import")
   public CommonResult<CmsMaterialScrapRefImportResponse> importExcel(
@@ -57,11 +70,12 @@ public class CmsMaterialScrapRefController {
       @RequestParam(required = false) String scrapCode,
       @RequestParam(required = false) String keyword,
       @RequestParam(required = false) String businessUnitType,
+      @RequestParam(required = false) String periodMonth,
       @RequestParam(defaultValue = "1") int current,
       @RequestParam(defaultValue = "20") int size) {
     return CommonResult.success(
-        queryService.pageCurrent(
-            materialCode, scrapCode, keyword, current, size, resolveBusinessUnitType(businessUnitType)));
+        queryService.pageAtMonth(
+            materialCode, scrapCode, keyword, current, size, resolveBusinessUnitType(businessUnitType), periodMonth));
   }
 
   private String resolveBusinessUnitType(String businessUnitType) {

@@ -2,7 +2,7 @@ package com.sanhua.marketingcost.controller;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import org.springframework.core.io.ClassPathResource;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalWorkbookRequiredHeaders;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -21,6 +21,6 @@ public class TechnicalDataSalaryTemplateController {
         .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
         .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
             .filename("工时模板2026第一版.xlsx", StandardCharsets.UTF_8).build().toString())
-        .body(new ClassPathResource("templates/technical-data/salary.xlsx").getContentAsByteArray());
+        .body(TechnicalWorkbookRequiredHeaders.salaryTemplate());
   }
 }

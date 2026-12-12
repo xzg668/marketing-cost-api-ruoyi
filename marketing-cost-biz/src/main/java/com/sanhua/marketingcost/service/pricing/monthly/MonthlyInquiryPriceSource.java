@@ -201,7 +201,19 @@ public final class MonthlyInquiryPriceSource {
                 } else if (result == null || "WAITING_BASE".equals(result.get("status")))
                   throw new MonthlyPriceProblem(
                       Failure.WAITING, "询价等待" + context.month() + "商用基价刷新");
-                else if (!"READY".equals(result.get("status")))
+                else if (source.rule().range() != null && ("READY".equals(result.get("status"))
+                    || Objects.toString(result.get("message"), "").endsWith("未命中询价区间"))) {
+                  calculation = repository.calculation(result);
+                  var inputs = (Map<?, ?>) calculation.get("inputs");
+                  var market = inputs == null ? null : inputs.get("rangeMarket");
+                  if (market == null) throw new IllegalArgumentException("询价缺少已刷新行情");
+                  try {
+                    price = source.rule().range().price(new BigDecimal(market.toString()));
+                  } catch (InquiryRangePricing.MissingBand missing) {
+                    throw new MonthlyPriceProblem(Failure.MISSING, "物料 " + (request.materialCode().isBlank()
+                        ? request.family().specification() : request.materialCode()) + " 缺价：" + missing.getMessage());
+                  }
+                } else if (!"READY".equals(result.get("status")))
                   throw new IllegalArgumentException("询价刷新失败：" + result.get("message"));
                 else {
                   price = (BigDecimal) result.get("unit_price");

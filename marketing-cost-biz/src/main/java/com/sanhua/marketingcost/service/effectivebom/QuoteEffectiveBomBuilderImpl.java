@@ -121,6 +121,16 @@ public final class QuoteEffectiveBomBuilderImpl
                 "节点未从唯一顶层根节点到达，不能进入最终有效BOM"));
       }
     }
+    if (state.issues().isEmpty()) {
+      ElectronicDrawingManufactureDuplicates.exclude(state.nodes(), state.exclusions());
+      if (request.reviewDrawingPurchases()) {
+        var reviewPaths = ElectronicDrawingPurchaseDuplicates.review(state.nodes(), state.exclusions(),
+            request.removedDrawingPurchasePaths());
+        return new EffectiveBomBuildResult(state.nodes(), state.exclusions(), state.issues(),
+            pruned.warnings(), reviewPaths);
+      }
+      ElectronicDrawingPurchaseDuplicates.exclude(state.nodes(), state.exclusions());
+    }
     return result(
         state.nodes(),
         state.exclusions(),

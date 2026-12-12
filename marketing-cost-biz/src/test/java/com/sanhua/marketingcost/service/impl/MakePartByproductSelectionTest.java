@@ -77,7 +77,7 @@ class MakePartByproductSelectionTest {
   @Test void multipleByproductsUseOnlyTheUniqueCmsMatch() {
     when(products.selectList(any())).thenReturn(List.of(product("OTHER", "0.03"), product("CMS", "0.01")));
     var mapping = new MaterialScrapRef(); mapping.setScrapCode("CMS");
-    when(mappings.listMappings("RAW", "COMMERCIAL")).thenReturn(List.of(mapping));
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("RAW"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(mapping));
     var weight = service.resolveWeights("P", child("RAW", "kg", "0.08"), "原材料加工",
         "2026-11", LocalDate.of(2026, 11, 11), "COMMERCIAL", true);
     assertThat(weight.getStatus()).isEqualTo("OK");
@@ -89,7 +89,7 @@ class MakePartByproductSelectionTest {
   void multipleUnmatchedOrAmbiguousByproductsDoNotGuess(String mappingMode) {
     when(products.selectList(any())).thenReturn(List.of(product("A", "0.01"), product("A", "0.02")));
     var mapping = new MaterialScrapRef(); mapping.setScrapCode(mappingMode.equals("A") ? "A" : "OTHER");
-    when(mappings.listMappings("RAW", "COMMERCIAL"))
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("RAW"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(mappingMode.equals("MISSING") ? List.of() : List.of(mapping));
     var weight = service.resolveWeights("P", child("RAW", "kg", "0.08"), "原材料加工",
         "2026-11", LocalDate.of(2026, 11, 11), "COMMERCIAL", true);

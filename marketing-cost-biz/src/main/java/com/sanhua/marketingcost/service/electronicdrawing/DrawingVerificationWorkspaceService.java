@@ -80,10 +80,17 @@ public class DrawingVerificationWorkspaceService {
     if (plmSource == null || !Objects.equals(plmSource.getVerificationTaskId(), task.getId()))
       throw new IllegalStateException("图库历史的 PLM 来源关联异常，请按结果编号排查");
     JsonNode summary = parse(result.getRawSummaryJson());
+    JsonNode data = parse(result.getDataJson());
+    JsonNode plmData = parse(plmSource.getPlmDataJson());
+    String group = DrawingProductGroup.keyFor(data, task.getDrawingNo(), plmData);
+    boolean confirmed = "MANUAL_CONFIRMATION".equals(result.getEventType());
+    int differences = summary.path("differenceCount").asInt(-1);
     String adoption =
-        "MANUAL_CONFIRMATION".equals(result.getEventType())
+        (confirmed || differences == 0) && DrawingProductGroup.hasNoRows(data, group)
+            ? DrawingProductGroup.NO_DETAILS
+            : confirmed
             ? "MANUAL_CONFIRMED"
-            : summary.path("differenceCount").asInt(-1) == 0 ? "DIRECT_ACCEPTED" : "WAIT_REVIEW";
+            : differences == 0 ? "DIRECT_ACCEPTED" : "WAIT_REVIEW";
     var sourceIds =
         versions
             .selectList(
@@ -93,8 +100,6 @@ public class DrawingVerificationWorkspaceService {
             .stream()
             .map(QuoteBomSupplementVersion::getId)
             .toList();
-    JsonNode data = parse(result.getDataJson());
-    JsonNode plmData = parse(plmSource.getPlmDataJson());
     return new Detail(
         task.getId(),
         resultId,
@@ -107,7 +112,7 @@ public class DrawingVerificationWorkspaceService {
         sourceIds,
         result.getReceivedAt(),
         task.getDrawingNo(),
-        DrawingProductGroup.keyFor(data, task.getDrawingNo(), plmData));
+        group);
   }
 
   /** 不开外层事务；核验 HTTP 与结果消费各自管理短事务。 */
@@ -125,6 +130,8 @@ public class DrawingVerificationWorkspaceService {
               .orElseThrow(() -> new IllegalArgumentException("当前没有可续接的图库任务"));
       if (!Objects.equals(current.getId(), request.expectedTaskId()))
         throw new IllegalArgumentException("图库任务已变化，请刷新后继续处理");
+      if (DrawingProductGroup.NO_DETAILS.equals(current.getErrorCode()))
+        return workspace(scope, current.getErrorMessage());
       consumption.consume(current.getId());
     } else {
       var saved =
@@ -166,15 +173,16 @@ public class DrawingVerificationWorkspaceService {
     Map<Long, List<DrawingVerificationResult>> byTask =
         headers.stream()
             .collect(Collectors.groupingBy(DrawingVerificationResult::getVerificationTaskId));
+    var active = verifications.current(scope).orElse(null);
     var history =
         tasks
             .findProductHistory(
                 scope.oaFormItemId(), scope.accountingMonth(), scope.businessUnitType())
             .stream()
             .filter(task -> belongs(task, scope))
-            .map(task -> view(task, byTask.getOrDefault(task.getId(), List.of())))
+            .map(task -> view(active != null && Objects.equals(task.getId(), active.getId()) ? active : task,
+                byTask.getOrDefault(task.getId(), List.of())))
             .toList();
-    var active = verifications.current(scope).orElse(null);
     var current =
         active == null
             ? null

@@ -2,9 +2,19 @@ package com.sanhua.marketingcost.service.srm;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
+import com.sanhua.marketingcost.db.OriginalPricingIntegrationTestBase;
 import com.sanhua.marketingcost.service.srm.SrmFixedPricePublishService.PublishResult;
 import com.sanhua.marketingcost.service.srm.SrmFixedPricePublishService.Status;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyFixedPriceSource;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.Context;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceFamilyKey;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceRequest;
+import com.sanhua.marketingcost.service.pricing.monthly.NonCuConditions;
+import com.sanhua.marketingcost.service.pricing.monthly.TaxBasis;
+import java.math.BigDecimal;
+import java.time.YearMonth;
+import java.util.List;
+import java.util.Set;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
@@ -26,7 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
     "srm.fixed-price.maximum-change-ratio=0.10",
     "srm.fixed-price.quiet-period-minutes=0"
 })
-class SrmFixedPricePublishServiceIntegrationTest extends BomMapperTestBase {
+class SrmFixedPricePublishServiceIntegrationTest extends OriginalPricingIntegrationTestBase {
 
   private static final LocalDate PREVIOUS_BATCH = LocalDate.of(2099, 1, 1);
   private static final LocalDate CURRENT_BATCH = LocalDate.of(2099, 1, 2);
@@ -141,6 +151,51 @@ class SrmFixedPricePublishServiceIntegrationTest extends BomMapperTestBase {
     assertThat(repeated.status()).isEqualTo(Status.SKIPPED);
     assertThat(count("source_system='SRM' AND source_batch_no='2099-01-02'"))
         .isEqualTo(3);
+  }
+
+  @Autowired
+  private MonthlyFixedPriceSource monthlyPrices;
+
+  @Test
+  void retainsApprovalVersionsAndSelectsTheLatestBeforeTheAccountingMonth() {
+    for (LocalDate batch : List.of(PREVIOUS_BATCH, CURRENT_BATCH)) {
+      insertApproval(batch, "2025-12-01", "2026-11-30", "GDJGCG05202512290004", "0.7127");
+      insertApproval(batch, "2026-04-01", "2027-03-31", "GDJGCG05202603160015", "0.8558");
+      insertApproval(batch, "2026-04-01", "2027-03-31", "GDJGCG05202604150003", "0.7127");
+    }
+    assertThat(publishService.publishIfReady(CURRENT_BATCH).status()).isEqualTo(Status.PUBLISHED);
+    assertThat(count("material_code='201850704'")).isEqualTo(3);
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT COUNT(DISTINCT external_row_id) FROM lp_price_fixed_item WHERE material_code='201850704'",
+        Integer.class)).isEqualTo(3);
+    assertPrice("2026-03", "0.7127", "GDJGCG05202512290004");
+    assertPrice("2026-04", "0.8558", "GDJGCG05202603160015");
+    assertPrice("2026-05", "0.7127", "GDJGCG05202604150003");
+    assertPrice("2026-12", "0.7127", "GDJGCG05202604150003");
+    assertThat(publishService.publishIfReady(CURRENT_BATCH).status()).isEqualTo(Status.SKIPPED);
+  }
+
+  private void insertApproval(LocalDate batch, String from, String to, String document, String price) {
+    jdbcTemplate.update("""
+        INSERT INTO lp_price_fixed_item_srm_raw
+          (company,material_code,material_name,spec,sup_code,sup_name,unit,price,eff_date,exp_date,source,dt,synced_at)
+        VALUES ('浙江三花商用制冷有限公司','201850704','进气座','YCQB02-003014','S001135','新昌县科瑞机械有限公司',
+                '只',?,?,?,?,?,NOW() - INTERVAL 1 HOUR)
+        """,price,from,to,"固定价"+document,batch.toString());
+  }
+
+  private void assertPrice(String period, String expected, String document) {
+    var month = YearMonth.parse(period);
+    var context = new Context("COMMERCIAL", "SRM-FIXED", 1L, "TOP", month,
+        month.atEndOfMonth().atStartOfDay(), "fixture", "210");
+    var family = new MonthlyPriceFamilyKey(month, "COMMERCIAL", "201850704", null, "只", "CNY",
+        TaxBasis.EXCLUDED, null);
+    var request = new MonthlyPriceRequest(family, "210", NonCuConditions.empty(), BigDecimal.ONE);
+    var resolved = monthlyPrices.read(context, Set.of(request));
+    assertThat(resolved.problems()).isEmpty();
+    var fact = resolved.values().get(request).selection().fact();
+    assertThat(fact.price()).isEqualByComparingTo(expected);
+    assertThat(fact.evidence().json()).contains(document);
   }
 
   @Test

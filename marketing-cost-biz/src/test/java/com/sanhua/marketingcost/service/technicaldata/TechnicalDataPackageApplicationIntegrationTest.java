@@ -170,7 +170,9 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
       assertThat(row.model()).isEqualTo("FDF2A-027901");
       assertThat(row.unit()).isEqualTo("块");
     });
-    assertThatThrownBy(() -> service.materials(productId, code, LI)).hasMessageContaining("无权编辑");
+    assertThatThrownBy(() -> service.materials(productId, code, LI))
+        .isInstanceOfSatisfying(TechnicalDataTaskException.class,
+            failure -> assertThat(failure.code()).isEqualTo(TechnicalDataTaskErrorCode.FORBIDDEN));
     var input = manual("前端传入型号", "150");
     var item = input.getItems().getFirst();
     item.setComponentMaterialNo(code);
@@ -282,6 +284,38 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
         repository.findProduct(productId).orElseThrow(), parent1, source.evidence().fingerprint())).hasMessageContaining("已变化");
     assertThatThrownBy(() -> sources.requireSaved(repository.findTask(taskId).orElseThrow(),
         repository.findProduct(productId).orElseThrow(), source.evidence())).hasMessageContaining("已变化");
+  }
+
+  @Test void directAmountReplacesDraftRowsAndFreezesWithoutPackagingMaterials() {
+    var detail = service.save(productId, manual("BOX-MODEL", "150"), WANG);
+    var input = new TechnicalDataPackageSaveRequest();
+    input.setExpectedVersion(detail.expectedVersion());
+    input.setEntryMode(TechnicalDataPackageRules.DIRECT_AMOUNT);
+    input.setItems(List.of());
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("请填写");
+    input.setDirectAmount(new BigDecimal("-0.1"));
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("不能小于 0");
+    input.setDirectAmount(new BigDecimal("0.0000001"));
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("6 位小数");
+    input.setDirectAmount(BigDecimal.ZERO);
+    input.setParentBaseQuantity(BigDecimal.ONE);
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("只需填写包装费用");
+    assertThat(service.get(productId, null, WANG).items()).hasSize(1);
+    input.setParentBaseQuantity(null);
+    var zero = service.save(productId, input, WANG);
+    assertThat(zero.packaging().directAmount()).isEqualByComparingTo("0");
+    assertThat(zero.draftVersionId()).isEqualTo(detail.draftVersionId());
+    assertThat(zero.items()).isEmpty();
+    input.setExpectedVersion(zero.expectedVersion());
+    input.setDirectAmount(new BigDecimal("2.375"));
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.moduleStatus()).isEqualTo("READY");
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    var reopened = service.get(productId, frozen.getId(), WANG);
+    assertThat(reopened.packaging().directAmount()).isEqualByComparingTo("2.375");
+    assertThat(reopened.editable()).isFalse();
+    assertThat(effectiveInputs.packageMaterials(reopened.packaging(), List.of(), frozen.getId())).isEmpty();
   }
 
   @Test void baseAndChildAreSavedSeparatelyAndSubmittedSnapshotSurvivesBaseOnlyReturn() throws Exception {
@@ -403,6 +437,24 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
         repository.findVersion(saved.draftVersionId()).orElseThrow())).anyMatch(issue -> issue.contains("已变化"));
     assertThat(service.get(productId, null, WANG).items().getFirst().quantity()).isEqualByComparingTo("0.5");
+  }
+
+  @Test void singleChildFromBomKeepsLastSavedQuantityAfterSourceRebuild() {
+    var source = service.references(productId, key + "-T1", WANG).components().getFirst().sources().getFirst();
+    var original = source.children().getFirst();
+    var request = manual("", "150");
+    var item = request.getItems().getFirst();
+    item.setSourceParentNodeId(source.evidence().parentNodeId());
+    item.setSourceNodeId(original.sourceNodeId());
+    item.setSourceFingerprint(source.evidence().fingerprint());
+    item.setQuantity(new BigDecimal("3"));
+    item.setUnit(original.unit());
+    var saved = service.save(productId, request, WANG);
+    rebuildReferenceSource();
+
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    assertThat(repository.findPackageItems(frozen.getId()).getFirst().getQuantity()).isEqualByComparingTo("3");
   }
 
   @Test void rebuiltReferenceCannotAcceptAnUnrelatedChildOrForgedFingerprint() {

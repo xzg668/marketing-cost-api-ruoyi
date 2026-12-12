@@ -48,7 +48,7 @@ public class OutsourceScrapPreparation {
       // per-node material and byproduct calculation, without inventing a shared raw weight.
       if(children.size()!=1 || !purchase(children.getFirst())) continue;
       var child=children.getFirst();
-      var mappings=scraps.listMappings(child.materialCode(),unit);
+      var mappings=scraps.listMappings(child.materialCode(),unit,month);
       if(mappings==null || mappings.size()!=1)
         throw missing(child.materialCode(),child.materialName(),"缺少唯一的材料废料代码对应关系");
       var mapping=mappings.getFirst();

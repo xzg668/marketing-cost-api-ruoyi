@@ -89,6 +89,15 @@ public class ElectronicDrawingProductLookup {
     List<Option> candidates;
     if (properties.isUseMaterialMaster()) {
       candidates = materialOptions(context, item);
+      if (candidates.isEmpty()) {
+        String specification = text(item.getSpec());
+        String model = text(item.getSunlModel());
+        String drawing = specification != null ? specification : model;
+        if (drawing != null) {
+          candidates = List.of(new Option(drawing, null, text(item.getProductName()), model,
+              specification != null ? "QUOTE_SPECIFICATION" : "QUOTE_MODEL"));
+        }
+      }
     } else {
       String drawing = text(item.getCustomerDrawing());
       candidates = drawing == null ? List.of() : List.of(
@@ -119,7 +128,7 @@ public class ElectronicDrawingProductLookup {
     String message = "请从本产品实际查到的候选中选择唯一图号";
     if (candidates.isEmpty()) {
       message = properties.isUseMaterialMaster()
-          ? "料品档案未查到对应料号或型号、规格的有效图号，请核实报价来源"
+          ? "料品档案未查到有效图号，请补充报价产品规格或三花型号"
           : "联调直取模式请在报价产品行填写客户图号";
     }
     throw new ElectronicDrawingSourceImportException(

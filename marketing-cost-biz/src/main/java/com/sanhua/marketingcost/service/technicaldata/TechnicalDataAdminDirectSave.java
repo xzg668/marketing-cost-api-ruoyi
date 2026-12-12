@@ -17,6 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TechnicalDataAdminDirectSave {
   public static final String SOURCE = "QUOTE_ADMIN_DIRECT";
+  public static final String LOCAL_ASSIGNED_SOURCE = "QUOTE_LOCAL_ADMIN_DIRECT";
+  public static final String LOCAL_ASSIGNED_PUBLISHED_SQL =
+      "COALESCE(t.source_system,'')='" + LOCAL_ASSIGNED_SOURCE + "' AND t.task_status='SUBMITTED' AND t.assignee_user_id>0";
   public record Request(Integer expectedVersion) {}
   public record Result(long taskId, Long effectiveVersionId, TechnicalDataTaskValidationResponse validation) {}
   @org.springframework.beans.factory.annotation.Autowired
@@ -44,18 +47,23 @@ public class TechnicalDataAdminDirectSave {
   }
 
   public static boolean isPublished(QuoteTechTask task) {
-    return task != null && SOURCE.equals(task.getSourceSystem())
+    return task != null
         && Integer.valueOf(1).equals(task.getActiveFlag()) && "SUBMITTED".equals(task.getTaskStatus())
         && task.getAssigneeUserId() != null && task.getAssigneeUserId() > 0
+        && (LOCAL_ASSIGNED_SOURCE.equals(task.getSourceSystem()) || SOURCE.equals(task.getSourceSystem())
         && task.getOaFlowId() == null && task.getOaDispatchMessageId() == null
         && (task.getOaAssignmentVersion() == null || task.getOaAssignmentVersion() == 0)
-        && task.getExternalTaskId() == null && task.getExternalTaskStatus() == null;
+        && task.getExternalTaskId() == null && task.getExternalTaskStatus() == null);
+  }
+
+  static boolean isLocalAssignedPublished(QuoteTechTask task) {
+    return isPublished(task) && LOCAL_ASSIGNED_SOURCE.equals(task.getSourceSystem());
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public Result save(long taskId, Request request, TechnicalDataActor actor) {
     if (actor == null || !actor.admin())
-      throw forbidden("只有管理员可以直接保存未分派产品");
+      throw forbidden("只有管理员可以直接提交本产品补录");
     return save(taskId, null, request, actor);
   }
 
@@ -82,7 +90,9 @@ public class TechnicalDataAdminDirectSave {
     }
     if (isPublished(task) && product.getEffectiveVersionId() != null)
       return new Result(taskId, product.getEffectiveVersionId(), null);
-    requireUnassigned(task, currentModules, actor, feeEntry);
+    boolean assignedDirect = !feeEntry && actor.canSubmitAssignedDirect(task);
+    if (!assignedDirect) requireUnassigned(task, currentModules, actor, feeEntry);
+    String previousStatus = task.getTaskStatus();
     if (!Objects.equals(product.getRowVersion(), request.expectedVersion()))
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "产品资料已变化，请刷新后重试");
     requirements.refresh(task, shared.currentRequirements(product, currentModules));
@@ -96,12 +106,18 @@ public class TechnicalDataAdminDirectSave {
         .filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())).toList();
     for (var module : required) {
       module.setModuleStatus("SUBMITTED");
-      module.setAssigneeUserId(actor.userId());
-      module.setAssigneeName(actor.name());
+      if (!assignedDirect) {
+        module.setAssigneeUserId(actor.userId());
+        module.setAssigneeName(actor.name());
+      }
       if (modules.updateById(module) != 1) throw new IllegalStateException("模块保存失败");
     }
-    task.setSourceSystem(SOURCE); task.setTaskStatus("SUBMITTED");
-    task.setAssigneeUserId(actor.userId()); task.setAssigneeName(actor.name());
+    task.setSourceSystem(assignedDirect ? LOCAL_ASSIGNED_SOURCE : SOURCE);
+    task.setTaskStatus("SUBMITTED");
+    if (!assignedDirect) {
+      task.setAssigneeUserId(actor.userId());
+      task.setAssigneeName(actor.name());
+    }
     task.setTaskVersion(task.getTaskVersion() + 1); task.setUpdatedBy(actor.userId());
     task.setSubmittedAt(LocalDateTime.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE));
     if (tasks.updateById(task) != 1) throw new IllegalStateException("任务保存失败");
@@ -111,7 +127,7 @@ public class TechnicalDataAdminDirectSave {
     if (actor.admin() && required.stream().anyMatch(module -> "PRICE".equals(module.getModuleType()))) prices.confirmProduct(product.getId());
     if (acceptedPackages != null && actor.admin()) acceptedPackages.confirmDirect(product.getId());
     audit.record(task, product, effective.getId(), actor.admin() ? "ADMIN_DIRECT_SAVE" : "QUOTE_FEE_DIRECT_SAVE",
-        "UNASSIGNED", "SUBMITTED", actor.admin() ? "管理员确认保存，资料直接生效用于报价，无 OA 审批"
+        previousStatus, "SUBMITTED", actor.admin() ? "管理员确认保存，资料直接生效用于报价，无 OA 审批"
             : "报价办理人确认提交本产品新品费用，费用生效用于报价", actor,
         "admin-direct:" + effective.getId(), "TD-ADMIN-DIRECT:" + effective.getId());
     return new Result(taskId, effective.getId(), checked);

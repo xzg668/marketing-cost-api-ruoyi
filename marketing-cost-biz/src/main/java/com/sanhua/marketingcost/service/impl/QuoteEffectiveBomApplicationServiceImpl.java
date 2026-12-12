@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingActorProvider;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -10,6 +11,7 @@ import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomIssueResponse;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomResponse;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
+import com.sanhua.marketingcost.entity.BusinessChangeLog;
 import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.entity.QuoteBomAlternativeSelection;
@@ -17,6 +19,7 @@ import com.sanhua.marketingcost.entity.QuoteBomMonthlySnapshot;
 import com.sanhua.marketingcost.entity.QuoteBomPreparationRecord;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
+import com.sanhua.marketingcost.mapper.BusinessChangeLogMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
@@ -72,6 +75,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -83,6 +87,12 @@ public class QuoteEffectiveBomApplicationServiceImpl
   private final QuotePricingPeriod pricingPeriods;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs quoteShapeInputs;
+  @org.springframework.beans.factory.annotation.Autowired
+  private BusinessChangeLogMapper businessChanges;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ElectronicDrawingActorProvider drawingActors;
+
+  private static final String DRAWING_PURCHASE_REMOVAL = "DRAWING_PURCHASE_REMOVAL";
 
   private static final int ACTIVE = 1;
   private static final int MAX_DEPTH = 128;
@@ -167,6 +177,53 @@ public class QuoteEffectiveBomApplicationServiceImpl
   public QuoteEffectiveBomResponse getEffectiveBom(String oaNo, Long oaFormItemId) {
     QueryContext context = requireContext(oaNo, oaFormItemId);
     return readDraft(context);
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  @RetryOnConcurrency
+  @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=false)
+  public QuoteEffectiveBomResponse removeDrawingPurchase(String oaNo, Long itemId,
+      String sourcePath, String expectedVariantHash) {
+    var actor = drawingActors.current();
+    if (actor == null || actor.userId() == null || actor.userId() <= 0)
+      throw new IllegalArgumentException("请登录后删除计价物料");
+    if (oaFormItemMapper.selectForCostingWrite(itemId) == null)
+      throw failure("EFFECTIVE_BOM_SCOPE_INVALID", "报价产品不存在");
+    var context = requireContext(oaNo, itemId);
+    var current = readDraft(context);
+    if (expectedVariantHash == null || !expectedVariantHash.equals(current.effectiveVariantHash()))
+      throw new IllegalArgumentException("计价 BOM 已变化，请刷新后重试");
+    if (sourcePath == null || !current.drawingPurchaseReviewPaths().contains(sourcePath))
+      throw new IllegalArgumentException("请选择当前计价 BOM 中标为疑似重复的采购行");
+    var change = new BusinessChangeLog();
+    change.setBizDomain("QUOTE_BOM");
+    change.setBizType(DRAWING_PURCHASE_REMOVAL);
+    change.setBizId(itemId);
+    change.setOaNo(context.oaNo());
+    change.setOaFormItemId(itemId);
+    change.setFieldName("sourceNodePath");
+    change.setFieldLabel("删除计价采购行");
+    change.setBeforeValue(drawingPurchaseScope(context, current.sourceBomBatchId()));
+    change.setAfterValue(sourcePath);
+    change.setChangedBy(actor.userId());
+    change.setChangedByName(actor.userName());
+    change.setChangeSource("QUOTATION");
+    if (businessChanges.insert(change) != 1) throw new IllegalStateException("计价采购行删除记录保存失败");
+    var updated = readDraft(context);
+    if (!"DRAFT".equals(updated.state()) || updated.nodes().stream().anyMatch(node -> sourcePath.equals(node.sourceNodePath())))
+      throw new IllegalStateException("未能更新计价 BOM，请刷新后重试");
+    return updated;
+  }
+
+  private String drawingPurchaseScope(QueryContext context, String sourceBatch) {
+    return context.costPeriodMonth() + "|" + context.organization().priceOrgCode() + "|" + sourceBatch;
+  }
+
+  private Set<String> removedDrawingPurchases(QueryContext context, String sourceBatch) {
+    if (businessChanges == null) return Set.of();
+    return businessChanges.removedDrawingPurchasePaths(context.oaFormItemId(), context.oaNo(),
+        context.costPeriodMonth(), context.organization().priceOrgCode(), sourceBatch);
   }
 
   @Override
@@ -317,7 +374,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
 
   private QuoteEffectiveBomResponse draftResponse(
       QueryContext context, QuoteBomMonthlySnapshot snapshot) {
-    return evaluateDraft(context, snapshot).response();
+    var raw = snapshot == null ? null : loadRawSnapshot(context, snapshot, snapshot.getId() != null);
+    return evaluateDraft(context, snapshot, Map.of(), raw).response();
   }
 
   private DraftEvaluation evaluateDraft(
@@ -449,6 +507,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
 
     Map<String, EffectiveBomShapeDecision> shapeDecisions =
         resolveShapes(context, selectedRows);
+    boolean drawing = "E_DRAWING".equals(rawSnapshot.rows().getFirst().getSourceType());
     EffectiveBomBuildResult built =
         effectiveBomBuilder.build(
             new EffectiveBomBuildRequest(
@@ -456,7 +515,9 @@ public class QuoteEffectiveBomApplicationServiceImpl
                 groupResolution.groups(),
                 selections.selectedMaterialByGroup(),
                 shapeDecisions,
-                MAX_DEPTH));
+                MAX_DEPTH,
+                drawing,
+                drawing ? removedDrawingPurchases(context, rawSnapshot.sourceBuildBatchId()) : Set.of()));
     warnings.addAll(built.warnings());
 
     Map<String, QuoteEffectiveBomAlternativeResponse> selectionByGroup =
@@ -516,7 +577,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
             selections.responses(),
             exclusionSummary(built.exclusions()),
             List.of(),
-            warnings);
+            warnings,
+            built.drawingPurchaseReviewPaths());
     return new DraftEvaluation(response, variant, selectionIds(selections.responses()));
   }
 
@@ -612,7 +674,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
 
   private QuoteEffectiveBomResponse readDraft(QueryContext context) {
     try {
-      var snapshot=findOrPrepareMonthlySnapshot(context);
+      var snapshot=findOrPrepareMonthlySnapshot(context, false);
       if(snapshot==null && completeBom.hasPendingBom(context.oaFormItemId(),context.costPeriodMonth())) {
         return blockedResponse(context,null,List.of(new QuoteEffectiveBomIssueResponse(
             "TECHNICAL_BOM_NOT_SUBMITTED",context.topProductCode(),null,"完整BOM尚未提交生效，请完成技术补录后核算")),baseWarnings(context));
@@ -671,6 +733,10 @@ public class QuoteEffectiveBomApplicationServiceImpl
 
   /** 历史报价可能已有原始 BOM，但尚未建立新流程使用的内部月度关系。页面打开或刷新时只为当前 产品补齐这层技术关系，业务无需返回产品列表再次执行 BOM 同步。 */
   private QuoteBomMonthlySnapshot findOrPrepareMonthlySnapshot(QueryContext context) {
+    return findOrPrepareMonthlySnapshot(context, true);
+  }
+
+  private QuoteBomMonthlySnapshot findOrPrepareMonthlySnapshot(QueryContext context, boolean persistDrawingDraft) {
     QuoteBomMonthlySnapshot snapshot = findMonthlySnapshot(context);
     if (snapshot != null && "U9".equals(snapshot.getBomSource())
         && !monthlyDetails.load(snapshot.getId()).isEmpty()) return snapshot;
@@ -710,15 +776,21 @@ public class QuoteEffectiveBomApplicationServiceImpl
           context.businessUnit(), context.organization().priceOrgCode());
       if (blocked != null) throw failure("DRAWING_VERIFICATION_REQUIRED", blocked);
       // 同一报价原材料已修订时，先检查当前组树；旧已发布快照只保留历史用途。
-      var revised = drawingPreparation.snapshot(context.oaFormItemId(), context.costPeriodMonth(),
-          context.businessUnit(), context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
+      var revised = drawingSnapshot(context, persistDrawingDraft);
       if (revised != null) return revised;
     }
     if (snapshot != null && (!"U9".equals(snapshot.getBomSource())
         || !monthlyDetails.load(snapshot.getId()).isEmpty())) return snapshot;
     if (checked == null || !"NO_BOM".equals(checked.getBomStatus())) return null;
-    return drawingPreparation.snapshot(context.oaFormItemId(), context.costPeriodMonth(),
-        context.businessUnit(), context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
+    return drawingSnapshot(context, persistDrawingDraft);
+  }
+
+  private QuoteBomMonthlySnapshot drawingSnapshot(QueryContext context, boolean persist) {
+    return persist
+        ? drawingPreparation.snapshot(context.oaFormItemId(), context.costPeriodMonth(), context.businessUnit(),
+            context.organization().priceOrgCode(), context.customerKey(), context.packageMethod())
+        : drawingPreparation.previewSnapshot(context.oaFormItemId(), context.costPeriodMonth(), context.businessUnit(),
+            context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
   }
 
   private RawSnapshot loadRawSnapshot(QueryContext context, QuoteBomMonthlySnapshot snapshot) {
@@ -739,7 +811,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
           && frozenRows.stream().anyMatch(ApprovedElectronicBomRawSnapshotPublisher::needsPricingUnit))
         drawingPreparation.restorePricingUnits(snapshot.getBomBatchId(), frozenRows);
       return new RawSnapshot(
-          technicalContributions.merge(context.oaFormItemId(), context.costPeriodMonth(), frozenRows),
+          currentRawRows(context, frozenRows),
           snapshot.getBomBatchId(), List.of(), List.of());
     }
     String batchId = trimToNull(snapshot.getBomBatchId());
@@ -834,8 +906,17 @@ public class QuoteEffectiveBomApplicationServiceImpl
       monthlyDetails.save(snapshot.getId(), expansion.rows());
     }
     return new RawSnapshot(
-        technicalContributions.merge(context.oaFormItemId(), context.costPeriodMonth(), expansion.rows()),
+        currentRawRows(context, expansion.rows()),
         sourceBuildBatchId, warnings, List.of());
+  }
+
+  private List<BomRawHierarchy> currentRawRows(QueryContext context, List<BomRawHierarchy> rows) {
+    boolean drawing = rows.stream().anyMatch(row -> "E_DRAWING".equals(row.getSourceType())
+        || com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.purchaseNumber(
+            row.getMaterialCode(), row.getMaterialSpec()) != null);
+    var selected = drawing ? drawingPreparation.projectCostingRows(rows,
+        context.organization().materialOrganizationCode(), CostPricingPeriodUtils.currentPricingDate()) : rows;
+    return technicalContributions.merge(context.oaFormItemId(), context.costPeriodMonth(), selected);
   }
 
   private SelectionSnapshot resolveSelections(
@@ -1100,6 +1181,15 @@ public class QuoteEffectiveBomApplicationServiceImpl
       QuoteEffectiveBomExclusionSummaryResponse exclusions,
       List<QuoteEffectiveBomIssueResponse> issues,
       List<String> warnings) {
+    return response(state, context, snapshot, sourceBomBatchId, buildBatchId, variantHash, nodes, selections,
+        exclusions, issues, warnings, Set.of());
+  }
+
+  private QuoteEffectiveBomResponse response(
+      String state, QueryContext context, QuoteBomMonthlySnapshot snapshot, String sourceBomBatchId,
+      String buildBatchId, String variantHash, List<QuoteEffectiveBomNodeResponse> nodes,
+      List<QuoteEffectiveBomAlternativeResponse> selections, QuoteEffectiveBomExclusionSummaryResponse exclusions,
+      List<QuoteEffectiveBomIssueResponse> issues, List<String> warnings, Set<String> drawingPurchaseReviewPaths) {
     return new QuoteEffectiveBomResponse(
         state,
         context.oaNo(),
@@ -1120,7 +1210,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
         selections,
         exclusions,
         issues,
-        distinctWarnings(warnings));
+        distinctWarnings(warnings),
+        drawingPurchaseReviewPaths);
   }
 
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs.Catalog shapeCatalog(QueryContext context) {

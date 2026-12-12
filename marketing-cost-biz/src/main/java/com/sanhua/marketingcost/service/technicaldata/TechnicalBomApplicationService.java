@@ -182,10 +182,16 @@ public class TechnicalBomApplicationService {
     return read(productId,null,actor);
   }
   private TechnicalBomContent prepare(Long productId,TechnicalBomContextQuery.Target target,TechnicalBomAbsenceQuery.Result missing,TechnicalBomSaveRequest request) {
+    return prepare(productId, target, missing, request, null);
+  }
+
+  private TechnicalBomContent prepare(Long productId, TechnicalBomContextQuery.Target target,
+      TechnicalBomAbsenceQuery.Result missing, TechnicalBomSaveRequest request, TechnicalBomReferenceQuery.Result currentReference) {
     TechnicalBomRows.Product product; List<TechnicalBomRows.Row> rows; TechnicalBomContent.Reference reference=null;
     TechnicalBomContent.Upload upload=null; Map<String,TechnicalBomContent.ReferenceLine> lines=Map.of();
     if("REFERENCE".equals(request.getEntryMode())) {
-      var input=referenceInput(target,request,false);
+      var input = currentReference == null ? referenceInput(target, request, false)
+          : referenceRows(target, request, false, currentReference);
       rows=input.rows(); product=target.product(); reference=input.reference(); lines=input.lines();
     } else {
       if(request.getReferenceCode()!=null||request.getReferenceFingerprint()!=null||request.getQuantities()!=null||request.getReplacements()!=null) throw invalid("上传BOM请修改原表后重新上传，不接受客户端改写解析行");
@@ -207,6 +213,11 @@ public class TechnicalBomApplicationService {
     var source=references.read(target.context(),request.getReferenceCode());
     if (!Objects.equals(source.evidence().fingerprint(),request.getReferenceFingerprint()))
       throw conflict("参考BOM已变化，请重新选择并核对用量");
+    return referenceRows(target, request, preview, source);
+  }
+
+  private ReferenceInput referenceRows(TechnicalBomContextQuery.Target target, TechnicalBomSaveRequest request,
+      boolean preview, TechnicalBomReferenceQuery.Result source) {
     var rows=new LinkedHashMap<String,TechnicalBomRows.Row>();
     source.rows().forEach(row -> rows.put(row.hierarchy(), row));
     var lines=new LinkedHashMap<>(source.sourceLines());
@@ -267,14 +278,31 @@ public class TechnicalBomApplicationService {
       var target=contexts.read(repository.findTask(product.getTaskId()).orElseThrow(),product);
       var missing=requireAbsent(target.context());
       var request=new TechnicalBomSaveRequest(); request.setEntryMode(bom.entryMode());
-      if(bom.reference()!=null) { request.setReferenceCode(bom.reference().productCode()); request.setReferenceFingerprint(bom.reference().fingerprint());
+      TechnicalBomReferenceQuery.Result reference = null;
+      if(bom.reference()!=null) { reference = references.read(target.context(), bom.reference().productCode());
         var quantities=new LinkedHashMap<String,BigDecimal>(); bom.nodes().forEach(row->quantities.put(row.input().hierarchy(),row.input().quantity())); request.setQuantities(quantities); request.setReplacements(bom.replacements()); }
       if(bom.upload()!=null) request.setFileSha256(bom.upload().sha256());
-      var current=prepare(product.getId(),target,missing,request);
-      if(!content.sameSourceEvidence(bom.scope(),current.scope())||!content.sameSourceEvidence(bom.nodes(),current.nodes())
+      var current=prepare(product.getId(),target,missing,request,reference);
+      var savedNodes = reference == null ? bom.nodes() : referenceBusinessNodes(bom.nodes());
+      var currentNodes = reference == null ? current.nodes() : referenceBusinessNodes(current.nodes());
+      if(!content.sameSourceEvidence(bom.scope(),current.scope())||!content.sameSourceEvidence(savedNodes,currentNodes)
           ||!content.sameSourceEvidence(bom.product(),current.product())) return List.of("完整BOM物料或当前产品依据已变化，请重新检查并保存");
       return List.of();
     } catch(RuntimeException error) { return List.of(Objects.toString(error.getMessage(),"完整BOM检查失败")); }
+  }
+
+  private List<TechnicalBomContent.Node> referenceBusinessNodes(List<TechnicalBomContent.Node> nodes) {
+    return nodes.stream().map(node -> {
+      var row = node.input();
+      var reference = node.reference();
+      var identity = new TechnicalBomRows.Row(0, row.hierarchy(), row.materialCode(), null,
+          row.model(), row.specification(), row.quantity(), row.unit(), row.attribute(), row.material(),
+          row.netWeight(), row.netWeightUnit());
+      var relation = reference == null ? null : new TechnicalBomContent.ReferenceLine(null, null, reference.sourcePath(),
+          null, null, null, reference.originalQuantityPerParent(), reference.priceOrgCode(), reference.materialOrgCode());
+      return new TechnicalBomContent.Node(identity, node.resolvedMaterialCode(), node.categoryCode(), node.categoryName(),
+          node.costElementCode(), node.purchasingUnit(), node.quantityPerParent(), node.quantityPerTop(), relation);
+    }).toList();
   }
   private TechnicalBomAbsenceQuery.Result requireAbsent(QuoteBomReadContext context) {
     var value=absence.read(context); if(!value.allowsEntry()) throw invalid(value.message()); return value;

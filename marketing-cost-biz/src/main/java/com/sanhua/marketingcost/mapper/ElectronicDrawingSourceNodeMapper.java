@@ -7,11 +7,23 @@ import java.util.List;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface ElectronicDrawingSourceNodeMapper
     extends BaseMapper<ElectronicDrawingSourceNode> {
+
+  /** 计价路径保留最初的节点编号，使用当前版本明细映射回技术待办的节点。 */
+  @Select("WITH RECURSIVE requested AS (SELECT CONCAT('SUPPLEMENT_VERSION:', #{versionId}) AS batch "
+      + BusinessChangeLogMapper.DRAWING_REMOVED_PATHS + """
+      SELECT DISTINCT d.source_electronic_node_id
+      FROM removed_paths r JOIN lp_quote_bom_supplement_detail d ON d.path = r.path
+      WHERE d.supplement_version_id = #{versionId} AND d.oa_form_item_id = #{itemId}
+        AND d.level = 1 AND d.node_source_type = 'E_DRAWING' AND d.source_electronic_node_id IS NOT NULL
+      """)
+  java.util.Set<Long> removedPurchaseNodes(@Param("itemId") Long itemId, @Param("oaNo") String oaNo,
+      @Param("month") String month, @Param("priceOrg") String priceOrg, @Param("versionId") Long versionId);
 
   @Insert({
       "<script>",

@@ -33,7 +33,7 @@ public class TechnicalBomCostingInputs {
       BigDecimal net=TechnicalDataManufacturingUnits.sourceWeightG(parent.input().netWeight(),parent.input().netWeightUnit());
       BigDecimal gross=TechnicalBomValidation.convert(raw.quantityPerParent(),unit,"g");
       if(gross.compareTo(net)<0) throw new IllegalArgumentException("完整BOM制造件原料用量小于单件净重："+parent.resolvedMaterialCode());
-      var mappings=scraps.listMappings(raw.resolvedMaterialCode(),bom.scope().businessUnit()).stream()
+      var mappings=scraps.listMappings(raw.resolvedMaterialCode(),bom.scope().businessUnit(),bom.scope().accountingMonth()).stream()
           .map(row->new ManufacturingScrap(row.getScrapCode(),row.getScrapName(),row.getScrapUnit())).toList();
       var confirmation=mappings.isEmpty()?noScrap.findEffective(raw.resolvedMaterialCode(),bom.scope().accountingMonth(),bom.scope().businessUnit()):null;
       String state=mappings.size()==1?"MATCHED":mappings.size()>1?"AMBIGUOUS":confirmation!=null&&"ACTIVE".equals(confirmation.getStatus())?"NO_SCRAP_CONFIRMED":"MISSING";

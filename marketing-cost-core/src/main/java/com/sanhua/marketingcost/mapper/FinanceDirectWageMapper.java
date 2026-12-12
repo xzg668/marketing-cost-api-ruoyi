@@ -38,22 +38,26 @@ public interface FinanceDirectWageMapper {
       implements ManualWage {}
 
   record Correction(long id, String productCode, int costYear, BigDecimal amountYuan, String note,
-      long revision, BigDecimal cmsAmount, boolean active) implements ManualWage {
+      long revision, BigDecimal cmsAmount, boolean active, String cmsPeriod) implements ManualWage {
     public String sourceTable() { return OVERRIDE_TABLE; }
     public String label() { return "财务临时修正"; }
     public String explanation() { return "原 CMS 直接人工 " + cmsAmount.toPlainString() + " 元/件，本次采用财务临时修正金额。"; }
   }
 
   // 仅已生效的不同金额终止本次修正。金额改过又调回时，生效日志仍保留该次变动。
+  String ACTIVE = """
+      w.adopted_period IS NULL
+      AND NOT EXISTS (SELECT 1 FROM cms_cost_source_effective e WHERE e.parent_code=w.product_code
+        AND e.cost_year=w.cost_year AND e.business_unit_type=w.business_unit_type AND e.source_type='SALARY_DIRECT'
+        AND (e.amount_yuan IS NULL OR e.amount_yuan != w.cms_amount))
+      AND NOT EXISTS (SELECT 1 FROM cms_cost_source_effective_log l WHERE l.parent_code=w.product_code
+        AND l.cost_year=w.cost_year AND l.business_unit_type=w.business_unit_type AND l.source_type='SALARY_DIRECT'
+        AND l.id>w.cms_log_id AND l.action_type IN ('DEFAULT','REFRESH') AND l.new_amount_yuan != w.cms_amount)
+      """;
+
   @Select("""
       SELECT w.id,w.product_code,w.cost_year,w.amount_yuan,w.note,w.revision,w.cms_amount,
-        (NOT EXISTS (SELECT 1 FROM cms_cost_source_effective e WHERE e.parent_code=w.product_code
-          AND e.cost_year=w.cost_year AND e.business_unit_type=w.business_unit_type AND e.source_type='SALARY_DIRECT'
-          AND (e.amount_yuan IS NULL OR e.amount_yuan != w.cms_amount))
-         AND NOT EXISTS (SELECT 1 FROM cms_cost_source_effective_log l WHERE l.parent_code=w.product_code
-          AND l.cost_year=w.cost_year AND l.business_unit_type=w.business_unit_type AND l.source_type='SALARY_DIRECT'
-          AND l.id>w.cms_log_id AND l.action_type IN ('DEFAULT','REFRESH') AND l.new_amount_yuan != w.cms_amount)
-        ) AS active
+      (""" + ACTIVE + ") AS active, w.cms_period " + """
       FROM lp_finance_direct_wage_override w
       WHERE w.product_code=#{code} AND w.cost_year=#{year} AND w.business_unit_type=#{unit}
       ORDER BY w.revision DESC LIMIT 1
@@ -71,12 +75,13 @@ public interface FinanceDirectWageMapper {
 
   @Insert("""
       INSERT INTO lp_finance_direct_wage_override
-        (product_code,cost_year,business_unit_type,amount_yuan,note,revision,cms_amount,cms_log_id,updated_by)
-      VALUES(#{code},#{year},#{unit},#{amount},#{note},#{revision},#{cmsAmount},#{cmsLogId},#{operator})
+        (product_code,cost_year,business_unit_type,amount_yuan,note,revision,cms_amount,cms_log_id,updated_by,cms_period)
+      VALUES(#{code},#{year},#{unit},#{amount},#{note},#{revision},#{cmsAmount},#{cmsLogId},#{operator},#{period})
       """)
   int addCorrection(@Param("code") String code, @Param("year") int year, @Param("unit") String unit,
       @Param("amount") BigDecimal amount, @Param("note") String note, @Param("revision") long revision,
-      @Param("cmsAmount") BigDecimal cmsAmount, @Param("cmsLogId") long cmsLogId, @Param("operator") String operator);
+      @Param("cmsAmount") BigDecimal cmsAmount, @Param("cmsLogId") long cmsLogId, @Param("operator") String operator,
+      @Param("period") String period);
 
   @Select("SELECT id,product_code,cost_year,amount_yuan,note,revision FROM lp_finance_direct_wage "
       + "WHERE product_code=#{code} AND cost_year=#{year}")

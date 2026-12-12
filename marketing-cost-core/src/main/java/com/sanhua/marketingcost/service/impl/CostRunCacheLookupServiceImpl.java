@@ -193,6 +193,16 @@ public class CostRunCacheLookupServiceImpl implements CostRunCacheLookupService 
   }
 
   @Override
+  public List<ProductProperty> findProductPropertiesByModel(String productModel, int propertyYear, String businessUnitType) {
+    if (!StringUtils.hasText(productModel) || !StringUtils.hasText(businessUnitType)) return List.of();
+    return productPropertyMapper.selectList(Wrappers.lambdaQuery(ProductProperty.class)
+        .eq(ProductProperty::getBusinessUnitType, businessUnitType)
+        .eq(ProductProperty::getPropertyYear, propertyYear)
+        .eq(ProductProperty::getProductModel, productModel)
+        .orderByAsc(ProductProperty::getId));
+  }
+
+  @Override
   public java.math.BigDecimal findProductPropertyCoefficient(String productAttr, Integer propertyYear, String businessUnitType) {
     if (!StringUtils.hasText(productAttr) || propertyYear == null || !StringUtils.hasText(businessUnitType)) return null;
     ProductPropertyRule rule = productPropertyRuleMapper.selectOne(

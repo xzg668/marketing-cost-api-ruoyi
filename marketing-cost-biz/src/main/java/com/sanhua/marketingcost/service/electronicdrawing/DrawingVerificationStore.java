@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.electronicdrawing;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.entity.DrawingVerificationResult;
 import com.sanhua.marketingcost.entity.DrawingVerificationTask;
 import com.sanhua.marketingcost.integration.drawing.DrawingVerificationPayload;
@@ -18,11 +20,36 @@ public class DrawingVerificationStore {
   public static final String MANUAL_CONFIRMATION = "MANUAL_CONFIRMATION";
   private final DrawingVerificationTaskMapper tasks;
   private final DrawingVerificationResultMapper results;
+  private final ObjectMapper json;
 
   public DrawingVerificationStore(
-      DrawingVerificationTaskMapper tasks, DrawingVerificationResultMapper results) {
+      DrawingVerificationTaskMapper tasks, DrawingVerificationResultMapper results, ObjectMapper json) {
     this.tasks = tasks;
     this.results = results;
+    this.json = json;
+  }
+
+  /** 旧版留下的空结果按现有证据展示，读取不会改写任务或原文。 */
+  DrawingVerificationTask readableTask(DrawingVerificationTask task) {
+    if (task == null || !"RECEIVED".equals(task.getTaskState()) || task.getCurrentResultId() == null
+        || Objects.equals(task.getCurrentResultId(), task.getConsumedResultId())
+        || "NOT_READY".equals(task.getConsumptionState())) return task;
+    var result = results.findById(task.getCurrentResultId());
+    if (result == null) return task;
+    try {
+      var data = json.readTree(result.getDataJson());
+      var group = DrawingProductGroup.keyFor(data, task.getDrawingNo(), json.readTree(result.getPlmDataJson()));
+      if (DrawingProductGroup.hasNoRows(data, group)) {
+        task.setTaskState("FAILED");
+        task.setConsumptionState("NOT_READY");
+        task.setDifferenceCount(null);
+        task.setErrorCode(DrawingProductGroup.NO_DETAILS);
+        task.setErrorMessage(DrawingProductGroup.NO_DETAILS_MESSAGE);
+      }
+    } catch (JsonProcessingException invalid) {
+      throw new IllegalStateException("已保存的图库历史格式异常，请按结果编号排查", invalid);
+    }
+    return task;
   }
 
   @Transactional
@@ -59,16 +86,21 @@ public class DrawingVerificationStore {
     result.setConfirmedAtMs(payload.summary().confirmedAt());
     result.setReceivedAt(now);
     results.insert(result);
-    String consumption = "RECEIVED".equals(nextState) ? "PENDING" : "NOT_READY";
+    boolean noDetails = "RECEIVED".equals(nextState)
+        && DrawingProductGroup.hasNoRows(payload.summary(), expected.getDrawingNo());
+    String state = noDetails ? "FAILED" : nextState;
+    String consumption = "RECEIVED".equals(state) ? "PENDING" : "NOT_READY";
     if (tasks.attachResult(
             expected.getId(),
             expected.getRowVersion(),
             payload.summary().taskId(),
             result.getId(),
             payload.summary().editUrl(),
-            payload.summary().differenceCount(),
-            nextState,
+            noDetails ? null : payload.summary().differenceCount(),
+            state,
             consumption,
+            noDetails ? DrawingProductGroup.NO_DETAILS : null,
+            noDetails ? DrawingProductGroup.NO_DETAILS_MESSAGE : null,
             now)
         != 1) {
       throw new OptimisticLockingFailureException("取图任务已变化，请读取已保存结果后继续");

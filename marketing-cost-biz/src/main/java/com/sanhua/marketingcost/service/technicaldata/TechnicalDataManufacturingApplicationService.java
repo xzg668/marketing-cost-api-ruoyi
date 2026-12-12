@@ -129,7 +129,7 @@ public class TechnicalDataManufacturingApplicationService {
     boolean editable = !historical && (actor.canEditModule(scope.task(), scope.module())
         || discoveredMissing(scope, actor, source));
     return new TechnicalDataManufacturingResponse(productId, scope.product().getRowVersion(), selected,
-        editable, historical, source, saved, issues, inputs,
+        editable, historical, workbenchSource(context, source), saved, issues, inputs,
         composed, bomMessage,
         historical ? List.of() : priceRequirements(context, saved, source),
         !historical && actor.canEditModule(scope.task(), scope.module())
@@ -150,8 +150,20 @@ public class TechnicalDataManufacturingApplicationService {
     // 已分派后沿用原版本查看策略：报价员仅看已提交内容，不暴露技术员工作草稿。
     if (product.isPresent()) return read(product.get().getId(), null, actor);
     var source = sources.inspect(context);
-    return new TechnicalDataManufacturingResponse(null, 0, null, false, false, source,
+    return new TechnicalDataManufacturingResponse(null, 0, null, false, false, workbenchSource(context, source),
         null, List.of(), List.of(), false, null, priceRequirements(context, null, source), List.of());
+  }
+
+  private Assessment workbenchSource(ElectronicDrawingWorkContext context, Assessment source) {
+    if (source == null || source.nodes().stream().noneMatch(node -> node.state() == State.PURCHASE)) return source;
+    var removed = drawingNodes.removedPurchaseNodes(context.oaFormItemId(), context.oaNo(),
+        context.accountingMonth(), context.priceOrgCode(), source.sourceVersionId());
+    if (removed.isEmpty()) return source;
+    var visible = source.nodes().stream()
+        .filter(node -> node.state() != State.PURCHASE || !removed.contains(node.sourceNodeId())).toList();
+    // 保存时仍用完整图库的指纹校验；历史提交由原快照展示。
+    return new Assessment(source.sourceVersionId(), source.accountingMonth(), source.fingerprint(),
+        visible, source.unavailableReason());
   }
 
   private List<TechnicalDataMaterialPriceQuery.PriceRequirement> priceRequirements(
@@ -198,7 +210,7 @@ public class TechnicalDataManufacturingApplicationService {
     if (changed && saved.issues().isEmpty()) {
       var context = context(scope(productId, actor, null));
       try {
-        workflow.resumeAfterMaterialSelection(context.workflowId(), context.businessUnitType(),
+        workflow.resumeAfterManufacturingSave(context.workflowId(), context.businessUnitType(),
             context.applicableOrgCode(), context.accountingMonth());
       } catch (RuntimeException exception) {
         // 草稿已提交，后续组树失败不得谎报“保存失败”或恢复已删掉的旧关系。
@@ -375,6 +387,10 @@ public class TechnicalDataManufacturingApplicationService {
       throw invalid("仅能填写待确认的末级图号");
     String id = itemNo(request.itemNo() == null || request.itemNo().isBlank() ? target.drawingNo() : request.itemNo());
     var candidates = exact(context, id);
+    if (candidates.isEmpty() && "PURCHASE".equals(request.mode())) {
+      candidates = materials.selectDrawingRecipeCandidates(Set.of(id), context.materialOrgCode()).stream()
+          .filter(material -> ElectronicDrawingRecipe.matches(material, id)).toList();
+    }
     if (candidates.size() > 1) throw invalid("型号对应多个料号，请选择具体料号");
     MaterialMasterRaw matched = candidates.isEmpty() ? null : candidates.getFirst();
     if (matched != null && !Nature.parse(matched.getShapeAttr()).name().equals(request.mode()))
@@ -646,7 +662,7 @@ public class TechnicalDataManufacturingApplicationService {
   }
 
   private List<ManufacturingScrap> scrapMappings(String code, ElectronicDrawingWorkContext context) {
-    return scraps.listMappings(code, context.businessUnitType()).stream()
+    return scraps.listMappings(code, context.businessUnitType(), context.accountingMonth()).stream()
         .map(row -> new ManufacturingScrap(row.getScrapCode(), row.getScrapName(), row.getScrapUnit())).toList();
   }
 
@@ -708,7 +724,7 @@ public class TechnicalDataManufacturingApplicationService {
     var scope = scope(productId, actor, null);
     var context = context(scope);
     var parent = gapNode(sources.inspect(context), sourceNodeId);
-    return materialScraps.find(context.businessUnitType(), parent.specification());
+    return materialScraps.find(context.businessUnitType(), context.accountingMonth(), parent.specification());
   }
 
   public ScrapGapResult reportScrapGap(Long productId, ScrapGapRequest request, TechnicalDataActor actor) {
@@ -780,7 +796,7 @@ public class TechnicalDataManufacturingApplicationService {
   }
 
   private List<String> candidateCodes(ElectronicDrawingWorkContext context, String spec) {
-    return materialScraps.find(context.businessUnitType(), spec).stream()
+    return materialScraps.find(context.businessUnitType(), context.accountingMonth(), spec).stream()
         .map(TechnicalDrawingScrapCandidates.Candidate::materialNo).distinct().sorted().toList();
   }
 
@@ -913,7 +929,7 @@ public class TechnicalDataManufacturingApplicationService {
       if (Nature.parse(raw.getShapeAttr()) != Nature.PURCHASE) throw invalid("原材料必须为采购件");
       drawingNo = materialIdentifier(raw.getDrawingNo(), drawingNo);
       model = materialIdentifier(raw.getMaterialModel(), model);
-      var mappings = bySpec ? materialScraps.find(context.businessUnitType(), code).stream()
+      var mappings = bySpec ? materialScraps.find(context.businessUnitType(), context.accountingMonth(), code).stream()
           .map(candidate -> new ManufacturingScrap(candidate.materialNo(), candidate.name(), candidate.unit())).toList()
           : scrapMappings(raw.getMaterialCode(), context);
       String scrapStatus = bySpec ? "AMBIGUOUS" : scrapStatus(raw.getMaterialCode(), context, mappings);

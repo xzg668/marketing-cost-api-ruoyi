@@ -81,7 +81,7 @@ class BomFlattenCrossOrganizationTest {
     when(packageIdentify.batchIdentify(any(), eq("PLATE"))).thenReturn(Map.of());
     when(settlementRules.listEnabledCandidates()).thenReturn(List.of(drawnTubeRollupRule()));
     when(byproductRules.listEnabledCandidates()).thenReturn(List.of());
-    when(byproductAdapter.read(any(), any(), any(), any(), any()))
+    when(byproductAdapter.read(any(), any(), any(), any(), any(), any()))
         .thenReturn(new BomByproductSettlementReadResult(List.of(), List.of(), List.of()));
     when(costingMapper.batchUpsert(any())).thenReturn(1);
     ObjectMapper objectMapper = new ObjectMapper();

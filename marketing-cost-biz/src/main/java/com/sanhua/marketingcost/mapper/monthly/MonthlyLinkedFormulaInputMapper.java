@@ -49,16 +49,9 @@ public interface MonthlyLinkedFormulaInputMapper {
     public MaterialScrapRef reference(){var result=new MaterialScrapRef();org.springframework.beans.BeanUtils.copyProperties(this,result);return result;}
   }
 
-  @Select("""
-    <script>SELECT r.*, requested.material_code AS requested_material_code FROM (
-      <foreach collection="codes" item="code" separator=" UNION ALL ">
-        SELECT CONVERT(#{code} USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AS material_code
-      </foreach>) requested JOIN lp_material_scrap_ref r ON r.material_code=requested.material_code
-      WHERE r.business_unit_type=#{unit} AND (r.effective_from IS NULL OR r.effective_from&lt;=#{date})
-        AND (r.effective_to IS NULL OR r.effective_to&gt;=#{date}) ORDER BY requested.material_code,r.id</script>
-    """)
-  List<ScrapMapping> scrapReferences(@Param("unit") String unit,@Param("date") LocalDate date,
-      @Param("codes") Collection<String> codes);
+  @SelectProvider(type=com.sanhua.marketingcost.mapper.MonthlyScrapRefSql.class, method="batch")
+  List<ScrapMapping> scrapReferences(@Param("unit") String unit,@Param("month") String month,
+      @Param("date") LocalDate date,@Param("codes") Collection<String> codes);
 
   @Select("""
     <script>SELECT id,price_org_code,publication_revision,default_scheme_code,parser_version,published_at,

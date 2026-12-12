@@ -382,8 +382,8 @@ public class TechnicalDataDocumentSubmissionService {
     return jdbc.queryForList(
       """
       SELECT DISTINCT t.id FROM lp_quote_tech_task t JOIN lp_quote_tech_oa_recipient r ON r.task_id=t.id
-      WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 AND r.assignee_user_id=? ORDER BY t.id
-      """,
+      WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 AND r.assignee_user_id=? AND NOT (%s) ORDER BY t.id
+      """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL),
       Long.class,
       formId,
       actor.userId()

@@ -27,6 +27,8 @@ public class MonthlyPriceStorage {
   private final MonthlyPriceStorageMapper mapper;
   private final MonthlyPriceDocumentCodec codec;
   private final MonthlyPriceLinkMapper links;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private MonthlyTierData monthlyTiers;
   private record ParsedEvidence(SourceEvidence evidence, String hash) {}
   // Cache parsing only, never a database lookup or price/applicability decision.
   private final Cache<String, ParsedEvidence> parsedEvidence = Caffeine.newBuilder()
@@ -70,6 +72,7 @@ public class MonthlyPriceStorage {
     var rangeImports=new TreeMap<String,Set<Long>>();
     var scrapImports=new TreeMap<String,Set<String>>();
     var financeUnits=new TreeSet<String>();
+    var tierRevisions=new TreeMap<String,Long>();
     var references=new LinkedHashMap<MonthlyPriceRequest,Set<MonthlyFinanceReferences.Reference>>();
     planned.selections().forEach((request,selection)->{
       var evidence=codec.decode(codec.wrap(selection.fact().evidence().json()),JsonNode.class);
@@ -88,6 +91,8 @@ public class MonthlyPriceStorage {
       if(selection.monthlyPriceId()==null) {
         String unit=request.family().businessUnitType();
         switch(evidence.path("sourceKind").asText()) {
+          case "ODS_TIER" -> evidence.path("monthlyTierRevisions").properties()
+              .forEach(entry -> tierRevisions.put(entry.getKey(),entry.getValue().asLong()));
           case "INVOICE" -> invoiceImports.computeIfAbsent(unit,ignored->new TreeSet<>()).addAll(PriceImportReferences.invoice(evidence));
           case "RANGE_FACTOR" -> {
             financeUnits.add(unit);
@@ -101,6 +106,7 @@ public class MonthlyPriceStorage {
         }
       }
     });
+    if(monthlyTiers!=null && !tierRevisions.isEmpty()) monthlyTiers.checkRevisions(tierRevisions);
     financeUnits.forEach(mapper::lockFinancePublication);
     invoiceImports.forEach((unit,ids)->ids.forEach(id->requireActiveImport(mapper.lockInvoiceImport(unit,id))));
     rangeImports.forEach((unit,ids)->ids.forEach(id->requireActiveImport(mapper.lockRangeImport(unit,id))));

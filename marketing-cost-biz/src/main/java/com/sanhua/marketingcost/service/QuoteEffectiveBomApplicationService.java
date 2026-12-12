@@ -19,6 +19,9 @@ public interface QuoteEffectiveBomApplicationService {
 
   QuoteEffectiveBomResponse rebuildPreview(String oaNo, Long oaFormItemId);
 
+  QuoteEffectiveBomResponse removeDrawingPurchase(String oaNo, Long oaFormItemId,
+      String sourcePath, String expectedVariantHash);
+
   QuoteEffectiveBomResponse previewAlternative(
       String oaNo,
       Long oaFormItemId,

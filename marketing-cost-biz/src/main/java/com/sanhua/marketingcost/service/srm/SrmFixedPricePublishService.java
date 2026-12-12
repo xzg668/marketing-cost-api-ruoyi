@@ -158,58 +158,50 @@ public class SrmFixedPricePublishService {
               ranked.material_code,
               ranked.supplier_key,
               DATE_FORMAT(ranked.effective_from, '%Y-%m-%d'),
-              COALESCE(DATE_FORMAT(ranked.effective_to, '%Y-%m-%d'), 'NO_EXP_DATE')
+              COALESCE(DATE_FORMAT(ranked.effective_to, '%Y-%m-%d'), 'NO_EXP_DATE'),
+              ranked.approval_day
           ), 256)),
           ranked.supplier_name,
           'PUBLIC'
       FROM (
-          SELECT
-              CASE TRIM(r.company)
-                  WHEN '浙江三花商用制冷有限公司' THEN '210'
-                  WHEN '浙江三花板换科技有限公司' THEN '220'
-              END AS org_code,
-              TRIM(r.material_code) AS material_code,
-              NULLIF(TRIM(r.material_name), '') AS material_name,
-              NULLIF(TRIM(r.sup_code), '') AS supplier_code,
-              NULLIF(TRIM(r.sup_name), '') AS supplier_name,
-              CASE
-                  WHEN NULLIF(TRIM(r.sup_code), '') IS NOT NULL
-                      THEN CONCAT('CODE:', TRIM(r.sup_code))
-                  ELSE CONCAT('NAME:', TRIM(r.sup_name))
-              END AS supplier_key,
-              LEFT(NULLIF(TRIM(r.spec), ''), 64) AS spec_model,
-              NULLIF(TRIM(r.unit), '') AS unit,
-              r.price AS fixed_price,
-              STR_TO_DATE(TRIM(r.eff_date), '%Y-%m-%d') AS effective_from,
-              CASE
-                  WHEN r.exp_date IS NULL OR TRIM(r.exp_date) = '' THEN NULL
-                  ELSE STR_TO_DATE(TRIM(r.exp_date), '%Y-%m-%d')
-              END AS effective_to,
-              LEFT(TRIM(r.`source`), 512) AS source_text,
-              r.dt,
+          SELECT versions.*,
               ROW_NUMBER() OVER (
-                  PARTITION BY
-                      CASE TRIM(r.company)
-                          WHEN '浙江三花商用制冷有限公司' THEN '210'
-                          WHEN '浙江三花板换科技有限公司' THEN '220'
-                      END,
-                      TRIM(r.material_code),
-                      CASE
-                          WHEN NULLIF(TRIM(r.sup_code), '') IS NOT NULL
-                              THEN CONCAT('CODE:', TRIM(r.sup_code))
-                          ELSE CONCAT('NAME:', TRIM(r.sup_name))
-                      END,
-                      STR_TO_DATE(TRIM(r.eff_date), '%Y-%m-%d'),
-                      CASE
-                          WHEN r.exp_date IS NULL OR TRIM(r.exp_date) = '' THEN NULL
-                          ELSE STR_TO_DATE(TRIM(r.exp_date), '%Y-%m-%d')
-                      END
-                  ORDER BY r.price DESC, r.id DESC
+                  PARTITION BY org_code, material_code, supplier_key, effective_from, effective_to, approval_day
+                  ORDER BY fixed_price DESC, raw_id DESC
               ) AS row_rank
-          FROM lp_price_fixed_item_srm_raw r
-          WHERE r.dt = ?
-            AND ${TARGET_ROW_CONDITION}
-            AND ${VALID_ROW_CONDITION}
+          FROM (
+              SELECT
+                  r.id AS raw_id,
+                  CASE TRIM(r.company)
+                      WHEN '浙江三花商用制冷有限公司' THEN '210'
+                      WHEN '浙江三花板换科技有限公司' THEN '220'
+                  END AS org_code,
+                  TRIM(r.material_code) AS material_code,
+                  NULLIF(TRIM(r.material_name), '') AS material_name,
+                  NULLIF(TRIM(r.sup_code), '') AS supplier_code,
+                  NULLIF(TRIM(r.sup_name), '') AS supplier_name,
+                  CASE
+                      WHEN NULLIF(TRIM(r.sup_code), '') IS NOT NULL
+                          THEN CONCAT('CODE:', TRIM(r.sup_code))
+                      ELSE CONCAT('NAME:', TRIM(r.sup_name))
+                  END AS supplier_key,
+                  LEFT(NULLIF(TRIM(r.spec), ''), 64) AS spec_model,
+                  NULLIF(TRIM(r.unit), '') AS unit,
+                  r.price AS fixed_price,
+                  STR_TO_DATE(TRIM(r.eff_date), '%Y-%m-%d') AS effective_from,
+                  CASE
+                      WHEN r.exp_date IS NULL OR TRIM(r.exp_date) = '' THEN NULL
+                      ELSE STR_TO_DATE(TRIM(r.exp_date), '%Y-%m-%d')
+                  END AS effective_to,
+                  LEFT(TRIM(r.`source`), 512) AS source_text,
+                  r.dt,
+                  SUBSTRING(REGEXP_SUBSTR(TRIM(r.`source`),
+                      '(?<![A-Za-z0-9])GDJGCG05[0-9]{12}$', 1, 1, 'c'), 9, 8) AS approval_day
+              FROM lp_price_fixed_item_srm_raw r
+              WHERE r.dt = ?
+                AND ${TARGET_ROW_CONDITION}
+                AND ${VALID_ROW_CONDITION}
+          ) versions
       ) ranked
       WHERE ranked.row_rank = 1
       """

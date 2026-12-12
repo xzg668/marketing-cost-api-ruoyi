@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.AuxCostItemDto;
@@ -611,7 +612,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         packageAmount,
         useTechnicalPackage ? technicalSourceRemark(technicalData, "PACKAGE") : null,
         useTechnicalPackage ? "lp_quote_tech_data_version" : null,
-        useTechnicalPackage ? technicalData.versionId() : null);
+        useTechnicalPackage ? technicalData.sourceVersionId("PACKAGE") : null);
     var packageParameters = new LinkedHashMap<String,String>();
     packageParameters.put("kind", "PACKAGE_FEE_PARAMETERS");
     packageParameters.put("baseAmount", CmsCostCompositions.number(rawPackageAmount));
@@ -705,7 +706,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       CostRunCostItemDto packageBucket = buildBucketItem(BUCKET_PACKAGE, "包装", pkgAmount);
       if (useTechnicalPackage) {
         packageBucket.setSourceTable("lp_quote_tech_data_version");
-        packageBucket.setSourceId(technicalData.versionId());
+        packageBucket.setSourceId(technicalData.sourceVersionId("PACKAGE"));
         packageBucket.setRemark(technicalSourceRemark(technicalData, "PACKAGE"));
       }
       result.add(packageBucket);
@@ -985,6 +986,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       var resolved = resolveCostSourceContext(selected.form(), List.of(selected.item()), productCode,
           context, materialOrganizationCode);
       resolved.prepared = context.getPreparedInputs();
+      resolved.requireProductProperty = CostRunContext.SCENE_QUOTE.equals(context.getScene());
       return resolved;
     }
     if (!StringUtils.hasText(oaNo)) {
@@ -1002,11 +1004,18 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
           resolveCostYear(context), "", materialOrganizationCode, resolveAuxPricingMonth(context),
           context == null ? null : context.getEffectiveTechnicalData());
     }
-    List<OaFormItem> rows =
-        oaFormItemMapper.selectList(
-            Wrappers.lambdaQuery(OaFormItem.class)
-                .eq(OaFormItem::getOaFormId, form.getId())
-                .eq(StringUtils.hasText(productCode), OaFormItem::getMaterialNo, productCode));
+    var itemId = context == null ? null : context.getOaFormItemId();
+    var query = Wrappers.lambdaQuery(OaFormItem.class).eq(OaFormItem::getOaFormId, form.getId());
+    if (itemId != null) {
+      // 无料号产品的核算标识不在 OA 料号栏。按本单当前行读取原型号，保留完整的型号匹配规则。
+      query.eq(OaFormItem::getId, itemId);
+    } else {
+      query.eq(StringUtils.hasText(productCode), OaFormItem::getMaterialNo, productCode);
+    }
+    var rows = oaFormItemMapper.selectList(query);
+    if (itemId != null) {
+      rows = rows.stream().filter(row -> productCode.equals(QuoteProductIdentityUtils.resolveCostingCode(row))).toList();
+    }
     return resolveCostSourceContext(form, rows, productCode, context, materialOrganizationCode);
   }
 
@@ -2692,7 +2701,9 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     var technical = costSourceContext == null ? null : costSourceContext.effectiveTechnicalData;
     var prepared = costSourceContext == null ? null : costSourceContext.prepared;
     if (prepared != null) propertyYear = prepared.propertyYear();
-    return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical, prepared);
+    return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical,
+        prepared, costSourceContext == null ? null : trimToNull(costSourceContext.productModel),
+        costSourceContext != null && costSourceContext.requireProductProperty);
   }
 
   ProductCoefficientLookup lookupProductCoefficient(
@@ -2701,19 +2712,22 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       Integer propertyYear,
       String businessUnitType,
       EffectiveTechnicalDataInput technical) {
-    return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical, null);
+    return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical, null, null, false);
   }
 
   private ProductCoefficientLookup lookupProductCoefficient(String productCode, String organizationCode,
       Integer propertyYear, String businessUnitType, EffectiveTechnicalDataInput technical,
-      CostRunPreparedInputs prepared) {
-    if (!StringUtils.hasText(productCode)) {
+      CostRunPreparedInputs prepared, String model, boolean requireProductProperty) {
+    boolean modelOnly = ProductPropertyCoefficients.isModelOnly(productCode, model);
+    requireProductProperty |= modelOnly;
+    if (!modelOnly && !StringUtils.hasText(productCode)) {
+      if (requireProductProperty) throw new IllegalArgumentException(ProductPropertyCoefficients.MISSING_MESSAGE);
       return new ProductCoefficientLookup(BigDecimal.ONE, "产品料号为空，产品属性系数回落=1", null);
     }
-    String code = productCode.trim();
+    String code = modelOnly ? productCode : productCode.trim();
     String bareCode = null;
     String rawAttr = null;
-    if (StringUtils.hasText(organizationCode)) {
+    if (!modelOnly && StringUtils.hasText(organizationCode)) {
       String organization = MaterialOrganization.fromCode(organizationCode).getCode();
       var raw = prepared == null ? null : prepared.fees().one(new CostRunFeeQuery.Material(code, organization), MaterialMasterRaw.class);
       rawAttr = trimToNull(prepared == null ? materialMasterRawMapper.selectActiveProductAttr(code, organization)
@@ -2722,9 +2736,40 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
           : raw == null ? null : raw.getBareCode();
     }
 
-    String propertyCode = ProductPropertyCoefficients.lookupCode(code, bareCode);
-    ProductProperty property = prepared == null ? cacheLookup.findProductProperty(propertyCode, propertyYear, businessUnitType)
-        : prepared.fees().one(new CostRunFeeQuery.Property(propertyYear, propertyCode, businessUnitType), ProductProperty.class);
+    String propertyCode = code;
+    ProductProperty property = null;
+    if (!modelOnly) {
+      for (String candidate : ProductPropertyCoefficients.lookupCodes(code, bareCode)) {
+        propertyCode = candidate;
+        property = prepared == null ? cacheLookup.findProductProperty(candidate, propertyYear, businessUnitType)
+            : prepared.fees().one(new CostRunFeeQuery.Property(propertyYear, candidate, businessUnitType), ProductProperty.class);
+        if (property != null) break;
+      }
+    }
+    if (property == null && model != null && StringUtils.hasText(businessUnitType)) {
+      var candidates = prepared == null ? cacheLookup.findProductPropertiesByModel(model, propertyYear, businessUnitType)
+          : prepared.fees().require(new CostRunFeeQuery.PropertyModel(propertyYear, model, businessUnitType), ProductProperty.class);
+      boolean hasSupplement = ProductPropertyCoefficients.usesSupplementalClassification(null, technical);
+      var match = ProductPropertyCoefficients.byModel(candidates,
+          attribute -> propertyCoefficient(attribute, propertyYear, businessUnitType, prepared));
+      if (match.coefficient() != null && (match.suppliesClassification() || !hasSupplement)) {
+        String attribute = match.attribute() == null ? "型号匹配（系数一致）" : match.attribute();
+        String usage = candidates.size() == 1 && ProductPropertyCoefficients.qualifiesAsStandardByUsage(candidates.getFirst())
+            ? usageRemark(candidates.getFirst()) : "";
+        return new ProductCoefficientLookup(match.coefficient(),
+            "产品属性来源=lp_product_property；规则年度=" + propertyYear
+                + "；属性匹配型号=" + model + "；匹配记录=" + candidates.size() + "；属性=" + attribute + usage, null);
+      }
+      if (match.conflicting() && !hasSupplement) {
+        throw new IllegalArgumentException("型号 " + model + " 对应多条产品属性且系数不一致，"
+            + ProductPropertyCoefficients.MISSING_MESSAGE);
+      }
+    }
+    if (ProductPropertyCoefficients.usesSupplementalClassification(property, technical)) {
+      // 本次缺的是标品／非标品；只采用已核实的技术分类，再按年度公共规则计价。
+      property = null;
+      rawAttr = null;
+    }
     if (property == null && rawAttr != null) {
       BigDecimal coefficient = propertyCoefficient(rawAttr, propertyYear, businessUnitType, prepared);
       if (coefficient == null) {
@@ -2745,6 +2790,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       if (coefficient == null) throw new IllegalArgumentException("缺少本年度产品属性规则：" + technical.productProperty());
       return new ProductCoefficientLookup(coefficient, technicalSourceRemark(technical, "PROFILE")
           + "；属性=" + technical.productProperty() + "；采用本年度公共属性规则", technical.sourceVersionId("PROFILE"));
+    }
+    if (requireProductProperty && (property == null || property.getCoefficient() == null)
+        && !ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)) {
+      throw new IllegalArgumentException(ProductPropertyCoefficients.MISSING_MESSAGE);
     }
     var matched = coefficientFromProperty(code, propertyYear, businessUnitType, property);
     return new ProductCoefficientLookup(matched.coefficient(),
@@ -2769,13 +2818,17 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     return ProductPropertyCoefficients.from(rule, attribute, year);
   }
 
+  private static String usageRemark(ProductProperty property) {
+    return "；原属性=非标品；预计年用量（万只）="
+        + property.getEstimatedAnnualUsageWan().stripTrailingZeros().toPlainString();
+  }
+
   private ProductCoefficientLookup coefficientFromProperty(
       String productCode, Integer propertyYear, String businessUnitType, ProductProperty property) {
     if (ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)) {
       return new ProductCoefficientLookup(BigDecimal.ONE,
           "产品属性来源=lp_product_property；属性=标准品；规则年度=" + propertyYear
-              + "；原属性=非标品；预计年用量（万只）="
-              + property.getEstimatedAnnualUsageWan().stripTrailingZeros().toPlainString(), null);
+              + usageRemark(property), null);
     }
     if (property == null || property.getCoefficient() == null) {
       String remark =
@@ -2821,6 +2874,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     private OemProductConfigStore.QuoteOption oemOption = OemProductConfigStore.QuoteOption.ORDINARY;
     private java.util.Map<String,BigDecimal> shapeChanges=java.util.Map.of();
     private com.sanhua.marketingcost.service.costing.CostRunPreparedInputs prepared;
+    private boolean requireProductProperty;
     private final Integer costYear;
     private final String pricingMonth;
     private final String productModel;

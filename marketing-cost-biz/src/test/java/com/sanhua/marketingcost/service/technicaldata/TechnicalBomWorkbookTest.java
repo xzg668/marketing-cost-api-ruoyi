@@ -8,7 +8,9 @@ import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.util.List;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.IndexedColors;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.xssf.usermodel.XSSFRichTextString;
 import org.junit.jupiter.api.Test;
 
 class TechnicalBomWorkbookTest {
@@ -43,8 +45,22 @@ class TechnicalBomWorkbookTest {
       assertThat(book.getNumberOfSheets()).isEqualTo(2);
       assertThat(book.getSheet("BOM填写").getLastRowNum()).isZero();
       assertThat(book.getSheet("BOM填写").getColumnStyle(4).getDataFormatString()).isEqualTo("@");
-      assertThat(book.getSheet("BOM填写").getRow(0).getCell(14).getStringCellValue()).isEqualTo("子件净重单位");
+      var header = book.getSheet("BOM填写").getRow(0);
+      for (int column : new int[]{4, 9, 10, 11}) {
+        var label = (XSSFRichTextString) header.getCell(column).getRichStringCellValue();
+        assertThat(label.getString()).isEqualTo(HEADERS.get(column) + " *");
+        assertThat(label.getFontOfFormattingRun(label.numFormattingRuns() - 1).getColor())
+            .isEqualTo(IndexedColors.RED.getIndex());
+      }
+      assertThat(header.getCell(14).getStringCellValue()).isEqualTo("子件净重单位");
     }
+  }
+  @Test void originalHeadersStillImport() throws Exception {
+    var legacy = mutate(filled(), book -> {
+      var header = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(0);
+      for (int column = 0; column < HEADERS.size(); column++) header.getCell(column).setCellValue(HEADERS.get(column));
+    });
+    assertThat(workbook.parse("BOM.xlsx", legacy).issues()).isEmpty();
   }
   @Test void ownProductWithoutCodeAndTextHierarchyAndLeadingZeroSurviveRoundtrip() throws Exception {
     var parsed = workbook.parse("BOM.xlsx", filled());

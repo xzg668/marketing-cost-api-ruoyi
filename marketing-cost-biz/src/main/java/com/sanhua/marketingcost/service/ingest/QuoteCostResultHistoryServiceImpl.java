@@ -144,7 +144,10 @@ public class QuoteCostResultHistoryServiceImpl implements QuoteCostResultHistory
         .selectList(
             Wrappers.lambdaQuery(QuoteCostRunVersion.class)
                 .eq(QuoteCostRunVersion::getOaNo, scope.oaNo())
-                .eq(QuoteCostRunVersion::getProductCode, scope.productCode())
+                // 按型号核算时，保存版本可使用匹配出的料号。原产品行仍是同一条。
+                .and(owner -> owner.eq(QuoteCostRunVersion::getOaFormItemId, scope.item().getId())
+                    .or(scope.activeSameProductCount() == 1)
+                    .eq(scope.activeSameProductCount() == 1, QuoteCostRunVersion::getProductCode, scope.productCode()))
                 .and(q->q.isNull(QuoteCostRunVersion::getRepriceNo).or().eq(QuoteCostRunVersion::getRepriceNo,""))
                 .in(QuoteCostRunVersion::getStatus, VISIBLE_QUOTE_STATUSES)
                 .isNotNull(QuoteCostRunVersion::getTotalCost)
@@ -290,33 +293,26 @@ public class QuoteCostResultHistoryServiceImpl implements QuoteCostResultHistory
     String businessUnit = currentBusinessUnit(form, item);
     String productCode =
         required(
-            "产品料号、型号或图号",
+            "产品料号、型号、图号或规格",
             QuoteProductIdentityUtils.resolveCostingCode(item));
     var sameProduct =
         Wrappers.lambdaQuery(OaFormItem.class).eq(OaFormItem::getOaFormId, form.getId());
     if (StringUtils.hasText(item.getMaterialNo())) {
       sameProduct.eq(OaFormItem::getMaterialNo, item.getMaterialNo().trim());
-    } else if (StringUtils.hasText(item.getSunlModel())) {
-      sameProduct
-          .and(
-              material ->
-                  material
-                      .isNull(OaFormItem::getMaterialNo)
-                      .or()
-                      .eq(OaFormItem::getMaterialNo, ""))
-          .eq(OaFormItem::getSunlModel, item.getSunlModel().trim());
     } else {
-      sameProduct
-          .and(
-              material ->
-                  material
-                      .isNull(OaFormItem::getMaterialNo)
-                      .or()
-                      .eq(OaFormItem::getMaterialNo, ""))
-          .and(
-              model ->
-                  model.isNull(OaFormItem::getSunlModel).or().eq(OaFormItem::getSunlModel, ""))
-          .eq(OaFormItem::getCustomerDrawing, item.getCustomerDrawing().trim());
+      sameProduct.and(material -> material.isNull(OaFormItem::getMaterialNo).or().eq(OaFormItem::getMaterialNo, ""));
+      if (StringUtils.hasText(item.getSunlModel())) {
+        sameProduct.eq(OaFormItem::getSunlModel, item.getSunlModel().trim());
+      } else {
+        sameProduct.and(model -> model.isNull(OaFormItem::getSunlModel).or().eq(OaFormItem::getSunlModel, ""));
+        if (StringUtils.hasText(item.getCustomerDrawing())) {
+          sameProduct.eq(OaFormItem::getCustomerDrawing, item.getCustomerDrawing().trim());
+        } else {
+          sameProduct
+              .and(drawing -> drawing.isNull(OaFormItem::getCustomerDrawing).or().eq(OaFormItem::getCustomerDrawing, ""))
+              .eq(OaFormItem::getSpec, item.getSpec().trim());
+        }
+      }
     }
     long activeSameProductCount = itemMapper.selectCount(sameProduct);
     return new Scope(

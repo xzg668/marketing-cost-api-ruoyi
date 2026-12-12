@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.*;
 import com.sanhua.marketingcost.service.scrap.*;
 import com.sanhua.marketingcost.service.settlement.*;
 import java.math.*;
+import com.sanhua.marketingcost.service.pricing.inquiry.InquiryRangePricing;
 import java.time.LocalDate;
 import java.util.*;
 import org.springframework.stereotype.Component;
@@ -34,6 +35,12 @@ public final class MonthlyPriceScenarios {
 
   public Map<MonthlyPriceRequest, PreviewPair> previewMaterials(Map<MonthlyPriceRequest, Selection> candidates,
       CustomerMaterialPrices customerPrices, Map<MonthlyPriceRequest, LocalDate> sourceDates) {
+    return previewMaterials(candidates, customerPrices, sourceDates, null);
+  }
+
+  Map<MonthlyPriceRequest, PreviewPair> previewMaterials(Map<MonthlyPriceRequest, Selection> candidates,
+      CustomerMaterialPrices customerPrices, Map<MonthlyPriceRequest, LocalDate> sourceDates,
+      Map<MonthlyPriceRequest, MonthlyMaterialPrices.Problem> missingPrices) {
     Objects.requireNonNull(customerPrices);
     // These keys only address the in-memory dependency graph. Selections retain their original IDs.
     var identities = new LinkedHashMap<MonthlyBomPricingScope.PriceIdentity, Long>();
@@ -59,10 +66,24 @@ public final class MonthlyPriceScenarios {
     var projected = new LinkedHashMap<Long, Pair>();
     var visiting = new HashSet<Long>();
     var publications = new HashMap<String, FactorPriceSnapshot>();
-    for (long key : prices.keySet())
-      project(key, customerPrices, prices, candidates, keys, dates, projected, visiting, publications);
+    var misses = new HashMap<Long, String>();
+    for (long key : prices.keySet()) {
+      try {
+        project(key, customerPrices, prices, candidates, keys, dates, projected, visiting, publications);
+      } catch (InquiryRangePricing.MissingBand missing) {
+        if (missingPrices == null) throw missing;
+        visiting.clear();
+        misses.put(key, missing.getMessage());
+      }
+    }
     var result = new LinkedHashMap<MonthlyPriceRequest, PreviewPair>();
     keys.forEach((request, key) -> {
+      if (misses.containsKey(key)) {
+        var identity = request.family().materialCode().isBlank() ? request.family().specification() : request.materialCode();
+        missingPrices.put(request, new MonthlyMaterialPrices.Problem(MonthlyAdoptionRetryPolicy.Failure.MISSING,
+            "物料 " + identity + " 缺价：" + misses.get(key)));
+        return;
+      }
       var pair = projected.get(key);
       result.put(request, new PreviewPair(pair.financialPrice(), pair.customerPrice()));
     });
@@ -188,9 +209,16 @@ public final class MonthlyPriceScenarios {
               ? PriceFactorContext.forSpecification(family.specification(), months, captured)
               : new PriceFactorContext(family.materialCode(), months, captured, null);
           var unit = FactorPriceUnit.require(range.marketUnit());
-          financial = range.price(base.requiredPrice(range.factorKey(), unit, true)).setScale(18, RoundingMode.HALF_UP);
+          // P0 belongs to the captured financial price, including prices adopted under older band boundaries.
+          var financialMarket = base.requiredPrice(range.factorKey(), unit, true);
           var projected = customerContext(base, customerPrices, publications, customerContexts);
-          customer = range.price(projected.requiredPrice(range.factorKey(), unit, true)).setScale(18, RoundingMode.HALF_UP);
+          var customerMarket = projected.requiredPrice(range.factorKey(), unit, true);
+          try {
+            customer = customerMarket.compareTo(financialMarket) == 0 ? financial
+                : range.price(customerMarket).setScale(18, RoundingMode.HALF_UP);
+          } catch (InquiryRangePricing.MissingBand missing) {
+            throw missing.customerDifference(financial, family.unit());
+          }
         } else if ("联动价".equals(calculation.path("priceType").asText())) {
           var inputs = new java.util.LinkedHashMap<String,BigDecimal>();
           calculation.path("inputs").fields().forEachRemaining(entry -> inputs.put(entry.getKey(),new BigDecimal(entry.getValue().asText())));

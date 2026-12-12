@@ -89,7 +89,7 @@ public class DrawingVerificationService {
     Prepared prepared =
         transaction.execute(status -> prepare(scope, requestedDrawing, expectedTaskId));
     if (prepared == null) return Optional.empty();
-    if (!prepared.created()) return Optional.of(prepared.task());
+    if (!prepared.created()) return Optional.of(store.readableTask(prepared.task()));
     DrawingVerificationTask task = prepared.task();
     DrawingVerificationPayload payload;
     try {
@@ -136,7 +136,7 @@ public class DrawingVerificationService {
 
   /** 页面读取只读持久状态；不核验、不改状态、不触发超时重试。 */
   public Optional<DrawingVerificationTask> current(ElectronicDrawingWorkContext scope) {
-    return Optional.ofNullable(tasks.findActive(scopeKey(scope)));
+    return Optional.ofNullable(store.readableTask(tasks.findActive(scopeKey(scope))));
   }
 
   /** 已导入结果属于本单输入快照；续接匹配不重新取图，料品缺口留给组树校验。 */

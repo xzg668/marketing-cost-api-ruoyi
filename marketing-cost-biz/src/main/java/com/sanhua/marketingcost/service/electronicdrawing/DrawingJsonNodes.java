@@ -21,6 +21,9 @@ public final class DrawingJsonNodes {
       DrawingVerificationSummary summary, String drawingNo) {
     String key = DrawingProductGroup.keyFor(summary, drawingNo);
     var drawing = key == null ? null : summary.data().get(key);
+    if (DrawingProductGroup.hasNoRows(summary, drawingNo)) {
+      throw invalid(DrawingProductGroup.NO_DETAILS_MESSAGE + "，图号 " + drawingNo);
+    }
     if (drawing == null || drawing.params().items().isEmpty()) {
       throw invalid("已接收明细中没有本产品图号的有效行：" + drawingNo);
     }

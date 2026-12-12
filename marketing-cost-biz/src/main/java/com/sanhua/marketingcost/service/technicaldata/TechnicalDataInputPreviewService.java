@@ -66,7 +66,8 @@ public class TechnicalDataInputPreviewService {
           case MANUFACTURING -> { make=manufacturing.previewInput(task,product,input.manufacturing(),actor);issues=make.issues();
             evidence=List.of(make.source().fingerprint(),make.content().items().stream().map(row->row.evidence()).toList()); }
           case PACKAGE -> { pack=packages.previewInput(task,product,input.packaging());issues=pack.issues();
-            evidence=Arrays.asList(pack.content().source(),pack.items().stream().map(row->row.getSourceSnapshotJson()).toList()); }
+            evidence=TechnicalDataPackageRules.isDirectAmount(pack.content()) ? pack.content().directAmount()
+                : Arrays.asList(pack.content().source(),pack.items().stream().map(row->row.getSourceSnapshotJson()).toList()); }
           case AUXILIARY -> {
             auxiliary.checkManualRequest(input.auxiliary(), actor);
             aux=auxiliary.previewInput(task,product,input.auxiliary());

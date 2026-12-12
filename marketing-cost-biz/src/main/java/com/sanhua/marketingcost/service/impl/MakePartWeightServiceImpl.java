@@ -121,7 +121,7 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
     }
     // 先独立取得制造BOM副产品的废料重，不能要求毛重已知才查询副产品。
     ByproductWeightResolution byproduct = resolveByproductWeight(
-        parentCode, child, asOfDate, businessUnitType);
+        parentCode, child, asOfDate, businessUnitType, periodMonth);
     BigDecimal scrapWeightG = byproduct.weightG();
     if (com.sanhua.marketingcost.service.MakePartConsumption.nonWeightRaw(itemProcessType, child.getStockUnit())) {
       var result = MakePartWeightResult.of(parentCode, childCode, itemProcessType, null, null,
@@ -181,15 +181,18 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
               : "缺父子材料净重且缺 parent 理论净重(parent_material_no=" + parentCode + ")");
     }
     String status = grossWeightG == null || netWeightG == null ? "MISSING_WEIGHT" : "OK";
-    return MakePartWeightResult.of(
+    var result = MakePartWeightResult.of(
         parentCode, childCode, itemProcessType, grossWeightG, netWeightG, status, remark);
+    result.setBlockedByMissingScrapMapping(
+        grossWeightG != null && netWeightG == null && byproduct.missingScrapMapping());
+    return result;
   }
 
   private ByproductWeightResolution resolveByproductWeight(
       String parentCode,
       BomU9Source child,
       LocalDate asOfDate,
-      String businessUnitType) {
+      String businessUnitType, String periodMonth) {
     String childCode = trim(child.getChildMaterialNo());
     LocalDate effectiveDate = asOfDate == null ? LocalDate.now() : asOfDate;
     var query = Wrappers.lambdaQuery(U9BomByproductMaster.class)
@@ -221,7 +224,7 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
     if (rows.size() > 1) {
       // 唯一有效副产品直接提供重量；多条时才用当前原料的CMS废料码消歧。
       // 废料价格始终由价格生成链按CMS废料码单独取得。
-      List<MaterialScrapRef> mappings = scrapMappingService.listMappings(childCode, businessUnitType);
+      List<MaterialScrapRef> mappings = scrapMappingService.listMappings(childCode, businessUnitType, periodMonth);
       Set<String> scrapCodes = new LinkedHashSet<>();
       for (MaterialScrapRef mapping : mappings == null ? List.<MaterialScrapRef>of() : mappings) {
         String scrapCode = mapping == null ? null : trim(mapping.getScrapCode());
@@ -230,7 +233,7 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
         }
       }
       if (scrapCodes.isEmpty()) {
-        return ByproductWeightResolution.failure(
+        return ByproductWeightResolution.missingScrapMapping(
             "副产品反算失败：多个有效副产品且缺原材料对应废料映射(child_material_no=" + childCode + ")");
       }
       rows = rows.stream()
@@ -342,14 +345,18 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
   }
 
   private record ByproductWeightResolution(
-      BigDecimal weightG, String remark, String failureRemark) {
+      BigDecimal weightG, String remark, String failureRemark, boolean missingScrapMapping) {
 
     private static ByproductWeightResolution success(BigDecimal weightG, String remark) {
-      return new ByproductWeightResolution(weightG, remark, null);
+      return new ByproductWeightResolution(weightG, remark, null, false);
     }
 
     private static ByproductWeightResolution failure(String failureRemark) {
-      return new ByproductWeightResolution(null, null, failureRemark);
+      return new ByproductWeightResolution(null, null, failureRemark, false);
+    }
+
+    private static ByproductWeightResolution missingScrapMapping(String failureRemark) {
+      return new ByproductWeightResolution(null, null, failureRemark, true);
     }
   }
 }

@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.impl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -172,6 +173,8 @@ class QuoteEffectiveBomQueryServiceTest {
                     invocation.getArgument(0), Map.of(), Map.of(), List.of()));
 
     drawingPreparation = mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingPreparationSource.class);
+    when(drawingPreparation.projectCostingRows(anyList(), any(), any()))
+        .thenAnswer(call -> call.getArgument(0));
     drawingVersions = mock(QuoteBomSupplementVersionMapper.class);
     drawingDetails = mock(QuoteBomSupplementDetailMapper.class);
     repriceBom = new MonthlyRepriceBomReadScope(drawingVersions, drawingDetails,
@@ -233,7 +236,8 @@ class QuoteEffectiveBomQueryServiceTest {
     assertThat(result.response().nodes()).extracting(node -> node.materialCode()).containsExactly("P", "A");
     assertThat(result.response().sourceBomBatchId()).isEqualTo("SUPPLEMENT_VERSION:12");
     verify(rawMapper, never()).selectList(any(Wrapper.class));
-    verifyNoInteractions(drawingPreparation, quoteBomStatusService);
+    verify(drawingPreparation).projectCostingRows(anyList(), eq("COMMERCIAL"), any());
+    verifyNoInteractions(quoteBomStatusService);
     verify(drawingDetails).selectList(any(Wrapper.class));
     verify(monthlyDetails).save(eq(snapshot.getId()), any());
   }
@@ -282,7 +286,8 @@ class QuoteEffectiveBomQueryServiceTest {
     }
     verify(drawingDetails).selectList(any(Wrapper.class));
     verify(drawingVersions).selectById(12L);
-    verifyNoInteractions(rawMapper, drawingPreparation, quoteBomStatusService);
+    verify(drawingPreparation).projectCostingRows(anyList(), eq("COMMERCIAL"), any());
+    verifyNoInteractions(rawMapper, quoteBomStatusService);
   }
 
   private MonthlyRepriceCalculation selectedDrawingCalculation(
@@ -439,11 +444,11 @@ class QuoteEffectiveBomQueryServiceTest {
     when(monthlyMapper.selectList(any(Wrapper.class)))
         .thenReturn(List.of(u9Missing), List.of(oldPublished));
     var revised = snapshot(42L);
-    revised.setId(602L);
+    revised.setId(null);
     revised.setBomSource("ELECTRONIC_DRAWING_EXCEL");
     revised.setSyncStatus("DRAFT");
     revised.setBomBatchId("ED_DRAFT:89:changed-raw");
-    when(drawingPreparation.snapshot(eq(42L), eq(CURRENT_PERIOD), any(), any(), any(), any()))
+    when(drawingPreparation.previewSnapshot(eq(42L), eq(CURRENT_PERIOD), any(), any(), any(), any()))
         .thenReturn(revised);
     var revisedRows = rawRows();
     revisedRows.getLast().setMaterialCode("NEW-RAW");
@@ -453,10 +458,11 @@ class QuoteEffectiveBomQueryServiceTest {
     var result = service.getEffectiveBom("OA-QEB-11", 42L);
 
     assertThat(result.state()).isEqualTo("DRAFT");
-    assertThat(result.monthlySnapshotId()).isEqualTo(602L);
+    assertThat(result.monthlySnapshotId()).isNull();
     assertThat(result.sourceBomBatchId()).isEqualTo("ED_DRAFT:89:changed-raw");
     assertThat(result.nodes()).extracting(node -> node.materialCode()).containsExactly("P", "NEW-RAW");
     verify(rawMapper, never()).selectList(any(Wrapper.class));
+    verify(drawingPreparation, never()).snapshot(any(), any(), any(), any(), any(), any());
   }
 
   @Test

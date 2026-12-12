@@ -112,14 +112,29 @@ public class TechnicalDataSolderApplicationService {
     try {
       var task = repository.findTask(product.getTaskId()).orElseThrow();
       if ("REFERENCE".equals(content.entryMode())) {
-        var source = sources.require(task, product, content.reference().materialNo(), content.reference().fingerprint());
+        var source = sources.currentReference(task, product, content.reference().materialNo());
         for (var item : content.items()) {
           var original = source.items().stream().filter(row -> row.itemKey().equals(item.itemKey())).findFirst().orElseThrow(() -> invalid("原焊料节点已不属于参考成品"));
-          if (!Objects.equals(item.evidence().material().fingerprint(), original.evidence().material().fingerprint())) issues.add("焊料料品档案已变化，请重新查询");
+          if (!sameMaterial(item.evidence().material(), original.evidence().material())
+              || item.evidence().sourceQuantityKg() == null
+              || item.evidence().sourceQuantityKg().compareTo(original.evidence().sourceQuantityKg()) != 0) {
+            issues.add("参考焊料的档案或原用量已变化，请重新查询");
+          }
         }
-      } else for (var item : content.items()) sources.requireMaterial(task, item.materialNo(), item.evidence().material().fingerprint());
+      } else for (var item : content.items()) {
+        var current = sources.currentMaterial(task, item.materialNo());
+        if (!sameMaterial(item.evidence().material(), current)) issues.add("焊料料品档案已变化，请重新查询");
+      }
     } catch (RuntimeException exception) { issues.add(exception.getMessage() == null ? "焊料来源检查失败，请重试" : exception.getMessage()); }
     return List.copyOf(issues);
+  }
+
+  private boolean sameMaterial(Material saved, Material current) {
+    return Objects.equals(saved.materialNo(), current.materialNo())
+        && Objects.equals(saved.organizationCode(), current.organizationCode())
+        && Objects.equals(saved.drawingNo(), current.drawingNo())
+        && Objects.equals(saved.mainCategoryCode(), current.mainCategoryCode())
+        && Objects.equals(saved.unit(), current.unit());
   }
 
   private Scope scope(Long productId, TechnicalDataActor actor, Integer expected) {

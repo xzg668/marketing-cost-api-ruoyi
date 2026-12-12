@@ -2,9 +2,13 @@ package com.sanhua.marketingcost.service.electronicdrawing;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
+import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomMonthlySnapshot;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper;
+import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
@@ -13,10 +17,15 @@ import com.sanhua.marketingcost.service.technicaldata.TechnicalDataCostingSource
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataDrawingSnapshot;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataVersionContentCodec;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** U9 明确无 BOM 时，提供本报价组树草稿或原产品已提交资料的报价范围内快照。 */
 @Service
@@ -31,8 +40,13 @@ public class ElectronicDrawingPreparationSource {
   private final QuoteBomMonthlySnapshotMapper snapshots;
   private final ApprovedElectronicBomRawSnapshotPublisher converter;
   private final DrawingVerificationService verifications;
+  private final MaterialMasterRawMapper materials;
+  private final OaFormItemMapper items;
+  private final ElectronicDrawingMaterialMatcher matcher;
   @org.springframework.beans.factory.annotation.Autowired
   private ElectronicDrawingHybridBomService hybrid;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ElectronicDrawingU9UsageMapper usage;
 
   public ElectronicDrawingPreparationSource(
       ElectronicDrawingWorkflowContextPort contexts,
@@ -43,7 +57,10 @@ public class ElectronicDrawingPreparationSource {
       TechnicalDataVersionContentCodec content,
       OaMessageCodec json,
       ElectronicDrawingSourceNodeRepository sourceNodes,
-      DrawingVerificationService verifications) {
+      DrawingVerificationService verifications,
+      MaterialMasterRawMapper materials,
+      OaFormItemMapper items,
+      ElectronicDrawingMaterialMatcher matcher) {
     this.verifications = verifications;
     this.technicalSources = technicalSources;
     this.content = content;
@@ -53,6 +70,9 @@ public class ElectronicDrawingPreparationSource {
     this.versions = versions;
     this.snapshots = snapshots;
     this.converter = converter;
+    this.materials = materials;
+    this.items = items;
+    this.matcher = matcher;
   }
 
   /** 已有月度快照可直接查看；主动核算产生的新核验未完成时，禁止退回旧快照。 */
@@ -69,11 +89,13 @@ public class ElectronicDrawingPreparationSource {
     if (source == null || !Objects.equals(source.getDrawingResultId(), current.getCurrentResultId())
         || !Objects.equals(current.getConsumedResultId(), current.getCurrentResultId()))
       return "最新图库明细已接收，等待处理明细变化及对应补录资料";
-    if (!context.published() && !ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))
+    if (!context.published() && (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
+        || draftRulesChanged(context)))
       return "最新图库明细尚未形成完整 BOM，请处理变化节点的料号或补录资料";
     return null;
   }
 
+  @Transactional
   public QuoteBomMonthlySnapshot snapshot(
       Long itemId,
       String month,
@@ -94,17 +116,31 @@ public class ElectronicDrawingPreparationSource {
       boolean persist) {
     var context = contexts.load(itemId, businessUnit, org, month);
     if (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
-        || context.published()) return null;
+        || context.published() || draftRulesChanged(context)) return null;
     String batch = batch(context);
+    if (persist) items.selectForCostingWrite(itemId);
     var existing =
         snapshots.selectList(
             Wrappers.<QuoteBomMonthlySnapshot>lambdaQuery()
                 .eq(QuoteBomMonthlySnapshot::getSourceOaFormItemId, itemId)
                 .eq(QuoteBomMonthlySnapshot::getCostPeriodMonth, month)
-                .eq(QuoteBomMonthlySnapshot::getBomBatchId, batch)
-                .eq(QuoteBomMonthlySnapshot::getSyncStatus, "DRAFT"));
-    if (existing.size() > 1) throw new IllegalStateException("当前报价图库准备记录重复");
-    if (!existing.isEmpty()) return existing.getFirst();
+                .eq(QuoteBomMonthlySnapshot::getPriceOrgCode, org)
+                .eq(QuoteBomMonthlySnapshot::getSyncStatus, "DRAFT")
+                .eq(QuoteBomMonthlySnapshot::getActiveFlag, 1)
+                .likeRight(QuoteBomMonthlySnapshot::getBomBatchId, PREFIX)
+                .orderByAsc(QuoteBomMonthlySnapshot::getId)
+                .last(persist ? "FOR UPDATE" : ""));
+    var current = existing.stream().filter(row -> batch.equals(row.getBomBatchId())).findFirst();
+    if (persist) {
+      var retired = existing.stream().filter(row -> current.orElse(null) != row)
+          .map(QuoteBomMonthlySnapshot::getId).toList();
+      if (!retired.isEmpty()) {
+        snapshots.update(null, Wrappers.<QuoteBomMonthlySnapshot>lambdaUpdate()
+            .in(QuoteBomMonthlySnapshot::getId, retired)
+            .set(QuoteBomMonthlySnapshot::getActiveFlag, 0));
+      }
+    }
+    if (current.isPresent()) return current.get();
     var result = new QuoteBomMonthlySnapshot();
     result.setProductCode(context.quoteProductCode());
     result.setPriceOrgCode(org);
@@ -131,8 +167,91 @@ public class ElectronicDrawingPreparationSource {
     return result;
   }
 
+  private boolean draftRulesChanged(ElectronicDrawingWorkContext context) {
+    return !matcher.changedAutomaticMatches(context.materialOrgCode(),
+        sourceNodes.findByVersionId(context.sourceVersionId())).isEmpty();
+  }
+
   public void restorePricingUnits(String batch, List<BomRawHierarchy> rows) {
     converter.restorePricingUnits(batch, rows);
+  }
+
+  /** Resolve only the current costing projection. The approved drawing stays frozen. */
+  public List<BomRawHierarchy> projectCostingRows(
+      List<BomRawHierarchy> rows, String organization, LocalDate pricingDate) {
+    var resolved = resolvePurchaseMaterials(rows, organization);
+    var occurrences = resolved.stream().map(ElectronicDrawingPreparationSource::drawingOccurrence)
+        .filter(Objects::nonNull).distinct().toList();
+    if (occurrences.isEmpty()) return resolved;
+    var quantities = usage.reelUsage(occurrences, pricingDate).stream().collect(
+        java.util.stream.Collectors.toMap(ElectronicDrawingU9UsageMapper.ReelUsage::nodeId,
+            ElectronicDrawingU9UsageMapper.ReelUsage::quantity));
+    if (quantities.isEmpty()) return resolved;
+    return resolved.stream().map(row -> {
+      var occurrence = drawingOccurrence(row);
+      var quantity = occurrence == null ? null : quantities.get(occurrence.nodeId());
+      if (quantity == null) return row;
+      var projected = new BomRawHierarchy();
+      org.springframework.beans.BeanUtils.copyProperties(row, projected);
+      var perParent = quantity.setScale(16, RoundingMode.HALF_UP);
+      projected.setQtyPerParent(perParent);
+      projected.setQtyPerTop(row.getQtyPerTop().multiply(perParent)
+          .divide(row.getQtyPerParent(), 16, RoundingMode.HALF_UP));
+      return projected;
+    }).toList();
+  }
+
+  private static ElectronicDrawingU9UsageMapper.DrawingOccurrence drawingOccurrence(BomRawHierarchy row) {
+    String key = row.getSourceLineKey();
+    String path = row.getPath();
+    if (key == null || !key.startsWith("E_DRAWING|") || path == null
+        || !"采购件".equals(row.getShapeAttr()) || !Integer.valueOf(1).equals(row.getIsLeaf())
+        || row.getParentCode() == null || row.getPriceOrgCode() == null
+        || row.getQtyPerParent() == null || row.getQtyPerParent().signum() <= 0 || row.getQtyPerTop() == null) {
+      return null;
+    }
+    int end = path.endsWith("/") ? path.length() - 1 : path.length();
+    String node = path.substring(path.lastIndexOf('/', end - 1) + 1, end);
+    if (!node.matches("ED:[0-9]+")) return null;
+    return new ElectronicDrawingU9UsageMapper.DrawingOccurrence(Long.parseLong(node.substring(3)),
+        row.getParentCode(), row.getMaterialCode(), row.getPriceOrgCode());
+  }
+
+  public List<BomRawHierarchy> resolvePurchaseMaterials(List<BomRawHierarchy> rows, String organization) {
+    var numbers = new LinkedHashSet<String>();
+    for (var row : rows) {
+      String number = declaredPurchase(row);
+      if (number != null) numbers.add(number);
+    }
+    if (numbers.isEmpty()) return rows;
+
+    var catalog = materials.selectDrawingRecipeCandidates(numbers, organization);
+    var matches = new LinkedHashMap<String, MaterialMasterRaw>();
+    for (String number : numbers) {
+      var candidates = catalog.stream().filter(row -> ElectronicDrawingRecipe.matches(row, number)).toList();
+      var byCode = candidates.stream().filter(row -> number.equalsIgnoreCase(row.getMaterialCode())).toList();
+      var selected = byCode.isEmpty() ? candidates : byCode;
+      if (selected.stream().map(MaterialMasterRaw::getMaterialCode).distinct().count() == 1) {
+        matches.put(number, selected.getFirst());
+      }
+    }
+    if (matches.isEmpty()) return rows;
+    return rows.stream().map(row -> {
+      var matched = matches.get(declaredPurchase(row));
+      if (matched == null) return row;
+      var projected = new BomRawHierarchy();
+      org.springframework.beans.BeanUtils.copyProperties(row, projected);
+      projected.setMaterialCode(matched.getMaterialCode());
+      projected.setMaterialSpec(org.springframework.util.StringUtils.hasText(matched.getMaterialSpec())
+          ? matched.getMaterialSpec() : declaredPurchase(row));
+      return projected;
+    }).toList();
+  }
+
+  private static String declaredPurchase(BomRawHierarchy row) {
+    if (!ElectronicDrawingBomScope.DRAWING_NODE.equals(row.getSourceCategory())
+        || !"采购件".equals(row.getShapeAttr()) || !Integer.valueOf(1).equals(row.getIsLeaf())) return null;
+    return ElectronicDrawingSupplyMode.purchaseNumber(row.getMaterialCode(), row.getMaterialSpec());
   }
 
   public List<BomRawHierarchy> rows(QuoteBomMonthlySnapshot snapshot) {
@@ -204,7 +323,8 @@ public class ElectronicDrawingPreparationSource {
       List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> manufacturing,
       java.util.function.Function<ElectronicDrawingWorkContext,List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode>> savedInputs) {
     if (context.published() && manufacturing!=null) throw new IllegalArgumentException("已发布图库不能带入当前制造件修改");
-    if (manufacturing==null && (context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()))) {
+    if (manufacturing==null && (context.published()
+        || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()) && !draftRulesChanged(context))) {
       requireVersion(context, context.published());
       return new PreviewRows(preview(context, "ED_PREVIEW:" + context.sourceVersionId()),List.of());
     }

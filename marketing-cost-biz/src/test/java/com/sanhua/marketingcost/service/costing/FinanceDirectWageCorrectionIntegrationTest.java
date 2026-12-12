@@ -23,7 +23,7 @@ class FinanceDirectWageCorrectionIntegrationTest extends BomMapperTestBase {
     log("COMMERCIAL", 2026, "DEFAULT", 13, 13);
     long checkpoint = wages.lastCmsChange(PRODUCT, 2026, "COMMERCIAL", BigDecimal.TEN);
     wages.addCorrection(PRODUCT, 2026, "COMMERCIAL", BigDecimal.valueOf(11), "核实后采用11元",
-        1L, BigDecimal.TEN, checkpoint, "test");
+        1L, BigDecimal.TEN, checkpoint, "test", "2026-10");
     log("COMMERCIAL", 2026, "REFRESH", 10, 10);
     log("COMMERCIAL", 2026, "BLOCKED", 10, 12);
     log("HOUSEHOLD", 2026, "DEFAULT", 10, 11);
@@ -38,7 +38,7 @@ class FinanceDirectWageCorrectionIntegrationTest extends BomMapperTestBase {
     assertThat(wages.latestCorrection(PRODUCT, 2026, "COMMERCIAL").active()).isFalse();
     long nextCheckpoint = wages.lastCmsChange(PRODUCT, 2026, "COMMERCIAL", BigDecimal.TEN);
     wages.addCorrection(PRODUCT, 2026, "COMMERCIAL", BigDecimal.valueOf(13), "再次核实",
-        2L, BigDecimal.TEN, nextCheckpoint, "test");
+        2L, BigDecimal.TEN, nextCheckpoint, "test", "2026-10");
     var latest = wages.latestCorrection(PRODUCT, 2026, "COMMERCIAL");
     assertThat(latest.active()).isTrue();
     assertThat(latest.amountYuan()).isEqualByComparingTo("13");

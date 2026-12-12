@@ -45,7 +45,7 @@ class BomByproductCostSettlementAdapterTest {
     BomByproductSettlementAdapterImpl adapter =
         new BomByproductSettlementAdapterImpl(byproductMapper, scrapRefMapper);
     when(byproductMapper.selectList(any())).thenReturn(List.of(byproductRow()));
-    when(scrapRefMapper.selectList(any())).thenReturn(List.of(scrapRefRow()));
+    when(scrapRefMapper.forSettlementMonth(any(), any(), any(), any())).thenReturn(List.of(scrapRefRow()));
 
     BomByproductSettlementReadResult result = adapter.read(
         List.of(
@@ -77,16 +77,8 @@ class BomByproductCostSettlementAdapterTest {
         .contains("210", "副产品");
     assertThat(queryCaptor.getValue().getCustomSqlSegment()).contains("output_type");
 
-    ArgumentCaptor<Wrapper<MaterialScrapRef>> scrapRefQueryCaptor =
-        ArgumentCaptor.forClass(Wrapper.class);
-    verify(scrapRefMapper).selectList(scrapRefQueryCaptor.capture());
-    String scrapRefSql = scrapRefQueryCaptor.getValue().getCustomSqlSegment();
-    assertThat(scrapRefSql)
-        .doesNotContain("scrap_code IN")
-        .contains("effective_from <=")
-        .contains("OR effective_from IS NULL")
-        .contains("effective_to >=")
-        .contains("OR effective_to IS NULL");
+    verify(scrapRefMapper).forSettlementMonth("COMMERCIAL", "2026-05",
+        LocalDate.of(2026, 5, 29), java.util.Set.of("RAW-1"));
   }
 
   @Test
@@ -100,7 +92,7 @@ class BomByproductCostSettlementAdapterTest {
     plate.setPriceOrgCode("220");
     plate.setOutputQty(new BigDecimal("2.50000000"));
     when(byproductMapper.selectList(any())).thenReturn(List.of(plate));
-    when(scrapRefMapper.selectList(any())).thenReturn(List.of());
+    when(scrapRefMapper.forSettlementMonth(any(), any(), any(), any())).thenReturn(List.of());
 
     BomByproductSettlementReadResult result = adapter.read(
         List.of(node("MAKE-1", "P", 1, "/P/MAKE-1/", "制造件", 0)),

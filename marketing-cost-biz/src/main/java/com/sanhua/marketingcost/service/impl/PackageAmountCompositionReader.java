@@ -35,6 +35,7 @@ public class PackageAmountCompositionReader {
         row.put("materialCode",line.materialNo());row.put("materialName",line.name());row.put("quantity",number(line.quantity()));
         row.put("unit",line.unit());row.put("unitPrice",number(line.unitPrice()));row.put("amountYuan",number(line.amount()));
         row.put("sourceTable","lp_quote_tech_data_version");row.put("sourceId",String.valueOf(fee.getSourceId()));
+        if (line.id()!=null) row.put("packageItemKey","PACKAGE:"+fee.getSourceId()+":"+line.id());
         row.put("sourceRow",String.valueOf(line.lineNo()));row.put("note","保存的技术包装分项；不采用包装BOM母件底数或组件上浮系数");rows.add(row);
       }
       return new CostAmountComposition("SAVED_ROWS","本次包装费直接采用保存的技术包装资料金额，不再乘包装组件系数。",
@@ -50,9 +51,21 @@ public class PackageAmountCompositionReader {
     var byId=new HashMap<Long,PricePrepareItem>();var list=new ArrayList<>(ids);
     for(int i=0;i<list.size();i+=256)for(var p:preparations.selectBatchIds(list.subList(i,Math.min(i+256,list.size()))))byId.put(p.getId(),p);
     var validator=new PackageCalculationEvidence(json); var base=BigDecimal.ZERO;var found=0;
+    var technicalMaterials=com.sanhua.marketingcost.service.costing.TechnicalAmountReferenceReader.materialBindings(saved,"PACKAGE");
     for(var part:saved.parts()) {
       var prepared=byId.get(part.getPricePrepareItemId());
-      if(prepared==null || prepared.getResultRefType()==null || !prepared.getResultRefType().startsWith("PACKAGE"))continue;
+      if(prepared==null || prepared.getResultRefType()==null || !prepared.getResultRefType().startsWith("PACKAGE")) {
+        var technical=technicalMaterials.get(part.getPricePrepareItemId());
+        if(technical!=null && part.getAmount()!=null) {
+          found++; base=base.add(part.getAmount());
+          var row=new LinkedHashMap<String,String>(); row.put("kind","PACKAGE_COMPONENT");
+          row.put("materialCode",part.getPartCode()); row.put("materialName",part.getPartName());
+          row.put("effectiveQuantity",number(part.getQty())); row.put("unitPrice",number(part.getUnitPrice()));
+          row.put("amountYuan",number(part.getAmount())); row.put("quantityBasis","补录包装单件折算用量");
+          rows.add(row);
+        }
+        continue;
+      }
       own(v,part,prepared);
       // Older wrappers are restored before invoking the existing immutable PACK validator.
       var input=prepared.getInputSnapshotJson();
@@ -105,6 +118,8 @@ public class PackageAmountCompositionReader {
           +" × 本次BOM用量 "+number(part.getQty())+" → 保存组件金额 "+number(part.getAmount())+" 元");
       rows.add(parent);
     }
+    String baseAmount=found>0?number(base):number(fee.getBaseAmount());
+    if (!technicalMaterials.isEmpty() && metadata.get("baseAmount")!=null) baseAmount=metadata.get("baseAmount");
     var coefficient=metadata.get("coefficient");
     if(coefficient!=null&&!coefficient.isBlank())coefficient=new BigDecimal(coefficient).stripTrailingZeros().toPlainString();
     if(coefficient==null || coefficient.isBlank()) {
@@ -115,7 +130,7 @@ public class PackageAmountCompositionReader {
     }
     if(coefficient!=null&&!coefficient.isBlank()) {
       var finalRow=new LinkedHashMap<String,String>();finalRow.put("kind","PACKAGE_TOTAL");
-      finalRow.put("baseAmount",found>0?number(base):number(fee.getBaseAmount()));finalRow.put("coefficient",coefficient);
+      finalRow.put("baseAmount",baseAmount);finalRow.put("coefficient",coefficient);
       finalRow.put("amountYuan",number(fee.getAmount()));
       finalRow.put("coefficientBasis",metadata.containsKey("coefficient")?"本次保存的包装系数":"由保存金额反推的核对系数");
       finalRow.put("calculation","包装组件金额合计 "+finalRow.get("baseAmount")+" × 包装系数 "+coefficient+" → 保存包装费 "+number(fee.getAmount())+" 元（按原核算精度保留）");rows.add(finalRow);
@@ -123,7 +138,7 @@ public class PackageAmountCompositionReader {
     if(found==0)notes.add("未找到此版本保存的包装组件明细；不读取当前包装价格重算历史。");
     return new CostAmountComposition("SAVED_ROWS","子件金额＝子件单价×保存用量；组件单价＝子件金额合计÷包装母件底数；"
         +"组件金额＝组件单价×本次BOM用量；包装费用＝组件金额合计×本次包装系数。旧底稿按各行已保存的底数算法列示，家用询价独立行不重复计入。",
-        found>0?number(base):number(fee.getBaseAmount()),"0",String.join("；",notes),List.of(),rows);
+        baseAmount,"0",String.join("；",notes),List.of(),rows);
   }
   private Map<Long,String> names(JsonNode snapshot,CostRunPartItem part,String unit) {
     var expected=new HashMap<Long,String>();snapshot.path("components").forEach(row->{if(row.path("snapshotDetailId").asLong()>0)expected.put(row.path("snapshotDetailId").asLong(),row.path("materialCode").asText());});

@@ -72,7 +72,7 @@ public class ElectronicDrawingCostingFallbackService {
         var saved = task.orElseThrow();
         if ("RECEIVED".equals(saved.getTaskState())) {
           var result =
-              orchestrator.process(
+              orchestrator.processForCosting(
                   new ElectronicDrawingWorkflowOrchestrator.WorkflowCommand(
                       item.getId(),
                       item.getId(),
@@ -104,7 +104,7 @@ public class ElectronicDrawingCostingFallbackService {
         return new AttemptResult(true, false, stage, message);
       }
       ElectronicDrawingWorkflowOrchestrator.WorkflowResult result =
-          orchestrator.process(
+          orchestrator.processForCosting(
               new ElectronicDrawingWorkflowOrchestrator.WorkflowCommand(
                   item.getId(),
                   item.getId(),

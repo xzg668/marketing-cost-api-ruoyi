@@ -80,12 +80,27 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
 
   @Autowired ApprovedReferenceWages approvedWages;
 
+  @Test void refreshedCmsEvidenceKeepsLastSavedWageAmountsAndAllowsSubmission() {
+    var saved = service.save(productId, request(0), WANG);
+    direct.setSourceRowIds("98765");
+    cms.updateById(direct);
+
+    assertThat(request(saved.expectedVersion()).getReferenceFingerprint())
+        .isNotEqualTo(saved.items().getFirst().source().reference().fingerprint());
+    assertThat(validation.validate(taskId, WANG.userId(), WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), WANG.userId());
+    assertThat(frozen.getSalaryTotalAmount()).isEqualByComparingTo("4.150477");
+  }
+
   @Test void assignedTechnicianSavesManualReasonAndAmountAndFreezesBothWages() {
     var req=new TechnicalDataSalarySaveRequest();
     req.setExpectedVersion(0); req.setEntryMode("MANUAL"); req.setHasIndirectSalary(false);
     req.setManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("7.199122"),"按试制工时复核"));
     assertThat(service.get(productId,null,WANG).manualEntryAllowed()).isTrue();
-    assertThatThrownBy(() -> service.save(productId,req,ADMIN)).hasMessageContaining("未开放");
+    var viewer = new TechnicalDataActor(WANG.userId(), "只读技术员", Set.of("technical:data:task:list"));
+    assertThatThrownBy(() -> service.save(productId, req, viewer))
+        .isInstanceOfSatisfying(TechnicalDataTaskException.class,
+            failure -> assertThat(failure.code()).isEqualTo(TechnicalDataTaskErrorCode.FORBIDDEN));
     assertThatThrownBy(() -> service.save(productId,req,LI)).hasMessageContaining("未分派");
     var saved=service.save(productId,req,WANG);
     assertThat(saved.entryMode()).isEqualTo("MANUAL");

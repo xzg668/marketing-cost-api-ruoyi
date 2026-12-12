@@ -231,6 +231,20 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(content(repository.findVersion(frozen.getId()).orElseThrow())).isEqualTo(frozenContent);
   }
 
+  @Test void sourceBatchRefreshKeepsLastSavedSolderAndAllowsFirstSubmission() {
+    var original = source();
+    var input = reference(original, 0);
+    input.getItems().getFirst().setQuantityPerProduct(new BigDecimal("0.002"));
+    var saved = service.save(productId, input, WANG);
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET build_batch_id=? WHERE top_product_code=?", key + "-NEXT", key + "-TOP");
+    var master = materials.selectById(weldId); master.setImportBatchId(key + "-NEXT"); materials.updateById(master);
+
+    assertThat(source().evidence().fingerprint()).isNotEqualTo(original.evidence().fingerprint());
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    assertThat(codec.solder(frozen)).isEqualTo(saved.content());
+  }
+
   private Reference source() { return service.references(productId, key + "-TOP", WANG).getFirst(); }
   private TechnicalDataSolderSaveRequest reference(Reference source, int expected) {
     var input = new TechnicalDataSolderSaveRequest(); input.setExpectedVersion(expected); input.setEntryMode("REFERENCE");

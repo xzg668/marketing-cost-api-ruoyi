@@ -297,6 +297,26 @@ class TechnicalDataPlateMaterialProfileIntegrationTest extends BomMapperTestBase
         .at("/supplements/plateMaterial/material").asText()).isEqualTo("水水316L");
   }
 
+  @Test void hiddenMaterialRemainsReadyAndFreezesLastSavedProfileAfterMasterRefresh() throws Exception {
+    var f = fixture();
+    var request = request(view(f), null).put("productProperty", "标准品");
+    assertCode(sendPatch(f, request, TECH), 0, null);
+    var saved = view(f).profile().plateMaterial().saved();
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(organization_code,material_code,material_model,production_division,
+          active_flag,import_batch_id) VALUES ('PLATE',?,?,'商用部品',1,'PMM-04-REFRESH')
+        """, f.model(), f.model());
+
+    var current = view(f).profile().plateMaterial();
+    assertThat(current.revision()).isNotEqualTo(saved.revision());
+    assertThat(current.mode()).isEqualTo(PlateMaterialMode.HIDDEN);
+    assertThat(current.sourceChanged()).isFalse();
+    assertThat(validation.validate(f.task(), TECH.userId(), TECH).issues()).isEmpty();
+    var frozen = versions.selectById(freeze(f).getTechnicalVersionId());
+    assertThat(frozen.getProductProperty()).isEqualTo("标准品");
+    assertThat(codec.plateMaterial(frozen)).isEqualTo(saved);
+  }
+
   @Test void publicSourcesAreRecheckedWithinAnOpenWorkflowTransaction() throws Exception {
     var f = fixture();
     var mapping = mappings.create("COMMERCIAL", f.model(), "水氟316L", 1);

@@ -9,6 +9,7 @@ public class TechnicalDataPackageSaveRequest {
   private Integer expectedVersion;
   private String entryMode;
   private java.math.BigDecimal parentBaseQuantity;
+  private java.math.BigDecimal directAmount;
   private Long referenceParentNodeId;
   private String referenceFingerprint;
   private List<TechnicalDataPackageItemRequest> items;
@@ -20,6 +21,8 @@ public class TechnicalDataPackageSaveRequest {
   public void setEntryMode(String value) { entryMode = value; }
   public java.math.BigDecimal getParentBaseQuantity() { return parentBaseQuantity; }
   public void setParentBaseQuantity(java.math.BigDecimal value) { parentBaseQuantity = value; }
+  public java.math.BigDecimal getDirectAmount() { return directAmount; }
+  public void setDirectAmount(java.math.BigDecimal value) { directAmount = value; }
   public Long getReferenceParentNodeId() { return referenceParentNodeId; }
   public void setReferenceParentNodeId(Long value) { referenceParentNodeId = value; }
   public String getReferenceFingerprint() { return referenceFingerprint; }

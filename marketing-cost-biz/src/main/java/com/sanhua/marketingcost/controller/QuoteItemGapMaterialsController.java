@@ -14,6 +14,7 @@ import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.security.QuoteVisibilityContext;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.service.costing.CostingPriceSourceReview;
+import com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation;
 import java.util.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
@@ -94,6 +95,9 @@ public class QuoteItemGapMaterialsController {
       } else if ("lp_material_scrap_ref".equals(gap.getSourceTable()) || "MISSING_SCRAP_MAPPING".equals(gap.getGapType())) {
         category = "缺废料映射";
         reason = "补原材料对应的回收废料料号";
+      } else if (PricePrepareGapPresentation.INQUIRY_RANGE_MISSING.equals(gap.getDisplayReasonCode())) {
+        category = "缺价格";
+        reason = gap.getDisplayMessage();
       } else if (inquiryCandidate(gap)) {
         var review = Objects.requireNonNull(reviews.get(key(code)), "价格来源核对未完成");
         if (review.absent()) {
@@ -112,6 +116,7 @@ public class QuoteItemGapMaterialsController {
 
   private static boolean inquiryCandidate(PricePrepareGap gap) {
     return "MISSING_PRICE".equals(gap.getGapType()) && !code(gap).isBlank()
+        && !PricePrepareGapPresentation.INQUIRY_RANGE_MISSING.equals(gap.getDisplayReasonCode())
         && !"SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getDisplayReasonCode())
         && Set.of("", "MISSING", "MISSING_PRICE", "MISSING_RAW_PRICE").contains(Objects.toString(gap.getReasonCode(), ""))
         && !Set.of("PackageComponentPriceService", "PackageComponentPricePrepareStrategy", "MakePartPricePrepareStrategy")

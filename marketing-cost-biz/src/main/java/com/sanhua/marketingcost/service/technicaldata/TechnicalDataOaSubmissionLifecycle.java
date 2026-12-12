@@ -78,6 +78,7 @@ public class TechnicalDataOaSubmissionLifecycle {
           AND (? IS NULL OR oa_form_item_id=?) AND task_status<>'UNASSIGNED' ORDER BY id
         """, Long.class, formId, itemId, itemId)) {
       var task = tasks.selectByIdForUpdate(taskId);
+      if (TechnicalDataAdminDirectSave.isLocalAssignedPublished(task)) continue;
       for (var person : recipients.current(taskId)) {
         if (person.latestSubmissionId() == null) throw conflict("技术员尚未提交资料");
         // 退回待确认的冻结资料已发布，不重复激活或改变其办理状态。
@@ -129,6 +130,7 @@ public class TechnicalDataOaSubmissionLifecycle {
 
   public Recipient requireCurrent(QuoteTechTask task, QuoteTechSubmission submission) {
     if (task == null || submission == null || !Integer.valueOf(1).equals(task.getActiveFlag())
+        || TechnicalDataAdminDirectSave.isLocalAssignedPublished(task)
         || !Objects.equals(task.getId(), submission.getTaskId()) || submission.getRecipientId() == null) throw conflict("提交不属于当前活动产品的人员分支");
     var person = recipients.findById(submission.getRecipientId());
     if (person == null || !person.active() || person.taskId() != task.getId()

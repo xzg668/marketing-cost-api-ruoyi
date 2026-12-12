@@ -131,7 +131,7 @@ public class MaterialPriceRouterServiceImpl implements MaterialPriceRouterServic
           "PUBLIC", null, configuration));
     }
     if (result.isEmpty()) {
-      var supplemental = sources.supplemental(scope.materialCode(), scope.businessUnitType());
+      var supplemental = sources.supplementalForOrg(scope.materialCode(), scope.businessUnitType(), scope.priceOrgCode());
       if (supplemental.size() > 1) throw new IllegalStateException(scope.materialCode() + " 存在重复可用补录来源，请核实原办理记录");
       for (var source : supplemental) {
         var type = PriceTypeEnum.valueOf(source.priceType());

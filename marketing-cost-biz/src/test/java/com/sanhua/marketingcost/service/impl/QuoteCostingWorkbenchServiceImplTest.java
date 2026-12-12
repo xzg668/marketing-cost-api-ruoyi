@@ -236,6 +236,33 @@ class QuoteCostingWorkbenchServiceImplTest {
     verifyNoInteractions(costRunVersionInvalidationService);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED"})
+  void pendingTechnicalDataLeavesSavedCostIntactAndOpensTheCurrentWorkspace(String errorCode) {
+    when(oaFormMapper.selectOne(any())).thenReturn(form());
+    when(oaFormItemMapper.selectById(761L)).thenReturn(item(761L, "1108900030940"));
+    when(quoteBomStatusMapper.selectOne(any())).thenReturn(status(SAMPLE_PERIOD_MONTH));
+    var saved = workspace("BUILD-761", "SUCCESS");
+    saved.setLastSuccessSourceRevision("captured");
+    saved.setCurrentCostVersionId(1000L);
+    when(workspaceService.find(761L, SAMPLE_PERIOD_MONTH)).thenReturn(Optional.of(saved));
+    var gap = new com.sanhua.marketingcost.service.EffectiveTechnicalDataException(
+        errorCode, 761L, SAMPLE_PERIOD_MONTH, List.of("SALARY"),
+        "直接人工缺少生效工资，请技术补录工资并送审");
+    when(inputRevisions.currentRevision(any(), any(), eq(SAMPLE_PERIOD_MONTH))).thenThrow(gap);
+
+    var response = service.getWorkbench("OA-001", 761L);
+
+    assertThat(response.getCostingWorkspace().getWorkspaceStatus()).isEqualTo("WAIT_TECH_DATA");
+    assertThat(response.getCostingWorkspace().getCurrentStep()).isEqualTo("TECHNICAL_DATA");
+    assertThat(response.getCostingWorkspace().getLastErrorMessage()).isEqualTo(gap.getMessage());
+    assertThat(response.getWorkflowStatus().getCostRunStatus()).isEqualTo("BLOCKED");
+    assertThat(response.getCostingWorkspace().getCurrentCostVersionId()).isEqualTo(1000L);
+    assertThat(saved.getWorkspaceStatus()).isEqualTo("SUCCESS");
+    verify(workspaceService, never()).update(any(), anyInt());
+    verifyNoInteractions(costRunVersionInvalidationService);
+  }
+
   @Test void latestAttemptStateSurvivesChangedSourceProjection() {
     when(oaFormMapper.selectOne(any())).thenReturn(form());
     when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L,"FIN-001"));

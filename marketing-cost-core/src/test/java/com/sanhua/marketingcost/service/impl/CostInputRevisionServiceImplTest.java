@@ -23,6 +23,51 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 class CostInputRevisionServiceImplTest {
 
+  @Test void draftPublicationInvalidatesSavedResultsOnlyInItsQuoteScope() {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope("saved", java.util.Set.of(), java.util.Set.of(), true));
+    var form = form();
+    var affected = item(11L, "P-1");
+    var other = item(12L, "P-2");
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.DRAWING_REMOVALS_SQL, 11L, form.getOaNo(), "2026-12"))
+        .thenReturn(List.of(Map.of("id", 4142L)));
+    String before = service.currentRevision(form, affected, "2026-12");
+    String otherBefore = service.currentRevision(form, other, "2026-12");
+    String previousMonth = service.currentRevision(form, affected, "2026-11");
+
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.DRAWING_DRAFT_REMOVAL_SCOPE_SQL, 11L, form.getOaNo(), "2026-12", "210"))
+        .thenReturn(List.of(Map.of("1", 1)));
+    String after = service.currentRevision(form, affected, "2026-12");
+    assertThat(after).isNotEqualTo(before);
+    assertThat(service.currentRevision(form, affected, "2026-12")).isEqualTo(after);
+    assertThat(service.currentRevision(form, other, "2026-12")).isEqualTo(otherBefore);
+    assertThat(service.currentRevision(form, affected, "2026-11")).isEqualTo(previousMonth);
+  }
+
+  @Test void newPropertyFallbackInvalidatesOnlyAffectedReusedCosts() {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope("saved", java.util.Set.of(), java.util.Set.of(), true));
+    var masters = mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class);
+    ReflectionTestUtils.setField(service, "propertyMaterials", masters);
+    var form = form();
+    var affected = item(11L, "P-1");
+    affected.setSunlModel(" Model ");
+    var other = item(12L, "P-2");
+    when(masters.selectActiveBareCode("P-1", "COMMERCIAL")).thenReturn(" BARE ");
+    var before = service.currentRevisions(form, List.of(affected, other), "2026-11");
+    int year = java.time.Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.PROPERTY_FALLBACK_SQL, "COMMERCIAL", year, "BARE",
+        "COMMERCIAL", year, "P-1", "COMMERCIAL", year, "Model")).thenReturn(List.of(Map.of("1", 1)));
+    String after = service.currentRevision(form, affected, "2026-11");
+    assertThat(after).isNotEqualTo(before.get(11L));
+    assertThat(service.currentRevisions(form, List.of(affected, other), "2026-11"))
+        .containsEntry(11L, after).containsEntry(12L, before.get(12L));
+  }
+
   @Test void bomBareRateInvalidatesOnlyTheAffectedQuotationInput() {
     var jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
@@ -117,6 +162,27 @@ class CostInputRevisionServiceImplTest {
     assertThat(service.currentRevision(form(), other, "2026-11")).isEqualTo(otherBefore);
     assertThat(service.currentRevisions(form(), List.of(affected, other), "2026-11"))
         .containsEntry(11L, corrected).containsEntry(12L, otherBefore);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void drawingDuplicateInvalidatesOnlyItsOwnOldCostForSingleAndBatchRuns(boolean manufacture) {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope(
+            "saved", java.util.Set.of(), java.util.Set.of(), true));
+    var affected = item(11L, "P-1");
+    var other = item(12L, "P-2");
+    var previous = service.currentRevisions(form(), List.of(affected, other), "2026-12");
+    String scopeSql = manufacture ? CostInputRevisionServiceImpl.DRAWING_MANUFACTURE_SCOPE_SQL
+        : CostInputRevisionServiceImpl.DRAWING_PURCHASE_SCOPE_SQL;
+    when(jdbc.queryForList(scopeSql, 11L, "2026-12"))
+        .thenReturn(List.of(Map.of("1", 1)));
+    var current = service.currentRevision(form(), affected, "2026-12");
+    assertThat(current).isNotEqualTo(previous.get(11L));
+    assertThat(service.currentRevisions(form(), List.of(affected, other), "2026-12"))
+        .containsEntry(11L, current).containsEntry(12L, previous.get(12L));
   }
 
   @Test void outsourcedBomUsesNewRevisionForSingleAndBatchRecalculation() {

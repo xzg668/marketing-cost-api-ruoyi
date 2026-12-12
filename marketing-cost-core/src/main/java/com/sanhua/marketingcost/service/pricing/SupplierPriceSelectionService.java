@@ -17,6 +17,19 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class SupplierPriceSelectionService {
+  public static final String SRM_PURCHASE = "SRM_PURCHASE";
+
+  public static SupplierPriceReview requireRatio(
+      SupplierPriceScope scope, List<SupplierPriceCandidate> candidates, List<SupplierSupplyRatio> ratios) {
+    var bySupplier = SupplierRatioPricePolicy.index(ratios);
+    var views = candidates.stream().map(candidate -> {
+      var ratio = SupplierRatioPricePolicy.match(bySupplier, candidate);
+      return new SupplierPriceReview.Candidate(candidate, ratio == null ? null : ratio.getSupplyRatio());
+    }).toList();
+    return new SupplierPriceReview(scopeKey(scope), fingerprint(candidates, ratios), scope, views,
+        WAIT_IMPORT, null, null, "固定采购价、阶梯价和订单价存在多家供应商，请补齐供货比率");
+  }
+
   public static final String REVIEW_REQUIRED = "SUPPLIER_RATIO_REVIEW_REQUIRED";
   public static final String WAIT_IMPORT = "WAIT_IMPORT";
   public static final String FALLBACK_HIGH = "FALLBACK_HIGH";

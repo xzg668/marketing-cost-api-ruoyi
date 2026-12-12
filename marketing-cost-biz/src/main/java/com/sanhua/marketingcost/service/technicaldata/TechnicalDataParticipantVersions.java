@@ -69,7 +69,7 @@ public class TechnicalDataParticipantVersions {
   public QuoteTechDataVersion freezeAdmin(QuoteTechProduct product, int expectedVersion, TechnicalDataActor actor) {
     var task = repository.lockTask(product.getTaskId()).orElseThrow();
     var all = repository.lockModules(product.getId());
-    if (!actor.canFillUnassigned(task) && !actor.canSubmitUnassignedProductFees(task, all)) {
+    if (!actor.canSubmitAdminDirect(task) && !actor.canSubmitUnassignedProductFees(task, all)) {
       throw conflict("此任务当前不允许直接提交补录");
     }
     var draft = draft(product);

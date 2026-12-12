@@ -18,6 +18,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -342,30 +343,27 @@ public class CmsCostExcelParseServiceImpl implements CmsCostExcelParseService {
       if (workbook == null) {
         return result;
       }
-      Sheet sheet = getSheet0(workbook);
       DataFormatter formatter = new DataFormatter(Locale.CHINA);
       FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
-      Map<String, Integer> columns =
-          readCmsExportColumns(sheet, MATERIAL_SCRAP_HEADER_ALIASES, formatter, evaluator);
-      requireColumns(result, columns, "materialCode", "recycleMaterialCode");
-      if (result.hasErrors()) {
-        return result;
-      }
-      for (int rowIndex = CMS_EXPORT_DATA_START_ROW; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
-        Row row = sheet.getRow(rowIndex);
-        if (isBlankRow(row, formatter, evaluator)) {
-          continue;
-        }
+      ScrapHeader header = findScrapHeader(workbook, formatter, evaluator, result);
+      if (header == null) return result;
+      Sheet sheet = header.sheet();
+      Map<String, Integer> columns = header.columns();
+      for (Row row : sheet) {
+        if (row.getRowNum() <= header.rowIndex() || isBlankRow(row, formatter, evaluator)) continue;
         String materialCode = cell(row, columns, "materialCode", formatter, evaluator);
         String recycleMaterialCode = cell(row, columns, "recycleMaterialCode", formatter, evaluator);
-        if (CmsFieldNormalizeUtils.isChineseMaterialScrapHeader(materialCode)) {
+        if ("materialCode".equals(scrapColumn(materialCode))
+            && "recycleMaterialCode".equals(scrapColumn(recycleMaterialCode))) {
           continue;
         }
-        if (!StringUtils.hasText(CmsFieldNormalizeUtils.normalize(materialCode))
-            && !StringUtils.hasText(CmsFieldNormalizeUtils.normalize(recycleMaterialCode))) {
-          continue;
-        }
-        int rowNo = rowIndex + 1;
+        if (CmsFieldNormalizeUtils.normalize(materialCode).isEmpty()
+            && CmsFieldNormalizeUtils.normalize(recycleMaterialCode).isEmpty()
+            && !StringUtils.hasText(cell(row, columns, "materialName", formatter, evaluator))
+            && !StringUtils.hasText(cell(row, columns, "recycleMaterialName", formatter, evaluator))
+            && !StringUtils.hasText(cell(row, columns, "materialSpecifications", formatter, evaluator))
+            && !StringUtils.hasText(cell(row, columns, "materialModel", formatter, evaluator))) continue;
+        int rowNo = row.getRowNum() + 1;
         CmsMaterialScrapRefExcelRow parsed = new CmsMaterialScrapRefExcelRow();
         parsed.setRowNo(rowNo);
         parsed.setMaterialCode(materialCode);
@@ -406,6 +404,59 @@ public class CmsCostExcelParseServiceImpl implements CmsCostExcelParseService {
       result.getErrors().add(new CmsCostExcelParseError(null, null, "Excel 关闭失败: " + ex.getMessage()));
     }
     return result;
+  }
+
+  private record ScrapHeader(Sheet sheet, int rowIndex, Map<String, Integer> columns) {}
+
+  private String scrapColumn(String label) {
+    String key = CmsFieldNormalizeUtils.normalize(label).replace("*", "").replace("＊", "");
+    return MATERIAL_SCRAP_HEADER_ALIASES.getOrDefault(key, key);
+  }
+
+  private ScrapHeader findScrapHeader(Workbook book, DataFormatter formatter, FormulaEvaluator evaluator,
+      CmsCostExcelParseResult<?> result) {
+    Sheet preferred = book.getSheet("废料映射");
+    List<ScrapHeader> matches = new ArrayList<>();
+    CmsCostExcelParseError missingColumn = null;
+    List<Sheet> sheets = new ArrayList<>();
+    if (preferred != null) sheets.add(preferred);
+    for (Sheet sheet : book) if (sheet != preferred) sheets.add(sheet);
+    for (Sheet sheet : sheets) {
+      int index = book.getSheetIndex(sheet);
+      if (sheet != preferred && (book.isSheetHidden(index) || book.isSheetVeryHidden(index))) continue;
+      if (sheet.getSheetName().matches(".*(说明|示例|样例).*")) continue;
+      for (Row row : sheet) {
+        Map<String, Integer> columns = new LinkedHashMap<>();
+        boolean duplicate = false;
+        for (Cell cell : row) {
+          String key = scrapColumn(cellValue(cell, formatter, evaluator));
+          if (columns.putIfAbsent(key, cell.getColumnIndex()) != null
+              && ("materialCode".equals(key) || "recycleMaterialCode".equals(key))) duplicate = true;
+        }
+        boolean hasMaterial = columns.containsKey("materialCode");
+        boolean hasScrap = columns.containsKey("recycleMaterialCode");
+        if (!hasMaterial || !hasScrap) {
+          if (hasMaterial || hasScrap) missingColumn = new CmsCostExcelParseError(row.getRowNum() + 1,
+              sheet.getSheetName(), "缺少「" + (hasMaterial ? "回收料号" : "原材料料号") + "」表头");
+          continue;
+        }
+        if (duplicate) {
+          result.getErrors().add(new CmsCostExcelParseError(row.getRowNum() + 1, sheet.getSheetName(),
+              "必填料号表头重复，请各保留一列原材料料号和回收料号"));
+          return null;
+        }
+        var match = new ScrapHeader(sheet, row.getRowNum(), columns);
+        if (sheet == preferred) return match;
+        matches.add(match);
+        break;
+      }
+    }
+    if (matches.size() == 1) return matches.get(0);
+    if (matches.size() > 1) result.getErrors().add(new CmsCostExcelParseError(null, null,
+        "多个工作表含映射，请将要导入的工作表命名为「废料映射」"));
+    else result.getErrors().add(missingColumn != null ? missingColumn : new CmsCostExcelParseError(null, null,
+        "找不到映射表头，请在同一行填写「原材料料号」和「回收料号」"));
+    return null;
   }
 
   private <T> Workbook openWorkbook(InputStream input, CmsCostExcelParseResult<T> result) {
@@ -643,6 +694,14 @@ public class CmsCostExcelParseServiceImpl implements CmsCostExcelParseService {
 
   private static Map<String, String> materialScrapHeaderAliases() {
     return aliases(
+        "原材料料号", "materialCode",
+        "原始料号", "materialCode",
+        "原料料号", "materialCode",
+        "原料号", "materialCode",
+        "废料料号", "recycleMaterialCode",
+        "回收废料料号", "recycleMaterialCode",
+        "CMS回收废料料号", "recycleMaterialCode",
+        "scrapCode", "recycleMaterialCode",
         "物料料号",
         "materialCode",
         "物料品名",

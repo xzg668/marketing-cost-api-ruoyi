@@ -87,9 +87,12 @@ public class OaTechnicalReturnClient {
         request.operatorEmployeeNo(),
         employees,
         remark);
-    // 退回前只保存人员和意见，不能先提交并推进当前 OA 办理节点。
-    body.withObject("/otherParams").put("src", "save");
-    return body;
+    return markAsSave(body);
+  }
+
+  private static ObjectNode markAsSave(ObjectNode request) {
+    request.withObject("/otherParams").put("src", "save");
+    return request;
   }
 
   public ObjectNode previewRejection(String requestId, String employeeNo, String rejectToNodeId) {
@@ -103,8 +106,10 @@ public class OaTechnicalReturnClient {
 
   public OaWorkflowResult updateTechnicians(ObjectNode body) {
     try (var call = OaInterfaceLog.start("I05_UPDATE_TECHNICIANS")) {
-      call.business(body);
-      var result = workflow.submit(body);
+      // 兼容发布前准备的退回报文，仅在发给 OA 的副本上采用本次办理方式。
+      var request = markAsSave(body.deepCopy());
+      call.business(request);
+      var result = workflow.submit(request);
       call.result(result.status().name(), result.httpStatus(), result.errorCode());
       return result;
     }

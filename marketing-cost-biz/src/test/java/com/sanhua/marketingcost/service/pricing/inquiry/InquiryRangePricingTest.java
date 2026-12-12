@@ -15,7 +15,7 @@ class InquiryRangePricingTest {
       var header=sheet.createRow(0);for(int i=0;i<columns.size();i++)header.createCell(i).setCellValue(columns.get(i));
       for(int i=0;i<2;i++) {
         var row=sheet.createRow(i+1);
-        var values=List.of("",spec,"","区间价","","","件","","AVG|1#CU","元/吨",i==0?"90000":"100000",i==0?"100000":"",i==0?first:second);
+        var values=List.of("",spec,"","区间价","","","件","","AVG|1#CU","元/吨",i==0?"89999.99":"100000",i==0?"100000":"",i==0?first:second);
         for(int j=0;j<values.size();j++)row.createCell(j).setCellValue(values.get(j));
       }
       book.write(bytes);return bytes.toByteArray();
@@ -26,10 +26,28 @@ class InquiryRangePricingTest {
     assertThat(rule.materialCode()).isEmpty();assertThat(rule.supplierName()).isEmpty();assertThat(rule.supplierCode()).isEmpty();
     assertThat(rule.range().bands()).hasSize(2);
     assertThat(rule.range().price(new BigDecimal("99999.999999"))).isEqualByComparingTo("2");
-    assertThat(rule.range().price(new BigDecimal("100000"))).isEqualByComparingTo("3");
+    assertThat(rule.range().price(new BigDecimal("100000"))).isEqualByComparingTo("2");
     assertThat(rule.range().price(new BigDecimal("120000"))).isEqualByComparingTo("3");
     assertThatThrownBy(()->rule.range().price(new BigDecimal("89999"))).hasMessageContaining("未命中");
   }
+  @Test void upperBoundaryAndVerifiedHigherBands() {
+    var rows = new ArrayList<InquiryRangePricing.Band>();
+    for (int i = 0; i < 4; i++) {
+      rows.add(new InquiryRangePricing.Band(BigDecimal.valueOf(80000 + i * 10000),
+          BigDecimal.valueOf(90000 + i * 10000), new BigDecimal("2.1").add(BigDecimal.valueOf(i, 1)), i + 2));
+    }
+    var range = new InquiryRangePricing("AVG|1#CU", "元/吨", rows);
+    assertThat(range.price(new BigDecimal("110000"))).isEqualByComparingTo("2.3");
+    assertThat(range.price(new BigDecimal("120000.0000000000000"))).isEqualByComparingTo("2.4");
+    assertThat(range.price(new BigDecimal("120000.01"))).isEqualByComparingTo("2.5000");
+    assertThat(range.price(new BigDecimal("130000"))).isEqualByComparingTo("2.5000");
+    assertThat(range.price(new BigDecimal("130000.01"))).isEqualByComparingTo("2.6000");
+    assertThatThrownBy(() -> range.price(BigDecimal.valueOf(80000))).isInstanceOf(InquiryRangePricing.MissingBand.class);
+    rows.set(3, new InquiryRangePricing.Band(BigDecimal.valueOf(110000), BigDecimal.valueOf(120000), BigDecimal.TEN, 5));
+    var irregular = new InquiryRangePricing("AVG|1#CU", "元/吨", rows);
+    assertThatThrownBy(() -> irregular.price(BigDecimal.valueOf(125000))).isInstanceOf(InquiryRangePricing.MissingBand.class);
+  }
+
   @Test void mergedBandsReadWeightsFromTheirOwnArchivedRows() throws Exception {
     var bytes = workbook("原稿型号", "2", "3");
     try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(bytes));
@@ -44,7 +62,7 @@ class InquiryRangePricingTest {
       var weights = InquiryWorkbookParser.originalRangeWeights(out.toByteArray());
       var key = InquiryWorkbookParser.identity("", "原稿型号", "", "");
       assertThat(weights).hasSize(2)
-          .containsEntry(new InquiryWorkbookParser.RangeRow(key, new BigDecimal("90000.0"), 2),
+          .containsEntry(new InquiryWorkbookParser.RangeRow(key, new BigDecimal("89999.99"), 2),
               new InquiryWorkbookParser.Weight("10.4", "0"))
           .containsEntry(new InquiryWorkbookParser.RangeRow(key, new BigDecimal("100000"), 3),
               new InquiryWorkbookParser.Weight("", "8.75"));
@@ -68,7 +86,7 @@ class InquiryRangePricingTest {
       assertThat(parsed.rows()).allSatisfy(rule->{assertThat(rule.materialCode()).isEmpty();assertThat(rule.supplierName()).isEmpty();assertThat(rule.supplierCode()).isEmpty();});
       assertThat(parsed.rows().get(1).compiled()).isNotNull();
       assertThat(parsed.rows().get(2).range().bands()).hasSize(3);
-      assertThat(parsed.rows().get(2).range().price(new BigDecimal("100000"))).isEqualByComparingTo("2.4");
+      assertThat(parsed.rows().get(2).range().price(new BigDecimal("100000"))).isEqualByComparingTo("2");
     }
   }
 }

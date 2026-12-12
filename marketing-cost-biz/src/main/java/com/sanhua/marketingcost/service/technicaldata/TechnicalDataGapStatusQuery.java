@@ -35,7 +35,8 @@ public class TechnicalDataGapStatusQuery {
             THEN COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(v.manufacturing_json,'$.evidence.drawingSourceVersionId')) AS UNSIGNED),0) END drawing_supply_id,
           (t.source_system='QUOTE_ADMIN_DIRECT' AND t.task_status='SUBMITTED' AND t.assignee_user_id>0
             AND t.oa_flow_id IS NULL AND t.oa_dispatch_message_id IS NULL AND COALESCE(t.oa_assignment_version,0)=0
-            AND t.external_task_id IS NULL AND t.external_task_status IS NULL AND p.effective_version_id IS NOT NULL) admin_direct,
+            AND t.external_task_id IS NULL AND t.external_task_status IS NULL AND p.effective_version_id IS NOT NULL
+            OR (%3$s) AND p.effective_version_id IS NOT NULL) admin_direct,
           CASE WHEN m.module_type='PRICE' THEN v.price_items_json END price_json,
           CASE WHEN m.module_type='PRICE' THEN w.technical_check_json END technical_check_json,
           CASE WHEN m.module_type='PRICE' THEN w.gap_count END saved_gap_count
@@ -54,7 +55,8 @@ public class TechnicalDataGapStatusQuery {
           AND (%1$s)=? AND t.active_flag=1 AND %2$s
         ORDER BY t.id,m.id
         """.formatted(com.sanhua.marketingcost.mapper.QuoteTechTaskScope.TASK_MONTH.replace("task.", "t."),
-            com.sanhua.marketingcost.mapper.QuoteTechTaskScope.VISIBLE_TASK.replace("task.", "t.")), formId, itemId, itemId, month);
+            com.sanhua.marketingcost.mapper.QuoteTechTaskScope.VISIBLE_TASK.replace("task.", "t."),
+            TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL), formId, itemId, itemId, month);
     Map<Long, List<Map<String, Object>>> products = new LinkedHashMap<>();
     for (var row : rows) products.computeIfAbsent(number(row, "task_id"), ignored -> new ArrayList<>()).add(row);
     return products.values().stream().map(this::status).toList();
@@ -65,7 +67,7 @@ public class TechnicalDataGapStatusQuery {
     boolean returned = rows.stream().anyMatch(row -> "RETURNED".equals(row.get("module_status"))
         || "RETURNED".equals(row.get("product_status")) || "RETURNED".equals(row.get("submission_status"))
         || Set.of("RETURNED","PARTIALLY_RETURNED").contains(text(row,"task_status"))
-        || "OPEN".equals(row.get("todo_status")) && row.get("return_reason") != null);
+        || !adminDirect(row) && "OPEN".equals(row.get("todo_status")) && row.get("return_reason") != null);
     var required = rows.stream().map(row -> text(row, "module_type")).distinct()
         .sorted(Comparator.comparingInt(TechnicalDataModuleType::orderOf)).toList();
     // 一旦产品被退回，整份补录均待重新提交；不会使用同产品其他人的旧提交掩盖退回。
@@ -110,7 +112,7 @@ public class TechnicalDataGapStatusQuery {
   }
 
   private boolean submitted(Map<String, Object> row) {
-    if (row.get("admin_direct") instanceof Number n && n.intValue() == 1 || Boolean.TRUE.equals(row.get("admin_direct")))
+    if (adminDirect(row))
       return "SUBMITTED".equals(row.get("module_status")) && "SUBMITTED".equals(row.get("version_status"));
     // 发起退回但 OA 尚未确认时保留已提交结论；真正退回后 OPEN/RETURNED 会恢复缺口。
     return Set.of("SUBMITTED", "APPROVED").contains(text(row, "module_status"))
@@ -118,6 +120,11 @@ public class TechnicalDataGapStatusQuery {
         && Set.of("SUBMITTED", "DONE", "RETURN_PENDING").contains(text(row, "todo_status"))
         && Set.of("SENT", "APPROVED").contains(text(row, "submission_status"))
         && (Boolean.TRUE.equals(row.get("current_form")) || row.get("current_form") instanceof Number n && n.intValue() == 1);
+  }
+
+  private boolean adminDirect(Map<String, Object> row) {
+    Object value = row.get("admin_direct");
+    return Boolean.TRUE.equals(value) || value instanceof Number n && n.intValue() == 1;
   }
 
   private JsonNode read(Object value) {

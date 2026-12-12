@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service;
 
 import com.sanhua.marketingcost.enums.QuotePriceScenarioType;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext;
 import java.math.BigDecimal;
@@ -17,7 +18,16 @@ public record PricePrepareScenarioContext(
     Map<String, BigDecimal> variableOverrides,
     com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext supplierReviews,
     com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Scope monthlyPrices,
-    com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput technicalInput) {
+    com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput technicalInput,
+    TechnicalManufacturingInputs.Read manufacturingRead) {
+
+  public PricePrepareScenarioContext(QuotePriceScenarioType scenarioType, String scenarioGroupNo,
+      String sourcePrepareNo, Map<String, BigDecimal> variableOverrides, SupplierPriceReviewContext supplierReviews,
+      com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Scope monthlyPrices,
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput technicalInput) {
+    this(scenarioType, scenarioGroupNo, sourcePrepareNo, variableOverrides, supplierReviews,
+        monthlyPrices, technicalInput, new TechnicalManufacturingInputs.Read());
+  }
 
   public PricePrepareScenarioContext(QuotePriceScenarioType scenarioType,String scenarioGroupNo,
       String sourcePrepareNo,Map<String,BigDecimal> variableOverrides,SupplierPriceReviewContext supplierReviews,
@@ -44,7 +54,7 @@ public record PricePrepareScenarioContext(
 
   public PricePrepareScenarioContext forOrganization(String orgCode) {
     return new PricePrepareScenarioContext(scenarioType, scenarioGroupNo, sourcePrepareNo,
-        variableOverrides, supplierReviews.forOrganization(orgCode), monthlyPrices,technicalInput);
+        variableOverrides, supplierReviews.forOrganization(orgCode), monthlyPrices, technicalInput, manufacturingRead);
   }
 
   /** 补录价格检查沿用原报价明细的组织范围，不能从登录业务单元推断。 */

@@ -57,7 +57,7 @@ class MaterialPriceSourceScopeIntegrationTest {
           pricing_month CHAR(7),effective_from DATE,effective_to DATE)
         """);
     new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-        new org.springframework.core.io.ClassPathResource("db/V332__settlement_price_versions.sql")).execute(data);
+        new org.springframework.core.io.ClassPathResource("db/V332__settlement_price_versions.sql"),new org.springframework.core.io.ClassPathResource("db/V397__settlement_import_batch_void.sql")).execute(data);
     var config = new MybatisConfiguration();
     config.setEnvironment(new Environment("sources", new SpringManagedTransactionFactory(), data));
     config.addMapper(TechnicalPriceSourceMapper.class);

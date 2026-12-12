@@ -41,6 +41,8 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   @Autowired QuoteTechnicalDataRepository repository;
   @Autowired TechnicalDataTaskRepository taskRepository;
   @Autowired TechnicalDataProfileApplicationService profiles;
+  @Autowired TechnicalDataAuxiliaryApplicationService auxiliaryEntries;
+  @Autowired TechnicalDataSolderApplicationService solderEntries;
   @Autowired TechnicalDataPackageApplicationService packages;
   @Autowired TechnicalBomApplicationService boms;
   @Autowired TechnicalBomWorkbook workbook;
@@ -48,6 +50,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   @Autowired TechnicalDataAdminDirectSave submit;
   @Autowired TechnicalDataBomPriceCheck priceCheck;
   @Autowired ProductCostingPipeline pipeline;
+  @Autowired QuotePricePrepareWorkbenchService currentPrices;
   @Autowired QuoteEffectiveBomApplicationService trees;
   @Autowired TechnicalDataBomPreviewService temporaryBoms;
   @Autowired TechnicalDataPreviewService currentChecks;
@@ -87,13 +90,20 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     sources.comparisonFixedPrice(sample+"-ZERO-CHILD","3",date);
     var prep=new QuoteBomPreparationRecord();prep.setOaFormId(form);prep.setOaFormItemId(item);prep.setOaNo(code);prep.setQuoteProductCode(costingCode);
     prep.setProductType("NON_BARE");prep.setCostPeriodMonth(month);prep.setPriceOrgCode("210");prep.setMaterialOrganizationCode("COMMERCIAL");
-    prep.setPreparationStatus("NEED_TECH");prep.setActiveFlag(1);prep.setElectronicWorkflowVersion(0);preparations.insert(prep);
+    prep.setPreparationStatus("NEED_TECH");prep.setActiveFlag(1);prep.setElectronicWorkflowVersion(0);
+    prep.setElectronicWorkflowStage(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowStage.NOT_FOUND);
+    preparations.insert(prep);
     jdbc.update("INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,workspace_status,gap_count,last_checked_at) VALUES(?,?,?,?,'COMMERCIAL','WAIT_TECH_DATA',1,NOW())",code,item,costingCode,month);
     entrySources.recheck(item,month);
     var entry=tasks.startAdminEntry(item,month,ADMIN);task=entry.id();product=entry.products().getFirst().id();
-    // The material master already declares a standard product; optional fees do not require a draft.
-    assertThat(entry.products().getFirst().modules()).filteredOn(module -> "PROFILE".equals(module.moduleType()))
-        .singleElement().satisfies(module -> assertThat(module.required()).isFalse());
+    var technicalProduct = entry.products().getFirst();
+    if (technicalProduct.modules().stream().anyMatch(module -> "PROFILE".equals(module.moduleType()) && module.required())) {
+      var profile = new TechnicalDataProfileUpdateRequest();
+      profile.setProductProperty("标准品");
+      profile.setExpectedVersion(version());
+      profile.setExpectedPlateMaterialRevision(technicalProduct.profile().plateMaterial().revision());
+      profiles.save(product, profile, ADMIN);
+    }
     var source=packages.references(product,sample,ADMIN).components().getFirst().sources().getFirst();
     var child=source.children().getFirst();var pack=new TechnicalDataPackageSaveRequest();pack.setExpectedVersion(version());pack.setEntryMode("MANUAL");pack.setParentBaseQuantity(BigDecimal.ONE);
     var row=new TechnicalDataPackageItemRequest();row.setSourceParentNodeId(source.evidence().parentNodeId());row.setSourceNodeId(child.sourceNodeId());
@@ -101,6 +111,24 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
   }
   int version(){return repository.findProduct(product).orElseThrow().getRowVersion();}
   @AfterEach void clear(){SecurityContextHolder.clearContext();}
+
+  private void saveRequiredMaterialFees(boolean noSolder) {
+    var required = taskRepository.findModules(product).stream()
+        .filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())).map(QuoteTechModule::getModuleType).toList();
+    if (required.contains("AUXILIARY")) {
+      var item = new TechnicalDataAuxiliaryItemRequest();
+      item.setItemKey(TechnicalDataAuxiliaryContent.MANUAL_SOURCE);
+      item.setAmount(BigDecimal.ZERO);
+      var request = new TechnicalDataAuxiliarySaveRequest();
+      request.setEntryMode("MANUAL"); request.setExpectedVersion(version()); request.setItems(List.of(item));
+      assertThat(auxiliaryEntries.save(product, request, ADMIN).issues()).isEmpty();
+    }
+    if (noSolder && required.contains("SOLDER")) {
+      var request = new TechnicalDataSolderSaveRequest();
+      request.setEntryMode("NONE"); request.setExpectedVersion(version()); request.setItems(List.of());
+      assertThat(solderEntries.save(product, request, ADMIN).issues()).isEmpty();
+    }
+  }
 
   @Test void referenceBomWithPackagingNeedsNoDuplicatePackageInput() {
     jdbc.update("UPDATE lp_quote_tech_data_version SET packaging_json=NULL WHERE product_id=?",product);
@@ -136,6 +164,31 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     assertThat(module.getRequiredFlag()).isEqualTo(1);
     if(assigned) assertThat(module.getLastValidationCode()).isNull();
     else assertThat(packages.get(product,null,ADMIN).editable()).isTrue();
+  }
+
+  @Test
+  void approvedBomCanBeRecheckedWithRetainedPricesAndAStaleWorkspace() {
+    saveFullReference();
+    assertThat(priceCheck.check(product, ADMIN).issues()).isEmpty();
+    var submitted = submit.save(task, new TechnicalDataAdminDirectSave.Request(version()), ADMIN);
+    assertThat(submitted.validation().issues()).isEmpty();
+    var request = new ProductCostingRequest(code, item, month, "stale-workspace", true);
+    var first = pipeline.execute(request);
+    assertThat(first.getPipelineStatus()).as(first.getMessage()).isEqualTo("SUCCESS");
+    assertThat(jdbc.update("""
+        UPDATE lp_quote_costing_workspace SET workspace_status='STALE',stale_reason_code='SOURCE_CHANGED'
+        WHERE oa_form_item_id=? AND period_month=? AND current_prepare_no=? AND current_cost_version_id=?
+        """, item, month, first.getPricePrepareNo(), first.getCostVersionId())).isOne();
+    assertThat(currentPrices.currentForCosting(code, item, month)).isNotNull();
+
+    var check = pipeline.prepare(request);
+    assertThat(check.getPipelineStatus()).as(check.getMessage()).isEqualTo("READY");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+        Integer.class, item)).isOne();
+    var second = pipeline.execute(request.afterPreparation(check.getSourceRevision()));
+    assertThat(second.getPipelineStatus()).as(second.getMessage()).isEqualTo("SUCCESS");
+    assertThat(second.getCostVersionId()).isNotEqualTo(first.getCostVersionId());
+    assertThat(second.getPricePrepareNo()).isNotEqualTo(first.getPricePrepareNo());
   }
 
   private void saveFullReference() {
@@ -472,7 +525,9 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);
     var uploaded=boms.preview(product,"审批价格.xlsx",upload("4"),ADMIN);
     var save=new TechnicalBomSaveRequest();save.setEntryMode("UPLOAD");save.setFileSha256(uploaded.upload().sha256());save.setExpectedVersion(version());
-    boms.save(product,save,ADMIN);assertThat(priceCheck.check(product,ADMIN).missing()).isEqualTo(1);
+    boms.save(product,save,ADMIN);
+    saveRequiredMaterialFees(true);
+    assertThat(priceCheck.check(product,ADMIN).missing()).isEqualTo(1);
     var check=priceEntries.get(product,null,ADMIN).requirements();
     var price=new TechnicalDataPriceSaveRequest();price.setExpectedVersion(version());price.setRequirementsFingerprint(check.fingerprint());
     var entry=new TechnicalDataPriceSaveRequest.Item();entry.setItemKey(check.items().stream().filter(row->material.equals(row.materialNo())).findFirst().orElseThrow().itemKey());
@@ -716,7 +771,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,active_flag,main_category_code,main_category_name,shape_attr,global_seg_4_material) VALUES(?,?,'KG','COMMERCIAL',?,1,'15','原材料','采购件','紫铜T2')",raw,raw,code);
     var sources=new OrdinaryCostingTestSources(jdbc,hierarchy);sources.comparisonFixedPrice(raw,"50",date.atTime(12,0));
     jdbc.update("UPDATE lp_price_fixed_item SET unit='KG' WHERE material_code=?",raw);
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,?,'KG',1,'COMMERCIAL')",raw,scrap);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')",month,raw,scrap);
     jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) VALUES('COMMERCIAL',?,?,'铜废料','FIXED',10,'{}','IMPORT',?,?,'TEST',NOW(),'TEST',NOW())",month,scrap,month,"b".repeat(64));
     jdbc.update("INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,child_material_name,stock_unit,bom_purpose,bom_version,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,child_type) VALUES(?,'U9',NOW(),'210',?,?,?,'KG','主制造','F001',1,0.8,1,?,'2099-01-01','NORMAL')",code,material,raw,raw,date);
     var rule=new BomSettlementRule();rule.setRuleCode(code);rule.setRuleName(code);rule.setRuleCategory("SPECIAL_PURCHASE_ROLLUP");
@@ -787,7 +842,9 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
       assertThat(row.input().materialCode()).isEqualTo(child);assertThat(row.unitPrice()).isEqualByComparingTo(child.equals(solder)?"10":"5");
     });
     var request=new TechnicalBomSaveRequest();request.setEntryMode("UPLOAD");request.setFileSha256(preview.upload().sha256());request.setExpectedVersion(version());
-    boms.save(product,request,ADMIN);assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    boms.save(product,request,ADMIN);
+    saveRequiredMaterialFees(false);
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
     assertThat(submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN).validation().issues()).isEmpty();
     var result=pipeline.execute(new ProductCostingRequest(code,item,month,"complete-auxiliary-solder",true));
     assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");

@@ -9,6 +9,22 @@ import org.junit.jupiter.api.Test;
 class TechnicalDataAuxiliaryUploadParserTest {
   private final TechnicalDataAuxiliaryUploadParser parser = new TechnicalDataAuxiliaryUploadParser();
 
+  @Test void markedDownloadKeepsOriginalInputsAndFormulas() throws Exception {
+    var data = TechnicalWorkbookRequiredHeaders.auxiliaryTemplate();
+    try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(data))) {
+      var header = book.getSheetAt(0).getRow(2);
+      for (int column : new int[]{2, 5, 9}) {
+        var label = header.getCell(column).getRichStringCellValue();
+        assertThat(label.getString()).endsWith(" *");
+        assertThat(label.getFontAtIndex(label.length() - 1).getColor())
+            .isEqualTo(org.apache.poi.ss.usermodel.IndexedColors.RED.getIndex());
+      }
+    }
+    var parsed = parser.parse("带必填标识.xlsx", data);
+    assertThat(parsed.issues()).isEmpty();
+    assertThat(parsed.items()).hasSize(3);
+  }
+
   @Test void actualTemplateEvaluatesAllocationAndKeepsCategorySeparateFromOptionalSubject() throws Exception {
     try (var input = getClass().getResourceAsStream("/templates/technical-data/auxiliary.xlsx")) {
       assertThat(input).isNotNull();
@@ -50,6 +66,45 @@ class TechnicalDataAuxiliaryUploadParserTest {
       assertThat(parsed.items()).isEmpty();
     }
     assertThatThrownBy(() -> parser.parse("辅料.xls", new byte[]{1})).hasMessageContaining("xlsx");
+  }
+
+  @Test void categoryAndSubjectAliasesKeepTheirOwnValuesInACompletedTemplate() throws Exception {
+    try (var workbook = template()) {
+      var sheet = workbook.getSheetAt(0);
+      var header = sheet.getRow(2);
+      header.getCell(2).setCellValue("序号　＊");
+      header.getCell(10).setCellValue("原归类");
+      header.getCell(12).setCellValue("二级名称");
+      sheet.getRow(3).createCell(12).setCellValue("油类");
+      var parsed = parser.parse("已填写辅料模板.xlsx", bytes(workbook));
+      assertThat(parsed.issues()).isEmpty();
+      assertThat(parsed.items().getFirst().category()).isEqualTo("清洗类");
+      assertThat(parsed.items().getFirst().secondarySubjectName()).isEqualTo("油类");
+      assertThat(parsed.items().getFirst().amountPerProduct()).isEqualByComparingTo("0.08157002");
+    }
+  }
+
+  @Test void pointsToMissingOrRepeatedCategoryWithoutUsingTheSubjectColumn() throws Exception {
+    try (var workbook = template()) {
+      var sheet = workbook.getSheetAt(0);
+      var header = sheet.getRow(2);
+      header.removeCell(header.getCell(10));
+      var missing = parser.parse("缺少原归类.xlsx", bytes(workbook));
+      assertThat(missing.items()).isEmpty();
+      assertThat(missing.issues()).singleElement().satisfies(issue -> {
+        assertThat(issue.sheetName()).isEqualTo(sheet.getSheetName());
+        assertThat(issue.row()).isEqualTo(3);
+        assertThat(issue.message()).contains("缺少列", "归类（原归类）");
+      });
+      header.createCell(10).setCellValue("归类");
+      header.createCell(13).setCellValue("原归类");
+      assertThat(parser.parse("重复列名.xlsx", bytes(workbook)).issues().getFirst().message())
+          .contains("列名重复", "归类");
+      header.removeCell(header.getCell(13));
+      var duplicateSheet = workbook.cloneSheet(0);
+      assertThat(parser.parse("重复工作表.xlsx", bytes(workbook)).issues().getFirst().message())
+          .contains("多张辅料明细表", sheet.getSheetName(), duplicateSheet.getSheetName());
+    }
   }
 
   @Test void materialIdentifiersIgnoreNumericDisplayFormattingAndPreserveTextLeadingZeros() throws Exception {

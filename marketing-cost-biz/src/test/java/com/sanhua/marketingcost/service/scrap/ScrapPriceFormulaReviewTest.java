@@ -48,7 +48,7 @@ class ScrapPriceFormulaReviewTest extends ScrapPriceTestFixture {
     var references = mock(MaterialScrapRefMapper.class);
     var reference = new MaterialScrapRef();
     reference.setScrapCode("scrap");
-    when(references.selectList(any())).thenReturn(List.of(reference));
+    when(references.forMonth(any(), any(), any(), any())).thenReturn(List.of(reference));
     var registry = new FactorVariableRegistryImpl(variables, finance, json, placeholders);
     registry.setDerivedContextResolver(new DerivedResolver(finance, references, service));
     var linked = mock(PriceLinkedItemMapper.class);

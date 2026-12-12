@@ -16,6 +16,8 @@ import com.sanhua.marketingcost.service.CmsSalaryCostSourceEffectiveService;
 import com.sanhua.marketingcost.service.QuotationMaterialShapeInputs;
 import com.sanhua.marketingcost.service.jjb.JjbVersionAccess;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.SalaryLine;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalReferenceWages;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.YearMonth;
@@ -38,14 +40,15 @@ public class CmsCostPeriodService {
   }
 
   public record State(String materialCode, int costYear, String currentPeriod, String currentAmount,
-      String expenseName, Integer latestMonth) {}
+      String expenseName, Integer latestMonth, boolean technicalReference, boolean savedMatches) {}
   public record Preview(String period, CostAmountComposition composition, List<CmsCostPeriodPreview.Amount> costs,
       String costPreviewNotice, String token) {}
   public record Selection(State source, Preview preview) {}
   public record SaveRequest(String period, String expectedPeriod, String previewToken) {}
   public record Change(State source, boolean changed, String oaNo, Long itemId, String pricingMonth) {}
-  private record Scope(JjbVersionAccess.Owned owned, YearMonth pricingMonth, MonthlyProductCost.Result calculation, Expense expense) {
-    String materialCode() { return owned.version().getProductCode(); }
+  private record Scope(JjbVersionAccess.Owned owned, YearMonth pricingMonth, MonthlyProductCost.Result calculation,
+      Expense expense, String materialCode, SalaryLine referenceLine) {
+    boolean technicalReference() { return referenceLine != null; }
   }
 
   private final JjbVersionAccess access;
@@ -59,6 +62,8 @@ public class CmsCostPeriodService {
   private final QuotationMaterialShapeInputs quoteShapes;
   private final CmsCompositionReader details;
   private final OaMessageCodec json;
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalReferenceWages referenceWages;
 
   public CmsCostPeriodService(JjbVersionAccess access, MonthlyCostVersionService versions,
       CmsSalaryCostSourceEffectiveService salary, CmsAuxSubjectSourceEffectiveService auxiliary,
@@ -98,7 +103,9 @@ public class CmsCostPeriodService {
     if (!Objects.equals(current.currentPeriod(), request.expectedPeriod())) {
       throw new IllegalArgumentException("当前生效期间已变为" + Objects.toString(current.currentPeriod(), "无") + "，请重新确认");
     }
-    if (period.equals(current.currentPeriod())) return change(scope, current, false);
+    if (period.equals(current.currentPeriod())) {
+      return change(scope, current, scope.technicalReference() && !current.savedMatches());
+    }
     var proposed = preview(scope, period);
     if (!proposed.token().equals(request.previewToken())) {
       throw new IllegalArgumentException("所选期间的 CMS 数据或核算依据已变化，请重新试算后确认");
@@ -118,15 +125,27 @@ public class CmsCostPeriodService {
     var snapshot = versions.read(owned.businessUnit(), version.getId()).snapshot();
     if (snapshot == null) return null;
     var calculation = snapshot.calculation();
+    var month = YearMonth.parse(version.getPricingMonth());
     var expense = expense(costCode, calculation);
     if (expense == null) return null;
-    return new Scope(owned, YearMonth.parse(version.getPricingMonth()), calculation, expense);
+    String material = version.getProductCode();
+    SalaryLine line = null;
+    var technical = calculation.technicalInput();
+    if (!expense.auxiliary() && technical != null && technical.salaryRequired()) {
+      String type = DIRECT.equals(costCode) ? "DIRECT" : "INDIRECT";
+      var lines = technical.salaryItems().stream().filter(row -> type.equals(row.laborType())).toList();
+      if (lines.size() != 1) return null;
+      line = lines.getFirst();
+      material = referenceWages.savedReference(line.id(), technical.sourceVersionId("SALARY"), type,
+          month.getYear(), owned.businessUnit());
+      if (material == null || material.isBlank()) return null;
+    }
+    return new Scope(owned, month, calculation, expense, material, line);
   }
 
   private Expense expense(String code, MonthlyProductCost.Result calculation) {
     var technical = calculation.technicalInput();
     if (DIRECT.equals(code) || INDIRECT.equals(code)) {
-      if (technical != null && technical.salaryRequired()) return null;
       return DIRECT.equals(code) ? new Expense(code, "SALARY_DIRECT", null, "直接人工工资", null)
           : new Expense(code, "SALARY_INDIRECT", null, "辅助人工工资", null);
     }
@@ -173,7 +192,7 @@ public class CmsCostPeriodService {
     context.setOaFormItemId(scope.owned().item().getId());
     context.setPricingMonth(scope.pricingMonth().toString());
     context.setBusinessUnitType(unit);
-    var exclusions = quoteShapes.cmsExclusions(context);
+    var exclusions = scope.technicalReference() ? null : quoteShapes.cmsExclusions(context);
     var item = new CostRunCostItemDto();
     BigDecimal proposed;
     if (expense.auxiliary()) {
@@ -192,7 +211,7 @@ public class CmsCostPeriodService {
           scope.pricingMonth().toString(), unit, new BigDecimal("1.05"));
       proposed = row.getUnitPrice().multiply(rate).setScale(6, RoundingMode.HALF_UP);
     } else {
-      var adopted = shapes.salary(candidate, unit, exclusions);
+      var adopted = scope.technicalReference() ? candidate : shapes.salary(candidate, unit, exclusions);
       item.setComposition(CmsCostCompositions.labor(List.of(adopted)));
       proposed = adopted.getAmountYuan();
     }
@@ -207,9 +226,16 @@ public class CmsCostPeriodService {
   }
 
   private static State state(Scope scope, CmsCostSourceEffective source) {
+    if (scope.technicalReference() && !TechnicalReferenceWages.confirmed(source)) source = null;
+    var saved = scope.technicalReference() ? scope.referenceLine().financePeriod() : null;
+    String selectedIds = source == null ? null : source.getSourceRowIds();
+    boolean matches = saved != null && source != null && Objects.equals(saved.period(), source.getPeriod())
+        && Objects.equals(saved.effectiveId(), source.getId())
+        && scope.referenceLine().amount().compareTo(source.getAmountYuan()) == 0
+        && saved.composition().sources().stream().anyMatch(row -> Objects.equals(row.rowIds(), selectedIds));
     return new State(scope.materialCode(), scope.pricingMonth().getYear(), source == null ? null : source.getPeriod(),
         source == null ? null : CmsCostCompositions.number(source.getAmountYuan()),
-        scope.expense().label(), scope.expense().auxiliary() ? scope.pricingMonth().getMonthValue() : null);
+        scope.expense().label(), scope.expense().auxiliary() ? scope.pricingMonth().getMonthValue() : null, scope.technicalReference(), matches);
   }
 
   private static Change change(Scope scope, State source, boolean changed) {

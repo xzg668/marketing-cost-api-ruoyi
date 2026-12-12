@@ -328,6 +328,11 @@ public abstract class BomMapperTestBase {
       runScriptViaMysqlCli("/db/V408__monthly_finance_report.sql", "V408");
       runScriptViaMysqlCli("/db/V409__finance_direct_wage.sql", "V409");
       runScriptViaMysqlCli("/db/V410__finance_direct_wage_override.sql", "V410");
+      runScriptViaMysqlCli("/db/V412__finance_direct_wage_successor_period.sql", "V412");
+      runScriptViaMysqlCli("/db/V291__srm_fixed_price_raw_schema.sql", "V291");
+      runScriptViaMysqlCli("/db/V416__material_scrap_effective_ref.sql", "V416");
+      runScriptViaMysqlCli("/db/V418__drawing_match_rule.sql", "V418");
+      runScriptViaMysqlCli("/db/V421__monthly_tier_data.sql", "V421");
     } catch (Exception e) {
       // 把 root cause 的文字信息拼进 message，避免 surefire 只保留 Caused by 的短描述
       Throwable root = e;

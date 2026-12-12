@@ -44,7 +44,6 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
   private static final String TARGET_SHEET = "报价系统展示-产品属性";
   private static final String DEFAULT_BUSINESS_UNIT = "COMMERCIAL";
   private static final String MODE_INCREMENTAL = "INCREMENTAL";
-  private static final String MODE_FULL = "FULL";
   private static final Set<String> EXPECTED_ATTRIBUTES =
       Set.of("非标品", "标准品", "定制品", "OEM");
   private static final int BATCH_SIZE = 500;
@@ -70,6 +69,7 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
       String businessDivision,
       String productCode,
       String productName,
+      String productModel,
       String productAttr,
       String businessUnitType,
       int page,
@@ -82,6 +82,7 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
             trim(businessDivision))
         .like(StringUtils.hasText(productCode), ProductProperty::getProductCode, trim(productCode))
         .like(StringUtils.hasText(productName), ProductProperty::getProductName, trim(productName))
+        .like(StringUtils.hasText(productModel), ProductProperty::getProductModel, trim(productModel))
         .eq(StringUtils.hasText(productAttr), ProductProperty::getProductAttr, trim(productAttr))
         .orderByDesc(ProductProperty::getPropertyYear)
         .orderByAsc(ProductProperty::getProductCode);
@@ -101,15 +102,14 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
       String importMode) {
     ProductPropertyImportResult result = new ProductPropertyImportResult();
     String bu = resolveBusinessUnit(businessUnitType);
-    String mode = normalizeMode(importMode, result);
+    if (StringUtils.hasText(importMode) && !MODE_INCREMENTAL.equalsIgnoreCase(importMode.trim())) {
+      result.addError("产品属性仅支持增量导入，请刷新页面后重新导入");
+      return result;
+    }
     if (propertyYear == null || propertyYear < 2000 || propertyYear > 2100) {
       result.addError("年度必须在 2000 到 2100 之间");
       return result;
     }
-    if (mode == null) {
-      return result;
-    }
-
     List<ImportRow> rows;
     boolean updateAnnualUsage;
     try (Workbook workbook = WorkbookFactory.create(input)) {
@@ -193,17 +193,6 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
           entities.subList(start, Math.min(start + BATCH_SIZE, entities.size())), updateAnnualUsage);
     }
 
-    if (MODE_FULL.equals(mode)) {
-      List<Long> removedIds = existing.stream()
-          .filter(row -> !importedCodes.contains(row.getProductCode()))
-          .map(ProductProperty::getId)
-          .toList();
-      for (int start = 0; start < removedIds.size(); start += BATCH_SIZE) {
-        productPropertyMapper.deleteByIds(
-            removedIds.subList(start, Math.min(start + BATCH_SIZE, removedIds.size())));
-      }
-      result.setRemoved(removedIds.size());
-    }
     return result;
   }
 
@@ -496,15 +485,6 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
     }
     if (!StringUtils.hasText(value)) value = current;
     return StringUtils.hasText(value) ? value.toUpperCase() : DEFAULT_BUSINESS_UNIT;
-  }
-
-  private String normalizeMode(String value, ProductPropertyImportResult result) {
-    String mode = StringUtils.hasText(value) ? value.trim().toUpperCase() : MODE_INCREMENTAL;
-    if (!Set.of(MODE_INCREMENTAL, MODE_FULL).contains(mode)) {
-      result.addError("导入模式只支持 INCREMENTAL（增量）或 FULL（全量）");
-      return null;
-    }
-    return mode;
   }
 
   private String batchNo(String fileName) {

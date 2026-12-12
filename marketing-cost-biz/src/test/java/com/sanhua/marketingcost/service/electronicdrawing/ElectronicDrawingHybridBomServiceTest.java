@@ -64,7 +64,8 @@ class ElectronicDrawingHybridBomServiceTest {
                 com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingBomSource
                     .class),
             ElectronicDrawingTestScope.create(
-                materialMapper, org.mockito.Mockito.mock(ElectronicDrawingU9SubBomPort.class)));
+                materialMapper, org.mockito.Mockito.mock(ElectronicDrawingU9SubBomPort.class)),
+            org.mockito.Mockito.mock(ElectronicDrawingMaterialMatcher.class));
     context = context(4);
     version = version();
     source = source(ElectronicDrawingSourceNode.MATCH_AUTO, "P");

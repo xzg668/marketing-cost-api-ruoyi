@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowNotification;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationHandler.Scope;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +64,7 @@ public class ElectronicDrawingSupplyAcceptance {
                 OR NOT ((actual.resolved_material_code IS NOT NULL) <=> supplied.catalog_matched))
             OR NOT (BINARY JSON_UNQUOTE(JSON_EXTRACT(e.manufacturing_json,'$.evidence.drawingSourceVersionId'))
                     <=> BINARY CAST(n.supplement_version_id AS CHAR)) THEN 'EDITING'
-          WHEN t.source_system='QUOTE_ADMIN_DIRECT' AND t.task_status='SUBMITTED' AND t.assignee_user_id>0
+          WHEN (%s) OR t.source_system='QUOTE_ADMIN_DIRECT' AND t.task_status='SUBMITTED' AND t.assignee_user_id>0
             AND m.assignee_user_id=t.assignee_user_id AND t.oa_flow_id IS NULL AND t.oa_dispatch_message_id IS NULL
             AND COALESCE(t.oa_assignment_version,0)=0 AND t.external_task_id IS NULL AND t.external_task_status IS NULL
             AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_oa_recipient other WHERE other.task_id=t.id AND other.active_flag=1)
@@ -91,7 +92,8 @@ public class ElectronicDrawingSupplyAcceptance {
           AND d.environment=f.environment AND d.external_document_id=f.external_document_id
         LEFT JOIN lp_oa_workflow_state w ON w.source_system=d.source_system AND w.environment=d.environment
           AND w.workflow_request_id=d.external_document_id
-        """, (rs,i) -> new Decision(rs.getString(1),rs.getObject(2,Long.class),rs.getObject(3,Long.class),
+        """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL),
+        (rs,i) -> new Decision(rs.getString(1),rs.getObject(2,Long.class),rs.getObject(3,Long.class),
         rs.getObject(4,Long.class),rs.getString(5),rs.getObject(6,Long.class)), sourceId, itemId, month);
     if (decisions.isEmpty()) return null;
     if (decisions.size()!=1) throw new IllegalStateException("本产品的图库补录来源不唯一");

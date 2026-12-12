@@ -38,6 +38,7 @@ public class ProductPropertyController {
       @RequestParam(required = false) String businessDivision,
       @RequestParam(required = false) String productCode,
       @RequestParam(required = false) String productName,
+      @RequestParam(required = false) String productModel,
       @RequestParam(required = false) String productAttr,
       @RequestParam(required = false) String businessUnitType,
       @RequestParam(defaultValue = "1") Integer page,
@@ -45,7 +46,7 @@ public class ProductPropertyController {
     int current = page == null || page < 1 ? 1 : page;
     int size = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 200);
     Page<ProductProperty> pager = productPropertyService.page(
-        propertyYear, businessDivision, productCode, productName, productAttr,
+        propertyYear, businessDivision, productCode, productName, productModel, productAttr,
         businessUnitType, current, size);
     return CommonResult.success(new ProductPropertyPageResponse(pager.getTotal(), pager.getRecords()));
   }

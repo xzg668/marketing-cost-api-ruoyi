@@ -430,7 +430,7 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
         .allSatisfy(
             row -> {
               assertThat(row.get("parent_source_sequence")).isNull();
-              assertThat(row.get("reference_weight_unit")).isNull();
+              assertThat(row.get("reference_weight_unit")).isEqualTo("g");
               assertThat(row.get("resolved_material_code")).isEqualTo(key + "-PART");
             });
     var quantities =
@@ -710,8 +710,14 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   }
 
   @Test
-  void unknownWeightUnitBlocksWeightBasedBomWithoutGuessingOrPublishing() {
+  void missingDrawingWeightWithoutU9UsageBlocksWeightBasedBom() {
     jdbc.update("UPDATE lp_material_master_raw SET unit='kg' WHERE material_code=?", key + "-PART");
+    doAnswer(call -> {
+      var body = payload("missing-weight-" + UUID.randomUUID());
+      body.path("data").path(key + "-DRAW-MX").path("params").path("items")
+          .forEach(row -> ((com.fasterxml.jackson.databind.node.ObjectNode) row).put("weight", ""));
+      return codec.parse(body.toString());
+    }).when(client).verify(any());
     var task = start();
     var outcome = consumer.consume(task.getId());
     assertThat(outcome.consumptionState()).isEqualTo("COMPLETE");

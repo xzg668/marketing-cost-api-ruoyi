@@ -101,19 +101,9 @@ class LinkedFormulaE2ETest {
 
     // finance mapper：统一 thenAnswer 根据 wrapper params 里的字符串匹配 financeRepo
 
-    // scrap_ref mapper：按 materialCode 查表（同样需要触发 getSqlSegment 填充 params）
-    when(materialScrapRefMapper.selectList(any()))
-        .thenAnswer(
-            inv -> {
-              AbstractWrapper<MaterialScrapRef, ?, ?> w = inv.getArgument(0);
-              w.getSqlSegment();
-              for (Object v : w.getParamNameValuePairs().values()) {
-                if (v instanceof String s && scrapRefRepo.containsKey(s)) {
-                  return List.of(scrapRefRepo.get(s));
-                }
-              }
-              return List.of();
-            });
+    when(materialScrapRefMapper.forMonth(any(), any(), any(), any()))
+        .thenAnswer(inv -> inv.<java.util.Collection<String>>getArgument(3).stream()
+            .map(scrapRefRepo::get).filter(java.util.Objects::nonNull).toList());
 
     // 手动组装真实 Normalizer 链：AliasIndex → FormulaNormalizer
     VariableAliasIndex aliasIndex = new VariableAliasIndex(priceVariableMapper);

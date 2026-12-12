@@ -189,6 +189,9 @@ public class TechnicalDataSubmissionRemark {
       case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"), true);
       case PACKAGE -> {
         var packageContent = object(supplements, "packaging");
+        if (TechnicalDataPackageRules.DIRECT_AMOUNT.equals(text(packageContent, "entryMode"))) {
+          yield directPackageAmount(packageContent);
+        }
         yield (TechnicalDataPackageRules.QUANTITY_BASIS.equals(text(packageContent, "quantityBasis"))
             ? "母件底数" + number(packageContent, "parentBaseQuantity")
             : "母件" + requiredText(packageContent, "parentMaterialNo") + "×" + number(packageContent, "parentQuantity")) + "，子件"
@@ -359,6 +362,7 @@ public class TechnicalDataSubmissionRemark {
   }
 
   private String packaging(JsonNode details, JsonNode content) {
+    if (TechnicalDataPackageRules.DIRECT_AMOUNT.equals(text(content, "entryMode"))) return directPackageAmount(content);
     List<String> fields = new ArrayList<>();
     addText(fields, content, "referenceMaterialNo", "参考");
     fields.add(packageQuantityDescription(content));
@@ -377,6 +381,10 @@ public class TechnicalDataSubmissionRemark {
       fields.add(identity + "×" + number(row, "quantity") + requiredText(row, "originalUnit") + "/组件");
     }
     return join(fields);
+  }
+
+  private String directPackageAmount(JsonNode content) {
+    return "直接填写包装费用" + number(content, "directAmount") + "元/件";
   }
 
   private String packageQuantityDescription(JsonNode content) {

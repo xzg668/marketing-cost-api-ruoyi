@@ -91,21 +91,7 @@ public class DerivedResolver implements FactorVariableRegistryImpl.DerivedContex
     var references =
         ctx.getPreparedInputs() != null
             ? ctx.getPreparedInputs().scrap().referencesFor(materialCode)
-            : materialScrapRefMapper.selectList(
-            Wrappers.lambdaQuery(MaterialScrapRef.class)
-                .eq(MaterialScrapRef::getMaterialCode, materialCode)
-                .eq(MaterialScrapRef::getBusinessUnitType, businessUnit)
-                .and(
-                    q ->
-                        q.isNull(MaterialScrapRef::getEffectiveFrom)
-                            .or()
-                            .le(MaterialScrapRef::getEffectiveFrom, date))
-                .and(
-                    q ->
-                        q.isNull(MaterialScrapRef::getEffectiveTo)
-                            .or()
-                            .ge(MaterialScrapRef::getEffectiveTo, date))
-                .orderByAsc(MaterialScrapRef::getId));
+            : materialScrapRefMapper.forMonth(businessUnit, month, date, java.util.List.of(materialCode));
     if (references.isEmpty()) {
       log.debug(
           "SCRAP_REF 变量 {} 未在 lp_material_scrap_ref 找到 {} 的映射",

@@ -207,12 +207,23 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       QuotePricePrepareWorkbenchResponse prices =
           pricePrepareService.currentForCosting(scope.oaNo(), scope.itemId(), scope.periodMonth());
       // 同一次点击已按本轮输入检查并生成 BOM，生成价格时沿用它，避免再发起图库核验。
-      boolean launch = prices == null && (preparationOnly || request.preparedSourceRevision() == null);
-      trace.begin(launch ? "launchWorkbench" : "getWorkbench");
-      QuoteCostingWorkbenchResponse workbench =
-          launch
-              ? costingWorkbenchService.launchWorkbench(scope.oaNo(), scope.itemId())
-              : costingWorkbenchService.getWorkbench(scope.oaNo(), scope.itemId());
+      QuoteCostingWorkbenchResponse workbench = null;
+      boolean preparedRequest = !preparationOnly && request.preparedSourceRevision() != null;
+      if (prices != null || preparedRequest) {
+        trace.begin("getWorkbench");
+        workbench = costingWorkbenchService.readCostingBom(
+            scope.oaNo(), scope.itemId(), scope.productCode(), scope.periodMonth());
+        if (preparedRequest && !bomReady(workbench)) {
+          throw new org.springframework.dao.ConcurrencyFailureException(
+              "资料检查后的 BOM 状态已变化，请重新发起核算");
+        }
+      }
+      if (!bomReady(workbench)) {
+        // 旧价格对应旧计价行。先重新准备本轮 BOM，随后按本轮行重新取价。
+        trace.begin("launchWorkbench");
+        workbench = costingWorkbenchService.launchCostingBom(scope.oaNo(), scope.itemId());
+        prices = null;
+      }
       trace.begin("checkBom");
       ProductCostingResult bomBlocked = bomBlock(scope, workbench);
       if (bomBlocked != null) {
@@ -247,7 +258,9 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
 
       stage = STEP_COST;
       trace.begin("technicalSourceCheck");
-      var sourceCheck = technicalSources.afterCosting(scope);
+      var sourceCheck = preparationOnly
+          ? technicalSources.afterCosting(scope)
+          : technicalSources.afterCosting(scope, prepareNo, prices.getSourceRevision());
       var technicalBlocked = technicalBlock(scope, sourceCheck);
       if (technicalBlocked != null) return technicalBlocked;
       if (preparationOnly) {
@@ -391,11 +404,14 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     return result;
   }
 
+  private boolean bomReady(QuoteCostingWorkbenchResponse workbench) {
+    QuoteCostingWorkflowStatusResponse workflow = workbench == null ? null : workbench.getWorkflowStatus();
+    return workflow != null && "DONE".equals(workflow.getQuoteBomStatus());
+  }
+
   private ProductCostingResult bomBlock(
       ProductCostingContext scope, QuoteCostingWorkbenchResponse workbench) {
-    QuoteCostingWorkflowStatusResponse workflow =
-        workbench == null ? null : workbench.getWorkflowStatus();
-    if (workflow != null && "DONE".equals(workflow.getQuoteBomStatus())) {
+    if (bomReady(workbench)) {
       return null;
     }
     QuoteBomStatusItemResponse bom = workbench == null ? null : workbench.getBomStatus();

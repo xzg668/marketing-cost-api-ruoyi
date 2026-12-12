@@ -76,6 +76,7 @@ public class QuoteProductBomCostingBuildServiceImpl
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs manufacturingInputs;
   private final com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationBomPricing monthlyPricing;
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource completeBom;
+  private final com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingPreparationSource drawingPreparation;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.OutsourceScrapPreparation outsourceScrap;
 
@@ -95,8 +96,10 @@ public class QuoteProductBomCostingBuildServiceImpl
       MonthlyBomSnapshotDetailService monthlyDetails,
       com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs manufacturingInputs,
       com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationBomPricing monthlyPricing,
-      com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource completeBom) {
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource completeBom,
+      com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingPreparationSource drawingPreparation) {
     this.completeBom = completeBom;
+    this.drawingPreparation = drawingPreparation;
     this.settlementRuleQueryService = settlementRuleQueryService;
     this.byproductRuleQueryService = byproductRuleQueryService;
     this.byproductSettlementAdapter = byproductSettlementAdapter;
@@ -293,6 +296,16 @@ public class QuoteProductBomCostingBuildServiceImpl
       List<com.sanhua.marketingcost.entity.BomRawHierarchy> sourceRows) {
     Map<Long, com.sanhua.marketingcost.entity.BomRawHierarchy> rawById = new HashMap<>();
     Map<String, com.sanhua.marketingcost.entity.BomRawHierarchy> rawByKey = new HashMap<>();
+    Map<String, com.sanhua.marketingcost.entity.BomRawHierarchy> projectedPurchases = new HashMap<>();
+    if (sourceRows.stream().anyMatch(row ->
+        com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.purchaseNumber(
+            row.getMaterialCode(), row.getMaterialSpec()) != null)) {
+      var organization = firstText(record.getMaterialOrganizationCode(),
+          materialOrganizationForPriceOrg(record.getPriceOrgCode(), record.getQuoteProductCode()));
+      for (var row : drawingPreparation.resolvePurchaseMaterials(sourceRows, organization)) {
+        projectedPurchases.put(row.getPath(), row);
+      }
+    }
     for (var row : sourceRows) {
       if(row.getId()!=null) rawById.put(row.getId(),row);
       if(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(row.getSourceType())) {
@@ -323,6 +336,12 @@ public class QuoteProductBomCostingBuildServiceImpl
         raw=rawByKey.get(node.getNodeKey());
         if(raw==null || !java.util.Objects.equals(raw.getPath(),node.getSourceNodePath()))
           throw new QuoteIngestException("完整技术BOM缺少本实例的冻结来源");
+      }
+      if (raw != null && !java.util.Objects.equals(raw.getMaterialCode(), node.getMaterialCode())) {
+        var projected = projectedPurchases.get(raw.getPath());
+        if (projected != null && java.util.Objects.equals(projected.getMaterialCode(), node.getMaterialCode())) {
+          raw = projected;
+        }
       }
       if (raw != null
           && (!java.util.Objects.equals(
@@ -496,7 +515,7 @@ public class QuoteProductBomCostingBuildServiceImpl
     nodes = new ArrayList<>(pricing.visible());
     BomByproductSettlementReadResult byproductRead =
         byproductSettlementAdapter.read(
-            nodes, quoteDate, organization.priceOrgCode(), settlementScope, "主制造");
+            nodes, quoteDate, organization.priceOrgCode(), settlementScope, "主制造", periodMonth);
     byproductRead = manufacturing==null
         ? manufacturingInputs.byproducts(record.getOaFormItemId(), periodMonth, settlementScope, nodes, byproductRead)
         : manufacturingInputs.previewByproductsFromInputs(periodMonth,settlementScope,nodes,byproductRead,manufacturing);

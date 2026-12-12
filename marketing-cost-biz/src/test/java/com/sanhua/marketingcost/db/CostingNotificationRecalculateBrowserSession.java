@@ -99,10 +99,11 @@ class CostingNotificationRecalculateBrowserSession extends OriginalPricingIntegr
         var scenario=scenarios.get(delivered);
         oldCosts.add(jdbc.queryForMap("SELECT id,total_cost,final_quote_amount FROM lp_quote_cost_run_version WHERE oa_form_item_id=? ORDER BY id DESC LIMIT 1",scenario.get("itemId")));
         oldSubmissions.add(jdbc.queryForMap("SELECT id,cost_snapshot_json FROM lp_quote_final_submission WHERE oa_form_id=? ORDER BY id DESC LIMIT 1",scenario.get("formId")));
+        String priorStatus = jdbc.queryForObject("SELECT calc_status FROM oa_form WHERE id=?",String.class,scenario.get("formId"));
         var notice=json.createObjectNode().put("requestId",(String)scenario.get("oaNo")).put("eventType","COSTING");
         var reply=notifications.receive(new com.sanhua.marketingcost.integration.oa.OaPeer("HZ_KG_OA_TST","TEST",Set.of("COMMERCIAL")),json.writeValueAsString(notice));
         assertThat(reply.path("code").asText()).isEqualTo("0");
-        assertThat(jdbc.queryForObject("SELECT calc_status FROM oa_form WHERE id=?",String.class,scenario.get("formId"))).isEqualTo("待核算");
+        assertThat(jdbc.queryForObject("SELECT calc_status FROM oa_form WHERE id=?",String.class,scenario.get("formId"))).isEqualTo(priorStatus);
         Files.writeString(Path.of(state+".returned-"+delivered),"ready");delivered++;
       }
       Thread.sleep(200);

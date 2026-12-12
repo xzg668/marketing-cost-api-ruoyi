@@ -68,7 +68,7 @@ public class TechnicalDataSubmissionValidationService {
     var task = repository.findTask(taskId).orElseThrow(() -> new IllegalArgumentException("产品任务不存在"));
     var products = taskRepository.findProducts(taskId);
     var allModules = taskRepository.findModules(products.stream().map(QuoteTechProduct::getId).toList());
-    boolean direct = actor != null && (actor.canFillUnassigned(task)
+    boolean direct = actor != null && (actor.canSubmitAdminDirect(task)
         || products.size() == 1 && actor.canSubmitUnassignedProductFees(task, allModules));
     if (actor == null || !actor.canReadTask(task, allModules) || assigneeUserId == null
         || actor.canViewSupplementOverview() && !direct
@@ -90,6 +90,8 @@ public class TechnicalDataSubmissionValidationService {
           && (direct ? actor.canEditModule(task, module)
               : Objects.equals(module.getAssigneeUserId(), assigneeUserId))
           && (person == null || person.processingModules().contains(module.getModuleType()))).toList();
+      if (actor.canSubmitAssignedDirect(task) && modules.stream().filter(this::requiredModule).count() != own.size())
+        add(issues, product, "TASK", "taskStatus", null, "ASSIGNED_DIRECT_SCOPE_NOT_OPEN", "补录含已冻结或不可办理的板块，请核对待办状态", "task-status");
       if (own.isEmpty()) add(issues, product, "TASK", "assigneeUserId", null, "PERSON_SCOPE_EMPTY", "此人没有负责的补录模块", "task-status");
       var priceCheck = byType.get("PRICE");
       boolean preparingBom = own.stream().anyMatch(module -> (Set.of("MANUFACTURING", "PACKAGE", "SOLDER").contains(module.getModuleType())
@@ -269,8 +271,11 @@ public class TechnicalDataSubmissionValidationService {
     List<QuoteTechPackageItem> items = repository.findPackageItems(version.getId());
     if (!requiredModule(module)) return validateNotRequired(product, module, "PACKAGE", issues);
     int before = issues.size();
-    validateModule(product, version, module, "PACKAGE", issues, frozen, items.size());
-    for (String message : frozen ? TechnicalDataPackageRules.validate(codec.packaging(version), items)
+    var content = codec.packaging(version);
+    int inputCount = TechnicalDataPackageRules.isDirectAmount(content) && content.directAmount() != null
+        ? 1 : items.size();
+    validateModule(product, version, module, "PACKAGE", issues, frozen, inputCount);
+    for (String message : frozen ? TechnicalDataPackageRules.validate(content, items)
         : packaging.validateCurrent(product, version)) {
       add(issues, product, "PACKAGE", "packaging", null, "PACKAGE_INPUT_INVALID", message, anchor(product, "PACKAGE"));
     }

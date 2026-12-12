@@ -60,6 +60,10 @@ public final class MonthlyQuotationBomPricing {
     var pricingPaths = pricingPaths(original);
     var probes = prices.probeHousehold(session.context(), inputs.entrySet().stream()
         .filter(entry -> pricingPaths.contains(entry.getKey())).map(Map.Entry::getValue).toList());
+    var unboundItems = inputs.values().stream().distinct()
+        .filter(item -> probes.values().get(item) == null || probes.values().get(item).request() == null)
+        .toList();
+    var shapeScopes = prices.priceScopes(session.context(), unboundItems);
     var problems = new LinkedHashMap<MonthlyPriceRequest, MonthlyMaterialPrices.Problem>();
     var nodes = new ArrayList<MonthlyBomPricingScope.Node>();
     for (var node : original) {
@@ -71,7 +75,7 @@ public final class MonthlyQuotationBomPricing {
       var found = probes.values().get(input);
       MonthlyPriceRequest request = found == null ? null : found.request();
       if (request == null) {
-        try { request = prices.requestsFor(session.context(), input).getLast(); }
+        try { request = prices.requestsFor(session.context(), input, shapeScopes.get(input)).getLast(); }
         catch (MonthlyPriceProblem lookupProblem) {
           if (node.materialCode() != null && !node.materialCode().isBlank()) throw lookupProblem;
         }

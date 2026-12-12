@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -36,7 +37,13 @@ public class QuoteCostingSubmissionService {
         SELECT EXISTS(SELECT 1 FROM lp_quote_tech_task t
           LEFT JOIN lp_oa_quote_document d ON d.oa_form_id=t.oa_form_id
           WHERE t.oa_form_id=? AND (? IS NULL OR t.oa_form_item_id=?)
-            AND t.active_flag=1 AND t.task_status<>'UNASSIGNED' AND (
+            AND t.active_flag=1 AND t.task_status<>'UNASSIGNED'
+            AND NOT ((%s) AND EXISTS(SELECT 1 FROM lp_quote_tech_product p
+              JOIN lp_quote_tech_data_version v ON v.id=p.effective_version_id
+              WHERE p.task_id=t.id AND p.active_flag=1 AND p.product_status='SUBMITTED'
+                AND v.product_id=p.id AND v.version_status='SUBMITTED' AND v.content_fingerprint IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM lp_quote_tech_module m WHERE m.product_id=p.id AND m.required_flag=1
+                  AND (m.module_status<>'SUBMITTED' OR NOT (m.current_version_id <=> v.id))))) AND (
             t.task_status NOT IN ('SUBMITTED','APPROVED','RETURN_PENDING')
             OR (NOT EXISTS(SELECT 1 FROM lp_quote_tech_oa_recipient r WHERE r.task_id=t.id AND r.active_flag=1)
               AND NOT (COALESCE(t.source_system,'')='QUOTE_ADMIN_DIRECT' AND t.task_status='SUBMITTED'
@@ -54,7 +61,7 @@ public class QuoteCostingSubmissionService {
             OR EXISTS(SELECT 1 FROM lp_quote_tech_product p JOIN lp_quote_tech_module m ON m.product_id=p.id
               WHERE p.task_id=t.id AND p.active_flag=1 AND m.required_flag=1
                 AND (m.module_status NOT IN ('SUBMITTED','APPROVED') OR m.current_version_id IS NULL))))
-        """, Boolean.class, formId, itemId, itemId);
+        """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL), Boolean.class, formId, itemId, itemId);
   }
 
   public void requireSubmitted(long formId) {
@@ -121,8 +128,8 @@ public class QuoteCostingSubmissionService {
           LEFT JOIN lp_oa_integration_message m ON m.id=r.return_message_id
           LEFT JOIN lp_oa_technical_batch b ON b.id=m.technical_batch_id AND b.operation='I05'
           WHERE t.oa_form_id=? AND (? IS NULL OR t.oa_form_item_id=?) AND t.active_flag=1
-            AND r.todo_status='RETURN_PENDING' AND (b.status IS NULL OR b.status<>'RETURN_FAILED'))
-        """, Boolean.class, formId, itemId, itemId))) {
+            AND NOT (%s) AND r.todo_status='RETURN_PENDING' AND (b.status IS NULL OR b.status<>'RETURN_FAILED'))
+        """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL), Boolean.class, formId, itemId, itemId))) {
       throw new IllegalArgumentException("退回结果尚未确认，请核实 OA 退回结果后再提交成本");
     }
     for (long flowId : assignedFlows(formId, itemId)) {
@@ -140,10 +147,10 @@ public class QuoteCostingSubmissionService {
 
   private List<Long> assignedFlows(long formId, Long itemId) {
     return jdbc.queryForList("""
-        SELECT DISTINCT oa_flow_id FROM lp_quote_tech_task
+        SELECT DISTINCT oa_flow_id FROM lp_quote_tech_task t
         WHERE oa_form_id=? AND (? IS NULL OR oa_form_item_id=?)
-          AND active_flag=1 AND task_status<>'UNASSIGNED' AND oa_flow_id IS NOT NULL
+          AND active_flag=1 AND task_status<>'UNASSIGNED' AND oa_flow_id IS NOT NULL AND NOT (%s)
         ORDER BY oa_flow_id
-        """, Long.class, formId, itemId, itemId);
+        """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL), Long.class, formId, itemId, itemId);
   }
 }

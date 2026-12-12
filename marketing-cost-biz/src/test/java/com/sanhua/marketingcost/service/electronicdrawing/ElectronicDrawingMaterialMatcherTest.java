@@ -16,8 +16,75 @@ import org.junit.jupiter.api.Test;
 @DisplayName("电子图库图号与当前组织 U9 料号匹配")
 class ElectronicDrawingMaterialMatcherTest {
   private final MaterialMasterRawMapper mapper = mock(MaterialMasterRawMapper.class);
+  private final DrawingMatchRules rules = mock(DrawingMatchRules.class);
   private final ElectronicDrawingMaterialMatcher matcher =
-      new ElectronicDrawingMaterialMatcher(mapper);
+      new ElectronicDrawingMaterialMatcher(mapper, rules);
+
+  @Test
+  void prefersConfiguredSuffixAndLooksUpOnlyFullDrawingNumbers() {
+    when(rules.enabledSuffixes("COMMERCIAL")).thenReturn(List.of("(商用专用)", "-YZ5"));
+    when(mapper.selectByDrawingNumbers(anyCollection(), eq("COMMERCIAL")))
+        .thenReturn(List.of(
+            material("201800067", "SHF-000-049204", null, null, "制造件"),
+            material("203240232", "SHF-000-049204（商用专用）", null, null, "制造件"),
+            material("1079500011009", "SHF-000-049204-YZ5", null, null, "制造件"),
+            material("PARTIAL", "SHF-000-049204（商用专用）-A", null, null, "制造件")));
+
+    var result = matcher.match("COMMERCIAL", List.of(node("9", "SHF-000-049204")));
+
+    assertThat(result.getFirst().selectedMaterialCode()).isEqualTo("203240232");
+    assertThat(result.getFirst().drawingCode()).isEqualTo("SHF-000-049204");
+    verify(mapper).selectByDrawingNumbers(
+        java.util.Set.of("SHF-000-049204", "SHF-000-049204(商用专用)",
+            "SHF-000-049204（商用专用）", "SHF-000-049204-YZ5"), "COMMERCIAL");
+  }
+
+  @Test
+  void refreshProjectsTheNewRuleWithoutChangingSavedOrManualChoices() {
+    var saved = new com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode();
+    saved.setId(9L);
+    saved.setSourceRowNo(9);
+    saved.setSourceSequence("G1:R9");
+    saved.setDrawingCode("SHF-000-049204");
+    saved.setMatchStatus("AUTO_MATCHED");
+    saved.setResolvedMaterialCode("201800067");
+    var manual = new com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode();
+    org.springframework.beans.BeanUtils.copyProperties(saved, manual);
+    manual.setId(10L);
+    manual.setMatchStatus("MANUALLY_SELECTED");
+    when(rules.enabledSuffixes("COMMERCIAL")).thenReturn(List.of("(商用专用)"));
+    when(mapper.selectByDrawingNumbers(anyCollection(), eq("COMMERCIAL")))
+        .thenReturn(List.of(material("203240232", "SHF-000-049204（商用专用）", null, null, "制造件")));
+
+    var sources = List.of(saved, manual);
+    var changes = matcher.changedAutomaticMatches("COMMERCIAL", sources);
+    var preview = ElectronicDrawingMaterialMatcher.project(sources, changes);
+
+    assertThat(changes).containsOnlyKeys(9L);
+    assertThat(preview.getFirst().getResolvedMaterialCode()).isEqualTo("203240232");
+    assertThat(preview.get(1)).isSameAs(manual);
+    assertThat(saved.getResolvedMaterialCode()).isEqualTo("201800067");
+  }
+
+  @Test
+  void keepsSameRuleAmbiguityAndFallsBackToOriginalDrawingOnOtherRows() {
+    when(rules.enabledSuffixes("COMMERCIAL")).thenReturn(List.of("(商用专用)", "-YZ5"));
+    when(mapper.selectByDrawingNumbers(anyCollection(), eq("COMMERCIAL")))
+        .thenReturn(List.of(
+            material("A", "A", null, null, "制造件"),
+            material("A2", "A(商用专用)", null, null, "制造件"),
+            material("A3", "A（商用专用）", null, null, "制造件"),
+            material("B", "B", null, null, "采购件"),
+            material("C2", "C-YZ5", null, null, "采购件")));
+
+    var results = matcher.match("COMMERCIAL", List.of(node("1", "A"), node("2", "B"), node("3", "C")));
+
+    assertThat(results.getFirst().status()).isEqualTo(ElectronicDrawingMaterialMatcher.Status.AMBIGUOUS);
+    assertThat(results.getFirst().options()).extracting(ElectronicDrawingMaterialMatcher.Option::materialCode)
+        .containsExactly("A2", "A3");
+    assertThat(results.get(1).selectedMaterialCode()).isEqualTo("B");
+    assertThat(results.get(2).selectedMaterialCode()).isEqualTo("C2");
+  }
 
   @Test
   void autoSelectsOnlyWhenDrawingHasOneCandidate() {

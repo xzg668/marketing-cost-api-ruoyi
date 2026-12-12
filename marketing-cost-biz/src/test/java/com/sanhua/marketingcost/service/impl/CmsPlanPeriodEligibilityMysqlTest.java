@@ -57,7 +57,9 @@ class CmsPlanPeriodEligibilityMysqlTest {
     var source = new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
     jdbc = new JdbcTemplate(source);
     transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
-    new ResourceDatabasePopulator(new ClassPathResource("sql/cms-default-source-sync-schema.sql"))
+    new ResourceDatabasePopulator(new ClassPathResource("sql/cms-default-source-sync-schema.sql"),
+        new ClassPathResource("db/V410__finance_direct_wage_override.sql"),
+        new ClassPathResource("db/V412__finance_direct_wage_successor_period.sql"))
         .execute(source);
     String schema = new ClassPathResource("db/V64__cms_cost_source_schema.sql")
         .getContentAsString(StandardCharsets.UTF_8);
@@ -71,7 +73,8 @@ class CmsPlanPeriodEligibilityMysqlTest {
     configuration.setMapUnderscoreToCamelCase(true);
     for (Class<?> mapper : List.of(CmsPlanCostRawMapper.class, CmsWorkshopLaborRawMapper.class,
         CmsProductSubjectCostRawMapper.class, CmsSubjectSettingRawMapper.class,
-        CmsCostSourceEffectiveMapper.class, CmsCostSourceEffectiveLogMapper.class, CostRunManufacturingSourceMapper.class)) {
+        CmsCostSourceEffectiveMapper.class, CmsCostSourceEffectiveLogMapper.class,
+        com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.class, CostRunManufacturingSourceMapper.class)) {
       configuration.addMapper(mapper);
     }
     var factory = new MybatisSqlSessionFactoryBean();
@@ -85,7 +88,7 @@ class CmsPlanPeriodEligibilityMysqlTest {
 
   @BeforeEach
   void prepare() {
-    for (String table : List.of("cms_plan_cost_raw", "cms_workshop_labor_raw", "cms_product_subject_cost_raw",
+    for (String table : List.of("lp_finance_direct_wage_override", "cms_plan_cost_raw", "cms_workshop_labor_raw", "cms_product_subject_cost_raw",
         "cms_subject_setting_raw", "cms_cost_source_effective", "cms_cost_source_effective_log")) {
       jdbc.update("DELETE FROM " + table);
     }
@@ -104,6 +107,67 @@ class CmsPlanPeriodEligibilityMysqlTest {
         effective, logs, eligibility);
     auxiliary = new CmsAuxSubjectSourceEffectiveServiceImpl(session.getMapper(CmsProductSubjectCostRawMapper.class),
         session.getMapper(CmsSubjectSettingRawMapper.class), effective, logs, eligibility);
+  }
+
+  @Test
+  void laterApprovedDifferentWageReplacesFinanceCorrectionAndStaysThroughRepeatedSync() {
+    var wages = session.getMapper(com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.class);
+    raw("A", "2026-10", 980);
+    raw("B", "2026-10", 980);
+    plan("A", "2026-10", "2026-10", "", "COMMERCIAL");
+    plan("B", "2026-10", "2026-10", "", "COMMERCIAL");
+    sync();
+    // Existing V410 correction, made against a manually chosen October source.
+    jdbc.update("UPDATE cms_cost_source_effective SET default_flag=0 WHERE parent_code='A' AND source_type='SALARY_DIRECT'");
+    BigDecimal original = new BigDecimal("9.80");
+    wages.addCorrection("A", 2026, "COMMERCIAL", new BigDecimal("11"), "十月错价", 1,
+        original, wages.lastCmsChange("A", 2026, "COMMERCIAL", original), "tester", null);
+    raw("A", "2026-11", 1200);
+    raw("B", "2026-11", 1200);
+    plan("A", "2026-11", "2026-11", "工时", "COMMERCIAL");
+    plan("B", "2026-11", "2026-11", "", "COMMERCIAL");
+    sync();
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").active()).isTrue();
+    assertSource("A", "SALARY_DIRECT", "2026-10", "9.8");
+    jdbc.update("UPDATE cms_plan_cost_raw SET unapproved_items='' WHERE period='2026-11'");
+    jdbc.update("UPDATE cms_workshop_labor_raw SET working_cost_cent=980 WHERE period='2026-11'");
+    sync();
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").amountYuan()).isEqualByComparingTo("11");
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").active()).isTrue();
+    jdbc.update("UPDATE cms_workshop_labor_raw SET working_cost_cent=1200 WHERE period='2026-11'");
+    sync();
+    sync();
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").active()).isFalse();
+    assertSource("A", "SALARY_DIRECT", "2026-11", "12");
+    assertSource("B", "SALARY_DIRECT", "2026-10", "9.8");
+    assertSource("A", "SALARY_INDIRECT", "2026-10", "19.6");
+    assertThat(jdbc.queryForObject("SELECT adopted_period FROM lp_finance_direct_wage_override", String.class)).isEqualTo("2026-11");
+    jdbc.update("UPDATE cms_workshop_labor_raw SET working_cost_cent=980 WHERE period='2026-11'");
+    sync();
+    assertSource("A", "SALARY_DIRECT", "2026-11", "9.8");
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").active()).isFalse();
+  }
+
+  @Test
+  void correctedWageCanAdoptApprovedPlanZeroThenHonorsAnExplicitPeriodChange() {
+    var wages = session.getMapper(com.sanhua.marketingcost.mapper.FinanceDirectWageMapper.class);
+    raw("A", "2026-10", 980);
+    plan("A", "2026-10", "2026-10", "", "COMMERCIAL");
+    sync();
+    var original = new BigDecimal("9.80");
+    wages.addCorrection("A", 2026, "COMMERCIAL", BigDecimal.TEN, "核实后暂用", 1,
+        original, wages.lastCmsChange("A", 2026, "COMMERCIAL", original), "tester", "2026-10");
+    plan("A", "2026-11", "2026-11", "", "COMMERCIAL");
+    jdbc.update("UPDATE cms_plan_cost_raw SET business_status='finishStatus',salary_cost=0 WHERE period='2026-11'");
+    sync();
+    assertSource("A", "SALARY_DIRECT", "2026-11", "0");
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").active()).isFalse();
+    var manual = request("SALARY_DIRECT");
+    manual.setNewPeriod("2026-10");
+    transaction.execute(ignored -> salary.refreshSource(manual, "tester", "COMMERCIAL"));
+    sync();
+    assertSource("A", "SALARY_DIRECT", "2026-10", "9.8");
+    assertThat(wages.latestCorrection("A", 2026, "COMMERCIAL").active()).isFalse();
   }
 
   @Test
@@ -388,6 +452,24 @@ class CmsPlanPeriodEligibilityMysqlTest {
     assertSource("RAW", "SALARY_DIRECT", "2026-02", "2");
     assertSource("ONLY-INDIRECT", "SALARY_INDIRECT", "2026-02", "4");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cms_cost_source_effective WHERE source_table='cms_plan_cost_raw'", Integer.class)).isZero();
+  }
+
+  @Test
+  void unapprovedHoursRequireTechnicalSalaryEvenWithEffectiveIndirectWage() {
+    String code = "1108900030940";
+    raw(code, "2026-10", 156);
+    plan(code, "2026-10", "2026-12", "工时", "COMMERCIAL");
+    sync();
+    assertSource(code, "SALARY_INDIRECT", "2026-10", "3.12");
+    var blocked = salaryFact(code);
+    assertThat(blocked.availability().name()).isEqualTo("MISSING");
+    assertThat(blocked.reason()).contains("工时未审批", "2026-10", "技术补录");
+    jdbc.update("UPDATE cms_plan_cost_raw SET unapproved_items='' WHERE parent_code=?", code);
+    plan(code, "2026-11", "2026-12", "工时", "HOUSEHOLD");
+    plan(code, "2025-11", "2026-12", "工时", "COMMERCIAL");
+    assertThat(salaryFact(code).availability().name()).isEqualTo("AVAILABLE");
+    sync();
+    assertSource(code, "SALARY_DIRECT", "2026-10", "1.56");
   }
 
   private TechnicalDataSourceFact salaryFact(String code) {

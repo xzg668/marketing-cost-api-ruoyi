@@ -87,6 +87,21 @@ public class OaWorkflowNotificationRepository {
         """, Boolean.class, batchId));
   }
 
+  public boolean noPreviousHandling(long formId) {
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT NOT EXISTS(SELECT 1 FROM lp_oa_technical_batch WHERE oa_form_id=? AND operation='I02' AND status='SUCCESS')
+           AND NOT EXISTS(SELECT 1 FROM lp_oa_technical_flow WHERE oa_form_id=? AND finance_user_id IS NOT NULL)
+        """, Boolean.class, formId, formId));
+  }
+
+  /** 首次状态通知沿用需求接入时的报价员入口。人员办理轮次从实际流转时开始。 */
+  public void initialCosting(Flow flow, Document document, String reason) {
+    jdbc.update("""
+        UPDATE lp_oa_workflow_state SET state='COSTING',form_version=?,observed_form_version=?,reason=?
+        WHERE id=? AND applied_version=0
+        """, document.sourceVersion(), document.sourceVersion(), reason, flow.id());
+  }
+
   /** 技术审批后的报价员取实际 I02 操作人；成本退回取原成本提交人。 */
   public Quoter quoter(long formId, Long resultOperator) {
     List<Long> ids = resultOperator == null

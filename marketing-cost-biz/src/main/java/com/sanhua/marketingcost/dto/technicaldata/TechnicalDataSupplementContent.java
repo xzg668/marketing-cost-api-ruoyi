@@ -139,7 +139,16 @@ public final class TechnicalDataSupplementContent {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       BigDecimal parentBaseQuantity,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      String quantityBasis) {}
+      String quantityBasis,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      BigDecimal directAmount) {
+    public Packaging(String referenceMaterialNo, String parentMaterialNo, BigDecimal sourceParentQuantity,
+        BigDecimal parentQuantity, String parentQuantityUnit, String sourceReference, String entryMode,
+        TechnicalDataPackageReferenceResponse.Evidence source, BigDecimal parentBaseQuantity, String quantityBasis) {
+      this(referenceMaterialNo, parentMaterialNo, sourceParentQuantity, parentQuantity, parentQuantityUnit,
+          sourceReference, entryMode, source, parentBaseQuantity, quantityBasis, null);
+    }
+  }
 
   public record PackageItemEvidence(String kind, String model, Long parentNodeId, Long sourceNodeId,
       String sourceTopProductCode, String sourceVersion, String sourcePath, String sourceFingerprint,

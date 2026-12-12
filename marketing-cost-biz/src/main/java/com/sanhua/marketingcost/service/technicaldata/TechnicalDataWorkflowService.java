@@ -19,7 +19,7 @@ public class TechnicalDataWorkflowService {
   public record Status(List<Person> participants, boolean financeReady, boolean financeConfirmed,
       boolean canFinanceReview, String submissionFingerprint, List<String> editableModules,
       List<String> assignedModules, boolean canAdminister, boolean canViewSupplementOverview,
-      List<TechnicalDataDependencies.Issue> dependencyIssues) {}
+      List<TechnicalDataDependencies.Issue> dependencyIssues, boolean canSubmitAssignedDirect) {}
   public record Person(long recipientId, long assigneeUserId, String assigneeName, List<String> moduleTypes,
       String departmentName, String leaderName, String status, int round, Long submissionId,
       String returnReason, boolean canSubmit) {}
@@ -48,12 +48,13 @@ public class TechnicalDataWorkflowService {
     var flow = task.getOaFlowId() == null ? null : workflow.findFlow(task.getOaFlowId());
     boolean overview=actor.canViewSupplementOverview() || actor.oaSession()
         && actor.assignedModules(task, modules.selectByTaskId(taskId)).isEmpty();
+    boolean locallySubmitted = TechnicalDataAdminDirectSave.isLocalAssignedPublished(task);
     var people = recipients.current(taskId).stream()
         .filter(person -> overview || Objects.equals(person.userId(),actor.userId()))
         .map(person -> {
           var snapshot=person.latestSubmissionId()==null?null:submissions.selectById(person.latestSubmissionId());
           boolean submitted=snapshot!=null && snapshot.getSentAt()!=null;
-          String state=overview && !submitted?"OPEN":person.todoStatus();
+          String state=locallySubmitted?"DONE":overview && !submitted?"OPEN":person.todoStatus();
           return new Person(person.id(),person.userId(),person.name(),person.modules(),person.departmentName(),
               person.leaderName(),state,overview && !submitted?0:person.submissionRound(),
               overview && !submitted?null:person.latestSubmissionId(),overview && !submitted?null:person.returnReason(),
@@ -65,7 +66,7 @@ public class TechnicalDataWorkflowService {
         canFinance(actor, flow), basis, modules.selectByTaskId(taskId).stream()
             .filter(module -> actor.canEditModule(task, module)).map(module -> module.getModuleType()).toList(),
         actor.assignedModules(task, modules.selectByTaskId(taskId)), actor.admin(), overview,
-        dependencies.submittedIssues(modules.selectByTaskId(taskId)));
+        dependencies.submittedIssues(modules.selectByTaskId(taskId)), actor.canSubmitAssignedDirect(task));
   }
 
   private boolean canFinance(TechnicalDataActor actor, Flow flow) {

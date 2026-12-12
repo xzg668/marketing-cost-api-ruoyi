@@ -114,8 +114,10 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     assertThat(service.get(productId, null, WANG).items().getFirst().amount()).isEqualByComparingTo("12");
   }
 
-  @Test void uploadRetainsOriginalFormAndAllowsBlankFinanceSubjectBeforePersonalApproval() throws Exception {
-    byte[] bytes = new org.springframework.core.io.ClassPathResource("templates/technical-data/auxiliary.xlsx").getContentAsByteArray();
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void uploadRetainsOriginalFormAndKeepsFinanceClassificationIndependent(boolean editedHeaders) throws Exception {
+    byte[] bytes = auxiliaryWorkbook(editedHeaders);
     var parsed = service.preview(productId, "原始辅料.xlsx", bytes, WANG);
     assertThat(parsed.issues()).isEmpty(); assertThat(parsed.items()).hasSize(3);
     var request = upload(parsed, 0); request.getItems().get(1).setAmount(new BigDecimal("0.5"));
@@ -126,12 +128,27 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     var rows = repository.findAuxItems(saved.draftVersionId());
     assertThat(rows).allSatisfy(row -> assertThat(row.getSubjectCode()).isNull());
     assertThat(codec.auxiliaryEvidence(rows.getFirst()).upload().item().category()).isEqualTo("清洗类");
-    assertThat(codec.auxiliaryEvidence(rows.getFirst()).upload().item().secondarySubjectName()).isNull();
+    assertThat(codec.auxiliaryEvidence(rows.getFirst()).upload().item().secondarySubjectName())
+        .isEqualTo(editedHeaders ? "油类" : null);
     assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
     assertThat(service.file(productId, frozen.getId(), WANG).bytes()).containsExactly(bytes);
     assertThat(service.get(productId, frozen.getId(), WANG).items().get(1).amount()).isEqualByComparingTo("0.5");
     assertThatThrownBy(() -> service.preview(productId, "again.xlsx", bytes, LI)).hasMessageContaining("未分派给本人");
+  }
+
+  private byte[] auxiliaryWorkbook(boolean editedHeaders) throws Exception {
+    if (!editedHeaders) return new org.springframework.core.io.ClassPathResource("templates/technical-data/auxiliary.xlsx").getContentAsByteArray();
+    try (var book = org.apache.poi.ss.usermodel.WorkbookFactory.create(
+        new java.io.ByteArrayInputStream(TechnicalWorkbookRequiredHeaders.auxiliaryTemplate()));
+        var output = new java.io.ByteArrayOutputStream()) {
+      var sheet = book.getSheetAt(0);
+      sheet.getRow(2).getCell(10).setCellValue("原归类");
+      sheet.getRow(2).getCell(12).setCellValue("二级名称");
+      sheet.getRow(3).createCell(12).setCellValue("油类");
+      book.write(output);
+      return output.toByteArray();
+    }
   }
 
   @Test void returnedUnchangedAuxiliaryKeepsSubmittedAmountsAfterPublicSourceChanges() {
@@ -151,6 +168,19 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
     versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), unchanged.expectedVersion(), 101L);
     assertThat(content(repository.findVersion(frozen.getId()).orElseThrow())).isEqualTo(original);
+  }
+
+  @Test void renamedCmsSubjectKeepsLastSavedAuxiliaryAmountsAndAllowsSubmission() {
+    var original = service.references(productId, key + "-REF", WANG).getFirst();
+    var saved = service.save(productId, reference(original, "12", 0), WANG);
+    var row = cms.selectById(original.items().getFirst().sourceId());
+    row.setSubjectName("原科目新显示名称");
+    cms.updateById(row);
+
+    assertThat(service.references(productId, key + "-REF", WANG).getFirst().fingerprint()).isNotEqualTo(original.fingerprint());
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    assertThat(repository.findAuxItems(frozen.getId()).getFirst().getAmount()).isEqualByComparingTo("12");
   }
 
   @Test void manualTotalCanBeFrozenAndReadAfterDisablingEntry() {

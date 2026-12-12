@@ -348,9 +348,8 @@ public final class MonthlyQuotationPrices {
     return specifications.resolve(context,organization,specification).unit();
   }
 
-  List<MonthlyPriceRequest> requestsFor(Context context, Item item) {
-    String scope=materialShapes==null ? null : materialShapes.priceScopes(context,List.of(item)).get(item);
-    return requestsFor(context,item,scope);
+  Map<Item, String> priceScopes(Context context, Collection<Item> items) {
+    return materialShapes == null || items.isEmpty() ? Map.of() : materialShapes.priceScopes(context, items);
   }
 
   public Map<Item, ProcessingFeePriceReview.Review> reviewProcessingFees(Context context, Collection<Item> items) {
@@ -445,7 +444,7 @@ public final class MonthlyQuotationPrices {
         request.priceBasisQuantity(), request.annualUsagePieces());
   }
 
-  private List<MonthlyPriceRequest> requestsFor(Context context,Item item,String scope) {
+  List<MonthlyPriceRequest> requestsFor(Context context,Item item,String scope) {
     if(scope!=null) return requestsFor(context,new Item(item.materialCode(),item.organization(),item.unit(),item.specification(),item.taxBasis(),
         item.supplier(),item.conditions().withMaterialShapeScope(scope),item.basisQuantity(),item.purpose()),null);
     Objects.requireNonNull(item.purpose(), "Price purpose is required");

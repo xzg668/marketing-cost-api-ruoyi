@@ -55,7 +55,7 @@ public class TechnicalPriceSourceResolverImpl implements TechnicalPriceSourceRes
       return PriceResolveResult.miss("TECH_PRICE_CONTEXT_MISSING", "补录取价缺少本次业务单元或来源标识");
     Long sourceId = route.sourceRecordId();
     if (sourceId == null) {
-      var found = sources.supplemental(item.getPartCode(), context.getBusinessUnitType());
+      var found = sources.supplementalForOrg(item.getPartCode(), context.getBusinessUnitType(),context.getPriceOrgCode()!=null?context.getPriceOrgCode():item.getPriceOrgCode());
       if (found.size() > 1)
         return PriceResolveResult.miss("TECH_PRICE_SOURCE_CONFLICT", "同一料号存在重复可用补录来源，请核实");
       if (found.isEmpty() || !found.getFirst().priceType().equals(route.priceType().name()))
@@ -242,21 +242,24 @@ public class TechnicalPriceSourceResolverImpl implements TechnicalPriceSourceRes
       Long version,
       String status) {
     if (!"TECH_SUPPLEMENTAL".equals(kind)
-        || !"AVAILABLE".equals(status)
+        || !("AVAILABLE".equals(status) || "QUOTE_ONLY".equals(status) && context.getOaFormItemId()!=null)
         || version == null
         || !Objects.equals(code, item.getPartCode())
         || !Objects.equals(businessUnit, context.getBusinessUnitType())) return "补录来源与本次料号或业务单元不符";
     Integer active =
         jdbc.queryForObject(
             """
-SELECT COUNT(*) FROM lp_quote_tech_price_claim c JOIN lp_quote_tech_module m ON m.id=c.owner_module_id
+SELECT COUNT(DISTINCT m.id) FROM lp_quote_tech_price_claim c JOIN lp_quote_tech_module m ON m.id=c.owner_module_id
 JOIN lp_quote_tech_data_version v ON v.id=m.current_version_id
-WHERE c.material_code=? AND v.id=? AND v.version_status IN ('SUBMITTED','APPROVED') AND m.module_status IN ('SUBMITTED','APPROVED')
+JOIN lp_quote_tech_product p ON p.id=m.product_id
+WHERE (c.material_code IN (?,?) OR (p.oa_form_item_id=? AND p.accounting_month=? AND p.quote_no=?))
+AND (?<>'QUOTE_ONLY' OR (p.oa_form_item_id=? AND p.accounting_month=? AND p.quote_no=?)) AND v.id=? AND v.version_status IN ('SUBMITTED','APPROVED') AND m.module_status IN ('SUBMITTED','APPROVED')
 AND c.organization_code=? AND c.business_unit_type=? AND c.price_unit=? AND c.currency='CNY'
 """,
             Integer.class,
-            code,
-            version,
+            code, com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.effective(code,org,businessUnit,unit,"CNY"),
+            context.getOaFormItemId(),context.getPricingMonth(),context.getOaNo(),
+            status,context.getOaFormItemId(),context.getPricingMonth(),context.getOaNo(),version,
             org,
             businessUnit,
             unit);

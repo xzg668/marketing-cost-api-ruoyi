@@ -73,11 +73,12 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     }
     if (!inherited.isEmpty()) return resolveRepriceProcessingFees(context, requests, dependencies, inherited);
     var orders=orders(context,requests);
-    var local=resolveOrganization(context,requests,dependencies,orders,true);
+    var supplementalEligible = new LinkedHashSet<MonthlyPriceRequest>();
+    var local=resolveOrganization(context,requests,dependencies,orders,true,supplementalEligible);
     var coded=withOtherOrganization(context,requests,local,alternatives->{
       var alternativeOrders=new LinkedHashMap<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>>();
       for(var request:requests)alternativeOrders.put(otherOrganization(context,request),orders.get(request));
-      return resolveOrganization(context,alternatives,dependencies,alternativeOrders,false);
+      return resolveOrganization(context,alternatives,dependencies,alternativeOrders,false,supplementalEligible);
     });
     var blockedTaxGroups=requests.stream()
         .filter(request -> coded.values().containsKey(request)
@@ -89,7 +90,17 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         .filter(request -> orders.get(request).size()>1)
         .filter(request -> MaterialShapePriceScope.allows(request.conditions().materialShapeScope(),"INQUIRY"))
         .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-    if (pending.isEmpty()) return coded;
+    var publicPrices = coded;
+    if (!pending.isEmpty()) publicPrices = fillModelInquiries(context, coded, pending);
+    var localPrices = fillSupplemental(context, publicPrices, supplementalEligible);
+    return withOtherOrganization(context, requests, localPrices, alternatives -> {
+      var noPrices = new LinkedHashMap<MonthlyPriceRequest,Problem>();
+      for (var request : alternatives) noPrices.put(request, new Problem(Failure.MISSING, "本组织没有适用补录价"));
+      return fillSupplemental(context, new Candidates(Map.of(), noPrices), supplementalEligible);
+    });
+  }
+
+  private Candidates fillModelInquiries(Context context, Candidates coded, Set<MonthlyPriceRequest> pending) {
     var fallback=MaterialShapePriceScope.read("INQUIRY",pending,batch -> inquiries.readModelFallback(context,batch));
     requireComplete(pending,fallback);
     var values=new LinkedHashMap<>(coded.values());
@@ -102,9 +113,36 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
   }
 
   /** Finish every source in the requested organization before relaxing that one condition. */
+  private Candidates fillSupplemental(Context context, Candidates original, Set<MonthlyPriceRequest> eligible) {
+    var batch = new LinkedHashSet<MonthlyPriceRequest>();
+    var resolved = new HashSet<MonthlyPriceRequest>();
+    original.values().keySet().forEach(request -> resolved.add(taxGroup(request)));
+    original.problems().forEach((request, problem) -> {
+      if (problem.reason() != Failure.MISSING) resolved.add(taxGroup(request));
+    });
+    original.problems().forEach((request, problem) -> {
+      if (eligible.contains(request) && !resolved.contains(taxGroup(request))) batch.add(request);
+    });
+    if (batch.isEmpty()) return original;
+    var found = MaterialShapePriceScope.read("FIXED", batch, group -> {
+      var current = supplemental.read(context, group);
+      requireComplete(group, current);
+      return historicalSupplemental.fill(context, current);
+    });
+    requireComplete(batch, found);
+    var values = new LinkedHashMap<>(original.values());
+    var problems = new LinkedHashMap<>(original.problems());
+    found.values().forEach((request, value) -> { values.put(request, value); problems.remove(request); });
+    found.problems().forEach((request, problem) -> {
+      if (problem.reason() != Failure.MISSING) problems.put(request, problem);
+    });
+    return new Candidates(values, problems);
+  }
+
   private Candidates resolveOrganization(Context context,Set<MonthlyPriceRequest> requests,
       Function<Set<MonthlyPriceRequest>,Candidates> dependencies,
-      Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders, boolean allowBareMatch) {
+      Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders, boolean allowBareMatch,
+      Set<MonthlyPriceRequest> supplementalEligible) {
     var chosen=new LinkedHashMap<String,Set<MonthlyPriceRequest>>();
     var ordinary=new LinkedHashSet<MonthlyPriceRequest>();
     for(var request:requests) {
@@ -113,7 +151,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       else chosen.computeIfAbsent(source,ignored->new LinkedHashSet<>()).add(request);
     }
     if(!chosen.isEmpty()) {
-      var unchanged=resolveOrganization(context,ordinary,dependencies,orders,allowBareMatch);
+      var unchanged=resolveOrganization(context,ordinary,dependencies,orders,allowBareMatch,supplementalEligible);
       var selected=new LinkedHashMap<>(unchanged.values());var failures=new LinkedHashMap<>(unchanged.problems());
       for(var group:chosen.entrySet()) {
         var found=MaterialShapePriceScope.read(group.getKey(),group.getValue(),batch ->
@@ -122,6 +160,8 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         selected.putAll(found.values());
         for(var request:group.getValue()) if(!found.values().containsKey(request)) {
           var problem=found.problems().get(request);
+          if ("FIXED".equals(group.getKey()) && (problem == null || problem.reason() == Failure.MISSING))
+            supplementalEligible.add(request);
           failures.put(request,new Problem(problem==null?Failure.MISSING:problem.reason(),
               "本单选用的"+group.getKey()+"来源未取得适用价格"+(problem==null?"":"："+problem.message())));
         }
@@ -154,7 +194,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       for(var request:pending)groups.computeIfAbsent(orders.get(request).get(rank).type(),ignored->new LinkedHashSet<>()).add(request);
       for(var group:groups.entrySet()) {
         Candidates found=switch(group.getKey()) {
-          case FIXED -> MaterialShapePriceScope.read("FIXED",group.getValue(),b -> fixed.read(context,b));
+          case FIXED -> purchaseAt(context, group.getValue(), orders, MonthlyPurchaseQuotes.Source.FIXED);
           case SETTLE_FIXED,SETTLE_LINKED -> {
             var types=new LinkedHashMap<MonthlyPriceRequest,SettlementPriceType>();
             group.getValue().forEach(request->types.put(request,SettlementPriceType.valueOf(group.getKey().name())));
@@ -167,10 +207,6 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
           case RANGE -> MaterialShapePriceScope.read("RANGE",group.getValue(),b -> range(context,b));
         };
         requireComplete(group.getValue(),found);
-        if(group.getKey()==MaterialPriceSourceType.FIXED) {
-          var comparable=group.getValue().stream().filter(request->orders.get(request).size()>1).toList();
-          found=latestPurchaseApproval(context,found,comparable,true);
-        }
         accept(found,pending,values,problems);
         // A finance designation is exclusive: missing that type cannot activate a different type.
         for(var request:group.getValue())if(orders.get(request).size()==1 && pending.remove(request))
@@ -178,32 +214,141 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       }
     }
     if(!pending.isEmpty()) {
-      var found=MaterialShapePriceScope.read("TIER",Set.copyOf(pending),b -> ods.tiers(context,b));requireComplete(pending,found);
-      accept(latestPurchaseApproval(context,found,pending,false),pending,values,problems);
+      var found = purchaseAt(context, Set.copyOf(pending), orders, MonthlyPurchaseQuotes.Source.TIER);
+      requireComplete(pending, found);
+      accept(found, pending, values, problems);
     }
     if(!pending.isEmpty()) {
       var found=MaterialShapePriceScope.read("INVOICE",Set.copyOf(pending),b -> invoices.read(context,b));requireComplete(pending,found);
       accept(found,pending,values,problems);
     }
     if(!pending.isEmpty()) {
-      var found=MaterialShapePriceScope.read("ORDER",Set.copyOf(pending),b -> ods.orders(context,b));requireComplete(pending,found);
-      accept(found,pending,values,problems);
+      var found = purchaseAt(context, Set.copyOf(pending), orders, MonthlyPurchaseQuotes.Source.ORDER);
+      requireComplete(pending, found);
+      accept(found, pending, values, problems);
     }
     if(!pending.isEmpty()) {
       var found=MaterialShapePriceScope.read("INQUIRY",Set.copyOf(pending),b -> inquiries.read(context,b));requireComplete(pending,found);
       accept(found,pending,values,problems);
     }
     if(!pending.isEmpty()) {
-      var found=MaterialShapePriceScope.read("FIXED",Set.copyOf(pending),b -> {
-        var currentSupplemental=supplemental.read(context,b);requireComplete(b,currentSupplemental);
-        return historicalSupplemental.fill(context,currentSupplemental);
-      });
-      accept(found,pending,values,problems);
-      // A last, empty supplemental lookup says nothing about earlier source restrictions.
+      supplementalEligible.addAll(pending);
       pending.forEach(request->problems.computeIfAbsent(request,ignored->
           new Problem(Failure.MISSING,"未取得可用价格，请核对各价格来源")));
     }
     return new Candidates(values,problems);
+  }
+
+  private Candidates purchaseAt(Context context, Set<MonthlyPriceRequest> requests,
+      Map<MonthlyPriceRequest,List<MaterialPricePriorityService.Entry>> orders, MonthlyPurchaseQuotes.Source anchor) {
+    return MaterialShapePriceScope.read(anchor.name(), requests, permitted -> {
+      var grouped = new LinkedHashSet<MonthlyPriceRequest>();
+      var legacy = new LinkedHashSet<MonthlyPriceRequest>();
+      for (var request : permitted) {
+        String shapeScope = request.conditions().materialShapeScope();
+        boolean ordinary = "COMMERCIAL".equals(context.businessUnitType())
+            && orders.get(request).size() > 1 && MaterialShapePriceScope.pinnedSource(shapeScope) == null
+            && !MaterialShapePriceScope.isProcessingFee(shapeScope)
+            && !"OUTSOURCE_WEIGHT".equals(MaterialShapePriceScope.shape(shapeScope));
+        (ordinary ? grouped : legacy).add(request);
+      }
+
+      var values = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
+      var problems = new LinkedHashMap<MonthlyPriceRequest, Problem>();
+      if (!grouped.isEmpty()) {
+        var found = resolvePurchaseQuotes(context, grouped, anchor);
+        values.putAll(found.values());
+        problems.putAll(found.problems());
+      }
+      if (!legacy.isEmpty()) {
+        var found = switch (anchor) {
+          case FIXED -> fixed.read(context, legacy);
+          case TIER -> ods.tiers(context, legacy);
+          case ORDER -> ods.orders(context, legacy);
+        };
+        if (anchor != MonthlyPurchaseQuotes.Source.ORDER) {
+          var comparable = legacy.stream().filter(request -> orders.get(request).size() > 1).toList();
+          found = latestPurchaseApproval(context, found, comparable, anchor == MonthlyPurchaseQuotes.Source.FIXED);
+        }
+        values.putAll(found.values());
+        problems.putAll(found.problems());
+      }
+      return new Candidates(values, problems);
+    });
+  }
+
+  private Candidates resolvePurchaseQuotes(Context context, Set<MonthlyPriceRequest> requests,
+      MonthlyPurchaseQuotes.Source anchor) {
+    var quotes = new MonthlyPurchaseQuotes();
+    var initial = collectPurchaseQuotes(context, requests, anchor, false, quotes);
+    var pending = new LinkedHashSet<MonthlyPriceRequest>();
+    var values = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
+    var problems = new LinkedHashMap<>(initial.problems());
+    for (var request : requests) {
+      if (quotes.hasQuote(request, anchor)
+          && (!problems.containsKey(request) || problems.get(request).reason() == Failure.MISSING)) {
+        pending.add(request);
+      }
+    }
+    if (anchor != MonthlyPurchaseQuotes.Source.ORDER) {
+      // A source only activates its group at the existing priority step. If fixed and tier
+      // are absent, an applicable invoice still precedes the standalone order source.
+      if (anchor == MonthlyPurchaseQuotes.Source.FIXED)
+        collectPurchaseQuotes(context, pending, MonthlyPurchaseQuotes.Source.TIER, true, quotes);
+      collectPurchaseQuotes(context, pending, MonthlyPurchaseQuotes.Source.ORDER, true, quotes);
+    }
+    for (var request : pending) {
+      var decision = quotes.select(context, request);
+      if (decision.review() != null) {
+        context.supplierReviews().forOrganization(request.priceOrgCode()).add(decision.review());
+        problems.put(request, new Problem(Failure.WAITING, decision.review().message()));
+      } else {
+        var candidate = withPurchaseSupplierEvidence(decision);
+        if (quotes.hasSource(request, MonthlyPurchaseQuotes.Source.TIER)
+            && (decision.quote().source() != MonthlyPurchaseQuotes.Source.TIER || decision.options().size() > 1)) {
+          candidate = forAnnualUsage(candidate, request);
+        }
+        values.put(request, candidate);
+        problems.remove(request);
+      }
+    }
+    return new Candidates(values, problems);
+  }
+
+  private Candidates collectPurchaseQuotes(Context context, Set<MonthlyPriceRequest> requests,
+      MonthlyPurchaseQuotes.Source source, boolean comparison, MonthlyPurchaseQuotes quotes) {
+    return MaterialShapePriceScope.read(source.name(), requests, permitted -> source == MonthlyPurchaseQuotes.Source.FIXED
+        ? fixed.collectPurchaseQuotes(context, permitted, quotes)
+        : ods.collectPurchaseQuotes(context, permitted, source == MonthlyPurchaseQuotes.Source.TIER, comparison, quotes));
+  }
+
+  private static Candidate withPurchaseSupplierEvidence(MonthlyPurchaseQuotes.Decision decision) {
+    var candidate = decision.quote().candidate();
+    if (decision.options().size() <= 1) return candidate;
+    var selection = candidate.selection();
+    var fact = selection.fact();
+    try {
+      var evidence = (ObjectNode) APPROVAL_EVIDENCE.readTree(fact.evidence().json());
+      ((ObjectNode) evidence.path("source")).put("selectionRule", "RATIO_MAX");
+      var options = evidence.putArray("purchaseSupplierOptions");
+      var ratios = com.sanhua.marketingcost.service.pricing.SupplierRatioPricePolicy.index(decision.ratios());
+      for (var option : decision.options()) {
+        var row = options.addObject();
+        row.put("source", option.source().name());
+        row.put("supplierCode", option.supplier().supplierCode());
+        row.put("supplierName", option.supplier().supplierName());
+        row.put("unitPrice", option.supplier().unitPrice());
+        if (option.approval() != null) row.put("approvalNo", option.approval().documentNumber());
+        var ratio = com.sanhua.marketingcost.service.pricing.SupplierRatioPricePolicy.match(ratios, option.supplier());
+        if (ratio != null && ratio.getSupplyRatio() != null) row.put("supplyRatio", ratio.getSupplyRatio());
+      }
+      var selected = new MonthlyAdoptionPlan.PriceFact(fact.type(), fact.price(), fact.householdRate(),
+          MonthlyAdoptionPlan.SourceEvidence.ofJson(evidence.toString()), fact.dependencies());
+      return new Candidate(new MonthlyAdoptionPlan.Selection(selection.monthlyPriceId(), selection.applicability(),
+          selected), candidate.householdSourceId());
+    } catch (java.io.IOException invalid) {
+      throw new MonthlyPriceProblem(Failure.EVIDENCE_UNAVAILABLE, "SRM 采购选供依据无法读取");
+    }
   }
 
   /** Keep the supplier chosen at the existing priority step; only compare versions of that supplier. */
@@ -306,9 +451,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
   private Candidates readChosenSource(Context context,String source,Set<MonthlyPriceRequest> batch,
       Function<Set<MonthlyPriceRequest>,Candidates> dependencies) {
     return switch(source) {
-      case "FIXED" -> chain(batch,b->fixed.read(context,b),b->{
-        var current=supplemental.read(context,b);requireComplete(b,current);return historicalSupplemental.fill(context,current);
-      });
+      case "FIXED" -> fixed.read(context,batch);
       case "LINKED" -> chain(batch,b->linked.read(context,b,dependencies),b->originalLinked.read(context,b));
       case "RANGE" -> range(context,batch);
       case "SETTLE_FIXED","SETTLE_LINKED" -> {

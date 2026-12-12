@@ -7,17 +7,33 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** 保存 BOM 原始用量及包装组件底数，只在消费边界折算一次。 */
 public final class TechnicalDataPackageRules {
   public static final String QUANTITY_BASIS = "PACKAGE_PARENT";
+  public static final String DIRECT_AMOUNT = "DIRECT_AMOUNT";
+  static final Set<String> ENTRY_MODES = Set.of("MANUAL", "UPLOAD", "REFERENCE", DIRECT_AMOUNT);
   private static final String LEGACY_PARENT_UNIT = "包装组件/件产品";
   private TechnicalDataPackageRules() {}
 
   public static List<String> validate(Packaging packaging, List<QuoteTechPackageItem> items) {
     var issues = new ArrayList<String>();
     if (packaging == null || packaging.entryMode() == null) return List.of("请重新确认包装方式及母件底数，旧资料保留供对照");
-    if (!"MANUAL".equals(packaging.entryMode()) && !"UPLOAD".equals(packaging.entryMode()) && !"REFERENCE".equals(packaging.entryMode())) issues.add("包装填写方式无效");
+    if (isDirectAmount(packaging)) {
+      if (packaging.parentBaseQuantity() != null || packaging.source() != null || items != null && !items.isEmpty()) {
+        return List.of("直接填写只需填写包装费用");
+      }
+      var amount = packaging.directAmount();
+      if (amount == null) return List.of("请填写每件产品的包装费用");
+      if (amount.signum() < 0) return List.of("包装费用不能小于 0");
+      if (amount.stripTrailingZeros().scale() > 6 || amount.precision() - amount.scale() > 12) {
+        return List.of("包装费用最多 12 位整数和 6 位小数");
+      }
+      return List.of();
+    }
+    if (!ENTRY_MODES.contains(packaging.entryMode())) issues.add("包装填写方式无效");
+    if (packaging.directAmount() != null) issues.add("按子件计价时不能同时填写包装费用");
     if (usesPackageBase(packaging)) {
       if (!positive(packaging.parentBaseQuantity())) issues.add("请填写大于 0 的母件底数");
     } else {
@@ -60,6 +76,10 @@ public final class TechnicalDataPackageRules {
 
   public static boolean usesPackageBase(Packaging packaging) {
     return packaging != null && QUANTITY_BASIS.equals(packaging.quantityBasis());
+  }
+
+  public static boolean isDirectAmount(Packaging packaging) {
+    return packaging != null && DIRECT_AMOUNT.equals(packaging.entryMode());
   }
 
   public static boolean canCalculate(Packaging packaging, QuoteTechPackageItem item) {

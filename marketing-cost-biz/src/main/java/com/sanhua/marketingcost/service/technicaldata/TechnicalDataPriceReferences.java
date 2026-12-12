@@ -34,16 +34,33 @@ public class TechnicalDataPriceReferences {
   }
 
   public TechnicalDataPriceReference require(QuoteTechTask task, Long id, String fingerprint) {
+    var value = current(task, id);
+    if (!Objects.equals(value.fingerprint(), fingerprint)) throw changed();
+    return value;
+  }
+
+  void verifySaved(QuoteTechTask task, TechnicalDataPriceReference saved) {
+    var value = current(task, saved.id());
+    if (!Objects.equals(saved.formula(), value.formula()) || !Objects.equals(saved.bindings(), value.bindings())
+        || !Objects.equals(saved.materialNo(), value.materialNo()) || !Objects.equals(saved.unit(), value.unit())
+        || !Objects.equals(saved.organizationCode(), value.organizationCode())
+        || !Objects.equals(saved.businessUnit(), value.businessUnit())
+        || !Objects.equals(saved.taxIncluded(), value.taxIncluded())) throw changed();
+  }
+
+  private TechnicalDataPriceReference current(QuoteTechTask task, Long id) {
     var row = id == null ? null : rows.selectById(id);
     if (row == null || !Objects.equals(row.getBusinessUnitType(), task.getBusinessUnitType())) throw new IllegalArgumentException("参考公式不存在或不属于当前业务单元");
     if (PriceLinkedItem.VOIDED.equals(row.getRuleStatus()))
       throw new IllegalArgumentException("该参考公式已作废，请重新查询");
     if ("STAGED".equals(row.getRuleStatus()) || "NOT_SELECTED".equals(row.getRuleStatus()))
       throw new IllegalArgumentException("该参考公式尚未生效");
-    var value = snapshot(row);
-    if (!Objects.equals(value.fingerprint(), fingerprint)) throw new TechnicalDataTaskException(
-        TechnicalDataTaskErrorCode.VERSION_CONFLICT, "参考公式已变化，请重新查询；本次输入仍保留");
-    return value;
+    return snapshot(row);
+  }
+
+  private TechnicalDataTaskException changed() {
+    return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT,
+        "参考公式已变化，请重新查询；本次输入仍保留");
   }
 
   private TechnicalDataPriceReference snapshot(PriceLinkedItem row) {

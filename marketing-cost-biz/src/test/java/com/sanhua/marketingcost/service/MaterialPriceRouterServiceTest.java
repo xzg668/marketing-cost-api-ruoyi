@@ -77,7 +77,7 @@ class MaterialPriceRouterServiceTest {
 
   @Test void noPublicSourcesOnlyAcceptsRealPublishedSupplementalPrice() {
     assertThat(candidates()).isEmpty();
-    when(sources.supplemental("M1","COMMERCIAL"))
+    when(sources.supplementalForOrg("M1", "COMMERCIAL", "210"))
         .thenReturn(List.of(new TechnicalPriceSourceMapper.Source("FIXED",42L)));
     assertThat(candidates()).singleElement().satisfies(route -> {
       assertThat(route.supplemental()).isTrue();
@@ -93,7 +93,7 @@ class MaterialPriceRouterServiceTest {
   }
 
   @Test void duplicatedPublishedSupplementalSourcesFailExplicitly() {
-    when(sources.supplemental("M1","COMMERCIAL")).thenReturn(List.of(
+    when(sources.supplementalForOrg("M1", "COMMERCIAL", "210")).thenReturn(List.of(
         new TechnicalPriceSourceMapper.Source("FIXED",1L),new TechnicalPriceSourceMapper.Source("LINKED",2L)));
     assertThatThrownBy(this::candidates).isInstanceOf(IllegalStateException.class).hasMessageContaining("重复");
   }

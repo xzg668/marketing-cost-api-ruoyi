@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sanhua.marketingcost.entity.SupplierPriceDecision;
 import com.sanhua.marketingcost.entity.SupplierSupplyRatio;
 import com.sanhua.marketingcost.entity.monthly.OdsMaterialPriceRow;
@@ -23,13 +24,19 @@ public final class MonthlyOdsPriceSource {
       OrderSelection orderSelection) {}
   public record OrderSelection(String rule,String documentNumber,LocalDate documentDate) {}
   public record Basis(String unit,String currency,TaxBasis taxBasis,String priceColumn,String conversion) {}
-  public record Snapshot(int snapshotSchema,String sourceKind,Source source,Basis financialBasis) {}
+  public record Snapshot(int snapshotSchema,String sourceKind,Source source,Basis financialBasis,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String,Long> monthlyTierRevisions) {}
+  private record TierInputs(List<OdsMaterialPriceRow> rows, Set<OdsMaterialPriceRow> selected, Map<String,Long> revisions) {
+    static TierInputs original(List<OdsMaterialPriceRow> rows) { return new TierInputs(rows,Set.of(),Map.of()); }
+  }
   private record Cell(QuantityInterval annual,BigDecimal probe) {}
   private record Decision(Cell cell,OdsMaterialPriceRow row,SupplierPriceSelectionService.Selection supplier,Problem problem) {}
   private final MonthlyOdsPriceSourceMapper rows;
   private final MonthlySupplierInputMapper supplierInputs;
   private final SupplierPriceSelectionService suppliers;
   private final MonthlyPriceDocumentCodec codec;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private MonthlyTierData monthlyTiers;
 
   public MonthlyOdsPriceSource(MonthlyOdsPriceSourceMapper rows,MonthlySupplierInputMapper supplierInputs,
       SupplierPriceSelectionService suppliers,MonthlyPriceDocumentCodec codec) {
@@ -43,8 +50,18 @@ public final class MonthlyOdsPriceSource {
     return read(context,requests,tier,available);
   }
 
+  Candidates collectPurchaseQuotes(Context context, Set<MonthlyPriceRequest> requests, boolean tier,
+      boolean comparison, MonthlyPurchaseQuotes quotes) {
+    return read(context, requests, tier, comparison ? new HashSet<>() : null, quotes);
+  }
+
   private Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean tier,
       Set<MonthlyPriceRequest> comparableRequests) {
+    return read(context, requests, tier, comparableRequests, null);
+  }
+
+  private Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean tier,
+      Set<MonthlyPriceRequest> comparableRequests,MonthlyPurchaseQuotes quotes) {
     var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();var problems=new LinkedHashMap<MonthlyPriceRequest,Problem>();
     var groups=new TreeMap<String,Map<String,List<MonthlyPriceRequest>>>();
     for(var request:requests) {
@@ -58,28 +75,43 @@ public final class MonthlyOdsPriceSource {
       String company=switch(group.getKey()) { case "210" -> "浙江三花商用制冷有限公司";
         case "220" -> "浙江三花板换科技有限公司"; default -> throw new IllegalArgumentException("ODS未知取价组织"); };
       var codes=new ArrayList<>(group.getValue().keySet());
+      var edits=new HashMap<String,List<MonthlyTierData.Group>>();
+      if(tier && monthlyTiers!=null) monthlyTiers.edits(context.businessUnitType(),context.month().toString(),group.getKey(),codes)
+          .forEach(edit -> edits.computeIfAbsent(edit.document().scope().materialCode(), ignored -> new ArrayList<>()).add(edit));
       for(int start=0;start<codes.size();start+=256) {
         var batch=codes.subList(start,Math.min(start+256,codes.size()));
         var raw=tier?rows.tiers(company,batch):rows.orders(company,batch);
         var byCode=new HashMap<String,List<OdsMaterialPriceRow>>();
         raw.forEach(row->byCode.computeIfAbsent(row.getMaterialCode(),ignored->new ArrayList<>()).add(row));
         var relationCodes=new TreeSet<>(byCode.keySet());
+        batch.stream().filter(edits::containsKey).forEach(relationCodes::add);
         var ratios=new HashMap<String,List<SupplierSupplyRatio>>();
         if(!relationCodes.isEmpty())supplierInputs.ratios(context.businessUnitType(),context.priceAsOfTime().toLocalDate(),relationCodes)
             .forEach(row->ratios.computeIfAbsent(row.getRequestedMaterialCode(),ignored->new ArrayList<>()).add(row));
-        var keys=relationCodes.stream().filter(code->byCode.get(code).size()>1).map(code->SupplierPriceSelectionService.scopeKey(scope(context,group.getKey(),code,tier))).toList();
+        var keys=relationCodes.stream().filter(code->byCode.getOrDefault(code,List.of()).size()>1).map(code->SupplierPriceSelectionService.scopeKey(scope(context,group.getKey(),code,tier))).toList();
         var decisions=new HashMap<String,SupplierPriceDecision>();
         if(!keys.isEmpty())supplierInputs.decisions(keys).forEach(row->decisions.put(row.getScopeKey(),row));
         for(String code:batch)for(var request:group.getValue().get(code))try {
-          var applicable=applicable(context,request,byCode.getOrDefault(code,List.of()),comparableRequests!=null);
+          var input=tier?tierInputs(context,request,byCode.getOrDefault(code,List.of()),edits.getOrDefault(code,List.of()))
+              :TierInputs.original(byCode.getOrDefault(code,List.of()));
+          var applicable=applicable(context,request,input.rows(),comparableRequests!=null);
+          if (quotes != null) {
+            var asOf = context.priceAsOfTime().toLocalDate();
+            applicable = applicable.stream().filter(row -> row.getUnit() != null && request.family().unit().equals(row.getUnit().strip()))
+                .filter(row -> date(row.getEffDate()) == null || !date(row.getEffDate()).isAfter(asOf)).toList();
+          }
           if(applicable.isEmpty())continue;
           if(!"CNY".equals(request.family().currency()))throw new IllegalArgumentException("ODS价格不能猜测币种转换");
           if(request.family().taxBasis()!=TaxBasis.EXCLUDED)continue;
           if(comparableRequests!=null) comparableRequests.add(request);
           var actualRatios=ratios.getOrDefault(code,List.of());
+          if (quotes != null) {
+            collectQuotes(context, request, applicable, actualRatios, problems, input, tier, quotes);
+            continue;
+          }
           var decision=decisions.get(SupplierPriceSelectionService.scopeKey(scope(context,request.priceOrgCode(),code,tier)));
-          var candidate=tier?tier(context,request,applicable,actualRatios,decision,problems)
-              :order(context,request,applicable,actualRatios,decision,problems);
+          var candidate=tier?tier(context,request,applicable,actualRatios,decision,problems,input,null)
+              :order(context,request,applicable,actualRatios,decision,problems,null);
           if(candidate!=null)values.put(request,candidate);
         } catch(IllegalArgumentException | IllegalStateException invalid) {
           problems.put(request,new Problem(Failure.INVALID_INPUT,(tier?"阶梯":"订单")+"来源无效："+invalid.getMessage()));
@@ -89,6 +121,72 @@ public final class MonthlyOdsPriceSource {
     for(var request:requests)if(!values.containsKey(request))
       problems.putIfAbsent(request,new Problem(Failure.MISSING,tier?"没有适用的ODS阶梯价格":"没有适用的ODS订单价格"));
     return new Candidates(values,problems);
+  }
+
+  private void collectQuotes(Context context, MonthlyPriceRequest request, List<OdsMaterialPriceRow> raw,
+      List<SupplierSupplyRatio> ratios, Map<MonthlyPriceRequest, Problem> problems, TierInputs input,
+      boolean tier, MonthlyPurchaseQuotes quotes) {
+    var asOf = context.priceAsOfTime().toLocalDate();
+    if (tier) {
+      quotes.available(request, MonthlyPurchaseQuotes.Source.TIER);
+      var versions = OdsTierPriceVersions.latestPerSupplier(raw, asOf);
+      for (var bands : versions.values()) tier(context, request, bands, ratios, null, problems, input, quotes);
+      return;
+    }
+    var applicable = SupplyPriceDatePolicy.preferCurrent(raw, asOf, row -> date(row.getEffDate()),
+        row -> date(row.getExpDate()));
+    var perSupplier = new TreeMap<String, List<OdsMaterialPriceRow>>();
+    for (var row : applicable) {
+      if (row.getSupplierCode() == null || row.getSupplierCode().isBlank()) {
+        throw new IllegalArgumentException("订单价格缺少供应商代码");
+      }
+      perSupplier.computeIfAbsent(row.getSupplierCode().strip(), ignored -> new ArrayList<>()).add(row);
+    }
+    for (var orders : perSupplier.values()) order(context, request, orders, ratios, null, problems, quotes);
+  }
+
+  private static Candidate recordQuote(MonthlyPurchaseQuotes quotes, MonthlyPriceRequest request,
+      MonthlyPurchaseQuotes.Source source, OdsMaterialPriceRow row, Candidate candidate, List<SupplierSupplyRatio> ratios) {
+    if (quotes != null) {
+      var code = row.getSupplierCode().strip();
+      var supplier = new SupplierPriceCandidate(code, code, row.getSupplierName(), row.getPrice(),
+          date(row.getEffDate()), date(row.getExpDate()));
+      quotes.add(request, new MonthlyPurchaseQuotes.Quote(source, supplier, PurchasePriceApproval.parse(row.getSource()),
+          candidate), ratios);
+    }
+    return candidate;
+  }
+
+  private TierInputs tierInputs(Context context, MonthlyPriceRequest request, List<OdsMaterialPriceRow> raw,
+      List<MonthlyTierData.Group> edits) {
+    if(monthlyTiers==null) return TierInputs.original(raw);
+    String month=context.month().toString();
+    var replacements=new HashMap<MonthlyTierData.Scope,MonthlyTierData.Group>();
+    for(var edit:edits) {
+      var scope=edit.document().scope();
+      if(request.matchesSpecification(scope.specification()) && request.family().unit().equals(scope.unit()))
+        replacements.put(scope,edit);
+    }
+    var revisions=new TreeMap<String,Long>();
+    var sourceRows=new ArrayList<OdsMaterialPriceRow>();
+    var selected=Collections.newSetFromMap(new IdentityHashMap<OdsMaterialPriceRow,Boolean>());
+    for(var rawRow:raw) {
+      var scope=monthlyTiers.scope(month,rawRow);
+      if(!replacements.containsKey(scope)) {
+        sourceRows.add(rawRow);
+        if(scope!=null && request.matchesSpecification(rawRow.getSpec()) && request.family().unit().equals(scope.unit()))
+          revisions.put(monthlyTiers.id(scope),0L);
+      }
+    }
+    for(var edit:replacements.values()) {
+      revisions.put(edit.id(),edit.revision());
+      for(var band:edit.document().bands()) {
+        var row=monthlyTiers.priceRow(edit.document(),band);
+        sourceRows.add(row);
+        if(band.adopted()) selected.add(row);
+      }
+    }
+    return new TierInputs(sourceRows,selected,revisions);
   }
 
   private List<OdsMaterialPriceRow> applicable(Context context,MonthlyPriceRequest request,
@@ -111,7 +209,8 @@ public final class MonthlyOdsPriceSource {
   }
 
   private Candidate order(Context context,MonthlyPriceRequest request,List<OdsMaterialPriceRow> raw,
-      List<SupplierSupplyRatio> ratios,SupplierPriceDecision decision,Map<MonthlyPriceRequest,Problem> problems) {
+      List<SupplierSupplyRatio> ratios,SupplierPriceDecision decision,Map<MonthlyPriceRequest,Problem> problems,
+      MonthlyPurchaseQuotes quotes) {
     raw=SupplyPriceDatePolicy.preferCurrent(raw,context.priceAsOfTime().toLocalDate(),
         row->date(row.getEffDate()),row->date(row.getExpDate()));
     raw=SupplierRatioPricePolicy.forPrimarySupplier(raw,ratios,OdsMaterialPriceRow::getSupplierCode,OdsMaterialPriceRow::getSupplierName);
@@ -129,17 +228,36 @@ public final class MonthlyOdsPriceSource {
     if(chosen.candidate()==null){review(context,request,chosen,null);problems.put(request,new Problem(SupplierPriceSelectionService.NO_PRIMARY_SUPPLIER_PRICE.equals(chosen.rule())?Failure.MISSING:Failure.WAITING,chosen.message()));return null;}
     var selected=active.get(chosen.candidate().supplierCode());
     var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),QuantityInterval.all(),ConditionDomain.any()));
-    var candidate=candidate(request,"ODS_ORDER",selected,raw,ratios,chosen.rule(),List.of(),coverage);
-    review(context,request,chosen,candidate.selection().fact().evidence().sha256());return candidate;
+    var candidate=candidate(request,"ODS_ORDER",selected,raw,ratios,chosen.rule(),List.of(),coverage,Map.of());
+    review(context,request,chosen,candidate.selection().fact().evidence().sha256());
+    return recordQuote(quotes, request, MonthlyPurchaseQuotes.Source.ORDER, selected, candidate, ratios);
   }
 
   private Candidate tier(Context context,MonthlyPriceRequest request,List<OdsMaterialPriceRow> raw,
-      List<SupplierSupplyRatio> ratios,SupplierPriceDecision approval,Map<MonthlyPriceRequest,Problem> problems) {
+      List<SupplierSupplyRatio> ratios,SupplierPriceDecision approval,Map<MonthlyPriceRequest,Problem> problems,
+      TierInputs input,MonthlyPurchaseQuotes quotes) {
     var versions=OdsTierPriceVersions.latestPerSupplier(raw,context.priceAsOfTime().toLocalDate());
     if(versions.isEmpty())return null; // No applicable tier rows: annual usage cannot block a later source.
     var latest=SupplierRatioPricePolicy.forPrimarySupplier(versions.values().stream().flatMap(List::stream).toList(),
         ratios,OdsMaterialPriceRow::getSupplierCode,OdsMaterialPriceRow::getSupplierName);
     if(latest.isEmpty())return null;
+    var adopted=new TreeMap<String,OdsMaterialPriceRow>();
+    latest.stream().filter(input.selected()::contains).forEach(row->adopted.put(row.getSupplierCode().strip(),row));
+    if(!adopted.isEmpty() && latest.stream().allMatch(row->adopted.containsKey(row.getSupplierCode().strip()))) {
+      var chosen=choose(context,request,adopted,ratios,approval,true);
+      if(chosen.candidate()==null) {
+        review(context,request,chosen,null);
+        problems.put(request,new Problem(SupplierPriceSelectionService.NO_PRIMARY_SUPPLIER_PRICE.equals(chosen.rule())
+            ?Failure.MISSING:Failure.WAITING,chosen.message()));
+        return null;
+      }
+      var selected=adopted.get(chosen.candidate().supplierCode());
+      var coverage=MonthlyPriceApplicability.of(new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),
+          QuantityInterval.all(),ConditionDomain.any()));
+      var candidate=candidate(request,"ODS_TIER",selected,latest,ratios,chosen.rule(),List.of(),coverage,input.revisions());
+      review(context,request,chosen,candidate.selection().fact().evidence().sha256());
+      return recordQuote(quotes, request, MonthlyPurchaseQuotes.Source.TIER, selected, candidate, ratios);
+    }
     var usage=context.annualUsage();
     var demand=OdsTierAnnualUsage.require(usage==null?null:usage.value(),usage==null?null:usage.unit());
     if(request.annualUsagePieces()==null || demand.annualPieces().compareTo(request.annualUsagePieces())!=0)
@@ -147,6 +265,14 @@ public final class MonthlyOdsPriceSource {
     var intervals=new IdentityHashMap<OdsMaterialPriceRow,QuantityInterval>();var bounds=new TreeSet<BigDecimal>();
     var lowestBySupplier=new HashMap<String,BigDecimal>();
     for(var row:latest) {
+      var designated=adopted.get(row.getSupplierCode().strip());
+      if(designated!=null) {
+        if(designated==row) {
+          intervals.put(row,new QuantityInterval(BigDecimal.ZERO,true,null,false));
+          bounds.add(BigDecimal.ZERO);
+        }
+        continue;
+      }
       if(row.getJietiDown()==null || row.getJietiDown().signum()<0 || row.getPrice()==null || row.getPrice().signum()<0)
         throw new IllegalArgumentException("阶梯数量下限或价格无效");
       lowestBySupplier.merge(row.getSupplierCode().strip(),row.getJietiDown(),BigDecimal::min);
@@ -162,7 +288,7 @@ public final class MonthlyOdsPriceSource {
     var decisions=new ArrayList<Decision>();
     for(var cell:cells(bounds)) {
       var active=new TreeMap<String,OdsMaterialPriceRow>();Problem problem=null;
-      for(var row:latest)if(intervals.get(row).contains(cell.probe())) {
+      for(var row:latest)if(intervals.containsKey(row) && intervals.get(row).contains(cell.probe())) {
         var previous=active.putIfAbsent(row.getSupplierCode().strip(),row);
         if(previous!=null && previous.getPrice().compareTo(row.getPrice())!=0)
           problem=new Problem(Failure.INVALID_INPUT,"同供应商最新一套阶梯存在重叠的不同价格");
@@ -178,12 +304,13 @@ public final class MonthlyOdsPriceSource {
       if(current.supplier()!=null)review(context,request,current.supplier(),null);
       problems.put(request,current.problem());return null;
     }
-    var regions=decisions.stream().filter(d->d.problem()==null && Objects.equals(d.row().getId(),current.row().getId()))
+    var regions=decisions.stream().filter(d->d.problem()==null && d.row()==current.row())
         .map(d->d.cell().annual()).toList();
     var coverage=new MonthlyPriceApplicability(regions.stream().map(interval->new MonthlyPriceCoverage(
         Set.of(request.priceOrgCode()),QuantityInterval.all(),ConditionDomain.any(),AnnualUsageDomain.known(interval))).toList());
-    var candidate=candidate(request,"ODS_TIER",current.row(),latest,ratios,current.supplier().rule(),regions,coverage);
-    review(context,request,current.supplier(),candidate.selection().fact().evidence().sha256());return candidate;
+    var candidate=candidate(request,"ODS_TIER",current.row(),latest,ratios,current.supplier().rule(),regions,coverage,input.revisions());
+    review(context,request,current.supplier(),candidate.selection().fact().evidence().sha256());
+    return recordQuote(quotes, request, MonthlyPurchaseQuotes.Source.TIER, current.row(), candidate, ratios);
   }
 
   private SupplierPriceSelectionService.Selection choose(Context context,MonthlyPriceRequest request,
@@ -195,11 +322,12 @@ public final class MonthlyOdsPriceSource {
     return suppliers.selectPrepared(scope(context,request.priceOrgCode(),request.materialCode(),tier),candidates,ratios,decision,context.supplierReviews());
   }
   private Candidate candidate(MonthlyPriceRequest request,String kind,OdsMaterialPriceRow chosen,List<OdsMaterialPriceRow> raw,
-      List<SupplierSupplyRatio> ratios,String rule,List<QuantityInterval> regions,MonthlyPriceApplicability coverage) {
+      List<SupplierSupplyRatio> ratios,String rule,List<QuantityInterval> regions,MonthlyPriceApplicability coverage,
+      Map<String,Long> revisions) {
     var approval="ODS_ORDER".equals(kind)?OdsOrderPriceVersions.approval(chosen.getSource()):null;
     var orderSelection=approval==null?null:new OrderSelection("LATEST_SOURCE_APPROVAL",approval.documentNumber(),approval.documentDate());
     var snapshot=new Snapshot(1,kind,new Source(chosen,raw,ratios,rule,regions,orderSelection),
-        new Basis(request.family().unit(),"CNY",TaxBasis.EXCLUDED,"price","IDENTITY"));
+        new Basis(request.family().unit(),"CNY",TaxBasis.EXCLUDED,"price","IDENTITY"),revisions);
     var fact=PriceFact.normal(chosen.getPrice(),SourceEvidence.ofJson(codec.unwrap(codec.encode(snapshot))),Set.of());
     return new Candidate(new Selection(null,coverage,fact),null);
   }

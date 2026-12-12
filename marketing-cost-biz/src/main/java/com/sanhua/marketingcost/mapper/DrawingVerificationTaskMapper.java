@@ -88,14 +88,15 @@ public interface DrawingVerificationTaskMapper extends BaseMapper<DrawingVerific
   @Update("""
       UPDATE lp_drawing_verification_task SET external_task_id=#{externalId},current_result_id=#{resultId},
         edit_url=#{editUrl},difference_count=#{differenceCount},task_state=#{state},
-        consumption_state=#{consumptionState},error_code=NULL,error_message=NULL,
+        consumption_state=#{consumptionState},error_code=#{errorCode},error_message=#{errorMessage},
         updated_at=#{now},row_version=row_version+1
       WHERE id=#{id} AND row_version=#{expectedVersion}
         AND (external_task_id IS NULL OR external_task_id=#{externalId})
       """)
   int attachResult(@Param("id") Long id, @Param("expectedVersion") int expectedVersion,
       @Param("externalId") String externalId, @Param("resultId") Long resultId,
-      @Param("editUrl") String editUrl, @Param("differenceCount") int differenceCount,
+      @Param("editUrl") String editUrl, @Param("differenceCount") Integer differenceCount,
       @Param("state") String state, @Param("consumptionState") String consumptionState,
+      @Param("errorCode") String errorCode, @Param("errorMessage") String errorMessage,
       @Param("now") LocalDateTime now);
 }

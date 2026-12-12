@@ -73,8 +73,11 @@ class UnadoptedPriceSourceRevisionTest {
     });
     String before = source.legacyFormula("COMMERCIAL", "2026-10", Set.of(12L));
     price.set(BigDecimal.TEN); assertThat(source.legacyFormula("COMMERCIAL", "2026-10", Set.of(12L))).isNotEqualTo(before);
-    var scrap = source.scrapDependencies("COMMERCIAL", Set.of("A"));
+    when(jdbc.query(any(org.springframework.jdbc.core.PreparedStatementCreator.class),
+        any(org.springframework.jdbc.core.RowMapper.class))).thenAnswer(call ->
+            List.of(Map.of("id", 10L, "material_code", "A", "scrap_code", mapped.get())));
+    var scrap = source.scrapDependencies("COMMERCIAL", "2026-12", Set.of("A"));
     assertThat(scrap.materialCodes()).containsExactly("SCRAP-A");
-    mapped.set("SCRAP-B"); assertThat(source.scrapDependencies("COMMERCIAL", Set.of("A")).revision()).isNotEqualTo(scrap.revision());
+    mapped.set("SCRAP-B"); assertThat(source.scrapDependencies("COMMERCIAL", "2026-12", Set.of("A")).revision()).isNotEqualTo(scrap.revision());
   }
 }

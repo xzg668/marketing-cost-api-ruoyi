@@ -53,6 +53,10 @@ public class MaterialScrapRef {
   private String businessUnitType;
 
   /** CMS 映射来源追溯字段；期间字段只追溯，不参与自制件取价匹配。 */
+  @TableField(exist = false)
+  private String origin;
+  @TableField(exist = false)
+  private String effectiveMonth;
   private String sourceType;
   private String sourceDocNo;
   private String cmsRecordId;

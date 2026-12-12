@@ -39,6 +39,7 @@ public class TechnicalBomWorkbook {
         var header = sheet.createRow(0);
         for (int col = 0; col < HEADERS.size(); col++) {
           var cell = header.createCell(col, CellType.STRING); cell.setCellValue(HEADERS.get(col)); cell.setCellStyle(titleStyle);
+          if (col == 4 || col == 9 || col == 10 || col == 11) TechnicalWorkbookRequiredHeaders.mark(book, cell);
           sheet.setColumnWidth(col, (col == 3 || col == 8 ? 26 : 18) * 256);
           sheet.setDefaultColumnStyle(col, textStyle);
         }
@@ -52,7 +53,7 @@ public class TechnicalBomWorkbook {
       var helper = entry.getDataValidationHelper();
       var validation = helper.createValidation(helper.createExplicitListConstraint(new String[]{"采购件", "制造件", "委外加工件"}), new CellRangeAddressList(1, MAX_ROWS, 11, 11));
       validation.setShowErrorBox(true); validation.createErrorBox("子件属性", "请选择采购件、制造件或委外加工件"); entry.addValidationData(validation);
-      var comment = book.getCreationHelper().createRichTextString("层级按文本填写，例如1、1.1、1.10；用量相对直接母件每1件。填写示例不参与导入。请在本表填写自己产品的完整BOM，辅料和焊料也列为子件。没有产品料号可以留空。");
+      var comment = book.getCreationHelper().createRichTextString("红色 * 为必填。层级按文本填写，例如1、1.1、1.10；用量相对直接母件每1件。填写示例不参与导入。请在本表填写自己产品的完整BOM，辅料和焊料也列为子件。产品料号、型号至少填一项。子件料号、型号、规格至少填一项。");
       var anchor = book.getCreationHelper().createClientAnchor(); anchor.setCol1(4); anchor.setCol2(9); anchor.setRow1(1); anchor.setRow2(6);
       var note = entry.createDrawingPatriarch().createCellComment(anchor); note.setString(comment); entry.getRow(0).getCell(4).setCellComment(note);
       if (source != null) {
@@ -77,7 +78,7 @@ public class TechnicalBomWorkbook {
       if (sheet == null) throw new IllegalArgumentException("请填写模板中的BOM填写工作表；填写示例不参与导入");
       var header = sheet.getRow(0);
       if (header == null || header.getLastCellNum() != HEADERS.size()) throw new IllegalArgumentException("请保留模板的15列表头及顺序");
-      for (int col = 0; col < HEADERS.size(); col++) if (!HEADERS.get(col).equals(text(header.getCell(col)))) throw new IllegalArgumentException("第" + (col + 1) + "列表头须为：" + HEADERS.get(col));
+      for (int col = 0; col < HEADERS.size(); col++) if (!HEADERS.get(col).equals(TechnicalWorkbookRequiredHeaders.unmarked(text(header.getCell(col))))) throw new IllegalArgumentException("第" + (col + 1) + "列表头须为：" + HEADERS.get(col));
       if (sheet.getLastRowNum() > MAX_ROWS) throw new IllegalArgumentException("BOM子件不能超过" + MAX_ROWS + "行");
       for (int index = 1; index <= sheet.getLastRowNum(); index++) {
         var row = sheet.getRow(index); if (row == null) continue;

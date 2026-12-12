@@ -56,10 +56,15 @@ public class TechnicalDataSolderSourceQuery {
   }
 
   public Reference require(QuoteTechTask task, QuoteTechProduct product, String materialNo, String fingerprint) {
+    var source = currentReference(task, product, materialNo);
+    if (!Objects.equals(source.evidence().fingerprint(), fingerprint)) throw conflict("参考 BOM 或焊料档案已变化，请重新查询；本次输入仍保留");
+    return source;
+  }
+
+  Reference currentReference(QuoteTechTask task, QuoteTechProduct product, String materialNo) {
     var source = reference(task, product, text(materialNo, 64, "参考成品料号"),
         CostPricingPeriodUtils.currentPricingDate());
     if (source == null || source.items().isEmpty()) throw new IllegalArgumentException("参考成品当前没有可用焊料，请重新查询");
-    if (!Objects.equals(source.evidence().fingerprint(), fingerprint)) throw conflict("参考 BOM 或焊料档案已变化，请重新查询；本次输入仍保留");
     return source;
   }
 
@@ -79,9 +84,14 @@ public class TechnicalDataSolderSourceQuery {
   }
 
   public Material requireMaterial(QuoteTechTask task, String code, String fingerprint) {
+    var current = currentMaterial(task, code);
+    if (!Objects.equals(current.fingerprint(), fingerprint)) throw conflict("焊料档案已变化，请重新查询后保存");
+    return current;
+  }
+
+  Material currentMaterial(QuoteTechTask task, String code) {
     var lookup = material(task, code);
     if (!List.of("FOUND", "NO_DRAWING").contains(lookup.status())) throw new IllegalArgumentException(lookup.message());
-    if (!Objects.equals(lookup.material().fingerprint(), fingerprint)) throw conflict("焊料档案已变化，请重新查询后保存");
     return lookup.material();
   }
 

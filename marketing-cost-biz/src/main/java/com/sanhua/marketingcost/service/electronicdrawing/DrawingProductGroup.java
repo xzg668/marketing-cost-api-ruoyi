@@ -7,6 +7,9 @@ import java.util.Set;
 
 /** 请求及 PLM 来源核实单个未知分组的归属；只返回原始键，不改写来源证据。 */
 public final class DrawingProductGroup {
+  static final String NO_DETAILS = "NO_DETAILS";
+  static final String NO_DETAILS_MESSAGE = "电子图库接口未返回本产品明细数据";
+
   private DrawingProductGroup() {}
 
   public static String keyFor(DrawingVerificationSummary summary, String drawingNo) {
@@ -17,6 +20,20 @@ public final class DrawingProductGroup {
     var keys = new LinkedHashSet<String>();
     if (data != null && data.isObject()) data.fieldNames().forEachRemaining(keys::add);
     return keyFor(keys, drawingNo, plmData);
+  }
+
+  static boolean hasNoRows(DrawingVerificationSummary summary, String drawingNo) {
+    String key = keyFor(summary, drawingNo);
+    if (key != null) return summary.data().get(key).params().items().isEmpty();
+    return summary.data().values().stream().allMatch(group -> group.params().items().isEmpty());
+  }
+
+  static boolean hasNoRows(JsonNode data, String groupKey) {
+    if (groupKey != null) return data.path(groupKey).path("params").path("items").isEmpty();
+    for (JsonNode group : data) {
+      if (!group.path("params").path("items").isEmpty()) return false;
+    }
+    return true;
   }
 
   private static String keyFor(Set<String> keys, String drawingNo, JsonNode plmData) {

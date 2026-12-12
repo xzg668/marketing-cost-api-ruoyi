@@ -47,6 +47,13 @@ public class BomByproductSettlementAdapterImpl implements BomByproductSettlement
       String priceOrgCode,
       String businessUnitType,
       String bomPurpose) {
+    return read(nodes, asOfDate, priceOrgCode, businessUnitType, bomPurpose,
+        java.time.YearMonth.from(asOfDate == null ? LocalDate.now() : asOfDate).toString());
+  }
+
+  @Override
+  public BomByproductSettlementReadResult read(List<BomSettlementNode> nodes, LocalDate asOfDate,
+      String priceOrgCode, String businessUnitType, String bomPurpose, String month) {
     List<String> warnings = new ArrayList<>();
     List<BomSettlementNode> safeNodes = nodes == null ? List.of() : nodes;
     LocalDate effectiveDate = asOfDate == null ? LocalDate.now() : asOfDate;
@@ -78,7 +85,7 @@ public class BomByproductSettlementAdapterImpl implements BomByproductSettlement
 
     Set<String> lowerRawMaterialCodes = lowerRawMaterialCodes(safeNodes, manufacturedCodes);
     List<BomSettlementScrapRef> scrapRefs = readScrapRefs(
-        lowerRawMaterialCodes, businessUnitType, effectiveDate);
+        lowerRawMaterialCodes, businessUnitType, effectiveDate, month);
 
     return new BomByproductSettlementReadResult(
         byproductRows.stream().map(this::toByproduct).toList(),
@@ -125,11 +132,13 @@ public class BomByproductSettlementAdapterImpl implements BomByproductSettlement
   private List<BomSettlementScrapRef> readScrapRefs(
       Set<String> materialCodes,
       String businessUnitType,
-      LocalDate effectiveDate) {
+      LocalDate effectiveDate, String month) {
     if (materialCodes.isEmpty()) {
       return List.of();
     }
-    List<MaterialScrapRef> rows = materialScrapRefMapper.selectList(
+    List<MaterialScrapRef> rows = StringUtils.hasText(businessUnitType)
+        ? materialScrapRefMapper.forSettlementMonth(businessUnitType, month, effectiveDate, materialCodes)
+        : materialScrapRefMapper.listCurrent(
         Wrappers.<MaterialScrapRef>lambdaQuery()
             .in(MaterialScrapRef::getMaterialCode, materialCodes)
             .and(wrapper -> wrapper

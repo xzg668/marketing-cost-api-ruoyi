@@ -193,6 +193,19 @@ class TechnicalDataNetLossApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
   }
 
+  @Test void renamedReferenceProductKeepsLastSavedRateAndAllowsSubmission() {
+    var original = source("A");
+    var saved = service.save(productId, reference(original, 0), WANG);
+    var master = materials.selectByLatestBatchAndCodes(List.of(key + "-A"), null, "COMMERCIAL").getFirst();
+    master.setMaterialName("参考成品改名");
+    materials.updateById(master);
+
+    assertThat(source("A").fingerprint()).isNotEqualTo(original.fingerprint());
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    assertThat(codec.netLoss(frozen)).isEqualTo(saved.content());
+  }
+
   @Test void returnedUnchangedLossKeepsReferenceAndEditingToOnePercentStillWorks() {
     var input = reference(source("A"), 0);
     var saved = service.save(productId, input, WANG);

@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.entity.ProductProperty;
 import com.sanhua.marketingcost.entity.ThreeExpenseRate;
 import com.sanhua.marketingcost.service.CostBusinessRuleProvider;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
+import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
 import com.sanhua.marketingcost.service.NetLossRateQuery;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.costing.CostRunFeeSources;
@@ -84,7 +85,8 @@ public final class CostRunPublicInputPreparation {
     var departments = new ArrayList<CostRunFeeQuery.Department>();
     var manufacture = new ArrayList<CostRunFeeQuery.Manufacture>();
     var other = new ArrayList<CostRunFeeQuery.OtherExpense>();
-    var properties = new ArrayList<CostRunFeeQuery.Property>();
+    var propertyCodes = new ArrayList<List<CostRunFeeQuery.Property>>();
+    var propertyModels = new LinkedHashSet<CostRunFeeQuery.PropertyModel>();
     var rules = new ArrayList<CostRunFeeQuery.Rule>();
     var ruleMonths = new ArrayList<String>();
     var fallbackMonths = new LinkedHashMap<String, String>();
@@ -98,9 +100,9 @@ public final class CostRunPublicInputPreparation {
       manufacture.addAll(costing.manufactureRequests(product, request.materialCodes(), scope, materialFacts));
       other.add(new CostRunFeeQuery.OtherExpense(product));
       var master = materialFacts.one(new CostRunFeeQuery.Material(product, scope.organization()), MaterialMasterRaw.class);
-      String propertyCode = com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients
-          .lookupCode(product, master == null ? null : master.getBareCode());
-      properties.add(new CostRunFeeQuery.Property(propertyYear, propertyCode, scope.unit()));
+      propertyCodes.add(ProductPropertyCoefficients.isModelOnly(product, scope.model()) ? List.of()
+          : ProductPropertyCoefficients.lookupCodes(product, master == null ? null : master.getBareCode()).stream()
+              .map(code -> new CostRunFeeQuery.Property(propertyYear, code, scope.unit())).toList());
       String ruleMonth = StringUtils.hasText(scope.accountingMonth())
           ? CostPricingPeriodUtils.normalizePricingMonth(scope.accountingMonth())
           : fallbackMonths.computeIfAbsent(scope.unit(), periods::currentMonth);
@@ -116,15 +118,43 @@ public final class CostRunPublicInputPreparation {
     load(facts, manufacture, fees::readManufacture);
     loadThreeExpenseSelections(facts, dimensions);
     load(facts, other, fees::readOtherExpense);
-    load(facts, properties, fees::readProperty);
+    // 按优先级分批读取，只为上一级未命中的产品准备后备来源。
+    load(facts, propertyCodes.stream().filter(codes -> !codes.isEmpty()).map(List::getFirst).toList(), fees::readProperty);
+    var missingFinished = propertyCodes.stream()
+        .filter(codes -> codes.size() == 2 && facts.get(codes.getFirst()).isEmpty())
+        .map(List::getLast).filter(query -> !facts.containsKey(query)).toList();
+    load(facts, missingFinished, fees::readProperty);
+    var properties = new ArrayList<CostRunFeeQuery.Property>();
+    for (int i = 0; i < stable.size(); i++) {
+      var scope = dimensions.get(i);
+      var selected = propertyCodes.get(i).stream().filter(query -> !facts.get(query).isEmpty()).findFirst();
+      properties.add(selected.orElse(null));
+      if (selected.isEmpty() && StringUtils.hasText(scope.model()) && StringUtils.hasText(scope.unit())) {
+        propertyModels.add(new CostRunFeeQuery.PropertyModel(propertyYear, scope.model().trim(), scope.unit()));
+      }
+    }
+    load(facts, List.copyOf(propertyModels), fees::readPropertyModel);
     load(facts, rules, fees::readRule);
     var partial = new CostRunPreparedInputs.Catalog(facts);
     var propertyRules = new ArrayList<CostRunFeeQuery.PropertyRule>();
+    for (var query : propertyModels) {
+      for (var candidate : partial.require(query, ProductProperty.class)) {
+        if (!ProductPropertyCoefficients.qualifiesAsStandardByUsage(candidate)
+            && StringUtils.hasText(candidate.getProductAttr())) {
+          propertyRules.add(new CostRunFeeQuery.PropertyRule(query.year(), candidate.getProductAttr(), query.businessUnitType()));
+        }
+      }
+    }
     for (int i = 0; i < stable.size(); i++) {
       var context = stable.get(i).context(); var scope = dimensions.get(i);
-      var raw = partial.one(new CostRunFeeQuery.Material(context.getProductCode().trim(), scope.organization()), MaterialMasterRaw.class);
-      var property = partial.one(properties.get(i), ProductProperty.class);
-      if (property != null && StringUtils.hasText(property.getProductAttr()) && property.getPropertyYear() != null
+      var propertyQuery = properties.get(i);
+      var raw = propertyCodes.get(i).isEmpty() ? null : partial.one(
+          new CostRunFeeQuery.Material(context.getProductCode().trim(), scope.organization()), MaterialMasterRaw.class);
+      var property = propertyQuery == null ? null : partial.one(propertyQuery, ProductProperty.class);
+      var technical = context.getEffectiveTechnicalData();
+      if (ProductPropertyCoefficients.usesSupplementalClassification(property, technical)) {
+        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, technical.productProperty(), scope.unit()));
+      } else if (property != null && StringUtils.hasText(property.getProductAttr()) && property.getPropertyYear() != null
           && StringUtils.hasText(property.getBusinessUnitType())) {
         propertyRules.add(new CostRunFeeQuery.PropertyRule(property.getPropertyYear(), property.getProductAttr(), property.getBusinessUnitType()));
       } else if (property == null && raw != null && StringUtils.hasText(raw.getProductAttr())) {

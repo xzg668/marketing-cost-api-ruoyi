@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.*;
 /** Actual claim ownership and complete current/final technical captures, bounded by owner products. */
 @Mapper
 public interface MonthlySupplementalFixedPriceSourceMapper {
+  @Select("SELECT id FROM lp_quote_tech_product WHERE oa_form_item_id=#{item} AND accounting_month=#{month} AND active_flag=1")
+  Long activePriceProduct(@Param("item") long item,@Param("month") String month);
+
   record Ownership(String materialCode,long moduleId,long productId,long taskId,long quoteItemId,
       String productMaterialNo,String moduleType,String taskStatus,String moduleStatus,Long assigneeId,
       String assigneeName,Long sourceVersionId,String sourceVersionStatus,String businessUnit,String organization,
@@ -91,6 +94,8 @@ public interface MonthlySupplementalFixedPriceSourceMapper {
       <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> ORDER BY id</script>
     """)
   List<Flow> flows(@Param("ids") Collection<Long> ids);
+  @Select("<script>SELECT t.* FROM lp_quote_tech_task t JOIN lp_quote_tech_product p ON p.task_id=t.id WHERE t.source_system IN ('QUOTE_ADMIN_DIRECT','QUOTE_LOCAL_ADMIN_DIRECT') AND p.id IN <foreach collection='products' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
+  List<QuoteTechTask> directTasks(@Param("products") Collection<Long> products);
   record Submission(long flowId,long taskId,long recipientId,long submissionId,long versionId,String fingerprint) {
     public String basis(){return recipientId+":"+submissionId+":"+versionId+":"+fingerprint;}
   }
@@ -99,7 +104,7 @@ public interface MonthlySupplementalFixedPriceSourceMapper {
       s.technical_version_id version_id,s.content_fingerprint fingerprint
       FROM lp_quote_tech_task t JOIN lp_quote_tech_oa_recipient r ON r.task_id=t.id AND r.active_flag=1
       JOIN lp_quote_tech_submission s ON s.id=r.latest_submission_id
-      WHERE t.active_flag=1 AND r.todo_status IN ('SUBMITTED','DONE') AND s.submission_status IN ('SENT','APPROVED')
+      WHERE t.active_flag=1 AND r.todo_status IN ('SUBMITTED','DONE','RETURN_PENDING') AND s.submission_status IN ('SENT','APPROVED')
       AND t.oa_flow_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
       ORDER BY t.oa_flow_id,t.id,r.id</script>
     """)

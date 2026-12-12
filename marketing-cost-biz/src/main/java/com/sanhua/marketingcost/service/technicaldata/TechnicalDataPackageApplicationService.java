@@ -12,7 +12,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -97,7 +96,7 @@ public class TechnicalDataPackageApplicationService {
   public TechnicalDataPackageResponse save(Long productId, TechnicalDataPackageSaveRequest request, TechnicalDataActor actor) {
     if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
         || !request.getUnknownFields().isEmpty() || request.getItems() == null || request.getItems().size() > 500
-        || !Set.of("REFERENCE", "MANUAL", "UPLOAD").contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("包装请求不完整或包含未知字段");
+        || !TechnicalDataPackageRules.ENTRY_MODES.contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("包装请求不完整或包含未知字段");
     var scope = scope(productId, actor, request.getExpectedVersion());
     if (!Objects.equals(scope.product().getContentSchemaVersion(), 2) || !Objects.equals(scope.product().getActiveFlag(), 1)
         || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前包装模块未分派给本人或已送审");
@@ -114,10 +113,13 @@ public class TechnicalDataPackageApplicationService {
     repository.deleteAllPackageItemsIfDraft(draft.getId());
     if (!items.isEmpty() && repository.insertPackageItemsIfDraft(draft.getId(), items) != items.size()) throw conflict("包装草稿保存失败");
     draft.setPackagingJson(codec.packagingJson(packaging));
-    // 新包装成本由已确认价格计算；此处不复制旧的价格或金额。
+    // 子件计价采用当期价格，手填金额保存在本模块快照中。
     draft.setPackageTotalAmount(BigDecimal.ZERO); draft.setUpdatedBy(actor.userId());
     if (repository.updateDraftVersion(draft, draft.getRowVersion(), now) != 1) throw conflict("包装草稿已变化，请刷新后保存");
-    var module = scope.module(); module.setEntryMode(request.getEntryMode()); module.setCurrentVersionId(draft.getId());
+    boolean directAmount = TechnicalDataPackageRules.isDirectAmount(packaging);
+    var module = scope.module();
+    module.setEntryMode(directAmount ? "MANUAL" : request.getEntryMode());
+    module.setCurrentVersionId(draft.getId());
     module.setModuleStatus(issues.isEmpty() ? "READY" : "EDITING");
     module.setReferenceSourceType(evidence == null ? null : "U9_BOM");
     module.setReferenceSourceId(evidence == null ? null : evidence.parentNodeId().toString());
@@ -126,7 +128,8 @@ public class TechnicalDataPackageApplicationService {
     module.setReferenceSnapshotJson(evidence == null ? null : codec.packagingJson(packaging));
     module.setReferencedAt(evidence == null ? null : now);
     module.setLastValidationCode(issues.isEmpty() ? "PACKAGE_VERIFIED" : "PACKAGE_INCOMPLETE");
-    module.setLastValidationMessage(issues.isEmpty() ? "包装母件底数及子件用量已核实" : String.join("；", issues));
+    module.setLastValidationMessage(!issues.isEmpty() ? String.join("；", issues)
+        : directAmount ? "每件产品的包装费用已填写" : "包装母件底数及子件用量已核实");
     if (repository.updateModule(module, module.getRowVersion(), now) != 1) throw conflict("包装模块已变化，请刷新后保存");
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
     if (repository.updateProductPointers(scope.product(), request.getExpectedVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后保存");
@@ -214,9 +217,9 @@ public class TechnicalDataPackageApplicationService {
   public List<String> validateCurrent(QuoteTechProduct product, QuoteTechDataVersion version) {
     var packaging = codec.packaging(version); var items = repository.findPackageItems(version.getId());
     var issues = new ArrayList<>(TechnicalDataPackageRules.validate(packaging, items));
-    if (!issues.isEmpty()) return issues;
+    if (!issues.isEmpty() || TechnicalDataPackageRules.isDirectAmount(packaging)) return issues;
     var task = repository.findTask(product.getTaskId()).orElseThrow();
-    var cache = new HashMap<Long, Source>();
+    var currentByReferenceProduct = new HashMap<String, List<Source>>();
     if (reuse.unchanged(product, version, "PACKAGE")) return List.copyOf(issues);
     try {
       var reference = "REFERENCE".equals(packaging.entryMode()) && packaging.source() != null
@@ -229,10 +232,13 @@ public class TechnicalDataPackageApplicationService {
             reference.requireChild(evidence.parentNodeId(), evidence.sourceNodeId(), evidence.sourceFingerprint());
             continue;
           }
-          var source = cache.computeIfAbsent(evidence.parentNodeId(), id -> sources.require(task, product, id, evidence.sourceFingerprint()));
-          if (!source.evidence().fingerprint().equals(evidence.sourceFingerprint())
-              || source.children().stream().noneMatch(child -> Objects.equals(child.sourceNodeId(), evidence.sourceNodeId())
-                  && Objects.equals(child.materialNo(), item.getComponentMaterialNo()) && Objects.equals(child.unit(), item.getOriginalUnit()))) issues.add("包装子件来源已变化，请重新查询");
+          var current = currentByReferenceProduct.computeIfAbsent(evidence.sourceTopProductCode(),
+              code -> sources.forProduct(task, product, code));
+          long matchingChildren = current.stream().flatMap(source -> source.children().stream()).filter(child ->
+              Objects.equals(child.path(), evidence.sourcePath()) && Objects.equals(child.materialNo(), item.getComponentMaterialNo())
+                  && Objects.equals(child.unit(), item.getOriginalUnit()) && child.quantity() != null && evidence.sourceQuantity() != null
+                  && child.quantity().compareTo(evidence.sourceQuantity()) == 0).count();
+          if (matchingChildren != 1) issues.add("包装子件来源已变化，请重新查询");
         } else if ("MATERIAL_MASTER".equals(evidence.kind())) {
           var material = sources.requireMaterial(task, item.getComponentMaterialNo());
           if (!Objects.equals(item.getOriginalUnit(), text(material.getUnit(), 32, "料品档案单位", true))) {
@@ -286,9 +292,20 @@ public class TechnicalDataPackageApplicationService {
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataPackageSaveRequest request) {
     if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>500
-        || !Set.of("REFERENCE", "MANUAL", "UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("包装请求不完整或包含未知字段");
+        || !TechnicalDataPackageRules.ENTRY_MODES.contains(Objects.toString(request.getEntryMode(),""))) throw invalid("包装请求不完整或包含未知字段");
+    if (TechnicalDataPackageRules.DIRECT_AMOUNT.equals(request.getEntryMode())) {
+      if (request.getReferenceParentNodeId() != null || request.getReferenceFingerprint() != null
+          || request.getParentBaseQuantity() != null || !request.getItems().isEmpty()) {
+        throw invalid("直接填写只需填写包装费用");
+      }
+      var packaging = new Packaging(null, null, null, null, null, null, request.getEntryMode(),
+          null, null, null, request.getDirectAmount());
+      var issues = TechnicalDataPackageRules.validate(packaging, List.of());
+      if (!issues.isEmpty()) throw invalid(String.join("；", issues));
+      return new Prepared(packaging, List.of(), List.of());
+    }
+    if (request.getDirectAmount() != null) throw invalid("按子件计价时不能同时填写包装费用");
     var scope=new Scope(task,product,null);
-    Long productId=product.getId();
     BigDecimal parentBaseQuantity = TechnicalDataPackageRules.quantity(request.getParentBaseQuantity(), "母件底数", true);
     boolean reference = "REFERENCE".equals(request.getEntryMode());
     var referenceBinding = reference ? referenceBinding(scope, request) : null;

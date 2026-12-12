@@ -259,9 +259,9 @@ class QuotePriceTypeRecognitionServiceImplTest {
     when(bomCostingRowMapper.selectQuoteCostingSnapshot("OA-001", 10L, "FIN-001", "2026-06"))
         .thenReturn(List.of(parent));
     when(itemClassifier.classify(any())).thenReturn(List.of(makePlan(parent)));
-    when(makePartPriceGenerationService.previewStructureByOa(
-            "OA-001", "COMMERCIAL", "2026-06"))
-        .thenReturn(List.of(makeCalcRow()));
+    when(makePartPriceGenerationService.previewStructureForRows(
+            List.of(parent), "COMMERCIAL", "2026-06"))
+        .thenReturn(java.util.Map.of(parent,List.of(makeCalcRow())));
 
     priceKinds.put("SCRAP-1", "LINKED");
     org.mockito.Mockito.doAnswer(call ->
@@ -288,7 +288,7 @@ class QuotePriceTypeRecognitionServiceImplTest {
     assertThat(response.getRows().get(0).getChildren()).extracting("drawingNo")
         .containsExactly("RAW-DRAWING", null);
     verify(makePartPriceGenerationService)
-        .previewStructureByOa("OA-001", "COMMERCIAL", "2026-06");
+        .previewStructureForRows(List.of(parent), "COMMERCIAL", "2026-06");
     assertThat(response.getSummary().getMakePartCount()).isEqualTo(1);
     assertThat(response.getSummary().getMissingSourceCount()).isEqualTo(1);
   }
@@ -308,7 +308,7 @@ class QuotePriceTypeRecognitionServiceImplTest {
         .thenReturn(List.of(makePlan(parent), normalPlan(ring)));
     when(bomCostingRowSubRefMapper.selectSpecialRollupChildren(List.of(305L)))
         .thenReturn(List.of(rollupRef(305L, "301220046", "软磁不锈钢棒", "0.00786000")));
-    when(makePartScrapMappingService.listMappings("301220046", "COMMERCIAL"))
+    when(makePartScrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301220046"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrapRef("301220046", "301990752", "废软磁不锈铁沫")));
 
     priceKinds.put("301990752", "LINKED");
@@ -326,7 +326,7 @@ class QuotePriceTypeRecognitionServiceImplTest {
     assertThat(response.getRows().get(1).getMaterialCode()).isEqualTo("203240247");
     assertThat(response.getRows().get(1).getObjectType()).isEqualTo("NORMAL");
     verify(makePartPriceGenerationService, never())
-        .previewStructureByOa(anyString(), anyString(), anyString());
+        .previewStructureForRows(org.mockito.ArgumentMatchers.anyList(), anyString(), anyString());
   }
 
   @Test
@@ -344,7 +344,7 @@ class QuotePriceTypeRecognitionServiceImplTest {
             List.of(
                 rollupRef(307L, "301260124", "不锈钢板", "0.0053", "0.0106"),
                 rollupRef(307L, "301260124", "不锈钢板", "0.0053", "0.0106")));
-    when(makePartScrapMappingService.listMappings("301260124", "COMMERCIAL"))
+    when(makePartScrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301260124"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of());
     priceKinds.put("301260124", "LINKED");
 

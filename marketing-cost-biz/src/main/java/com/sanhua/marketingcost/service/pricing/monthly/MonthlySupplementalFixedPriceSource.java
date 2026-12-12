@@ -13,6 +13,7 @@ import com.sanhua.marketingcost.service.technicaldata.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity;
 import java.math.BigDecimal;
 import java.util.*;
 import org.springframework.stereotype.Component;
@@ -26,7 +27,7 @@ public final class MonthlySupplementalFixedPriceSource {
   public record Approval(Ownership original,VersionIdentity effective,VersionIdentity personal,Flow flow,String confirmationBasisHash) {}
   public record FixedSource(PriceFixedItem selected,PriceItem declaration,Approval approval,MaterialMasterRaw currentMaterial) {}
   public record Snapshot(int snapshotSchema,String sourceKind,FixedSource source,String unit,String currency,TaxBasis taxBasis) {}
-  private record ProductCapture(List<QuoteTechModule> modules,Map<Long,QuoteTechDataVersion> versions,
+  private record ProductCapture(QuoteTechTask task,List<QuoteTechModule> modules,Map<Long,QuoteTechDataVersion> versions,
       Map<Long,List<QuoteTechPackageItem>> packages,Map<Long,List<QuoteTechAuxItem>> auxiliary,
       Map<Long,List<QuoteTechSalaryItem>> salary) {}
   private record ApprovalKey(TechnicalDataSharedModuleRepository.Owner owner,Integer taskActive,Integer productActive,
@@ -57,9 +58,16 @@ public final class MonthlySupplementalFixedPriceSource {
     var byCode=new TreeMap<String,List<MonthlyPriceRequest>>();requests.forEach(request->byCode.computeIfAbsent(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim(request.materialCode(),request.family().specification(),request.priceOrgCode(),context.businessUnitType(),request.family().unit(),request.family().currency()),ignored->new ArrayList<>()).add(request));
     var capturedProducts=new HashMap<Long,ProductCapture>();var capturedFlows=new HashMap<Long,Flow>();
     var capturedBasis=new HashMap<Long,String>();var approvalCache=new HashMap<ApprovalKey,Approved>();
+    Long ownProduct=rows.activePriceProduct(context.oaFormItemId(),context.month().toString());
     for(var batch:batches(byCode.keySet())) {
+      var lookup=new TreeSet<String>(batch);
+      for (var code:batch) for(var request:byCode.get(code)) {
+        var f=request.family();
+        lookup.add(TechnicalDataPriceIdentity.effective(code,request.priceOrgCode(),context.businessUnitType(),f.unit(),f.currency()));
+        if(ownProduct!=null) lookup.add(TechnicalDataPriceIdentity.personal(ownProduct,code,request.priceOrgCode(),context.businessUnitType(),f.unit(),f.currency()));
+      }
       var owners=new LinkedHashMap<String,Ownership>();
-      rows.owners(context.businessUnitType(),batch).forEach(owner->{if(owners.putIfAbsent(owner.materialCode(),owner)!=null)throw new MonthlyPriceProblem(Failure.INVALID_INPUT,"Duplicate technical price claim");});
+      rows.owners(context.businessUnitType(),lookup).forEach(owner->{if(owners.putIfAbsent(owner.materialCode(),owner)!=null)throw new MonthlyPriceProblem(Failure.INVALID_INPUT,"Duplicate technical price claim");});
       var requiredProducts=new TreeSet<Long>();owners.values().forEach(owner->{if(!capturedProducts.containsKey(owner.productId()))requiredProducts.add(owner.productId());});
       for(var products:batches(requiredProducts))capture(products,owners.values(),capturedProducts);
       var requiredFlows=new TreeSet<Long>();owners.values().forEach(owner->{if(owner.flowId()!=null && !capturedBasis.containsKey(owner.flowId()))requiredFlows.add(owner.flowId());});
@@ -77,12 +85,17 @@ public final class MonthlySupplementalFixedPriceSource {
       var organizations=new TreeSet<String>();batch.forEach(code->byCode.get(code).forEach(request->organizations.add(request.priceOrgCode())));
       for(String organization:organizations) {
         var found=new HashMap<String,List<MaterialMasterRaw>>();
-        if(!owners.isEmpty())rows.materials(MaterialOrganization.fromPriceOrgCode(organization).getCode(),owners.keySet())
+        if(!owners.isEmpty())rows.materials(MaterialOrganization.fromPriceOrgCode(organization).getCode(),batch)
             .forEach(row->found.computeIfAbsent(row.getRequestedMaterialCode(),ignored->new ArrayList<>()).add(row.reference()));
         masterByOrganization.put(organization,found);
       }
       for(String code:batch)for(var request:byCode.get(code))try {
-        var owner=owners.get(code);
+        var f=request.family(); var bu=context.businessUnitType(); var org=request.priceOrgCode();
+        var owner=owners.get(TechnicalDataPriceIdentity.effective(code,org,bu,f.unit(),f.currency()));
+        if(owner==null) owner=owners.get(code);
+        var local=ownProduct==null?null:owners.get(TechnicalDataPriceIdentity.personal(ownProduct,code,org,bu,f.unit(),f.currency()));
+        if(local!=null && (owner==null || !TechnicalDataSubmissionState.submitted(owner.moduleStatus())
+            || owner.effectiveVersionId()==null || !org.equals(owner.claimOrganization()) || !f.unit().equals(owner.unit()))) owner=local;
         if(owner==null){problems.put(request,new Problem(Failure.MISSING,"当前料号没有技术补录办理来源"));continue;}
         // Supplemental declarations are untaxed. The other legacy tax probe is inapplicable,
         // rather than an invalid declaration that could conceal this quote's editable draft gap.
@@ -108,11 +121,19 @@ public final class MonthlySupplementalFixedPriceSource {
           problems.put(request,new Problem(Failure.MISSING,"缺少有效价格，待分派技术员补录"));continue;
         }
         var key=new ApprovalKey(owner.owner(),owner.taskActive(),owner.productActive(),owner.productStatus(),owner.effectiveVersionId(),owner.originalFormId(),owner.flowId(),request.priceOrgCode());
-        var approved=approvalCache.computeIfAbsent(key,ignored->approve(context,currentForm,request,owner,capturedProducts.get(owner.productId()),capturedFlows.get(owner.flowId()),capturedBasis.get(owner.flowId())));
+        var selectedOwner=owner;
+        var approved=approvalCache.computeIfAbsent(key,ignored->approve(context,currentForm,request,selectedOwner,capturedProducts.get(selectedOwner.productId()),capturedFlows.get(selectedOwner.flowId()),capturedBasis.get(selectedOwner.flowId())));
+        if(approved.error()!=null && local!=null && local!=owner && (approved.error().reason()==Failure.MISSING || approved.error().reason()==Failure.WAITING)) {
+          owner=local;
+          approved=approve(context,currentForm,request,local,capturedProducts.get(local.productId()),capturedFlows.get(local.flowId()),capturedBasis.get(local.flowId()));
+        }
         if(approved.error()!=null){
           problems.put(request,approved.error());continue;
         }
-        var fixedRows=fixed.getOrDefault(owner.sourceVersionId(),List.of()).stream().filter(row->request.matchesBomMaterialCode(row.getMaterialCode()) && request.matchesSpecification(row.getSpecModel())).filter(row->Objects.equals(row.getTechnicalVersionId(),owner.sourceVersionId()) && "AVAILABLE".equals(row.getTechnicalPublicationStatus())).toList();
+        var versionId=owner.sourceVersionId();
+        boolean ownScope=Objects.equals(owner.productId(),ownProduct) && Objects.equals(owner.quoteItemId(),context.oaFormItemId())
+            && Objects.equals(owner.originalFormId(),currentForm) && context.month().toString().equals(owner.originalMonth());
+        var fixedRows=fixed.getOrDefault(versionId,List.of()).stream().filter(row->request.matchesBomMaterialCode(row.getMaterialCode()) && request.matchesSpecification(row.getSpecModel())).filter(row->Objects.equals(row.getTechnicalVersionId(),versionId) && ("AVAILABLE".equals(row.getTechnicalPublicationStatus()) || ownScope && "QUOTE_ONLY".equals(row.getTechnicalPublicationStatus()))).toList();
         if(fixedRows.size()>1)throw new IllegalArgumentException("同一最终补录料号存在多个已可用固定价");
         if(fixedRows.isEmpty()){problems.put(request,new Problem(Failure.MISSING,"没有最终有效补录固定价；联动价从财务导入的联动价格表读取"));continue;}
         var row=fixedRows.getFirst();String itemKey=row.getTechnicalItemKey();
@@ -161,7 +182,7 @@ public final class MonthlySupplementalFixedPriceSource {
   private Approved approve(Context context,Long form,MonthlyPriceRequest request,Ownership owner,ProductCapture data,Flow flow,String basis) {
     try {
       var readContext=new QuoteBomReadContext(form,context.oaFormItemId(),context.oaNo(),context.month().toString(),context.businessUnitType(),context.productCode(),null,null,null,request.priceOrgCode(),MaterialOrganization.fromPriceOrgCode(request.priceOrgCode()).getCode(),context.priceAsOfTime().toLocalDate(),context.priceAsOfTime());
-      var captured=new TechnicalDataCostingSources.Captured(owner.task(),owner.product(),data.versions(),data.modules(),data.packages(),data.auxiliary(),data.salary(),flow,basis);
+      var captured=new TechnicalDataCostingSources.Captured(data.task(),owner.product(),data.versions(),data.modules(),data.packages(),data.auxiliary(),data.salary(),flow,basis);
       var qualified=approvals.requireCapturedSource(readContext,owner.owner(),captured);
       var personal=data.versions().get(owner.sourceVersionId());
       var proof=new ApprovalBasis(VersionIdentity.of(qualified.version()),VersionIdentity.of(personal),flow,basis==null?null:json.canonicalHash(basis));
@@ -175,6 +196,8 @@ public final class MonthlySupplementalFixedPriceSource {
           && TechnicalDataSubmissionState.submitted(owner.sourceVersionStatus());
       if("TECH_DATA_TASK_NOT_SUBMITTED".equals(blocked.errorCode()) && !submitted)
         return new Approved(null,Map.of(),Map.of(),new Problem(Failure.MISSING,"未提交技术补录不参与取价"));
+      if (!Objects.equals(form,owner.originalFormId()) && "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED".equals(blocked.errorCode()))
+        return new Approved(null,Map.of(),Map.of(),new Problem(Failure.MISSING,"其他报价的补录价尚未确认生效，本单可独立补价"));
       var waiting=Set.of("TECH_DATA_TASK_NOT_SUBMITTED","TECH_DATA_FINANCE_CONFIRMATION_REQUIRED").contains(blocked.errorCode());
       return new Approved(null,Map.of(),Map.of(),new Problem(waiting?Failure.WAITING:Failure.INVALID_INPUT,blocked.getMessage()));
     }catch(IllegalArgumentException | IllegalStateException | NullPointerException invalid) {
@@ -231,6 +254,7 @@ public final class MonthlySupplementalFixedPriceSource {
       rows.salary(capturedIds).forEach(row->addDetail(salaryRows,row.getVersionId(),row));
     }
     var header=new HashMap<Long,Ownership>();owners.forEach(owner->header.putIfAbsent(owner.productId(),owner));
+    var direct=new HashMap<Long,QuoteTechTask>();rows.directTasks(products).forEach(task->direct.put(task.getId(),task));
     for(Long product:products) {
       var roster=moduleRows.getOrDefault(product,List.of());var ids=new HashSet<Long>();
       roster.stream().map(QuoteTechModule::getCurrentVersionId).filter(Objects::nonNull).forEach(ids::add);
@@ -238,7 +262,7 @@ public final class MonthlySupplementalFixedPriceSource {
       var versions=new HashMap<Long,QuoteTechDataVersion>();var packages=new HashMap<Long,List<QuoteTechPackageItem>>();
       var auxiliary=new HashMap<Long,List<QuoteTechAuxItem>>();var salary=new HashMap<Long,List<QuoteTechSalaryItem>>();
       for(Long id:ids)if(versionRows.containsKey(id)){versions.put(id,versionRows.get(id));packages.put(id,packageRows.get(id));auxiliary.put(id,auxiliaryRows.get(id));salary.put(id,salaryRows.get(id));}
-      result.put(product,new ProductCapture(roster,versions,packages,auxiliary,salary));
+      result.put(product,new ProductCapture(direct.getOrDefault(header.get(product).taskId(),header.get(product).task()),roster,versions,packages,auxiliary,salary));
     }
   }
   private static <T> Map<Long,List<T>> emptyDetails(Collection<Long> ids,Class<T> type) {

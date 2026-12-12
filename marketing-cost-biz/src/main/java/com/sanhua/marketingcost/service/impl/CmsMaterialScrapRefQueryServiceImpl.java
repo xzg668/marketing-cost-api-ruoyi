@@ -23,13 +23,13 @@ public class CmsMaterialScrapRefQueryServiceImpl implements CmsMaterialScrapRefQ
   }
 
   @Override
-  public CmsMaterialScrapRefPageResponse<MaterialScrapRef> pageCurrent(
+  public CmsMaterialScrapRefPageResponse<MaterialScrapRef> pageAtMonth(
       String materialCode,
       String scrapCode,
       String keyword,
       int current,
       int size,
-      String businessUnitType) {
+      String businessUnitType, String month) {
     QueryWrapper<MaterialScrapRef> query =
         currentQuery(materialCode, scrapCode, businessUnitType)
             .and(
@@ -43,7 +43,8 @@ public class CmsMaterialScrapRefQueryServiceImpl implements CmsMaterialScrapRefQ
             .orderByAsc("scrap_code")
             .orderByDesc("id");
     Page<MaterialScrapRef> page =
-        materialScrapRefMapper.selectPage(new Page<>(pageNo(current), pageSize(size)), query);
+        materialScrapRefMapper.effectivePage(new Page<>(pageNo(current), pageSize(size)),
+            com.sanhua.marketingcost.util.CostPricingPeriodUtils.normalizePricingMonth(month), businessUnitType, query);
     return new CmsMaterialScrapRefPageResponse<>(page.getTotal(), page.getRecords());
   }
 

@@ -25,6 +25,7 @@ import com.sanhua.marketingcost.service.MakePartScrapMappingService;
 import com.sanhua.marketingcost.service.MakePartSourceDataService;
 import com.sanhua.marketingcost.service.MakePartWeightService;
 import com.sanhua.marketingcost.service.PricePrepareScenarioContext;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs;
 import com.sanhua.marketingcost.service.scrap.ScrapPriceCalculationEvidence;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPreparationPrice;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec;
@@ -214,18 +215,29 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     String normalizedOaNo = trim(oaNo);
     String normalizedBusinessUnit = trim(businessUnitType);
     String pricingPeriod = pricingPeriod(period);
+    var parents = scopedManufacturedParents(normalizedOaNo, normalizedBusinessUnit, pricingPeriod, null);
+    var rows = previewStructureForRows(parents, normalizedBusinessUnit, pricingPeriod);
+    return parents.stream().flatMap(parent -> rows.get(parent).stream()).toList();
+  }
+
+  @Override
+  public Map<BomCostingRow, List<MakePartPriceCalcRow>> previewStructureForRows(
+      List<BomCostingRow> parents, String businessUnitType, String period) {
+    String normalizedBusinessUnit = trim(businessUnitType);
+    String pricingPeriod = pricingPeriod(period);
     LocalDate quoteDate = priceAsOfTime(pricingPeriod, null).toLocalDate();
-    List<BomCostingRow> parents =
-        scopedManufacturedParents(normalizedOaNo, normalizedBusinessUnit, pricingPeriod, null);
-    Map<Long, List<BomCostingRowSubRef>> rollupChildrenByRowId = loadSpecialRollupChildren(parents);
-    List<MakePartPriceCalcRow> previewRows = new ArrayList<>();
+    var rollupChildrenByRowId = loadSpecialRollupChildren(parents);
+    var read = new TechnicalManufacturingInputs.Read();
+    var result = new java.util.IdentityHashMap<BomCostingRow, List<MakePartPriceCalcRow>>();
     for (BomCostingRow parent : parents) {
-      String parentCode = trim(parent.getMaterialCode());
-      List<BomU9Source> children = childrenForParent(parent, quoteDate, rollupChildrenByRowId);
+      if (result.containsKey(parent)) continue;
+      var previewRows = new ArrayList<MakePartPriceCalcRow>();
+      result.put(parent, previewRows);
+      var children = childrenForParent(parent, quoteDate, rollupChildrenByRowId, null, read);
       for (BomU9Source child : children == null ? List.<BomU9Source>of() : children) {
         String childCode = trim(child.getChildMaterialNo());
         List<MaterialScrapRef> scraps =
-            scrapMappingService.listMappings(childCode, normalizedBusinessUnit);
+            scrapMappingService.listMappings(childCode, normalizedBusinessUnit, pricingPeriod);
         if (scraps == null || scraps.isEmpty()) {
           MakePartPriceCalcRow row = previewStructureRow(parent, child, normalizedBusinessUnit);
           NoScrapConfirmResponse noScrap =
@@ -249,7 +261,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
         }
       }
     }
-    return previewRows;
+    return result;
   }
 
   @Override
@@ -556,7 +568,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       MakePartGenerationPlan plan) {
     MakePartProcessTypeResult processType = processTypePolicy.resolve(child.getStockUnit());
     var technical = plan.scenarioContext==null || plan.scenarioContext.technicalInput()==null
-        ? manufacturingInputs.forParent(parent):manufacturingInputs.forParent(parent,plan.scenarioContext.technicalInput());
+        ? manufacturingInputs.forParentInPlan(parent, plan.read) : manufacturingInputs.forParent(parent,plan.scenarioContext.technicalInput());
     MakePartWeightResult weight;
     if (technical != null
         && technical.material().rawMaterialNo().equals(child.getChildMaterialNo())) {
@@ -672,7 +684,9 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
         row.setRemark(appendRemark(row.getRemark(), savedNoScrap ? "本单技术补录确认无废料" : noScrapRemark(noScrapConfirmation)));
         return List.of(row);
       }
-      row.setStatus(firstNonOk(processType.getStatus(), weight.getStatus(), priceSourceError(rawPrice, "RAW")));
+      String weightStatus = weight.isBlockedByMissingScrapMapping()
+          ? MakePartPriceCalculator.STATUS_MISSING_SCRAP_MAPPING : weight.getStatus();
+      row.setStatus(firstNonOk(processType.getStatus(), weightStatus, priceSourceError(rawPrice, "RAW")));
       if (!StringUtils.hasText(row.getStatus())) {
         row.setStatus(MakePartPriceCalculator.STATUS_MISSING_SCRAP_MAPPING);
       }
@@ -902,10 +916,9 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       LocalDate quoteDate,
       LocalDateTime priceAsOfTime,
       PricePrepareScenarioContext scenarioContext) {
-    MakePartGenerationPlan plan = new MakePartGenerationPlan();
+    MakePartGenerationPlan plan = new MakePartGenerationPlan(scenarioContext);
     plan.period = period;
     plan.priceAsOfTime = priceAsOfTime;
-    plan.scenarioContext = scenarioContext;
     if (parents == null || parents.isEmpty()) {
       return plan;
     }
@@ -913,12 +926,12 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     for (BomCostingRow parent : parents) {
       String parentCode = trim(parent.getMaterialCode());
       List<BomU9Source> children = childrenForParent(parent, quoteDate, rollupChildrenByRowId,
-          scenarioContext==null?null:scenarioContext.technicalInput());
+          scenarioContext==null?null:scenarioContext.technicalInput(), plan.read);
       plan.childrenByParent.put(parent, children == null ? List.of() : children);
       for (BomU9Source child : plan.children(parent)) {
         String childCode = trim(child.getChildMaterialNo());
         List<MaterialScrapRef> scraps =
-            scrapMappingService.listMappings(childCode, businessUnitType);
+            scrapMappingService.listMappings(childCode, businessUnitType, period);
         plan.scrapsByChild.put(childCode, scraps == null ? List.of() : scraps);
 
       }
@@ -930,20 +943,15 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
    * 普通制造件继续使用 U9 的全部直接子项；特殊上卷父件只允许第三步已冻结的命中子件进入 原材料/废料计算。U9 仍用于补齐库存单位、规格和 BOM 版本等重量计算字段，冻结快照则决定
    * “哪些子件参与计算”以及本次采用的父件用量。
    */
-  private List<BomU9Source> childrenForParent(
-      BomCostingRow parent,
-      LocalDate quoteDate,
-      Map<Long, List<BomCostingRowSubRef>> rollupChildrenByRowId) {
-    return childrenForParent(parent,quoteDate,rollupChildrenByRowId,null);
-  }
   private List<BomU9Source> childrenForParent(BomCostingRow parent,LocalDate quoteDate,
       Map<Long,List<BomCostingRowSubRef>> rollupChildrenByRowId,
-      com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput input) {
+      com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput input,
+      TechnicalManufacturingInputs.Read read) {
     String parentCode = parent == null ? null : trim(parent.getMaterialCode());
     if (parentCode == null) {
       return List.of();
     }
-    var completeChildren = input==null?manufacturingInputs.completeBomChildren(parent)
+    var completeChildren = input==null?manufacturingInputs.completeBomChildrenInPlan(parent, read)
         :manufacturingInputs.completeBomChildren(parent,input);
     if (completeChildren != null) return completeChildren;
     // DRAWING: 是图库节点的内部核算身份，不能作为 U9 料号查询。
@@ -954,7 +962,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
                 parentCode, quoteDate, parent.getPriceOrgCode());
     List<BomU9Source> normalizedChildren = u9Children == null ? List.of() : u9Children;
     if (normalizedChildren.isEmpty()) {
-      var materialInput = input==null?manufacturingInputs.forParent(parent):manufacturingInputs.forParent(parent,input);
+      var materialInput = input==null?manufacturingInputs.forParentInPlan(parent, read):manufacturingInputs.forParent(parent,input);
       if (materialInput != null) {
         var material = materialInput.material();
         var child = new BomU9Source();
@@ -1170,7 +1178,13 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
   private static class MakePartGenerationPlan {
     private String period;
     private LocalDateTime priceAsOfTime;
-    private PricePrepareScenarioContext scenarioContext;
+    private final PricePrepareScenarioContext scenarioContext;
+    private final TechnicalManufacturingInputs.Read read;
+
+    private MakePartGenerationPlan(PricePrepareScenarioContext scenario) {
+      scenarioContext = scenario;
+      read = scenario == null ? new TechnicalManufacturingInputs.Read() : scenario.manufacturingRead();
+    }
     private final Map<BomCostingRow, List<BomU9Source>> childrenByParent = new LinkedHashMap<>();
     private final Map<String, List<MaterialScrapRef>> scrapsByChild = new LinkedHashMap<>();
 

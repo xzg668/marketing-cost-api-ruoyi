@@ -38,10 +38,15 @@ public class TechnicalDataAuxiliarySourceQuery {
   }
 
   public TechnicalDataAuxiliaryCmsSource require(QuoteTechTask task, QuoteTechProduct product, String code, String fingerprint) {
-    var source = read(task, product, code);
-    if (source.items().isEmpty()) throw new IllegalArgumentException("参考成品在本年度、本业务单元及核算月份没有可用辅料科目");
+    var source = current(task, product, code);
     if (!Objects.equals(source.fingerprint(), fingerprint)) throw new TechnicalDataTaskException(
         TechnicalDataTaskErrorCode.VERSION_CONFLICT, "CMS 辅料来源已变化，请重新查询；本次输入仍保留");
+    return source;
+  }
+
+  TechnicalDataAuxiliaryCmsSource current(QuoteTechTask task, QuoteTechProduct product, String code) {
+    var source = read(task, product, code);
+    if (source.items().isEmpty()) throw new IllegalArgumentException("参考成品在本年度、本业务单元及核算月份没有可用辅料科目");
     for (var item : source.items()) {
       if (item.subjectCode() == null || item.subjectCode().isBlank() || item.subjectName() == null || item.subjectName().isBlank()) {
         throw new IllegalArgumentException("CMS 辅料来源缺少科目编码或名称，请先核实公共资料");

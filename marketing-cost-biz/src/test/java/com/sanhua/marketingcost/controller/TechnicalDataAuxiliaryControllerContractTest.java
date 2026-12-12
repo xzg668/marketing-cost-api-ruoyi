@@ -19,7 +19,7 @@ class TechnicalDataAuxiliaryControllerContractTest {
     var type = TechnicalDataAuxiliaryController.class;
     assertThat(type.getMethod("get", Long.class, Long.class).getAnnotation(PreAuthorize.class).value()).contains("ingest:quote:cost-run:execute");
     assertThat(type.getMethod("file", Long.class, Long.class).getAnnotation(PreAuthorize.class).value()).contains("technical:data:task:list");
-    assertThat(type.getMethod("preview", Long.class, MultipartFile.class).getAnnotation(PreAuthorize.class).value())
+    assertThat(type.getMethod("preview", Long.class, MultipartFile.class, boolean.class).getAnnotation(PreAuthorize.class).value())
         .contains("technical:data:task:edit", "ingest:quote:cost-run:execute");
     assertThat(type.getDeclaredMethods()).noneMatch(method -> method.getName().equals("delete") || method.getName().equals("applyReference"));
   }

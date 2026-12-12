@@ -92,7 +92,7 @@ class MakePartWeightServiceImplTest {
         mock(MakePartChildNetWeightMapper.class), mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("201502283", "431.9"), raw("201502460", childTheoreticalNet)));
-    when(mappings.listMappings("201502460", "COMMERCIAL"))
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("201502460"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990218")));
     when(products.selectList(any()))
         .thenReturn(List.of(byproduct("301990218", "0.3489", "千克")));
@@ -126,7 +126,7 @@ class MakePartWeightServiceImplTest {
         mock(MakePartChildNetWeightMapper.class), mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "431.9"), raw("C", "999")));
-    when(mappings.listMappings("C", "COMMERCIAL")).thenReturn(List.of(scrap("S")));
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
     when(products.selectList(any())).thenReturn(List.of(byproduct("S", "348.9", "g")));
     var bom = child("C", quantity); bom.setStockUnit(unit);
     var result = service.resolveWeights("P", bom, process, "2026-11",
@@ -157,7 +157,7 @@ class MakePartWeightServiceImplTest {
     var service = new MakePartWeightServiceImpl(rawMapper, netMapper, mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "431.9"), raw("C", "999")));
-    when(mappings.listMappings("C", "COMMERCIAL")).thenReturn(List.of(scrap("S")));
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
     when(products.selectList(any())).thenReturn(List.of(byproduct("S", "10", "g")));
     var bom = child("C", "1"); bom.setStockUnit("只");
     var missing = service.resolveWeights("P", bom, "毛坯加工", "2026-11",
@@ -193,7 +193,7 @@ class MakePartWeightServiceImplTest {
             mapper, childWeightMapper, scrapMappingService, byproductMapper);
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("PLATE")))
         .thenReturn(List.of(raw("1053000301690", "5.553"), raw("301070047", "")));
-    when(scrapMappingService.listMappings("301070047", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301070047"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990315")));
     when(byproductMapper.selectList(any()))
         .thenReturn(List.of(byproduct("301990315", "0.0006", "千克")));
@@ -322,9 +322,9 @@ class MakePartWeightServiceImplTest {
             mapper, childWeightMapper, scrapMappingService, byproductMapper);
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("PLATE")))
         .thenReturn(List.of(raw("1053000301687", "45.896")));
-    when(scrapMappingService.listMappings("301240299", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301240299"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990044")));
-    when(scrapMappingService.listMappings("301070047", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301070047"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990315")));
     when(byproductMapper.selectList(any()))
         .thenReturn(
@@ -367,7 +367,7 @@ class MakePartWeightServiceImplTest {
             mapper, childWeightMapper, scrapMappingService, byproductMapper);
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P-001", "")));
-    when(scrapMappingService.listMappings("RAW-001", "COMMERCIAL"))
+    when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-001"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("SCRAP-001")));
     when(byproductMapper.selectList(any()))
         .thenReturn(List.of(byproduct("SCRAP-001", "0.025", "千克")));
@@ -422,7 +422,7 @@ class MakePartWeightServiceImplTest {
     // 多子料即使旧父子配置存在，有效副产品也必须优先。
     when(netMapper.selectEffective(any(), any(), any(), any(), any()))
         .thenReturn(childNetWeight("20.1"));
-    when(mappings.listMappings("301200309", "COMMERCIAL"))
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("301200309"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990044")));
     when(products.selectList(any()))
         .thenReturn(List.of(byproduct("301990044", quantity, unit)));
@@ -459,7 +459,7 @@ class MakePartWeightServiceImplTest {
         mock(MakePartChildNetWeightMapper.class), mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "20.016"), raw("C", "22.20653")));
-    when(mappings.listMappings("C", "COMMERCIAL")).thenReturn(List.of(scrap("S")));
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
     when(products.selectList(any())).thenReturn(List.of(byproduct("S", output, unit)));
     var result = service.resolveWeights("P", child("C", "0.02220653"), process,
         "2026-11", LocalDate.of(2026, 11, 9), "COMMERCIAL", false);
@@ -479,7 +479,7 @@ class MakePartWeightServiceImplTest {
         mock(MakePartChildNetWeightMapper.class), mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "20.016"), raw("C", "22.20653")));
-    when(mappings.listMappings("C", "COMMERCIAL")).thenReturn(List.of(scrap("S")));
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
     when(products.selectList(any())).thenReturn(List.of(byproduct("S", output, unit)));
     var result = service.resolveWeights("P", child("C", "0.02220653"), process,
         "2026-11", LocalDate.of(2026, 11, 9), "COMMERCIAL", false);
@@ -499,7 +499,7 @@ class MakePartWeightServiceImplTest {
         mock(MakePartChildNetWeightMapper.class), mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("203240172", "20.016"), raw("301200309", "22.20653")));
-    when(mappings.listMappings("301200309", "COMMERCIAL"))
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("301200309"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(mappingMissing ? List.of() : List.of(scrap("301990444")));
     when(products.selectList(any()))
         .thenReturn(List.of(byproduct("301990044", "0.00250753", "千克")));
@@ -518,7 +518,7 @@ class MakePartWeightServiceImplTest {
         mock(MakePartChildNetWeightMapper.class), mappings, products);
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "20.016")));
-    when(mappings.listMappings("C", "COMMERCIAL")).thenReturn(List.of(scrap("S")));
+    when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
     when(products.selectList(any())).thenReturn(List.of(
         byproduct("S", "0.0025", "kg"), byproduct("S", "0.001", "kg")));
     var result = service.resolveWeights("P", child("C", "0.02220653"), "原材料加工",

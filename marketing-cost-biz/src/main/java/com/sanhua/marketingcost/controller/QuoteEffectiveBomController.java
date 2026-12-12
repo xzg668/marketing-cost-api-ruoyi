@@ -48,6 +48,21 @@ public class QuoteEffectiveBomController {
     }
   }
 
+  @PreAuthorize("@ss.hasPermi('ingest:quote:list')")
+  @PostMapping("/drawing-purchase-removal")
+  public CommonResult<QuoteEffectiveBomResponse> removeDrawingPurchase(
+      @PathVariable("oaNo") String oaNo, @PathVariable("oaFormItemId") Long itemId,
+      @RequestBody DrawingPurchaseRemoval request) {
+    try {
+      return CommonResult.success(service.removeDrawingPurchase(oaNo, itemId,
+          request.sourcePath(), request.expectedVariantHash()));
+    } catch (QuoteEffectiveBomQueryException | IllegalArgumentException exception) {
+      return errorMapper.map(exception);
+    }
+  }
+
+  public record DrawingPurchaseRemoval(String sourcePath, String expectedVariantHash) {}
+
   @PreAuthorize("@ss.hasAnyPermi('quote:costing:bom:alternative-select')")
   @PostMapping("/rebuild")
   public CommonResult<QuoteEffectiveBomResponse> rebuildPreview(

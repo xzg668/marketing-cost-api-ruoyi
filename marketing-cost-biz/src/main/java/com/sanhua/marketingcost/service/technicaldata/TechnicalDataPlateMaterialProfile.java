@@ -56,13 +56,7 @@ public class TechnicalDataPlateMaterialProfile {
     PlateMaterialSnapshot saved = codec.plateMaterial(draft);
     if (saved == null) return List.of("板片材质尚未确认，请重新保存产品信息");
     Decision current = resolver.resolve(context(product));
-    if (!current.revision().equals(saved.revision())) return List.of(changed().getMessage());
-    try {
-      var expected = selected(current, saved.material() == null ? null : saved.material().value());
-      return expected.equals(saved) ? List.of() : List.of("板片材质或来源与当前判定不一致，请重新保存产品信息");
-    } catch (TechnicalDataTaskException failure) {
-      return List.of(failure.getMessage());
-    }
+    return matchesDecision(saved, current) ? List.of() : List.of(changed().getMessage());
   }
 
   public TechnicalDataPlateMaterialResponse view(QuoteTechDataVersion version, Decision current) {
@@ -77,7 +71,20 @@ public class TechnicalDataPlateMaterialProfile {
       case HIDDEN -> null;
     };
     return new TechnicalDataPlateMaterialResponse(current.mode(), value, current.source(), current.revision(),
-        saved, saved != null && !Objects.equals(saved.revision(), current.revision()), false);
+        saved, saved != null && !matchesDecision(saved, current), false);
+  }
+
+  private boolean matchesDecision(PlateMaterialSnapshot saved, Decision current) {
+    var before = saved.source();
+    var now = current.source();
+    if (saved.mode() != current.mode() || !Objects.equals(before.businessUnitType(), now.businessUnitType())
+        || !Objects.equals(before.normalizedModel(), now.normalizedModel())
+        || !Objects.equals(before.materialOrganizationCode(), now.materialOrganizationCode())) return false;
+    return switch (current.mode()) {
+      case CONFIG_LOCKED -> saved.material() == current.value();
+      case MANUAL_REQUIRED -> saved.material() != null;
+      case HIDDEN -> saved.material() == null;
+    };
   }
 
   public TechnicalDataPlateMaterialResponse savedView(QuoteTechDataVersion version) {

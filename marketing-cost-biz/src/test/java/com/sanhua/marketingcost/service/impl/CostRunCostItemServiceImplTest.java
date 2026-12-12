@@ -290,9 +290,27 @@ class CostRunCostItemServiceImplTest {
     var departmentMapper = (DepartmentFundRateMapper)
         org.springframework.test.util.ReflectionTestUtils.getField(svc, "departmentFundRateMapper");
     when(departmentMapper.selectOne(any())).thenReturn(departmentRate("0", "1"));
+    var original = context.getEffectiveTechnicalData();
+    var manualAuxiliary = List.of(new EffectiveTechnicalDataInput.AuxiliaryLine(
+        9010L, 1, null, null, "辅料合计（直接填写）", null, null, null, null, new BigDecimal("0.317")));
+    context.setEffectiveTechnicalData(new EffectiveTechnicalDataInput(
+        original.productId(), original.versionId(), original.versionNo(), original.accountingMonth(),
+        original.sourceType(), original.contentFingerprint(), original.retrievedAt(),
+        original.packageRequired(), original.auxiliaryRequired(), original.salaryRequired(),
+        original.packageTotalAmount(), new BigDecimal("0.317"), original.salaryTotalAmount(),
+        original.packageItems(), manualAuxiliary, original.salaryItems(), original.productFees(), original.netLossRate()));
+    var withManualAuxiliary = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(),
+        Set.of(formItem.getMaterialNo()), context, null, false, ignored -> {});
+    assertThat(withManualAuxiliary).filteredOn(row -> row.getCostCode().startsWith("AUX_"))
+        .singleElement().satisfies(row -> {
+          assertThat(row.getAmount()).isEqualByComparingTo("0.317");
+          assertThat(row.getCostName()).isEqualTo("辅料合计（直接填写）");
+          assertThat(row.getSourceId()).isEqualTo(9010L);
+        });
+    assertThat(findItem(withManualAuxiliary, "MATERIAL").getAmount()).isEqualByComparingTo("3.817");
+    context.setEffectiveTechnicalData(original);
     var withoutFees = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(),
         Set.of(formItem.getMaterialNo()), context, null, false, ignored -> {});
-    var original = context.getEffectiveTechnicalData();
     context.setEffectiveTechnicalData(new EffectiveTechnicalDataInput(
         original.productId(), original.versionId(), original.versionNo(), original.accountingMonth(),
         original.sourceType(), original.contentFingerprint(), original.retrievedAt(),
@@ -1255,6 +1273,27 @@ class CostRunCostItemServiceImplTest {
     assertThat(result.coefficient()).isEqualByComparingTo("1.3500");
     assertThat(result.remark()).contains("产品属性来源=lp_product_property", "属性=定制品", "规则年度=2026");
     verify(lookup).findProductProperty("P-ANNUAL", 2026, "COMMERCIAL");
+  }
+
+  @Test
+  void approvedStandardClassificationSuppliesMissingClassificationUntilPublicTableHasOne() {
+    var lookup = mock(CostRunCacheLookupService.class);
+    var raw = mock(MaterialMasterRawMapper.class);
+    when(raw.selectActiveProductAttr("P", "COMMERCIAL")).thenReturn("标准品");
+    var property = new ProductProperty(); property.setProductAttr("OEM"); property.setCoefficient(BigDecimal.ONE);
+    when(lookup.findProductProperty("P", 2026, "COMMERCIAL")).thenReturn(property);
+    when(lookup.findProductPropertyCoefficient("非标品", 2026, "COMMERCIAL")).thenReturn(new BigDecimal("1.05"));
+    var source = new com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.ModuleSource("PROFILE",1L,22L,22L,"accepted",true);
+    var input = new com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput(1L,22L,1,"2026-12","TECH","accepted",
+        null,false,false,false,null,null,null,List.of(),List.of(),List.of(),null,null,"非标品",List.of(source),List.of());
+    var svc = buildWithLookupAndRawMapper(lookup, raw);
+    var result = svc.lookupProductCoefficient("P", "COMMERCIAL", 2026, "COMMERCIAL", input);
+    assertThat(result.coefficient()).isEqualByComparingTo("1.05");
+    assertThat(result.technicalVersionId()).isEqualTo(22L);
+    property.setProductAttr("标准品"); property.setPropertyYear(2026); property.setBusinessUnitType("COMMERCIAL");
+    var publicResult = svc.lookupProductCoefficient("P", "COMMERCIAL", 2026, "COMMERCIAL", input);
+    assertThat(publicResult.coefficient()).isEqualByComparingTo("1");
+    assertThat(publicResult.technicalVersionId()).isNull();
   }
 
   @Test
