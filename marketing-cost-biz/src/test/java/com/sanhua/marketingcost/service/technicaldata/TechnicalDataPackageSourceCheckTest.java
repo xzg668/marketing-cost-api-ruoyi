@@ -91,7 +91,7 @@ class TechnicalDataPackageSourceCheckTest {
   }
 
   @Test void sharedDrawingUsesOriginalQuoteItemAndMonthForPackageAssessment() {
-    when(shared.find("PRODUCT", 2L, "DRAWING_BOM")).thenReturn(owner("COMMERCIAL", "210", 90L, "2026-08"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("DRAWING_BOM"))).thenReturn(owner("COMMERCIAL", "210", 90L, "2026-08"));
     verifiedPackage(90L, "2026-08");
     var result = check.check(context, TechnicalDataAvailability.MISSING);
     assertThat(result.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
@@ -101,7 +101,7 @@ class TechnicalDataPackageSourceCheckTest {
   }
 
   @Test void sameQuoteItemInAnotherMonthStillUsesOriginalDrawingMonth() {
-    when(shared.find("PRODUCT", 2L, "DRAWING_BOM")).thenReturn(owner("COMMERCIAL", "210", 2L, "2026-08"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("DRAWING_BOM"))).thenReturn(owner("COMMERCIAL", "210", 2L, "2026-08"));
     verifiedPackage(2L, "2026-08");
     assertThat(check.check(context, TechnicalDataAvailability.MISSING).availability())
         .isEqualTo(TechnicalDataAvailability.AVAILABLE);
@@ -111,7 +111,7 @@ class TechnicalDataPackageSourceCheckTest {
   @Test void sharedDrawingCannotCrossBusinessUnitOrPriceOrganization() {
     for (var owner : List.of(owner("HOUSEHOLD", "210", 90L, "2026-09"),
         owner("COMMERCIAL", "220", 90L, "2026-09"))) {
-      when(shared.find("PRODUCT", 2L, "DRAWING_BOM")).thenReturn(owner);
+      when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("DRAWING_BOM"))).thenReturn(owner);
       var result = check.check(context, TechnicalDataAvailability.MISSING);
       assertThat(result.availability()).isEqualTo(TechnicalDataAvailability.ERROR);
       assertThat(result.reason()).contains("组织与本报价不一致");
@@ -120,7 +120,7 @@ class TechnicalDataPackageSourceCheckTest {
   }
 
   @Test void failedSharedLookupIsAnErrorAndNeverFallsBackToCurrentDrawing() {
-    when(shared.find("PRODUCT", 2L, "DRAWING_BOM")).thenThrow(new IllegalStateException("database failed"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("DRAWING_BOM"))).thenThrow(new IllegalStateException("database failed"));
     assertThat(check.check(context, TechnicalDataAvailability.MISSING).availability())
         .isEqualTo(TechnicalDataAvailability.ERROR);
     verifyNoInteractions(drawings, details, materials);

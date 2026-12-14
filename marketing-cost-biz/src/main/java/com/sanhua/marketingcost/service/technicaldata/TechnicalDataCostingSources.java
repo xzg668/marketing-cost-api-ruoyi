@@ -126,12 +126,14 @@ public class TechnicalDataCostingSources {
     String original = com.sanhua.marketingcost.util.QuoteProductIdentityUtils.resolveCostingCode(item);
     // 仅型号报价选定 U9 料号后，本行已分派的草稿仍以报价行标识保存。
     if (QuoteModelBomProducts.modelOnly(item) && !Objects.equals(original, context.productCode())) {
-      var own = shared.find(null, context.oaFormItemId(), type);
+      var own = shared.find(new TechnicalDataSharedModules.Scope(null, context.oaFormItemId(),
+          context.businessUnitType(), context.priceOrgCode(), context.accountingMonth()), type);
       if (own != null && own.quoteItemId() == context.oaFormItemId() && Objects.equals(own.accountingMonth(), context.accountingMonth())
           && Objects.equals(own.organization(), context.priceOrgCode()) && Objects.equals(own.businessUnit(), context.businessUnitType())) return own;
     }
     String code = Objects.equals(original, context.productCode()) ? item.getMaterialNo() : context.productCode();
-    return shared.find(code, context.oaFormItemId(), type);
+    return shared.find(new TechnicalDataSharedModules.Scope(code, context.oaFormItemId(),
+          context.businessUnitType(), context.priceOrgCode(), context.accountingMonth()), type);
   }
 
   @Transactional
@@ -271,7 +273,8 @@ public class TechnicalDataCostingSources {
     var owner = materialSource(item, context, "DRAWING_BOM");
     if (owner == null || Objects.equals(owner.quoteItemId(), itemId)
         && Objects.equals(owner.accountingMonth(), month)) return null;
-    return requireSource(context, owner);
+    var source = requireSource(context, owner);
+    return content.technicalBom(source.version()) == null ? source : null;
   }
 
   QuoteBomReadContext context(Long itemId, String month) {

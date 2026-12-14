@@ -13,24 +13,44 @@ public class TechnicalBomSavedSourceQuery {
   private final TechnicalDataTaskRepository tasks;
   private final TechnicalDataVersionContentCodec codec;
   private final OaMessageCodec json;
+  private final TechnicalDataSharedModules shared;
+  private final TechnicalBomAbsenceQuery absence;
   public TechnicalBomSavedSourceQuery(QuoteTechnicalDataRepository repository,TechnicalDataTaskRepository tasks,
-      TechnicalDataVersionContentCodec codec,OaMessageCodec json) { this.repository=repository; this.tasks=tasks; this.codec=codec; this.json=json; }
+      TechnicalDataVersionContentCodec codec,OaMessageCodec json,TechnicalDataSharedModules shared,TechnicalBomAbsenceQuery absence) {
+    this.repository=repository; this.tasks=tasks; this.codec=codec; this.json=json;
+    this.shared=shared; this.absence=absence;
+  }
   public record Saved(QuoteTechTask task,QuoteTechProduct product,QuoteTechModule module,QuoteTechDataVersion version,
       TechnicalBomContent bom,String fingerprint) {}
   public Saved read(QuoteBomReadContext context) {
-    var product=repository.findActiveProduct(context.oaFormItemId(),context.accountingMonth()).orElse(null);
+    var scope=TechnicalDataSharedModules.Scope.of(context);
+    var owner=shared.find(scope,"DRAWING_BOM");
+    boolean foreign=owner!=null && !scope.current(owner);
+    // 跨报价只读已生效来源，原草稿和未送审版本仅供原产品核实。
+    var product=foreign ? repository.findProduct(owner.productId()).orElseThrow()
+        : repository.findActiveProduct(context.oaFormItemId(),context.accountingMonth()).orElse(null);
     if(product==null) return null;
     var module=tasks.findModules(product.getId()).stream().filter(row->"DRAWING_BOM".equals(row.getModuleType())).findFirst().orElse(null);
     if(module==null||module.getCurrentVersionId()==null) return null;
     var version=repository.findVersion(module.getCurrentVersionId()).orElseThrow(()->new IllegalStateException("BOM补录版本不存在"));
     var bom=codec.technicalBom(version); if(bom==null) return null;
     var task=repository.findTask(product.getTaskId()).orElseThrow();
+    if(foreign) {
+      if(!Objects.equals(module.getId(),owner.moduleId())||!Objects.equals(owner.versionId(),version.getId())
+          || !TechnicalDataSubmissionState.submitted(version.getVersionStatus())
+          || !Objects.equals(product.getOaFormItemId(),owner.quoteItemId())
+          || !Objects.equals(task.getId(),owner.taskId()) || !scope.material().equals(product.getMaterialNo().trim())) {
+        throw new IllegalStateException("完整BOM与生效资料归属不一致");
+      }
+      if(!absence.read(context).allowsEntry()) return null;
+    } else if(!Objects.equals(task.getOaFormId(),context.oaFormId())||!Objects.equals(task.getOaNo(),context.oaNo())) {
+      throw new IllegalStateException("完整BOM不属于本次报价产品、月份或组织");
+    }
     if(!Objects.equals(version.getProductId(),product.getId())||!Integer.valueOf(1).equals(task.getActiveFlag())
-        ||!Objects.equals(task.getOaFormId(),context.oaFormId())||!Objects.equals(task.getOaNo(),context.oaNo())
         ||!Objects.equals(task.getBusinessUnitType(),context.businessUnitType())||!Objects.equals(task.getApplicableOrgCode(),context.priceOrgCode())
-        ||bom.scope()==null||!Objects.equals(bom.scope().oaNo(),context.oaNo())
-        ||!Objects.equals(bom.scope().businessUnit(),context.businessUnitType())||!Objects.equals(bom.scope().oaFormItemId(),context.oaFormItemId())
-        ||!Objects.equals(bom.scope().accountingMonth(),context.accountingMonth())||!Objects.equals(bom.scope().priceOrgCode(),context.priceOrgCode())
+        ||bom.scope()==null||!Objects.equals(bom.scope().oaNo(),task.getOaNo())
+        ||!Objects.equals(bom.scope().businessUnit(),context.businessUnitType())||!Objects.equals(bom.scope().oaFormItemId(),product.getOaFormItemId())
+        ||!Objects.equals(bom.scope().accountingMonth(),product.getAccountingMonth())||!Objects.equals(bom.scope().priceOrgCode(),context.priceOrgCode())
         ||!Objects.equals(bom.scope().materialOrgCode(),context.materialOrganizationCode())||!Objects.equals(bom.scope().costingProductCode(),context.productCode()))
       throw new IllegalStateException("完整BOM不属于本次报价产品、月份或组织");
     if(!Set.of("READY","RETURNED","FROZEN","SUBMITTED","APPROVED").contains(module.getModuleStatus())

@@ -253,7 +253,7 @@ public class ProductPropertyServiceImpl implements ProductPropertyService {
   private void decorateWithRules(List<ProductProperty> records, String bu) {
     Map<Integer, Map<String, BigDecimal>> rulesByYear = new HashMap<>();
     for (ProductProperty row : records) {
-      BigDecimal rate = ProductPropertyCoefficients.qualifiesAsStandardByUsage(row)
+      BigDecimal rate = ProductPropertyCoefficients.fixedAtOne(row)
           ? BigDecimal.ZERO
           : rulesByYear.computeIfAbsent(row.getPropertyYear(), year -> ruleMap(year, bu))
               .get(row.getProductAttr());

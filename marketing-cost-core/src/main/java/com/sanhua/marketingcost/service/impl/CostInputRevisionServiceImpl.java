@@ -324,12 +324,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "makePartWeightPolicy", "U9_BOM_WEIGHT_SINGLE_OR_CMS_MATCH_V6");
     append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
-    if (!com.sanhua.marketingcost.util.QuoteProductIdentityUtils.hasFormalMaterialNo(item)
-        && org.springframework.util.StringUtils.hasText(item.getSunlModel())) {
-      append(canonical, "productPropertyModelPolicy", "ANNUAL_MODEL_COEFFICIENT_V1");
-    } else {
-      appendPropertyFallbackRevision(canonical, form, item);
-    }
+    appendPropertyRevisions(canonical, form, item);
     appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
@@ -439,37 +434,55 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     return sha256(canonical.toString());
   }
 
+  // 与核算一致，先裸品、后成品，只有两个料号都缺行时才读取同型号记录。
   static final String PROPERTY_FALLBACK_SQL = """
-      SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM lp_product_property
-          WHERE business_unit_type=? AND property_year=? AND product_code=?)
-        AND (EXISTS (SELECT 1 FROM lp_product_property
-          WHERE business_unit_type=? AND property_year=? AND product_code=?)
-          OR EXISTS (SELECT 1 FROM lp_product_property
-          WHERE business_unit_type=? AND property_year=? AND product_model=?))
+      WITH by_code AS (
+        SELECT 0 AS priority, business_division, product_name, product_model, product_code
+          FROM lp_product_property WHERE business_unit_type=? AND property_year=? AND product_code=?
+        UNION ALL
+        SELECT 1, business_division, product_name, product_model, product_code
+          FROM lp_product_property WHERE business_unit_type=? AND property_year=? AND product_code=?
+      )
+      SELECT * FROM by_code WHERE priority=(SELECT MIN(priority) FROM by_code)
+      UNION ALL
+      SELECT 2, business_division, product_name, product_model, product_code FROM lp_product_property
+        WHERE business_unit_type=? AND property_year=? AND product_model=? AND NOT EXISTS (SELECT 1 FROM by_code)
       """;
 
-  // 仅新增匹配路径可能生效的产品需要在下次核算时放弃旧结果复用。
-  private void appendPropertyFallbackRevision(StringBuilder canonical, OaForm form, OaFormItem item) {
-    if (propertyMaterials == null || !StringUtils.hasText(item.getMaterialNo())) return;
+  private void appendPropertyRevisions(StringBuilder canonical, OaForm form, OaFormItem item) {
+    String model = StringUtils.hasText(item.getSunlModel()) ? item.getSunlModel().trim() : null;
+    boolean modelOnly = !com.sanhua.marketingcost.util.QuoteProductIdentityUtils.hasFormalMaterialNo(item) && model != null;
+    if (modelOnly) append(canonical, "productPropertyModelPolicy", "ANNUAL_MODEL_COEFFICIENT_V1");
+    String product = !modelOnly && StringUtils.hasText(item.getMaterialNo()) ? item.getMaterialNo().trim() : null;
     String unit = StringUtils.hasText(item.getBusinessUnitType()) ? item.getBusinessUnitType() : form.getBusinessUnitType();
-    if (!StringUtils.hasText(unit)) return;
-    String product = item.getMaterialNo().trim();
     String org;
     try {
       org = MaterialOrganization.quoteDataForQuoteProduct(form.getProcessCode(), form.getOaNo(),
-          item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), product).materialOrganizationCode();
+          item.getBusinessUnitType(), item.getProductName(), model, product).materialOrganizationCode();
     } catch (IllegalArgumentException missingOrganization) {
-      // 与净损失率一致，缺失组织时交由核算入口校验。
+      // 缺失组织时交由核算入口校验。
       return;
     }
-    var codes = ProductPropertyCoefficients.lookupCodes(product, propertyMaterials.selectActiveBareCode(product, org));
-    String model = StringUtils.hasText(item.getSunlModel()) ? item.getSunlModel().trim() : null;
-    if (codes.size() == 1 && model == null) return;
-    int year = java.time.Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
-    if (!jdbcTemplate.queryForList(PROPERTY_FALLBACK_SQL, unit, year, codes.getFirst(),
-        unit, year, product, unit, year, model).isEmpty()) {
-      append(canonical, "productPropertyFallback", List.of("BARE_FINISHED_MODEL_V1", year, codes.getFirst()));
+    boolean plate = ProductPropertyCoefficients.isPlateOrganization(org);
+    if (propertyMaterials != null && StringUtils.hasText(unit) && (product != null || model != null)) {
+      if (!plate && product != null && !StringUtils.hasText(item.getProductName())) {
+        var names = propertyMaterials.selectActiveNamesForQuoteOrganization(product).stream()
+            .filter(StringUtils::hasText).map(String::trim).distinct().toList();
+        plate = names.size() == 1 && MaterialOrganization.isPlateProduct(names.getFirst(), model, product);
+        if (plate) org = MaterialOrganization.PLATE.getCode();
+      }
+      String first = product == null ? null : ProductPropertyCoefficients.lookupCodes(
+          product, propertyMaterials.selectActiveBareCode(product, org)).getFirst();
+      int year = java.time.Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+      var matches = jdbcTemplate.queryForList(PROPERTY_FALLBACK_SQL, unit, year, first, unit, year, product, unit, year, model);
+      if (product != null && !matches.isEmpty() && ((Number) valueIgnoreCase(matches.getFirst(), "priority")).intValue() > 0) {
+        append(canonical, "productPropertyFallback", List.of("BARE_FINISHED_MODEL_V1", year, first));
+      }
+      plate |= matches.stream().anyMatch(row -> ProductPropertyCoefficients.isPlate(
+          (String) valueIgnoreCase(row, "business_division"), (String) valueIgnoreCase(row, "product_name"),
+          (String) valueIgnoreCase(row, "product_model"), (String) valueIgnoreCase(row, "product_code")));
     }
+    if (plate) append(canonical, "plateProductPropertyPolicy", "PLATE_FIXED_ONE_V1");
   }
 
   private void appendBomNetLossRevision(StringBuilder canonical, OaForm form, OaFormItem item, String month) {

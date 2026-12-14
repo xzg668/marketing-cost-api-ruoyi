@@ -168,7 +168,8 @@ public class TechnicalDataBomPreviewService {
       if(issues.isEmpty()) issues.add(new Issue(null,"BOM_NOT_READY","当前BOM尚未确认或下级未齐，请先核实已有明细"));
       return result(scope,State.WAITING,source,null,List.of(),confirmed,issues);
     }
-    var currentMaterials=new ArrayList<>(materialInputs.materialItems(visible));
+    var savedInputs=materialInputs.bomInputs(visible);
+    var currentMaterials=new ArrayList<>(savedInputs.items());
     var packageFact=packagingSources.checkRows(c,rows,"CURRENT_BOM:"+json.dataFingerprint(rows.stream()
         .map(row->Arrays.asList(row.getMaterialCode(),row.getParentCode(),row.getPath(),row.getQtyPerParent(),row.getPriceOrgCode())).toList()));
     boolean existingPackage=packageFact.availability()==TechnicalDataAvailability.AVAILABLE;
@@ -183,11 +184,16 @@ public class TechnicalDataBomPreviewService {
     current.modules().stream().filter(module->applicable.contains(module.type()) && module.state()!=State.INPUT_COMPLETE)
         .forEach(module->issues.add(new Issue(module.type().name(),module.reasonCode(),module.message())));
     if(existingPackage) currentMaterials.removeIf(line->"PACKAGE".equals(line.moduleType()));
-    if(!existingPackage && current.packaging()!=null && current.packaging().issues().isEmpty())
-      currentMaterials.addAll(materialInputs.packageMaterials(current.packaging().content(),current.packaging().items(),0L));
+    var directPackage=existingPackage ? null : savedInputs.directPackageAmount();
+    if(!existingPackage && current.packaging()!=null && current.packaging().issues().isEmpty()) {
+      var packaging=current.packaging().content();
+      currentMaterials.removeIf(line -> "PACKAGE".equals(line.moduleType()));
+      directPackage=TechnicalDataPackageRules.isDirectAmount(packaging) ? packaging.directAmount() : null;
+      currentMaterials.addAll(materialInputs.packageMaterials(packaging,current.packaging().items(),0L));
+    }
     if(applicable.contains(TechnicalDataModuleType.SOLDER) && current.solder()!=null && current.solder().issues().isEmpty())
       currentMaterials.addAll(materialInputs.solderMaterials(current.solder().content(),0L));
-    rows=contributions.merge(rows,currentMaterials);
+    rows=contributions.merge(rows,new TechnicalBomContributions.Inputs(currentMaterials,directPackage));
     Map<String,TechnicalManufacturingInputs.Input> manufacture;
     if (complete!=null) manufacture=new LinkedHashMap<>(completeInputs.read(complete,0L));
     else if (!drawingDetails.isEmpty() && visible.containsKey("MANUFACTURING"))

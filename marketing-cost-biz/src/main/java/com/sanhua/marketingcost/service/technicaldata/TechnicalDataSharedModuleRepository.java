@@ -1,10 +1,11 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModules.Scope;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-/** 唯一办理来源的持久化。占用和业务写入使用调用方同一事务。 */
+/** 本单办理中的版本与跨单可用版本分开查询。历史占用记录不能代表资料已生效。 */
 @Repository
 public class TechnicalDataSharedModuleRepository {
   public record Owner(long moduleId, long productId, long taskId, long quoteItemId,
@@ -46,51 +47,33 @@ public class TechnicalDataSharedModuleRepository {
         """, this::owner, quoteItemId, month, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES));
   }
 
-  public boolean isRequestedFeeClaim(long moduleId) {
-    return Boolean.TRUE.equals(jdbc.queryForObject("""
-        SELECT EXISTS(SELECT 1 FROM lp_quote_tech_module
-          WHERE id=? AND module_type='PROFILE' AND requirement_reason_code=?)
-        """, Boolean.class, moduleId, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES));
+  private static final String ACTIVE_MODULE = """
+      WHERE p.content_schema_version=2 AND p.active_flag=1 AND t.active_flag=1
+        AND t.task_status<>'CANCELLED' AND m.module_type=?
+        AND COALESCE(m.requirement_reason_code,'')<>'JJB_PRODUCT_FEES_REQUESTED'
+      """;
+
+  public List<Owner> working(Scope scope, String type) {
+    return jdbc.query(OWNER_SELECT + ACTIVE_MODULE + """
+        AND p.oa_form_item_id=? AND p.accounting_month=?
+        AND BINARY COALESCE(TRIM(p.material_no),'')=BINARY ?
+        AND (m.assignee_user_id IS NOT NULL OR m.current_version_id IS NOT NULL)
+        """, this::owner, type, scope.itemId(), scope.month(), scope.material());
   }
 
-  public Owner find(String identity, String type) {
-    return one(jdbc.query(OWNER_SELECT + """
-        JOIN lp_quote_tech_shared_module s ON s.owner_module_id=m.id
-        WHERE s.product_identity=? AND s.module_type=?
-          AND COALESCE(m.requirement_reason_code,'')<>'JJB_PRODUCT_FEES_REQUESTED'
-        """, this::owner, identity, type));
-  }
-
-  public long lockOrInsert(String identity, String type, long moduleId) {
-    jdbc.update("""
-        INSERT INTO lp_quote_tech_shared_module(product_identity,module_type,owner_module_id) VALUES(?,?,?)
-        ON DUPLICATE KEY UPDATE owner_module_id=lp_quote_tech_shared_module.owner_module_id
-        """, identity, type, moduleId);
-    return jdbc.queryForObject("""
-        SELECT owner_module_id FROM lp_quote_tech_shared_module
-        WHERE product_identity=? AND module_type=? FOR UPDATE
-        """, Long.class, identity, type);
-  }
-
-  /** 检出上线前已存在的重复办理，不能靠插入顺序选中一个历史来源。 */
-  public List<Owner> existing(String identity, String type) {
+  public List<Owner> submitted(Scope scope, String type) {
     return jdbc.query(OWNER_SELECT + """
-        WHERE p.content_schema_version=2 AND t.task_status<>'CANCELLED' AND m.module_type=?
-          AND COALESCE(m.requirement_reason_code,'')<>'JJB_PRODUCT_FEES_REQUESTED'
-          AND (m.assignee_user_id IS NOT NULL OR m.current_version_id IS NOT NULL)
-          AND BINARY CASE WHEN NULLIF(TRIM(p.material_no),'') IS NULL THEN CONCAT('QUOTE_LINE:',p.oa_form_item_id)
-                   ELSE CONCAT('MATERIAL:',TRIM(p.material_no)) END = BINARY ?
-        ORDER BY m.id
-        """, this::owner, type, identity);
-  }
-
-  public void transfer(String identity, String type, long expectedOwner, long nextOwner) {
-    if (jdbc.update("""
-        UPDATE lp_quote_tech_shared_module SET owner_module_id=?,updated_at=NOW(6)
-        WHERE product_identity=? AND module_type=? AND owner_module_id=?
-        """, nextOwner, identity, type, expectedOwner) != 1) {
-      throw new IllegalStateException("唯一补录来源已变化，请重新检查");
-    }
+        JOIN lp_quote_tech_data_version ev ON ev.id=p.effective_version_id AND ev.product_id=p.id
+        LEFT JOIN lp_oa_technical_flow f ON f.id=t.oa_flow_id AND f.oa_form_id=t.oa_form_id
+        """ + ACTIVE_MODULE + """
+        AND BINARY TRIM(p.material_no)=BINARY ? AND t.business_unit_type=? AND t.applicable_org_code=?
+        AND t.task_status IN ('SUBMITTED','APPROVED') AND p.product_status IN ('SUBMITTED','APPROVED')
+        AND m.module_status IN ('SUBMITTED','APPROVED') AND v.product_id=p.id
+        AND v.version_status IN ('SUBMITTED','APPROVED') AND ev.version_status IN ('SUBMITTED','APPROVED')
+        AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_module pending
+          WHERE pending.product_id=p.id AND pending.required_flag=1 AND pending.module_status NOT IN ('SUBMITTED','APPROVED'))
+        ORDER BY COALESCE(f.finance_confirmed_at, t.submitted_at, p.effective_at), m.id
+        """, this::owner, type, scope.material(), scope.businessUnit(), scope.organization());
   }
 
   private Owner one(List<Owner> values) { return values.isEmpty() ? null : values.getFirst(); }

@@ -48,6 +48,7 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
   @MockBean private com.sanhua.marketingcost.service.quotebom.CurrentU9BomGateway u9;
 
   @MockBean private com.sanhua.marketingcost.service.NetLossRateQuery netLoss;
+  @org.springframework.boot.test.mock.mockito.SpyBean private TechnicalBomAbsenceQuery entry;
   @MockBean private TechnicalDataPackageSourceCheck packaging;
   @MockBean private com.sanhua.marketingcost.service.PricePrepareService pricePreparation;
   @Autowired private com.sanhua.marketingcost.mapper.MaterialMasterRawMapper materials;
@@ -176,8 +177,10 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     assertThat(product.sourceSnapshotJson()).contains("TEN_THOUSAND_PIECES");
   }
 
-  @Test void savedProfileIsSharedWhileAdminCanStillFillOtherModules() {
-    var ids = products(2);
+  @Test void independentQuoteCanSaveItsOwnProfileWhileAnotherQuoteHasADraft() {
+    org.mockito.Mockito.doReturn(new TechnicalBomAbsenceQuery.Result("MISSING", "NO_MATCHED_DRAWING", "无图库"))
+        .when(entry).read(org.mockito.Mockito.any());
+    var ids = List.of(products(1).getFirst(), products(1).getFirst());
     String material = jdbc.queryForObject("SELECT material_no FROM oa_form_item WHERE id=?", String.class, ids.getFirst());
     jdbc.update("UPDATE oa_form_item SET material_no=? WHERE id=?", material, ids.getLast());
     jdbc.update("UPDATE lp_quote_costing_workspace SET product_code=? WHERE oa_form_item_id=?", material, ids.getLast());
@@ -190,9 +193,8 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     sources.recheck(ids.getLast(), "2026-09");
     var consumer = service.startAdminEntry(ids.getLast(), "2026-09", ADMIN).products().getFirst();
     assertThat(consumer.modules()).filteredOn(row -> "PROFILE".equals(row.moduleType())).singleElement().satisfies(row -> {
-      assertThat(row.required()).isFalse();
-      assertThat(row.requirementReasonCode()).isEqualTo("SHARED_MODULE_SAVED");
-      assertThat(row.sourceReference()).startsWith("TECH_SHARED:");
+      assertThat(row.required()).isTrue();
+      assertThat(row.requirementReasonCode()).doesNotStartWith("SHARED_MODULE_");
       assertThat(row.currentVersionId()).isNull();
     });
     assertThat(consumer.modules()).filteredOn(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataModuleResponse::required)
@@ -204,7 +206,16 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
           assertThat(row.required()).isFalse();
           assertThat(row.requirementReasonCode()).isEqualTo("TECH_BOM_WAITING");
         });
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id=?", Integer.class, consumer.id())).isZero();
+    var other = new TechnicalDataProfileUpdateRequest();
+    other.setExpectedVersion(consumer.rowVersion());
+    other.setExpectedPlateMaterialRevision(consumer.profile().plateMaterial().revision());
+    other.setProductProperty("非标品");
+    var own = profiles.save(consumer.id(), other, ADMIN);
+    assertThat(own.versionId()).isNotEqualTo(saved.versionId());
+    assertThat(service.startAdminEntry(ids.getFirst(), "2026-09", ADMIN).products().getFirst()
+        .profile().productProperty()).isEqualTo("标准品");
+    assertThat(service.startAdminEntry(ids.getLast(), "2026-09", ADMIN).products().getFirst()
+        .profile().productProperty()).isEqualTo("非标品");
     assertThat(jdbc.queryForObject("SELECT version_status FROM lp_quote_tech_data_version WHERE id=?", String.class, saved.versionId())).isEqualTo("DRAFT");
     verifyNoInteractions(oa);
   }
@@ -260,8 +271,10 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
         + "FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND period_month='2026-09'", ids.get(0));
     var next = request(List.of(ids.get(0)), 101L); next.setAccountingMonth("2026-10");
     next.setCheckFingerprints(Map.of(ids.getFirst(), sources.lockAndRead(ids.getFirst(), "2026-10").check().fingerprint()));
-    assertThatThrownBy(() -> service.publish(next, ADMIN)).hasMessageContaining("没有已确认的补录缺口");
-    assertThatThrownBy(() -> service.startAdminEntry(ids.getFirst(), "2026-10", ADMIN)).hasMessageContaining("没有已确认的补录缺口");
+    assertThatThrownBy(() -> service.publish(next, ADMIN)).hasMessageContaining("原技术员尚有未完成办理");
+    assertThatThrownBy(() -> service.startAdminEntry(ids.getFirst(), "2026-10", ADMIN)).hasMessageContaining("管理员不能直接补录");
+    assertThat(service.detail(september.items().getFirst().task().id(), ADMIN).assigneeUserId()).isEqualTo(101L);
+    org.mockito.Mockito.verify(oa).submit(org.mockito.ArgumentMatchers.any());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_task WHERE oa_form_item_id=?", Integer.class, ids.getFirst())).isEqualTo(1);
   }
   @Test void uncheckedNoGapForgedFieldsAndCrossBusinessUnitAreRejected() {
@@ -278,6 +291,13 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
           source_table,source_row_ids,amount_yuan,business_unit_type)
         SELECT 2026,'SALARY_DIRECT',material_no,'2026-01','0301','直接人工工资',
           'cms_workshop_labor_raw','1',1,'COMMERCIAL' FROM oa_form_item WHERE id=?
+        """, ids.getFirst());
+    // 非包装辅料也是独立的公共缺口。只有明确有科目、金额后才是无缺项产品。
+    jdbc.update("""
+        INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+          source_table,source_row_ids,amount_yuan,business_unit_type)
+        SELECT 2026,'AUX_SUBJECT',material_no,'2026-01','0201','工艺辅料',
+          'cms_product_subject_cost_raw','1',0,'COMMERCIAL' FROM oa_form_item WHERE id=?
         """, ids.getFirst());
     assertThatThrownBy(() -> service.publish(request(ids, 101L), ADMIN)).hasMessageContaining("无需分派");
     jdbc.update("UPDATE lp_quote_costing_workspace SET gap_count=1,last_checked_at=NULL WHERE oa_form_item_id=?", ids.getFirst());

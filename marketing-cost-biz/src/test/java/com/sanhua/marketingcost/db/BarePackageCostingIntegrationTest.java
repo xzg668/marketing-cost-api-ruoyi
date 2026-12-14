@@ -68,7 +68,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     jdbc.update("DELETE FROM lp_bom_raw_hierarchy WHERE top_product_code=? AND material_code IN (?,?)",product,product+"-ZERO-PACK",product+"-ZERO-CHILD");
     jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='STANDARD' WHERE top_product_code=? AND level>0",product);
     jdbc.update("INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,child_material_name,stock_unit,bom_purpose,bom_version,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,child_type) SELECT source_import_batch_id,'U9',NOW(),price_org_code,parent_code,material_code,material_name,'件',bom_purpose,bom_version,sort_seq,qty_per_parent,1,effective_from,effective_to,'NORMAL' FROM lp_bom_raw_hierarchy WHERE top_product_code=? AND level>0",product);
-    when(technicalInput.preparationMaterials(anyLong(),anyString())).thenReturn(List.of());
+    when(technicalInput.preparationInputs(anyLong(),anyString())).thenReturn(new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(List.of(),null));
   }
 
   @AfterEach void clearActor() {
@@ -151,6 +151,8 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     var match = workbench.getWorkbench(product,item).getModelBomMatch();
     assertThat(match.candidates()).hasSize(1);
     assertThat(match.selected()).isEqualTo(product);
+    // 选中成品后按其实际料号检查辅料，包装补录不能替代缺失的辅料来源。
+    addCmsAuxiliary(product, 0);
     approvePackaging();
     workbench.prepareModelProduct(product,item,month,model,product);
     var page = workbench.getWorkbench(product,item);
@@ -444,7 +446,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
         EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,"a".repeat(64),LocalDateTime.now(),
         false,false,false,null,null,null,List.of(),List.of(),List.of(),null,null,null,
         List.of(new EffectiveTechnicalDataInput.ModuleSource("PACKAGE",technicalProduct,version,version,"a".repeat(64))),List.of(line));
-    when(technicalInput.preparationMaterials(item,month)).thenReturn(List.of(line));
+    when(technicalInput.preparationInputs(item,month)).thenReturn(new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(List.of(line),null));
     when(technicalInput.resolve(item,month)).thenReturn(approved);
     return box;
   }

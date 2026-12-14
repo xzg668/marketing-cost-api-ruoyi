@@ -129,10 +129,10 @@ class QuoteCostRunWorkbenchQueryIntegrationTest extends BomMapperTestBase {
     try (var workbook = WorkbookFactory.create(new ByteArrayInputStream(output.toByteArray()))) {
       var sheet=workbook.getSheet("见机表3");
       com.sanhua.marketingcost.service.jjb.JjbExcelRendererTest.amount(sheet.getRow(
-          com.sanhua.marketingcost.service.jjb.JjbExcelRendererTest.find(sheet,"材料成本差异").getRowIndex()).getCell(5),
+          com.sanhua.marketingcost.service.jjb.JjbExcelRendererTest.find(sheet,"材料成本差异").getRowIndex()).getCell(6),
           storedVersion.getCuMaterialAdjustment().setScale(6).toPlainString());
       com.sanhua.marketingcost.service.jjb.JjbExcelRendererTest.amount(sheet.getRow(
-          com.sanhua.marketingcost.service.jjb.JjbExcelRendererTest.find(sheet,"不含税总成本2").getRowIndex()).getCell(5),
+          com.sanhua.marketingcost.service.jjb.JjbExcelRendererTest.find(sheet,"不含税总成本2").getRowIndex()).getCell(6),
           storedVersion.getFinalQuoteAmount().setScale(6).toPlainString());
       assertThat(workbook.getSheet("Cu材料费差异")).isNull();
     }

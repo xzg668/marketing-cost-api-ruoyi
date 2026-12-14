@@ -106,6 +106,36 @@ class TechnicalDataPriceRequirementsTest {
         .satisfies(row -> { assertThat(row.status()).isEqualTo("WAIT_FINANCE_SOURCE"); assertThat(row.requiresEntry()).isFalse(); assertThat(row.message()).contains("财务确认"); });
   }
 
+  @Test void packageModelsWithoutMasterAreDistinctCodedPriceDemandsEvenWithTheSameSpecification() {
+    when(tasks.findModules(2L)).thenReturn(List.of(module("PACKAGE")));
+    when(content.packaging(draft)).thenReturn(new Packaging(null,null,null,null,null,null,"UPLOAD",null,
+        BigDecimal.TEN,TechnicalDataPackageRules.QUANTITY_BASIS));
+    when(materials.selectByLatestBatchAndCodes(anyList(),isNull(),anyString())).thenReturn(List.of());
+    var lines = new ArrayList<QuoteTechPackageItem>();
+    var models = List.of("MODEL-A","MODEL-B","MODEL-C","MODEL-D");
+    for (String code : models) {
+      var line = new QuoteTechPackageItem();
+      line.setComponentMaterialNo(code);line.setComponentName("垫板");line.setOriginalUnit("只");
+      line.setComponentSpec("同规格");line.setQuantity(BigDecimal.ONE);
+      lines.add(line);
+      when(content.packageEvidence(line)).thenReturn(new PackageItemEvidence("MODEL_CODE",code,null,null,null,null,null,null,null,null));
+    }
+    when(repository.findPackageItems(3L)).thenReturn(lines);
+    when(prices.calculateDrawingUnitPrice(anyString(),eq("只"),eq("同规格"),eq("2026-09"),any(),eq("OA"),eq("COMMERCIAL"),any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.PACKAGE))).thenAnswer(call -> {
+          String code = call.getArgument(0);
+          return "MODEL-A".equals(code) ? MakePartMaterialPriceResolveResult.ok(code,"FIXED",BigDecimal.ONE,"已取价","MONTHLY")
+              : MakePartMaterialPriceResolveResult.miss(code,"MISSING_PRICE","缺价",null);
+        });
+    var result = service.checkModuleReferences(task,product);
+    verifyNoInteractions(materials);
+    assertThat(result.issues()).isEmpty();
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::materialNo).containsExactlyElementsOf(models);
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::itemKey).doesNotHaveDuplicates();
+    assertThat(result.items()).filteredOn(TechnicalDataPriceRequirement::requiresEntry)
+        .extracting(TechnicalDataPriceRequirement::materialNo).containsExactly("MODEL-B","MODEL-C","MODEL-D");
+  }
+
   @Test void manualPackageSpecificationsUseRealUnitsAndStayDistinctWithoutMasterCodes() {
     var specPrices=mock(TechnicalDataSpecificationPrices.class);
     org.springframework.test.util.ReflectionTestUtils.setField(service,"specificationPrices",specPrices);

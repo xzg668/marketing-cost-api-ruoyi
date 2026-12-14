@@ -179,6 +179,7 @@ public class TechnicalDataTaskApplicationServiceImpl
         requireSameContext(task, source.product());
         if (!accountingMonth.equals(task.getAccountingMonth())) requireSupplementGap(source);
         if (!actor.canFillUnassigned(task)) throw forbidden("产品已分派或已提交，管理员不能直接补录");
+        if (!source.facts().isEmpty()) requirementRefresh.refresh(task, source.check().modules());
         return assemble(task, actor);
       }
       requireSupplementGap(source);
@@ -626,10 +627,22 @@ public class TechnicalDataTaskApplicationServiceImpl
               module -> TechnicalDataModuleType.orderOf(module.getModuleType()))).map(value -> {
                 var response = pendingProducts.displayCurrentDrawing(module(value), currentDrawings.get(product.getId()));
                 var requirement = displayed.get(value.getModuleType());
-                if (submission != null || !requirement.reasonCode().startsWith("SHARED_MODULE_")
+                if (submission == null && TechnicalDataSubmissionState.submitted(value.getModuleStatus())
+                    && "SHARED_MODULE_SUBMITTED".equals(requirement.reasonCode()) && value.getCurrentVersionId() != null) {
+                  String message = TechnicalDataSharedModules.label(value.getModuleType())
+                      + "另有先前生效的资料，本单提交已保留，请核对核算采用的来源";
+                  return new TechnicalDataModuleResponse(response.id(), response.moduleType(), response.required(),
+                      "EARLIER_EFFECTIVE_SOURCE", message, response.entryMode(), response.moduleStatus(),
+                      response.currentVersionId(), response.itemCount(), response.rowVersion(), response.sourceAvailability(),
+                      response.sourceReference(), response.sourceCheckedAt(), response.assigneeUserId(), response.assigneeName());
+                }
+                if (submission != null || value.getAssigneeUserId() != null || value.getCurrentVersionId() != null
+                    || "DRAWING_SOURCE_AVAILABLE".equals(response.requirementReasonCode())
+                    || !(TechnicalDataSharedModuleQuery.legacyReference(value.getRequirementReasonCode())
+                        || TechnicalDataSharedModuleQuery.legacyReference(requirement.reasonCode()))
                     || Set.of("FROZEN", "SUBMITTED", "APPROVED").contains(value.getModuleStatus())) return response;
-                return new TechnicalDataModuleResponse(response.id(), response.moduleType(), false,
-                    requirement.reasonCode(), requirement.reason(), response.entryMode(), "NOT_REQUIRED", null, 0,
+                return new TechnicalDataModuleResponse(response.id(), response.moduleType(), requirement.required(),
+                    requirement.reasonCode(), requirement.reason(), response.entryMode(), requirement.required() ? "PENDING" : "NOT_REQUIRED", null, 0,
                     response.rowVersion(), requirement.availability().name(), requirement.sourceReference(),
                     requirement.checkedAt(), response.assigneeUserId(), response.assigneeName());
               }).toList(),

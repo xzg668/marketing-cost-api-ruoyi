@@ -27,6 +27,8 @@ public class TechnicalDataAuxiliaryClassificationService {
   private final OaFormMapper forms;
   private final OaFormItemMapper items;
   private final TechnicalDataSharedModules shared;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver contextResolver;
   private final TechnicalDataOaWorkflowRepository workflow;
   private final TechnicalDataVersionContentCodec content;
   private final TechnicalDataAuxiliarySubjects subjects;
@@ -224,7 +226,9 @@ public class TechnicalDataAuxiliaryClassificationService {
     if (candidates.size()>1) throw conflict("同一产品月份存在重复活动资料");
     QuoteTechProduct product=candidates.isEmpty()?null:candidates.getFirst();
     // 其他报价仅复用原产品的同一辅料来源，不产生第二份财务归类。
-    var owner=shared.find(item.getMaterialNo(),itemId,"AUXILIARY");
+    var organization = contextResolver.resolveOrganization(form, item);
+    var owner = shared.find(new TechnicalDataSharedModules.Scope(item.getMaterialNo(), itemId,
+        businessUnit, organization.priceOrgCode(), month), "AUXILIARY");
     if (owner!=null) {
       if (!Objects.equals(owner.businessUnit(),businessUnit)) throw conflict("原辅料补录业务单元与本产品不符");
       product=technical.findProduct(owner.productId()).orElseThrow(() -> conflict("原辅料产品不存在"));

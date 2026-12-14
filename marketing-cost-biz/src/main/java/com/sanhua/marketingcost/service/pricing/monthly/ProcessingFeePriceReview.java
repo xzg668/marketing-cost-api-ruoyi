@@ -13,13 +13,17 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Component;
 
-/** Read the two comparable fee sources for finance without adopting either. */
+/** 预览与核算使用相同的加工费来源，查询不采用月价。 */
 @Component
 public final class ProcessingFeePriceReview {
   public static final String CONFIRMATION_MESSAGE = "有多个可用的委外加工费来源，请财务在「取价来源」确认一个后再核算";
   public record Option(String type, BigDecimal unitPrice, String unit, String taxBasis,
-      String supplierName, String approval) {}
-  public record Review(String confirmedType, List<Option> options) {
+      String supplierName, String approval, Long inquiryRuleId) {}
+  public record Review(String confirmedType, List<Option> options, long policyVersion) {
+    String confirmationMessage() {
+      return options.stream().anyMatch(o -> MaterialSpecialPricePolicy.INQUIRY_FIXED.equals(o.type()))
+          ? "有多个可用的委外加工费来源，请在「取价来源」确认一个后再核算" : CONFIRMATION_MESSAGE;
+    }
     @JsonProperty
     public boolean requiresConfirmation() {
       return confirmedType == null && options.stream().map(Option::type).distinct().count() > 1;
@@ -29,12 +33,15 @@ public final class ProcessingFeePriceReview {
   private final MonthlyFixedPriceSource fixed;
   private final MonthlyOdsPriceSource ods;
   private final MonthlyPriceDocumentCodec codec;
+  private final MonthlyInquiryPriceSource inquiries;
 
   public ProcessingFeePriceReview(MonthlyFixedPriceSource fixed,
-      MonthlyOdsPriceSource ods, MonthlyPriceDocumentCodec codec) {
+      MonthlyOdsPriceSource ods,
+      MonthlyPriceDocumentCodec codec, MonthlyInquiryPriceSource inquiries) {
     this.fixed = fixed;
     this.ods = ods;
     this.codec = codec;
+    this.inquiries = inquiries;
   }
 
   Map<MonthlyQuotationPrices.Item, Review> read(MonthlyMaterialPrices.Context context,
@@ -50,14 +57,18 @@ public final class ProcessingFeePriceReview {
     var contracts = MaterialShapePriceScope.read("FIXED", all, batch -> fixed.readProcessingFees(reviewContext, batch));
     var orders = MaterialShapePriceScope.read("ORDER", all,
         batch -> ods.comparablePrices(reviewContext, batch, false, new LinkedHashSet<>()));
+    var inquiryFees = MaterialShapePriceScope.read("INQUIRY", all,
+        batch -> inquiries.readFixedFees(reviewContext, batch));
     var result = new LinkedHashMap<MonthlyQuotationPrices.Item, Review>();
     requests.forEach((input, variants) -> {
       var rule = variants.stream().map(rules::get).filter(r -> r != null && r.processingFee())
-          .findFirst().map(MaterialSpecialPricePolicy::priceType).orElse(null);
+          .findFirst().orElse(null);
       var options = new ArrayList<Option>();
       addOptions(options, variants, "FIXED", contracts.values());
       addOptions(options, variants, "ORDER", orders.values());
-      result.put(input, new Review(rule, List.copyOf(options)));
+      addOptions(options, variants, MaterialSpecialPricePolicy.INQUIRY_FIXED, inquiryFees.values());
+      result.put(input, new Review(rule != null && rule.enabled() ? rule.priceType() : null,
+          List.copyOf(options), rule == null ? 0L : rule.version()));
     });
     return Map.copyOf(result);
   }
@@ -70,7 +81,8 @@ public final class ProcessingFeePriceReview {
       var fact = candidate.selection().fact();
       var raw = codec.decode(codec.wrap(fact.evidence().json()), JsonNode.class).path("source").path("selected");
       options.add(new Option(type, fact.price(), request.family().unit(), request.family().taxBasis().name(),
-          raw.path("supplierName").asText(null), raw.path("FIXED".equals(type) ? "remark" : "source").asText(null)));
+          raw.path("supplierName").asText(null), raw.path("FIXED".equals(type) ? "remark" : "source").asText(null),
+          MaterialSpecialPricePolicy.INQUIRY_FIXED.equals(type) ? raw.path("id").longValue() : null));
     }
   }
 }

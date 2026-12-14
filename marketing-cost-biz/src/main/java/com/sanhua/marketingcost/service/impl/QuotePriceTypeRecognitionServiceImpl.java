@@ -738,7 +738,10 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
       var selection = value.selection();
       var source = monthlyCodec.decode(monthlyCodec.wrap(selection.fact().evidence().json()),
           com.fasterxml.jackson.databind.JsonNode.class);
-      row.setPriceType(monthlyPriceType(source.path("sourceKind").asText()));
+      boolean fixedInquiryFee = Boolean.TRUE.equals(row.getOutsourceProcessingFee())
+          && com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy.INQUIRY_FIXED.equals(
+              source.at("/specialPricePolicy/type").asText());
+      row.setPriceType(fixedInquiryFee ? "询价-固定价" : monthlyPriceType(source.path("sourceKind").asText()));
       row.setPriceTypeSource(selection.monthlyPriceId() == null
           ? "TECH_FIXED".equals(source.path("sourceKind").asText()) ? "TECHNICAL_SUPPLEMENT" : "FORMAL_PRICE_SOURCE"
           : "MONTHLY_PRICE");

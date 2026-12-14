@@ -21,6 +21,12 @@ public class MaterialSpecialPricePolicies {
     return read(requests, lock, false);
   }
 
+  /** 展示停用记录的版本，避免报价员覆盖并发修改。停用记录不参与实际取价。 */
+  public Map<MonthlyPriceRequest,MaterialSpecialPricePolicy> processingFeeReviewRules(
+      Collection<MonthlyPriceRequest> requests) {
+    return read(requests, false, true);
+  }
+
   public boolean processingFeeDisabled(Collection<MonthlyPriceRequest> requests) {
     return read(requests, false, true).values().stream().anyMatch(rule -> rule.processingFee() && !rule.enabled());
   }

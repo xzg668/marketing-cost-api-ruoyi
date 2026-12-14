@@ -1,17 +1,72 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
+import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
+import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModuleRepository.Owner;
+import java.time.YearMonth;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 产品模块只有一个办理来源；其他报价复用这个来源，不再分派第二位办理人。 */
+/** 分派、草稿与送审属于当前报价产品。只有已确认且适用的资料才能跨报价采用。 */
 @Service
 public class TechnicalDataSharedModules {
   public static final String REQUESTED_PRODUCT_FEES = "JJB_PRODUCT_FEES_REQUESTED";
   private final TechnicalDataSharedModuleRepository repository;
 
-  public TechnicalDataSharedModules(TechnicalDataSharedModuleRepository repository) { this.repository = repository; }
+  private final QuoteTechTaskMapper tasks;
+  private final TechnicalDataOaWorkflowRepository workflow;
+  private final OaMessageCodec codec;
+
+  public TechnicalDataSharedModules(TechnicalDataSharedModuleRepository repository, QuoteTechTaskMapper tasks,
+      TechnicalDataOaWorkflowRepository workflow, OaMessageCodec codec) {
+    this.repository = repository;
+    this.tasks = tasks;
+    this.workflow = workflow;
+    this.codec = codec;
+  }
+
+  public record Scope(String material, long itemId, String businessUnit, String organization, String month) {
+    public Scope {
+      material = material == null ? "" : material.trim();
+      Objects.requireNonNull(businessUnit);
+      Objects.requireNonNull(organization);
+      YearMonth.parse(month);
+    }
+
+    static Scope of(QuoteBomReadContext context) {
+      String code = context.productCode();
+      // 核算为无料号产品生成的临时键不能用于跨报价复用。
+      if (code != null && (code.startsWith("MODEL:") || code.startsWith("DRAWING:") || code.startsWith("SPEC:"))) code = null;
+      return new Scope(code, context.oaFormItemId(), context.businessUnitType(),
+          context.priceOrgCode(), context.accountingMonth());
+    }
+
+    static Scope of(TechnicalDataProductSource product, String month) {
+      return new Scope(product.materialNo(), product.oaFormItemId(), product.businessUnitType(),
+          product.applicableOrgCode(), month);
+    }
+
+    static Scope of(Owner owner) {
+      return new Scope(owner.materialNo(), owner.quoteItemId(), owner.businessUnit(),
+          owner.organization(), owner.accountingMonth());
+    }
+
+    boolean current(Owner owner) {
+      return itemId == owner.quoteItemId() && month.equals(owner.accountingMonth());
+    }
+
+    boolean applicable(Owner owner) {
+      return businessUnit.equals(owner.businessUnit()) && organization.equals(owner.organization())
+          && (!Set.of("SALARY", "NET_LOSS").contains(owner.moduleType())
+              || YearMonth.parse(month).getYear() == YearMonth.parse(owner.accountingMonth()).getYear());
+    }
+  }
 
   public static String identity(String materialNo, long quoteItemId) {
     // OA 仅给型号时不能据此认定两张报价是同一产品；保留稳定来源行身份。
@@ -20,6 +75,10 @@ public class TechnicalDataSharedModules {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void requireOwnership(long productId, String type) {
+    checkLocalModule(productId, type);
+  }
+
+  void checkLocalModule(long productId, String type) {
     if ("PRICE".equals(type)) throw new IllegalArgumentException("价格必须按缺价料号占用，不能按成品模块占用");
     var current = repository.module(productId, type);
     if (current == null) throw conflict("产品缺少补录模块：" + type);
@@ -27,27 +86,10 @@ public class TechnicalDataSharedModules {
       var requested = requestedFees(current.quoteItemId(), current.accountingMonth());
       if (requested != null && requested.moduleId() == current.moduleId()) return;
     }
-    String identity = identity(current.materialNo(), current.quoteItemId());
-    long ownerId = repository.lockOrInsert(identity, type, current.moduleId());
-    var existing = repository.existing(identity, type);
-    if (existing.size() > 1) throw conflict("同一产品的" + label(type) + "已有重复办理记录，请核对原任务；不能自动选择或覆盖");
-    // 首次接入唯一约束时，先登记已在办理的旧任务，不让新任务抢占。
-    if (!existing.isEmpty() && existing.getFirst().moduleId() != current.moduleId()) {
-      throw occupied(existing.getFirst(), type);
+    // 任务、产品和版本锁由保存/分派事务持有。另一报价的草稿不参与本行唯一性检查。
+    for (var other : repository.working(Scope.of(current), type)) {
+      if (other.moduleId() != current.moduleId()) throw conflict("本报价产品的" + label(type) + "有重复办理记录，请核实");
     }
-    if (ownerId == current.moduleId()) return;
-    if (repository.isRequestedFeeClaim(ownerId)) {
-      // 这个旧占用在模块仍为空时创建。转作本行费用后不再占用同料号的公共属性。
-      repository.transfer(identity, type, ownerId, current.moduleId());
-      return;
-    }
-    var owner = repository.find(identity, type);
-    if (owner == null) throw conflict("原补录来源不存在，请核对资料");
-    if (canRelease(owner)) {
-      repository.transfer(identity, type, ownerId, current.moduleId());
-      return;
-    }
-    throw occupied(owner, type);
   }
 
   public boolean isRequestedFeeProduct(com.sanhua.marketingcost.entity.QuoteTechProduct product) {
@@ -70,39 +112,30 @@ public class TechnicalDataSharedModules {
   }
 
   @Transactional(readOnly = true)
-  public TechnicalDataSharedModuleRepository.Owner find(String materialNo, long quoteItemId, String type) {
-    String identity = identity(materialNo, quoteItemId);
+  public Owner find(Scope scope, String type) {
     return com.sanhua.marketingcost.service.pricing.QuotationPreviewReads.read(this,
-        java.util.List.of(identity,type),()->findCurrent(identity,type));
+        List.of(scope, type), () -> {
+          var accepted = accepted(scope, type);
+          if (accepted != null) return accepted;
+          var local = repository.working(scope, type);
+          if (local.size() > 1) throw conflict("本报价产品的" + label(type) + "有重复办理记录，请核实");
+          return local.isEmpty() ? null : local.getFirst();
+        });
   }
 
-  private TechnicalDataSharedModuleRepository.Owner findCurrent(String identity,String type) {
-    var existing = repository.existing(identity, type);
-    if (existing.size() > 1) throw conflict("同一产品的" + label(type) + "已有重复办理记录，请核对原任务");
-    var owner = repository.find(identity, type);
-    // 未分派、未填报的空模块及已取消未提交的占用不能充当资料来源。
-    // 正式分派时才由 requireOwnership 在同一事务中转移，查询不改历史。
-    if (owner == null || canRelease(owner)) {
-      return existing.isEmpty() ? null : existing.getFirst();
+  private Owner accepted(Scope scope, String type) {
+    if (scope.material().isEmpty()) return null;
+    for (var owner : repository.submitted(scope, type)) {
+      if (!scope.applicable(owner)) continue;
+      var task = tasks.selectById(owner.taskId());
+      if (TechnicalDataAdminDirectSave.isPublished(task)) return owner;
+      if (task == null || task.getOaFlowId() == null) continue;
+      var flow = workflow.findFlow(task.getOaFlowId());
+      if (flow != null && Objects.equals(task.getOaFormId(), flow.oaFormId()) && flow.financeReady()
+          && flow.confirmedFingerprint() != null
+          && flow.confirmedFingerprint().equals(codec.canonicalHash(workflow.submissionBasis(flow.id())))) return owner;
     }
-    if (!existing.isEmpty() && !Objects.equals(owner.moduleId(), existing.getFirst().moduleId())) {
-      throw conflict("补录来源与原办理任务不一致，请核对资料");
-    }
-    return owner;
-  }
-
-  private boolean canRelease(TechnicalDataSharedModuleRepository.Owner owner) {
-    return "CANCELLED".equals(owner.taskStatus()) && !TechnicalDataSubmissionState.submitted(owner.versionStatus())
-        || "UNASSIGNED".equals(owner.taskStatus()) && owner.assigneeId() == null && owner.versionId() == null
-            && ("PENDING".equals(owner.moduleStatus()) || "NOT_REQUIRED".equals(owner.moduleStatus()));
-  }
-
-  private TechnicalDataTaskException occupied(TechnicalDataSharedModuleRepository.Owner owner, String type) {
-    String name = owner.assigneeName() == null || owner.assigneeName().isBlank() ? "原办理人" : owner.assigneeName();
-    String state = TechnicalDataSubmissionState.submitted(owner.moduleStatus()) && TechnicalDataSubmissionState.submitted(owner.versionStatus())
-        ? "已有提交的补录资料，请重新检查公共来源和这份补录的适用性，无需重复补录"
-        : "已由" + name + "办理，请等待原资料完成，不能重复补录";
-    return conflict(label(type) + state + "（原任务 " + owner.taskId() + "）");
+    return null;
   }
 
   static String label(String type) {

@@ -43,6 +43,7 @@ public class TechnicalDataProductMaterialCheck {
 
   TechnicalDataSourceFact profile(QuoteBomReadContext context) {
     var type = TechnicalDataModuleType.PROFILE;
+    if (ProductPropertyCoefficients.isPlateOrganization(context.materialOrganizationCode())) return plateProfile(context);
     try {
       int year = Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
       String code = context.productCode();
@@ -52,6 +53,7 @@ public class TechnicalDataProductMaterialCheck {
         for (String candidate : ProductPropertyCoefficients.lookupCodes(code, bare)) {
           var property = properties.findProductProperty(candidate, year, context.businessUnitType());
           if (property == null) continue;
+          if (ProductPropertyCoefficients.isPlate(property)) return plateProfile(context);
           if (!ProductPropertyCoefficients.isStandardClassification(property.getProductAttr())) {
             return missingProperty(context, year, candidate, "");
           }
@@ -62,6 +64,7 @@ public class TechnicalDataProductMaterialCheck {
       if (StringUtils.hasText(model)) {
         model = model.trim();
         var candidates = properties.findProductPropertiesByModel(model, year, context.businessUnitType());
+        if (ProductPropertyCoefficients.allPlate(candidates)) return plateProfile(context);
         var match = ProductPropertyCoefficients.byModel(candidates,
             attribute -> properties.findProductPropertyCoefficient(attribute, year, context.businessUnitType()));
         if (match.suppliesClassification()) {
@@ -78,6 +81,11 @@ public class TechnicalDataProductMaterialCheck {
     } catch (RuntimeException error) {
       return error(context, type, "产品属性对照表查询失败，请重查");
     }
+  }
+
+  private TechnicalDataSourceFact plateProfile(QuoteBomReadContext context) {
+    return fact(context, TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE,
+        "板换产品统一按系数 1.0 核算", "PRODUCT_PROPERTY:PLATE:1");
   }
 
   private TechnicalDataSourceFact missingProperty(QuoteBomReadContext context, int year, String identity, String reason) {

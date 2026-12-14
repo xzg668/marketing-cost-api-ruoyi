@@ -182,7 +182,7 @@ public class CostRunCacheLookupServiceImpl implements CostRunCacheLookupService 
     if (property == null) {
       return null;
     }
-    var coefficient = ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)
+    var coefficient = ProductPropertyCoefficients.fixedAtOne(property)
         ? BigDecimal.ONE
         : findProductPropertyCoefficient(property.getProductAttr(), property.getPropertyYear(), property.getBusinessUnitType());
     if (coefficient != null) {

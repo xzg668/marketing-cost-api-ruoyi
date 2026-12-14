@@ -157,11 +157,19 @@ public class TechnicalDataPackageApplicationService {
         request.getReferenceParentNodeId(), request.getReferenceFingerprint()));
   }
 
-  private QuoteTechPackageItem item(Scope scope, TechnicalDataPackageItemRequest input, TechnicalDataPackageReferenceBinding reference, Map<Long, Source> cache, int line) {
+  private QuoteTechPackageItem item(Scope scope, TechnicalDataPackageItemRequest input, TechnicalDataPackageReferenceBinding reference, Map<Long, Source> cache, int line, boolean upload) {
     var item = new QuoteTechPackageItem(); item.setLineNo(line); item.setSortSeq(line);
     item.setQuantity(TechnicalDataPackageRules.quantity(input.getQuantity(), "第 " + line + " 行子件用量", false));
     PackageItemEvidence evidence;
-    if (input.getComponentMaterialNo() != null) {
+    if (upload && input.getComponentMaterialNo() != null && input.getComponentName() != null
+        && !input.getComponentName().isBlank() && input.getUnit() != null && !input.getUnit().isBlank()) {
+      item.setComponentMaterialNo(text(input.getComponentMaterialNo(), 64, "包装子件料号", true));
+      item.setComponentName(text(input.getComponentName(), 255, "包装子件名称", true));
+      item.setComponentSpec(text(input.getComponentSpec(), 255, "包装子件规格", false));
+      item.setOriginalUnit(text(input.getUnit(), 32, "包装子件单位", true));
+      evidence = new PackageItemEvidence(TechnicalDataPackageRules.UPLOAD_CODE,
+          text(input.getComponentModel(), 255, "包装子件型号", false), null, null, null, null, null, null, null, null);
+    } else if (input.getComponentMaterialNo() != null) {
       if (reference != null || input.getSourceNodeId() != null || input.getSourceParentNodeId() != null
           || input.getSourceFingerprint() != null) {
         throw invalid("料品档案子件只能用于自行录入");
@@ -206,7 +214,7 @@ public class TechnicalDataPackageApplicationService {
       item.setComponentMaterialNo(model); item.setComponentName(text(input.getComponentName(), 255, "新增子件名称", true));
       item.setComponentSpec(text(input.getComponentSpec(), 255, "新增子件规格", false));
       item.setOriginalUnit(text(input.getUnit(), 32, "新增子件单位", true));
-      evidence = new PackageItemEvidence("MANUAL", model, null, null, null, null, null, null, null, null);
+      evidence = new PackageItemEvidence(TechnicalDataPackageRules.MODEL_CODE, model, null, null, null, null, null, null, null, null);
     }
     item.setStandardQuantity(item.getQuantity()); item.setStandardUnit(item.getOriginalUnit()); item.setConversionFactor(BigDecimal.ONE);
     item.setSourceSnapshotJson(codec.packageEvidenceJson(evidence)); item.setRemark(text(input.getRemark(), 1000, "备注", false));
@@ -244,7 +252,10 @@ public class TechnicalDataPackageApplicationService {
           if (!Objects.equals(item.getOriginalUnit(), text(material.getUnit(), 32, "料品档案单位", true))) {
             issues.add("包装子件单位已变化，请重新选择");
           }
-        } else if (!"MANUAL".equals(evidence.kind()) || !Objects.equals(evidence.model(), item.getComponentMaterialNo())) issues.add("新增包装料号必须与填写的型号一致");
+        } else if (!TechnicalDataPackageRules.declaredCode(item, evidence)
+            && !("MANUAL".equals(evidence.kind()) && Objects.equals(evidence.model(), item.getComponentMaterialNo()))) {
+          issues.add("新增包装料号必须与填写的型号一致");
+        }
       }
     } catch (RuntimeException exception) { issues.add(exception.getMessage() == null ? "包装来源检查失败，请重新查询" : exception.getMessage()); }
     return List.copyOf(issues);
@@ -321,7 +332,7 @@ public class TechnicalDataPackageApplicationService {
       if (input == null || !input.getUnknownFields().isEmpty()) throw invalid("包装子件包含未知字段");
       if ("UPLOAD".equals(request.getEntryMode()) && (input.getSourceNodeId() != null || input.getSourceParentNodeId() != null || input.getSourceFingerprint() != null))
         throw invalid("上传明细不能包含参考包装来源");
-      items.add(item(scope, input, referenceBinding, sourceCache, items.size() + 1));
+      items.add(item(scope, input, referenceBinding, sourceCache, items.size() + 1, "UPLOAD".equals(request.getEntryMode())));
     }
     var issues = TechnicalDataPackageRules.validate(packaging, items);
     if ("UPLOAD".equals(request.getEntryMode()) && !issues.isEmpty()) throw invalid(String.join("；", issues));

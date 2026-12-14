@@ -11,6 +11,7 @@ import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import com.sanhua.marketingcost.service.supplier.SupplierSupplyRatioEditService;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,9 @@ class SupplierPriceReviewWorkflowTest {
   private final QuotePricePrepareWorkbenchService prices = mock(QuotePricePrepareWorkbenchService.class);
   private final SupplierPriceDecisionMapper decisions = mock(SupplierPriceDecisionMapper.class);
   private final OaFormItemMapper items = mock(OaFormItemMapper.class);
-  private final SupplierPriceReviewWorkflow workflow = new SupplierPriceReviewWorkflow(prices, decisions, items, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+  private final SupplierSupplyRatioEditService ratios = mock(SupplierSupplyRatioEditService.class);
+  private final SupplierPriceReviewWorkflow workflow = new SupplierPriceReviewWorkflow(prices, decisions, items,
+      unit -> CostPricingPeriodUtils.currentPricingMonth(), ratios);
   private final String month = CostPricingPeriodUtils.currentPricingMonth();
   private final LocalDate date = CostPricingPeriodUtils.currentPricingDate();
   private final SupplierPriceScope scope = new SupplierPriceScope("COMMERCIAL", "OA-1", 1L, month, date,"210","MAT","FIXED");
@@ -39,6 +42,45 @@ class SupplierPriceReviewWorkflowTest {
     when(prices.checkPriceSources(eq("OA-1"),eq(1L),any())).thenReturn(response(review));
   }
   @AfterEach void cleanup() { SecurityContextHolder.clearContext(); }
+  @Test void quickChoiceUsesFreshCandidatesAndSavesOneRetryableDecision() {
+    var purchase = new SupplierPriceScope("COMMERCIAL", "OA-1", 1L, month, date, "210", "MAT",
+        SupplierPriceSelectionService.SRM_PURCHASE);
+    var missing = SupplierPriceSelectionService.requireRatio(purchase, List.of(
+        new SupplierPriceCandidate("a", "A", "供应商甲", java.math.BigDecimal.TEN, null, null),
+        new SupplierPriceCandidate("b", "B", "供应商乙", java.math.BigDecimal.ONE, null, null)), List.of());
+    var material = new SupplierPriceReviewMaterials.Material(missing.scopeKey(), "密封圈", "01", null,
+        "件", "采购", SupplierQuickRatios.offer(missing));
+    var current = response(missing);
+    current.setSupplierPriceReviewMaterials(List.of(material));
+    when(prices.checkPriceSources(eq("OA-1"),eq(1L),any())).thenReturn(current);
+    when(decisions.insert(any(SupplierPriceDecision.class))).thenAnswer(call -> {
+      SupplierPriceDecision decision = call.getArgument(0);
+      assertThat(decision.getRetryStatus()).isEqualTo("REPRICE_PENDING");
+      assertThat(decision.getConfirmedBy()).isEqualTo("alice");
+      decision.setId(42L);
+      return 1;
+    });
+    var request = new SupplierPriceReviewWorkflow.SupplierChoice(month, missing.scopeKey(), missing.fingerprint(), date, "B");
+    var result = workflow.chooseSupplier("OA-1", 1L, request, "alice");
+    assertThat(result).isEqualTo(new SupplierPriceReviewWorkflow.SavedReview(42L, missing.scopeKey(),
+        missing.fingerprint(), "QUOTE_SELECT"));
+    verify(ratios).chooseForQuote(missing, material, "B", "alice");
+    verify(prices, never()).generate(any(), any(), any());
+  }
+
+  @Test void staleOrUnrelatedChoicesNeverReachRatioWrites() {
+    for (var request : List.of(
+        new SupplierPriceReviewWorkflow.SupplierChoice(month, "scope", "old", date, "B"),
+        new SupplierPriceReviewWorkflow.SupplierChoice(month, "scope", "fingerprint", date, "B"),
+        new SupplierPriceReviewWorkflow.SupplierChoice(month, "scope", "fingerprint", date.minusDays(1), "B"),
+        new SupplierPriceReviewWorkflow.SupplierChoice(month, "scope", "fingerprint", date, " "),
+        new SupplierPriceReviewWorkflow.SupplierChoice(month, "other", "fingerprint", date, "B"))) {
+      assertThatThrownBy(() -> workflow.chooseSupplier("OA-1", 1L, request, "alice"))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    verifyNoInteractions(ratios, decisions);
+  }
+
   @Test void yesRecordsWaitingAndNoRecordsFallback() {
     var yes=workflow.confirm("OA-1",1L,request(true,"fingerprint"),"alice");
     assertThat(yes.getDecision()).isEqualTo("WAIT_IMPORT");

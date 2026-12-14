@@ -9,18 +9,18 @@ import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.MaterialLine;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
-import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class TechnicalBomContributionsTest {
-  private final EffectiveTechnicalDataQueryService inputs = mock(EffectiveTechnicalDataQueryService.class);
+  private final EffectiveTechnicalDataQueryServiceImpl inputs = mock(EffectiveTechnicalDataQueryServiceImpl.class);
   private final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
   private final TechnicalBomContributions service = new TechnicalBomContributions(inputs,materials);
 
   @Test void keepsOrdinaryTreeWhenThereAreNoApprovedMaterialContributions() {
+    use(List.of());
     var tree = List.of(row("PRODUCT",0,"/PRODUCT/"));
     assertThat(service.merge(10L,"2026-09",tree)).isSameAs(tree);
     verifyNoInteractions(materials);
@@ -74,6 +74,22 @@ class TechnicalBomContributionsTest {
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("单位");
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"0","2.375"})
+  void directPackageTotalDoesNotGenerateAnyComponentPrices(String value) {
+    var packaging = master("PK","pcs","PACK"); packaging.setMainCategoryName("包装组件");
+    when(materials.selectByLatestBatchAndCodes(anyList(),isNull(),eq("COMMERCIAL"))).thenReturn(List.of(packaging));
+    var child = row("BOX",2,"/PRODUCT/PK@1/BOX/"); child.setParentCode("PK");
+    var original=List.of(row("PRODUCT",0,"/PRODUCT/"),row("PK",1,"/PRODUCT/PK@1/"),child,
+        row("BODY",1,"/PRODUCT/BODY/"),row("PK",1,"/PRODUCT/PK@2/"));
+    var data = new TechnicalBomContributions.Inputs(List.of(),new BigDecimal(value));
+    when(inputs.preparationInputs(10L,"2026-09")).thenReturn(data);
+    assertThat(service.merge(10L,"2026-09",original)).extracting(BomRawHierarchy::getMaterialCode).containsExactly("PRODUCT","BODY");
+    assertThat(service.merge(original,data)).containsExactly(original.get(0),original.get(3));
+    assertThat(original).hasSize(5);
+    assertThat(service.merge(original,new TechnicalBomContributions.Inputs(List.of(),null))).isSameAs(original);
+  }
+
   @Test void replacesOnlyIncompletePackageOccurrencesWhileKeepingCompletePackaging() {
     use(List.of(line("PACKAGE","replacement","BOX","0.5","pcs")));
     var packageMaster = master("PK","pcs","PACK"); packageMaster.setMainCategoryName("包装组件");
@@ -121,7 +137,7 @@ class TechnicalBomContributionsTest {
   }
 
   private void use(List<MaterialLine> lines) {
-    when(inputs.preparationMaterials(10L,"2026-09")).thenReturn(lines);
+    when(inputs.preparationInputs(10L,"2026-09")).thenReturn(new TechnicalBomContributions.Inputs(lines,null));
 
   }
   private MaterialLine line(String module,String key,String code,String qty,String unit) {

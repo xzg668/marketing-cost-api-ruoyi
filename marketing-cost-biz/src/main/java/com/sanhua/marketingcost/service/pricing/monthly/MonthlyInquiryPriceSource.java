@@ -60,18 +60,25 @@ public final class MonthlyInquiryPriceSource {
   }
 
   public Candidates read(Context context, Set<MonthlyPriceRequest> requests) {
-    return read(context,requests,null, false);
+    return read(context, requests, Mode.ORDINARY);
   }
 
   public Candidates readSpecial(Context context, Set<MonthlyPriceRequest> requests, boolean currentMonthOnly) {
-    return read(context,requests,currentMonthOnly, false);
+    return read(context, requests, currentMonthOnly ? Mode.CURRENT_MONTH : Mode.ORDINARY);
   }
 
   Candidates readModelFallback(Context context, Set<MonthlyPriceRequest> requests) {
-    return read(context, requests, null, true);
+    return read(context, requests, Mode.MODEL_FALLBACK);
   }
 
-  private Candidates read(Context context, Set<MonthlyPriceRequest> requests, Boolean currentMonthOnly, boolean modelFallback) {
+  Candidates readFixedFees(Context context, Set<MonthlyPriceRequest> requests) {
+    return read(context, requests, Mode.FIXED_FEE);
+  }
+
+  private enum Mode { ORDINARY, CURRENT_MONTH, MODEL_FALLBACK, FIXED_FEE }
+
+  private Candidates read(Context context, Set<MonthlyPriceRequest> requests, Mode mode) {
+    boolean modelFallback = mode == Mode.MODEL_FALLBACK;
     var values = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
     var problems = new LinkedHashMap<MonthlyPriceRequest, Problem>();
     var organizations = new TreeMap<String, List<MonthlyPriceRequest>>();
@@ -165,6 +172,11 @@ public final class MonthlyInquiryPriceSource {
                               request.matchesSpecification(row.rule().specification()))
                       .toList();
             }
+            if (mode == Mode.FIXED_FEE) {
+              // matching 已按条目处理替换和失效。只接受本料号固定询价，计价单位沿用 BOM。
+              candidates = candidates.stream().filter(row -> "固定价".equals(row.rule().priceType())
+                  && !material.isBlank() && !request.family().specificationOnly()).toList();
+            }
             if (candidates.isEmpty()
                 || !"CNY".equals(request.family().currency())
                 || request.family().taxBasis() != TaxBasis.EXCLUDED) {
@@ -195,7 +207,7 @@ public final class MonthlyInquiryPriceSource {
                 BigDecimal price;
                 Map<String, Object> calculation;
                 if (result == null && source.rule().priceType().equals("固定价")
-                    && !(carried && Boolean.TRUE.equals(currentMonthOnly))) {
+                    && !(carried && mode == Mode.CURRENT_MONTH)) {
                   price = source.rule().originalPrice();
                   calculation = Map.of("priceType", "固定价");
                 } else if (result == null || "WAITING_BASE".equals(result.get("status")))

@@ -259,8 +259,20 @@ public class EffectiveTechnicalDataQueryServiceImpl
   @Override
   @Transactional
   public List<EffectiveTechnicalDataInput.MaterialLine> preparationMaterials(Long itemId, String month) {
+    return preparationInputs(itemId, month).items();
+  }
+
+  @Transactional
+  public TechnicalBomContributions.Inputs preparationInputs(Long itemId, String month) {
     requireScope(itemId, month);
-    return materialItems(costingSources.preparationSources(itemId, month, java.util.Set.of("PACKAGE", "SOLDER")));
+    return bomInputs(costingSources.preparationSources(itemId, month, java.util.Set.of("PACKAGE", "SOLDER")));
+  }
+
+  TechnicalBomContributions.Inputs bomInputs(Map<String, TechnicalDataCostingSources.Source> sources) {
+    var packaging = sources.get("PACKAGE");
+    var value = packaging == null ? null : contentCodec.packaging(packaging.version());
+    return new TechnicalBomContributions.Inputs(materialItems(sources),
+        TechnicalDataPackageRules.isDirectAmount(value) ? value.directAmount() : null);
   }
 
   List<EffectiveTechnicalDataInput.MaterialLine> materialItems(Map<String, TechnicalDataCostingSources.Source> sources) {

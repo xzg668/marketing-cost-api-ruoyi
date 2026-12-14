@@ -59,7 +59,7 @@ public class TechnicalDataPackageSourceCheck {
       if (original != TechnicalDataAvailability.MISSING) {
         return fact(context, TechnicalDataAvailability.UNCONFIRMED, "U9 原始 BOM 尚未核实，请先检查来源", null);
       }
-      var owner = shared.find(context.productCode(), context.oaFormItemId(), "DRAWING_BOM");
+      var owner = shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
       boolean sharedSource = owner != null && (!Objects.equals(owner.quoteItemId(), context.oaFormItemId())
           || !Objects.equals(owner.accountingMonth(), context.accountingMonth()));
       if (sharedSource && (!Objects.equals(owner.organization(), context.priceOrgCode())

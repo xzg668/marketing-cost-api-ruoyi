@@ -2719,8 +2719,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       Integer propertyYear, String businessUnitType, EffectiveTechnicalDataInput technical,
       CostRunPreparedInputs prepared, String model, boolean requireProductProperty) {
     boolean modelOnly = ProductPropertyCoefficients.isModelOnly(productCode, model);
+    boolean plate = ProductPropertyCoefficients.isPlateOrganization(organizationCode);
     requireProductProperty |= modelOnly;
     if (!modelOnly && !StringUtils.hasText(productCode)) {
+      if (plate) return plateCoefficient(propertyYear, null, null, null);
       if (requireProductProperty) throw new IllegalArgumentException(ProductPropertyCoefficients.MISSING_MESSAGE);
       return new ProductCoefficientLookup(BigDecimal.ONE, "产品料号为空，产品属性系数回落=1", null);
     }
@@ -2749,6 +2751,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     if (property == null && model != null && StringUtils.hasText(businessUnitType)) {
       var candidates = prepared == null ? cacheLookup.findProductPropertiesByModel(model, propertyYear, businessUnitType)
           : prepared.fees().require(new CostRunFeeQuery.PropertyModel(propertyYear, model, businessUnitType), ProductProperty.class);
+      if (!candidates.isEmpty() && (plate || ProductPropertyCoefficients.allPlate(candidates))) {
+        var attributes = candidates.stream().map(ProductProperty::getProductAttr).distinct().toList();
+        return plateCoefficient(propertyYear, "产品属性来源=lp_product_property；属性匹配型号=" + model
+            + "；匹配记录=" + candidates.size(), attributes.size() == 1 ? attributes.getFirst() : null, null);
+      }
       boolean hasSupplement = ProductPropertyCoefficients.usesSupplementalClassification(null, technical);
       var match = ProductPropertyCoefficients.byModel(candidates,
           attribute -> propertyCoefficient(attribute, propertyYear, businessUnitType, prepared));
@@ -2764,6 +2771,17 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         throw new IllegalArgumentException("型号 " + model + " 对应多条产品属性且系数不一致，"
             + ProductPropertyCoefficients.MISSING_MESSAGE);
       }
+    }
+    // 板换的属性只用于展示来源，不参与年度上浮，也不要求为系数补录分类。
+    if (plate || ProductPropertyCoefficients.isPlate(property)) {
+      if (property != null) return plateCoefficient(propertyYear,
+          "产品属性来源=lp_product_property；属性匹配料号=" + propertyCode, property.getProductAttr(), null);
+      if (rawAttr != null) return plateCoefficient(propertyYear, "产品属性来源=U9料品档案", rawAttr, null);
+      if (technical != null && StringUtils.hasText(technical.productProperty())) {
+        return plateCoefficient(propertyYear, technicalSourceRemark(technical, "PROFILE"),
+            technical.productProperty(), technical.sourceVersionId("PROFILE"));
+      }
+      return plateCoefficient(propertyYear, null, null, null);
     }
     if (ProductPropertyCoefficients.usesSupplementalClassification(property, technical)) {
       // 本次缺的是标品／非标品；只采用已核实的技术分类，再按年度公共规则计价。
@@ -2823,8 +2841,17 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         + property.getEstimatedAnnualUsageWan().stripTrailingZeros().toPlainString();
   }
 
+  private ProductCoefficientLookup plateCoefficient(Integer year, String source, String attribute, Long technicalVersionId) {
+    return new ProductCoefficientLookup(BigDecimal.ONE, joinRemarks(
+        source, StringUtils.hasText(attribute) ? "属性=" + attribute : null,
+        "规则年度=" + year, "板换产品统一按系数 1.0 核算"), technicalVersionId);
+  }
+
   private ProductCoefficientLookup coefficientFromProperty(
       String productCode, Integer propertyYear, String businessUnitType, ProductProperty property) {
+    if (ProductPropertyCoefficients.isPlate(property)) {
+      return plateCoefficient(propertyYear, "产品属性来源=lp_product_property", property.getProductAttr(), null);
+    }
     if (ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)) {
       return new ProductCoefficientLookup(BigDecimal.ONE,
           "产品属性来源=lp_product_property；属性=标准品；规则年度=" + propertyYear

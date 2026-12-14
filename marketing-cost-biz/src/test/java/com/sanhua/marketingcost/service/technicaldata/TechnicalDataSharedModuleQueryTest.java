@@ -14,7 +14,7 @@ class TechnicalDataSharedModuleQueryTest {
   private final TechnicalDataSharedModuleQuery query = new TechnicalDataSharedModuleQuery(shared, versions,
       mock(TechnicalDataVersionContentCodec.class), mock(TechnicalDataDependencies.class), mock(TechnicalDataTaskRepository.class),
       mock(com.sanhua.marketingcost.mapper.OaFormItemMapper.class), mock(com.sanhua.marketingcost.mapper.OaFormMapper.class),
-      mock(com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver.class), mock(TechnicalDataPriceRequirements.class));
+      mock(com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver.class));
   private final TechnicalDataProductSource target = new TechnicalDataProductSource(20L, "QUOTE-B", 22L,
       "B", 1, "PRODUCT-X", "产品", null, null, null, null, null, null, null, "COMMERCIAL", "210", "COMMERCIAL");
 
@@ -26,36 +26,30 @@ class TechnicalDataSharedModuleQueryTest {
     verifyNoInteractions(shared, versions);
   }
 
-  @Test void missingPublicShowsOriginalPersonWithoutReadingDraftContent() {
-    when(shared.find("PRODUCT-X", 22L, "NET_LOSS")).thenReturn(owner("COMMERCIAL", "210", "2026-08", "RETURNED", "DRAFT"));
+  @Test void missingPublicIgnoresOtherDraftAndDoesNotExposeItsOwner() {
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("NET_LOSS"))).thenReturn(owner("COMMERCIAL", "210", "2026-08", "RETURNED", "DRAFT"));
     var result = query.describe(target, "2026-09", List.of(fact(TechnicalDataAvailability.MISSING)));
-    assertThat(result).hasSize(1);
-    assertThat(result.getFirst().status()).isEqualTo("SAVED");
-    assertThat(result.getFirst().message()).contains("王工", "已有资料", "无需重复补录");
-    assertThat(result.getFirst().sourceVersionId()).isNull();
+    assertThat(result).isEmpty();
     verifyNoInteractions(versions);
   }
 
   @Test void organizationAndBusinessUnitMismatchDoesNotExposeOriginalTaskOrPerson() {
     for (var source : List.of(owner("COMMERCIAL", "220", "2026-09", "APPROVED", "APPROVED"),
         owner("HOUSEHOLD", "210", "2026-09", "APPROVED", "APPROVED"))) {
-      when(shared.find(anyString(), anyLong(), anyString())).thenReturn(source);
-      var result = query.describe(target, "2026-09", List.of(fact(TechnicalDataAvailability.MISSING))).getFirst();
-      assertThat(result.status()).isEqualTo("CONDITION_MISMATCH");
-      assertThat(result.sourceTaskId()).isNull(); assertThat(result.assigneeName()).isNull();
+      when(shared.find(any(TechnicalDataSharedModules.Scope.class), anyString())).thenReturn(source);
+      assertThat(query.describe(target, "2026-09", List.of(fact(TechnicalDataAvailability.MISSING)))).isEmpty();
     }
     verifyNoInteractions(versions);
   }
 
   @Test void annualRateCannotSilentlyUsePriorYearSupplement() {
-    when(shared.find(anyString(), anyLong(), anyString())).thenReturn(owner("COMMERCIAL", "210", "2025-12", "APPROVED", "APPROVED"));
-    var result = query.describe(target, "2026-09", List.of(fact(TechnicalDataAvailability.MISSING))).getFirst();
-    assertThat(result.status()).isEqualTo("CONDITION_MISMATCH"); assertThat(result.message()).contains("年度");
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), anyString())).thenReturn(owner("COMMERCIAL", "210", "2025-12", "APPROVED", "APPROVED"));
+    assertThat(query.describe(target, "2026-09", List.of(fact(TechnicalDataAvailability.MISSING)))).isEmpty();
     verifyNoInteractions(versions);
   }
 
   @Test void conflictingOriginalSourcesAreNotPresentedAsMissingOrAvailable() {
-    when(shared.find(anyString(), anyLong(), anyString())).thenThrow(new IllegalStateException("duplicate sources"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), anyString())).thenThrow(new IllegalStateException("duplicate sources"));
     var result = query.describe(target, "2026-09", List.of(fact(TechnicalDataAvailability.MISSING))).getFirst();
     assertThat(result.status()).isEqualTo("ERROR"); assertThat(result.sourceVersionId()).isNull();
     verifyNoInteractions(versions);
@@ -63,7 +57,7 @@ class TechnicalDataSharedModuleQueryTest {
 
   @Test void cancelledUnapprovedSourceDoesNotPreventFreshAssignment() {
     var source = owner("COMMERCIAL", "210", "2026-09", "EDITING", "DRAFT");
-    when(shared.find(anyString(), anyLong(), anyString())).thenReturn(new TechnicalDataSharedModuleRepository.Owner(
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), anyString())).thenReturn(new TechnicalDataSharedModuleRepository.Owner(
         source.moduleId(), source.productId(), source.taskId(), source.quoteItemId(), source.materialNo(), source.moduleType(),
         "CANCELLED", source.moduleStatus(), source.assigneeId(), source.assigneeName(), source.versionId(), source.versionStatus(),
         source.businessUnit(), source.organization(), source.accountingMonth()));
@@ -86,22 +80,19 @@ class TechnicalDataSharedModuleQueryTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"PROFILE", "DRAWING_BOM", "MANUFACTURING", "PACKAGE", "AUXILIARY", "SOLDER", "SALARY", "NET_LOSS"})
-  void everySavedSupplementModuleIsSharedWithoutReadingOrPublishingDraftContent(String type) {
+  void everyDraftLeavesOtherQuotesFreeToFillTheirMissingModule(String type) {
     var base = owner("COMMERCIAL", "210", "2026-09", "READY", "DRAFT");
     var source = new TechnicalDataSharedModuleRepository.Owner(base.moduleId(), base.productId(), base.taskId(),
         base.quoteItemId(), base.materialNo(), type, base.taskStatus(), base.moduleStatus(), base.assigneeId(),
         base.assigneeName(), base.versionId(), base.versionStatus(), base.businessUnit(), base.organization(), base.accountingMonth());
-    when(shared.find("PRODUCT-X", 22L, type)).thenReturn(source);
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq(type))).thenReturn(source);
     var fact = new TechnicalDataSourceFact(TechnicalDataModuleType.valueOf(type), TechnicalDataAvailability.MISSING,
         "MISSING", "缺资料", null, LocalDateTime.now());
     var sources = query.describe(target, "2026-09", List.of(fact));
-    assertThat(sources).singleElement().satisfies(row -> {
-      assertThat(row.status()).isEqualTo("SAVED"); assertThat(row.message()).contains("已有资料");
-      assertThat(row.sourceTaskId()).isEqualTo(base.taskId()); assertThat(row.sourceVersionId()).isNull();
-    });
+    assertThat(sources).isEmpty();
     var mapped = TechnicalDataSharedModuleQuery.applySharedSources(new TechnicalDataModuleRequirementEvaluator().evaluate(List.of(fact)), sources);
     assertThat(mapped).filteredOn(row -> type.equals(row.moduleType())).singleElement()
-        .satisfies(row -> assertThat(row.required()).isFalse());
+        .satisfies(row -> assertThat(row.required()).isTrue());
     verifyNoInteractions(versions);
   }
 
@@ -110,7 +101,7 @@ class TechnicalDataSharedModuleQueryTest {
   }
 
   private TechnicalDataSharedModuleRepository.Owner owner(String business, String org, String month, String moduleStatus, String versionStatus) {
-    return new TechnicalDataSharedModuleRepository.Owner(1L, 2L, 3L, 4L, "PRODUCT-X", "NET_LOSS", "IN_PROGRESS", moduleStatus,
+    return new TechnicalDataSharedModuleRepository.Owner(1L, 2L, 3L, 4L, "PRODUCT-X", "NET_LOSS", "APPROVED".equals(moduleStatus) ? "APPROVED" : "IN_PROGRESS", moduleStatus,
         101L, "王工", 9L, versionStatus, business, org, month);
   }
 }

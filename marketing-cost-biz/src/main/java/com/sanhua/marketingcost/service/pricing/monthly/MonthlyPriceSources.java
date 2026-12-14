@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sanhua.marketingcost.enums.MaterialPriceSourceType;
+import com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewContext;
 import java.time.LocalDate;
 import com.sanhua.marketingcost.service.MaterialPricePriorityService;
@@ -304,8 +305,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         problems.put(request, new Problem(Failure.WAITING, decision.review().message()));
       } else {
         var candidate = withPurchaseSupplierEvidence(decision);
-        if (quotes.hasSource(request, MonthlyPurchaseQuotes.Source.TIER)
-            && (decision.quote().source() != MonthlyPurchaseQuotes.Source.TIER || decision.options().size() > 1)) {
+        if (quotes.requiresExactAnnualUsage(request, decision)) {
           candidate = forAnnualUsage(candidate, request);
         }
         values.put(request, candidate);
@@ -329,7 +329,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     var fact = selection.fact();
     try {
       var evidence = (ObjectNode) APPROVAL_EVIDENCE.readTree(fact.evidence().json());
-      ((ObjectNode) evidence.path("source")).put("selectionRule", "RATIO_MAX");
+      ((ObjectNode) evidence.path("source")).put("selectionRule", decision.rule());
       var options = evidence.putArray("purchaseSupplierOptions");
       var ratios = com.sanhua.marketingcost.service.pricing.SupplierRatioPricePolicy.index(decision.ratios());
       for (var option : decision.options()) {
@@ -594,7 +594,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         ignored->new LinkedHashSet<>()).add(request));
     for(var group:groups.values()) {
       var first=policies.get(group.iterator().next());
-      var found=MaterialShapePriceScope.read(first.priceType(),group,batch->
+      var found=MaterialShapePriceScope.read(first.sourceType(),group,batch->
           readSpecialSource(context,batch,policies,dependencies));
       for(var request:group) {
         var rule=policies.get(request);var candidate=found.values().get(request);
@@ -636,13 +636,17 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
   }
 
   private static Problem processingFeeSourceProblem(MonthlyPriceRequest request, String type, Problem cause) {
-    String label = "FIXED".equals(type) ? "SRM固定价" : "订单价";
+    String label = MaterialSpecialPricePolicy.feeLabel(type);
     return new Problem(cause.reason(), request.materialCode() + "委外加工费（" + label + "）：" + cause.message());
   }
 
   private Candidates readProcessingFeeSource(Context context, String type, Set<MonthlyPriceRequest> requests) {
-    return "FIXED".equals(type) ? fixed.readProcessingFees(context, requests)
-        : ods.comparablePrices(context, requests, false, new HashSet<>());
+    return switch (type) {
+      case "FIXED" -> fixed.readProcessingFees(context, requests);
+      case "ORDER" -> ods.comparablePrices(context, requests, false, new HashSet<>());
+      case MaterialSpecialPricePolicy.INQUIRY_FIXED -> inquiries.readFixedFees(context, requests);
+      default -> throw new IllegalArgumentException("未知的委外加工费来源");
+    };
   }
 
   private Candidates resolveRepriceProcessingFees(Context context, Set<MonthlyPriceRequest> requests,
@@ -674,7 +678,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
             problems.put(request, processingFeeSourceProblem(request, type, problem));
             continue;
           }
-          String label = "FIXED".equals(type) ? "SRM固定价" : "订单价";
+          String label = MaterialSpecialPricePolicy.feeLabel(type);
           problems.put(request, new Problem(Failure.SPECIAL_PRICE_REQUIRED,
               request.materialCode() + "委外加工费：原结账来源" + label + "在目标月没有适用价格"
                   + (problem == null ? "" : "；" + problem.message())));

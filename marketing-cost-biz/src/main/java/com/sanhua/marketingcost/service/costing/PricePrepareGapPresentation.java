@@ -31,7 +31,8 @@ public final class PricePrepareGapPresentation {
       if (FEE_CONFIRMATION_REQUIRED.equals(gap.getReasonCode())) {
         view(gap, FEE_CONFIRMATION_REQUIRED, FEE_CONFIRMATION_LABEL, gap.getMessage(), "在「取价来源」确认加工费来源");
       } else if (review != null && SupplierPriceSelectionService.SRM_PURCHASE.equals(review.scope().priceType())) {
-        view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", "待补供货比率", review.message(), "请财务补齐供货比率");
+        view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", "待补供货比率", review.message(),
+            canChoose(response, review.scopeKey()) ? "选择供应商或导入供货比率" : "请财务补齐供货比率");
       } else if ((priceGap && review != null) || "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getReasonCode())) {
         boolean absent = review == null || review.candidates() == null || review.candidates().stream().allMatch(c -> c.supplyRatio() == null);
         view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", absent ? "缺少供货比率" : "供货比率不足",
@@ -56,6 +57,11 @@ public final class PricePrepareGapPresentation {
     }
   }
 
+  private static boolean canChoose(QuotePricePrepareWorkbenchResponse response, String key) {
+    return response.getSupplierPriceReviewMaterials() != null && response.getSupplierPriceReviewMaterials().stream()
+        .anyMatch(row -> row.quickRatios() != null && (key == null || key.equals(row.scopeKey())));
+  }
+
   public static String summary(QuotePricePrepareWorkbenchResponse response, String fallback) {
     enrich(response);
     if (response == null || response.getGaps() == null || response.getGaps().getRecords() == null || response.getGaps().getRecords().isEmpty()) return fallback;
@@ -66,7 +72,8 @@ public final class PricePrepareGapPresentation {
         + (entry.getValue().size() > 8 ? "等" + entry.getValue().size() + "种物料" : ""))
         .collect(Collectors.joining("；"));
     if (groups.containsKey("缺少供货比率") || groups.containsKey("供货比率不足")) message += "；供货比率请财务维护或确认取价方式";
-    if (groups.containsKey("待补供货比率")) message += "；请财务补齐供货比率后重新核算";
+    if (groups.containsKey("待补供货比率")) message += canChoose(response, null)
+        ? "；请选择供应商或导入供货比率" : "；请财务补齐供货比率后重新核算";
     if (groups.containsKey(FEE_CONFIRMATION_LABEL)) message += "；请财务在「取价来源」完成确认后再核算";
     return message;
   }

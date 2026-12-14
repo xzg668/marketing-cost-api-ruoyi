@@ -179,6 +179,9 @@ class QuoteEffectiveBomQueryServiceTest {
     drawingDetails = mock(QuoteBomSupplementDetailMapper.class);
     repriceBom = new MonthlyRepriceBomReadScope(drawingVersions, drawingDetails,
         new com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher(drawingDetails, rawMapper));
+    var technicalInputs = mock(com.sanhua.marketingcost.service.technicaldata.EffectiveTechnicalDataQueryServiceImpl.class);
+    when(technicalInputs.preparationInputs(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        .thenReturn(new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(List.of(), null));
     service =
         new QuoteEffectiveBomApplicationServiceImpl(
             preparationMapper,
@@ -200,7 +203,7 @@ class QuoteEffectiveBomQueryServiceTest {
             variantHasher,
             contextResolver,
             quoteBomStatusService, new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions(
-                (ignoredItem, ignoredMonth) -> null, mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class)),
+                technicalInputs, mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class)),
             drawingPreparation, repriceBom, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(),
             mock(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.class),
             new com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis(

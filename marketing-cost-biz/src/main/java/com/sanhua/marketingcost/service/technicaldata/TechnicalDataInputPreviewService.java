@@ -56,10 +56,7 @@ public class TechnicalDataInputPreviewService {
     for(var type:TechnicalDataModuleType.values()) {
       if(type==TechnicalDataModuleType.DRAWING_BOM || type==TechnicalDataModuleType.PRICE || !input.supplied().contains(type)) continue;
       try {
-        var owner=type == TechnicalDataModuleType.PROFILE && owners.isRequestedFeeProduct(product) ? null
-            : owners.find(product.getMaterialNo(),product.getOaFormItemId(),type.name());
-        if(owner!=null && owner.productId()!=product.getId()) throw new TechnicalDataTaskException(
-            TechnicalDataTaskErrorCode.SHARED_MODULE_CONFLICT,"本项已有原办理人，请使用原任务资料，不能重复填写");
+        owners.checkLocalModule(product.getId(), type.name());
         List<String> issues;Object evidence;
         switch(type) {
           case PROFILE -> { profile=profiles.previewInput(product,input.profile());issues=List.of();evidence=profile.plateMaterial() == null ? profile.fees() : profile.plateMaterial().revision(); }

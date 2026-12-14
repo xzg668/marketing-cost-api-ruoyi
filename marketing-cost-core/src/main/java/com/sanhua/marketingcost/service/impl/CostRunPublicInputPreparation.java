@@ -139,7 +139,7 @@ public final class CostRunPublicInputPreparation {
     var propertyRules = new ArrayList<CostRunFeeQuery.PropertyRule>();
     for (var query : propertyModels) {
       for (var candidate : partial.require(query, ProductProperty.class)) {
-        if (!ProductPropertyCoefficients.qualifiesAsStandardByUsage(candidate)
+        if (!ProductPropertyCoefficients.fixedAtOne(candidate)
             && StringUtils.hasText(candidate.getProductAttr())) {
           propertyRules.add(new CostRunFeeQuery.PropertyRule(query.year(), candidate.getProductAttr(), query.businessUnitType()));
         }
@@ -151,6 +151,7 @@ public final class CostRunPublicInputPreparation {
       var raw = propertyCodes.get(i).isEmpty() ? null : partial.one(
           new CostRunFeeQuery.Material(context.getProductCode().trim(), scope.organization()), MaterialMasterRaw.class);
       var property = propertyQuery == null ? null : partial.one(propertyQuery, ProductProperty.class);
+      if (ProductPropertyCoefficients.isPlateOrganization(scope.organization()) || ProductPropertyCoefficients.isPlate(property)) continue;
       var technical = context.getEffectiveTechnicalData();
       if (ProductPropertyCoefficients.usesSupplementalClassification(property, technical)) {
         propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, technical.productProperty(), scope.unit()));

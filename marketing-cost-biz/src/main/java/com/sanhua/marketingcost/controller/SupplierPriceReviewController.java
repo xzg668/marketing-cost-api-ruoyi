@@ -63,6 +63,18 @@ public class SupplierPriceReviewController {
     }
   }
 
+  @PostMapping("/select-supplier")
+  @PreAuthorize("@ss.hasPermi('ingest:quote:cost-run:execute')")
+  public CommonResult<SupplierPriceReviewWorkflow.SavedReview> chooseSupplier(@PathVariable String oaNo,
+      @PathVariable Long itemId, @RequestBody SupplierPriceReviewWorkflow.SupplierChoice request,
+      Authentication authentication) {
+    try {
+      return CommonResult.success(workflow.chooseSupplier(oaNo, itemId, request, authentication.getName()));
+    } catch (IllegalArgumentException | com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked error) {
+      return CommonResult.error(400, error.getMessage());
+    }
+  }
+
   @GetMapping("/pending-reprice")
   @PreAuthorize("@ss.hasPermi('ingest:quote:cost-run:execute')")
   public CommonResult<List<SupplierPriceReviewWorkflow.SavedReview>> pendingReprice(@PathVariable String oaNo,

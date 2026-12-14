@@ -192,7 +192,27 @@ public class TechnicalDataPriceRequirements {
   }
 
   private TechnicalDataPriceRequirementsResponse resolve(QuoteTechTask task, QuoteTechProduct product, Map<String, Set<String>> demands, List<String> issues, Set<String> revisionKeys) {
-    return resolve(task, product, demands, issues, revisionKeys, drawingInputs(product));
+    var declared = new ArrayList<>(drawingInputs(product));
+    if (demands.values().stream().anyMatch(roles -> roles.contains("PACKAGE"))) {
+      addPackageModels(product, declared);
+    }
+    return resolve(task, product, demands, issues, revisionKeys, declared);
+  }
+
+  /** 无档案的包装子件也有明确的型号和单位，可直接查价，缺价时按型号生成补价行。 */
+  private void addPackageModels(QuoteTechProduct product, List<TechnicalDataDrawingPriceInputs> declared) {
+    for (var module : tasks.findModules(product.getId())) {
+      if (!"PACKAGE".equals(module.getModuleType()) || module.getCurrentVersionId() == null) continue;
+      var version = versions.findVersion(module.getCurrentVersionId()).orElseThrow();
+      if (!Objects.equals(version.getProductId(), product.getId())) throw new IllegalStateException("包装版本不属于本产品");
+      for (var line : versions.findPackageItems(version.getId())) {
+        var evidence = content.packageEvidence(line);
+        if (!TechnicalDataPackageRules.declaredCode(line, evidence)) continue;
+        declared.add(new TechnicalDataDrawingPriceInputs(line.getComponentMaterialNo(), line.getComponentName(),
+            line.getComponentSpec(), line.getOriginalUnit(),
+            com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Purpose.PACKAGE, "PACKAGE"));
+      }
+    }
   }
 
   private List<TechnicalDataDrawingPriceInputs> drawingInputs(QuoteTechProduct product) {
@@ -214,13 +234,14 @@ public class TechnicalDataPriceRequirements {
     var organization = MaterialOrganization.fromPriceOrgCode(task.getApplicableOrgCode());
     for (var demand : demands.entrySet()) {
       String code = demand.getKey();
-      var masters = priceMaterials(code, organization, demand.getValue());
       var declared = drawingInputs.stream().filter(row -> code.equals(row.code())).toList();
-      if (declared.stream().map(row -> Arrays.asList(row.unit(), row.purpose(), row.specification())).distinct().count() > 1) {
-        issues.add(code + " 的图库补录计价单位、规格或用途不一致，请核对");
+      if (declared.stream().map(row -> Arrays.asList(row.unit(), row.purpose(), "PACKAGE".equals(row.role()) ? null : row.specification())).distinct().count() > 1) {
+        issues.add(code + (demand.getValue().contains("PACKAGE") ? " 的包装计价单位或用途不一致，请核对" : " 的图库补录计价单位、规格或用途不一致，请核对"));
         continue;
       }
       var drawing = declared.isEmpty() ? null : declared.getFirst();
+      var masters = drawing != null && "PACKAGE".equals(drawing.role())
+          ? List.<MaterialMasterRaw>of() : priceMaterials(code, organization, demand.getValue());
       if (masters.size() > 1 || drawing == null && (masters.isEmpty() || masters.getFirst().getUnit() == null
           || masters.getFirst().getUnit().isBlank())) {
         issues.add(code + " 的组织或采购单位尚未核实，请先核对料品档案");

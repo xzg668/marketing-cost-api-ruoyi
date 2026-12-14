@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest;
@@ -8,6 +9,8 @@ import com.sanhua.marketingcost.entity.BomRawHierarchy;
 import com.sanhua.marketingcost.service.QuoteCostRunWorkbenchService;
 import com.sanhua.marketingcost.service.QuotePriceTypeRecognitionService;
 import com.sanhua.marketingcost.service.pricing.MaterialSpecialPriceConfiguration;
+import com.sanhua.marketingcost.service.pricing.QuoteProcessingFeeChoice;
+import com.sanhua.marketingcost.service.pricing.inquiry.InquiryPriceService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -33,6 +36,8 @@ class ProcessingFeeSourceCostingIntegrationTest extends MonthlyRepriceCostingFix
   @Autowired MaterialSpecialPriceConfiguration rules;
   @Autowired QuoteCostRunWorkbenchService workbench;
   @Autowired QuotePriceTypeRecognitionService recognition;
+  @Autowired QuoteProcessingFeeChoice choices;
+  @Autowired InquiryPriceService inquiries;
 
   @Test void financeConfirmationRecalculatesOnlyUpperProcessingFeeAndPreservesSavedExcel() throws Exception {
     new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
@@ -53,6 +58,27 @@ class ProcessingFeeSourceCostingIntegrationTest extends MonthlyRepriceCostingFix
     long item = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?", Long.class, form);
     jdbc.update("INSERT IGNORE INTO lp_product_property_rule(business_unit_type,property_year,product_attr,uplift_rate) VALUES('COMMERCIAL',?,'标准品',0)", date.getYear());
     ordinarySources(product, RAW, form, date);
+    // 新版核算还核对属性、CMS 辅料和焊料。独立焊料行不改变两层委外及其原料用量。
+    jdbc.update("""
+        INSERT INTO lp_product_property(business_unit_type,property_year,product_code,product_attr,business_division)
+        VALUES('COMMERCIAL',?,?,'标准品',?)
+        """, date.getYear(), product, "MPP12-" + product);
+    jdbc.update("""
+        INSERT INTO cms_product_subject_cost_raw(import_batch_id,row_no,period,parent_code,source_row_id,
+            second_subject_code,material_price,material_price_yuan,business_unit_type)
+        VALUES(1,2,?,?,?,'0201',100,1,'COMMERCIAL')
+        """, month, product, product + "-AUX");
+    jdbc.update("""
+        INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+            source_table,source_row_ids,amount_yuan,business_unit_type)
+        SELECT ?,'AUX_SUBJECT',?,?,'0201','工艺辅料','cms_product_subject_cost_raw',id,1,'COMMERCIAL'
+        FROM cms_product_subject_cost_raw WHERE source_row_id=?
+        """, date.getYear(), product, month, product + "-AUX");
+    String solder = product + "-SOLDER";
+    comparisonAdditionalPart(product, RAW, solder, "0.01", date);
+    comparisonFixedPrice(solder, "2", date);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432',unit='千克' WHERE material_code=?", solder);
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='千克' WHERE material_code=?", solder);
     comparisonFixedPrice(RAW, "5.6735", date);
     comparisonFixedPrice(LOWER, "2.5", date);
     comparisonFixedPrice(UPPER, "2.1681", date);
@@ -75,7 +101,7 @@ class ProcessingFeeSourceCostingIntegrationTest extends MonthlyRepriceCostingFix
     auth.setDetails(Map.of("businessUnitType",unit,"userId",1L));
     SecurityContextHolder.getContext().setAuthentication(auth);
     try {
-      buildOriginalFixture(form, item, product, month, date, RAW, Map.of());
+      buildOriginalFixture(form, item, product, month, date, RAW, Map.of(solder, "千克"));
       var request = new ProductCostingRequest(product,item,null,"processing-fee-acceptance",false);
       jdbc.update("UPDATE lp_price_fixed_item SET effective_to=? WHERE material_code=?",
           date.toLocalDate().minusDays(1), UPPER);
@@ -119,8 +145,51 @@ class ProcessingFeeSourceCostingIntegrationTest extends MonthlyRepriceCostingFix
       assertThat(pipeline.execute(request).getCostVersionId()).isEqualTo(after);
       verifyExcel(product,item,before,"13.2743");
       verifyExcel(product,item,after,"2.1681");
+
+      // 原询价单位与 BOM 不同，按料号直接取价；下层工序和原料保持各自来源。
+      inquiries.publish(unit, month, "tester", UUID.randomUUID().toString(), "询价.xlsx", fixedInquiry());
+      var screen = recognition.getRecognitionWithProcessingFeeReview(product, item, month);
+      var review = screen.getRows().stream().filter(row -> UPPER.equals(row.getMaterialCode()))
+          .findFirst().orElseThrow().getProcessingFeeReview();
+      assertThat(review.options()).extracting("type").containsExactlyInAnyOrder("FIXED", "ORDER", "INQUIRY_FIXED");
+      var option = review.options().stream().filter(o -> "INQUIRY_FIXED".equals(o.type())).findFirst().orElseThrow();
+      assertThat(option.inquiryRuleId()).isPositive();
+      assertThat(option.unitPrice()).isEqualByComparingTo("2.23");
+      var selection = new QuoteProcessingFeeChoice.Selection(month, screen.getBomBuildBatchId(),
+          UPPER, priceOrg, review.policyVersion(), option.inquiryRuleId());
+      assertThatThrownBy(() -> choices.select(product, item, new QuoteProcessingFeeChoice.Selection(month,
+          screen.getBomBuildBatchId(), LOWER, priceOrg, review.policyVersion(), option.inquiryRuleId()), "sales"))
+          .hasMessageContaining("固定询价");
+      assertThatThrownBy(() -> choices.select(product, item, new QuoteProcessingFeeChoice.Selection(month,
+          "OLD", UPPER, priceOrg, review.policyVersion(), option.inquiryRuleId()), "sales"))
+          .hasMessageContaining("报价物料已变化");
+      choices.select(product, item, selection, "sales");
+      assertThatThrownBy(() -> choices.select(product, item, selection, "sales")).hasMessageContaining("来源已变化");
+      var third = pipeline.execute(request);
+      assertThat(third.getPipelineStatus()).as(third.getMessage()).isEqualTo("SUCCESS");
+      long chosen = third.getCostVersionId();
+      assertThat(chosen).isNotIn(after, before);
+      assertFees(chosen, "2.23");
+      assertThat(pipeline.execute(request).getCostVersionId()).isEqualTo(chosen);
+      verifyExcel(product, item, chosen, "2.23");
+      verifyExcel(product, item, after, "2.1681");
+      verifyExcel(product, item, before, "13.2743");
     } finally {
       SecurityContextHolder.clearContext();
+    }
+  }
+
+  private byte[] fixedInquiry() throws Exception {
+    try (var book = new XSSFWorkbook(); var bytes = new ByteArrayOutputStream()) {
+      var sheet = book.createSheet("询价");
+      for (var values : List.of(
+          List.of("料号","规格型号","供方名称","价格类型","批量价总价（元）","不含税价格","计量单位"),
+          List.of(UPPER,"55CrSi","","固定价","2.23","2.23","千克"))) {
+        var row = sheet.createRow(sheet.getPhysicalNumberOfRows());
+        for (int i = 0; i < values.size(); i++) row.createCell(i).setCellValue(values.get(i));
+      }
+      book.write(bytes);
+      return bytes.toByteArray();
     }
   }
 

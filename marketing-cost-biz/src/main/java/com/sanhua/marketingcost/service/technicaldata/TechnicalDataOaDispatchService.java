@@ -115,6 +115,9 @@ public class TechnicalDataOaDispatchService {
         if (additional && (module.getAssigneeUserId() != null || module.getCurrentVersionId() != null
             || !"PENDING".equals(module.getModuleStatus()) || !"MISSING".equals(module.getSourceAvailability())
             || !Integer.valueOf(0).equals(module.getOaEditAllowed()))) continue;
+        if (current.size() == 1 && !TechnicalDataSharedModules.isRequestedFeeModule(module)) {
+          throw conflict("本产品已有办理人，请退回原技术员在原表单补齐，无需再次分派");
+        }
         if ("PRICE".equals(module.getModuleType())) prices.claimForDispatch(module.getProductId());
         else sharedModules.requireOwnership(module.getProductId(), module.getModuleType());
         groups

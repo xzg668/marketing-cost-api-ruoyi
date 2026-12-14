@@ -6,12 +6,42 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 
-/** Select the latest effective/expiry period per supplier, retaining all of its quantity bands. */
+/** 保留选定阶梯单的整套数量档位。 */
 final class OdsTierPriceVersions {
   private record Period(LocalDate from,LocalDate to) {}
   private record Version(Period period, PurchasePriceApproval approval) {}
   private static final Comparator<Period> VERSION=Comparator.comparing(Period::from).thenComparing(Period::to);
   private OdsTierPriceVersions() {}
+
+  /** 每家只比较最新审批日。并列单据各自选档，不能把两张单的档位拼成一套。 */
+  static List<List<OdsMaterialPriceRow>> purchaseDocuments(List<OdsMaterialPriceRow> rows, LocalDate asOf) {
+    var latest = new TreeMap<String, LocalDate>();
+    var documents = new TreeMap<String, Map<PurchasePriceApproval, List<OdsMaterialPriceRow>>>();
+    var legacy = new ArrayList<OdsMaterialPriceRow>();
+    for (var row : rows) {
+      if (row.getSupplierCode() == null || row.getSupplierCode().isBlank())
+        throw new IllegalArgumentException("阶梯价格缺少供应商代码");
+      String supplier = row.getSupplierCode().strip();
+      var approval = PurchasePriceApproval.parse(row.getSource());
+      if (approval == null) {
+        legacy.add(row);
+        continue;
+      }
+      var previous = latest.get(supplier);
+      if (previous != null && approval.documentDate().isBefore(previous)) continue;
+      if (previous == null || approval.documentDate().isAfter(previous)) {
+        latest.put(supplier, approval.documentDate());
+        documents.put(supplier, new LinkedHashMap<>());
+      }
+      documents.get(supplier).computeIfAbsent(approval, unused -> new ArrayList<>()).add(row);
+    }
+    var result = new ArrayList<List<OdsMaterialPriceRow>>();
+    documents.values().forEach(byApproval -> result.addAll(byApproval.values()));
+    // 早期没有审批单号的数据维持原来的版本识别方式。
+    legacy.removeIf(row -> latest.containsKey(row.getSupplierCode().strip()));
+    if (!legacy.isEmpty()) result.addAll(latestPerSupplier(legacy, asOf).values());
+    return result;
+  }
 
   /** Caller provides one applicable company/material/specification/unit from the latest dt. */
   static Map<String, List<OdsMaterialPriceRow>> latestPerSupplier(Collection<OdsMaterialPriceRow> rows, LocalDate pricingDate) {

@@ -379,6 +379,21 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(repository.findPackageItems(complete.draftVersionId()).getFirst().getQuantity()).isEqualByComparingTo("2");
   }
 
+  @Test void uploadedCodeTakesPrecedenceOverItsModelWithNoMaster() {
+    var input = manual("BZ-DRAWING", "10");
+    input.setEntryMode("UPLOAD");
+    String code = key + "-UNCATALOGUED";
+    input.getItems().getFirst().setComponentMaterialNo(code);
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.issues()).isEmpty();
+    var item = service.get(productId, null, WANG).items().getFirst();
+    assertThat(item.componentMaterialNo()).isEqualTo(code);
+    assertThat(item.componentModel()).isEqualTo("BZ-DRAWING");
+    assertThat(item.unit()).isEqualTo("张");
+    var lines = repository.findPackageItems(saved.draftVersionId());
+    assertThat(TechnicalDataPackageRules.declaredCode(lines.getFirst(), codec.packageEvidence(lines.getFirst()))).isTrue();
+  }
+
   @Test void manualSpecificationsKeepSeparateRowsAndTheirActualPriceIdentityAfterReopen() {
     var first = manual(key + "-BOX", "150");
     first.getItems().getFirst().setComponentSpec("100x200");
@@ -392,7 +407,7 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     var inputs = effectiveInputs.packageMaterials(saved.packaging(), repository.findPackageItems(saved.draftVersionId()), saved.draftVersionId());
     assertThat(inputs).extracting(com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.MaterialLine::specification)
         .containsExactly("100x200", "200x300");
-    assertThat(inputs).allSatisfy(row -> { assertThat(row.manualIdentity()).isTrue(); assertThat(row.unit()).isEqualTo("张"); });
+    assertThat(inputs).allSatisfy(row -> { assertThat(row.materialNo()).isEqualTo(key + "-BOX"); assertThat(row.manualIdentity()).isFalse(); assertThat(row.unit()).isEqualTo("张"); });
     assertThat(inputs.get(1).quantityPerProduct()).isEqualByComparingTo("0.02");
     second.setComponentSpec("100x200");first.setExpectedVersion(saved.expectedVersion());
     assertThatThrownBy(() -> service.save(productId, first, WANG)).hasMessageContaining("重复选择同一子件来源");

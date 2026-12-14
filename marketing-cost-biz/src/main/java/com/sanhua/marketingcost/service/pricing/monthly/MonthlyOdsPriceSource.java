@@ -94,12 +94,7 @@ public final class MonthlyOdsPriceSource {
         for(String code:batch)for(var request:group.getValue().get(code))try {
           var input=tier?tierInputs(context,request,byCode.getOrDefault(code,List.of()),edits.getOrDefault(code,List.of()))
               :TierInputs.original(byCode.getOrDefault(code,List.of()));
-          var applicable=applicable(context,request,input.rows(),comparableRequests!=null);
-          if (quotes != null) {
-            var asOf = context.priceAsOfTime().toLocalDate();
-            applicable = applicable.stream().filter(row -> row.getUnit() != null && request.family().unit().equals(row.getUnit().strip()))
-                .filter(row -> date(row.getEffDate()) == null || !date(row.getEffDate()).isAfter(asOf)).toList();
-          }
+          var applicable = applicable(context, request, input.rows(), comparableRequests != null, quotes != null);
           if(applicable.isEmpty())continue;
           if(!"CNY".equals(request.family().currency()))throw new IllegalArgumentException("ODS价格不能猜测币种转换");
           if(request.family().taxBasis()!=TaxBasis.EXCLUDED)continue;
@@ -128,15 +123,15 @@ public final class MonthlyOdsPriceSource {
       boolean tier, MonthlyPurchaseQuotes quotes) {
     var asOf = context.priceAsOfTime().toLocalDate();
     if (tier) {
-      quotes.available(request, MonthlyPurchaseQuotes.Source.TIER);
-      var versions = OdsTierPriceVersions.latestPerSupplier(raw, asOf);
-      for (var bands : versions.values()) tier(context, request, bands, ratios, null, problems, input, quotes);
+      var documents = OdsTierPriceVersions.purchaseDocuments(raw, asOf);
+      quotes.recordTierDocuments(request, documents.size());
+      for (var bands : documents) {
+        tier(context, request, bands, ratios, null, problems, input, quotes);
+      }
       return;
     }
-    var applicable = SupplyPriceDatePolicy.preferCurrent(raw, asOf, row -> date(row.getEffDate()),
-        row -> date(row.getExpDate()));
     var perSupplier = new TreeMap<String, List<OdsMaterialPriceRow>>();
-    for (var row : applicable) {
+    for (var row : raw) {
       if (row.getSupplierCode() == null || row.getSupplierCode().isBlank()) {
         throw new IllegalArgumentException("订单价格缺少供应商代码");
       }
@@ -149,10 +144,8 @@ public final class MonthlyOdsPriceSource {
       MonthlyPurchaseQuotes.Source source, OdsMaterialPriceRow row, Candidate candidate, List<SupplierSupplyRatio> ratios) {
     if (quotes != null) {
       var code = row.getSupplierCode().strip();
-      var supplier = new SupplierPriceCandidate(code, code, row.getSupplierName(), row.getPrice(),
-          date(row.getEffDate()), date(row.getExpDate()));
-      quotes.add(request, new MonthlyPurchaseQuotes.Quote(source, supplier, PurchasePriceApproval.parse(row.getSource()),
-          candidate), ratios);
+      quotes.add(request, MonthlyPurchaseQuotes.Quote.of(source, code, row.getSupplierName(), row.getPrice(),
+          date(row.getEffDate()), date(row.getExpDate()), row.getSource(), candidate), ratios);
     }
     return candidate;
   }
@@ -190,12 +183,14 @@ public final class MonthlyOdsPriceSource {
   }
 
   private List<OdsMaterialPriceRow> applicable(Context context,MonthlyPriceRequest request,
-      List<OdsMaterialPriceRow> raw,boolean comparison) {
+      List<OdsMaterialPriceRow> raw, boolean comparison, boolean ordinaryPurchase) {
     String specified=SupplierSupplyRatioNormalizeUtils.normalizeToNull(request.family().requestedSupplierCode());
     return raw.stream()
         .filter(row->PurchasePriceApproval.availableBefore(row.getSource(),context.month()))
         .filter(row->request.matchesSpecification(row.getSpec()))
-        .filter(row->!comparison || comparable(context,request,row))
+        .filter(row -> !ordinaryPurchase || row.getUnit() != null && request.family().unit().equals(row.getUnit().strip()))
+        .filter(row -> !comparison || (ordinaryPurchase
+            ? PurchasePriceApproval.parse(row.getSource()) != null : comparable(context, request, row)))
         .filter(row->specified==null || specified.equals(SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode())))
         .sorted(Comparator.comparing(OdsMaterialPriceRow::getId)).toList();
   }
@@ -211,8 +206,10 @@ public final class MonthlyOdsPriceSource {
   private Candidate order(Context context,MonthlyPriceRequest request,List<OdsMaterialPriceRow> raw,
       List<SupplierSupplyRatio> ratios,SupplierPriceDecision decision,Map<MonthlyPriceRequest,Problem> problems,
       MonthlyPurchaseQuotes quotes) {
-    raw=SupplyPriceDatePolicy.preferCurrent(raw,context.priceAsOfTime().toLocalDate(),
-        row->date(row.getEffDate()),row->date(row.getExpDate()));
+    if (quotes == null) {
+      raw = SupplyPriceDatePolicy.preferCurrent(raw, context.priceAsOfTime().toLocalDate(),
+          row -> date(row.getEffDate()), row -> date(row.getExpDate()));
+    }
     raw=SupplierRatioPricePolicy.forPrimarySupplier(raw,ratios,OdsMaterialPriceRow::getSupplierCode,OdsMaterialPriceRow::getSupplierName);
     var versions=OdsOrderPriceVersions.latestPerSupplier(raw.stream().map(row->
         new OdsOrderPriceVersions.Price(row.getSupplierCode(),date(row.getEffDate()),date(row.getExpDate()),row.getPrice(),row.getSource())).toList());
@@ -236,10 +233,11 @@ public final class MonthlyOdsPriceSource {
   private Candidate tier(Context context,MonthlyPriceRequest request,List<OdsMaterialPriceRow> raw,
       List<SupplierSupplyRatio> ratios,SupplierPriceDecision approval,Map<MonthlyPriceRequest,Problem> problems,
       TierInputs input,MonthlyPurchaseQuotes quotes) {
-    var versions=OdsTierPriceVersions.latestPerSupplier(raw,context.priceAsOfTime().toLocalDate());
-    if(versions.isEmpty())return null; // No applicable tier rows: annual usage cannot block a later source.
-    var latest=SupplierRatioPricePolicy.forPrimarySupplier(versions.values().stream().flatMap(List::stream).toList(),
-        ratios,OdsMaterialPriceRow::getSupplierCode,OdsMaterialPriceRow::getSupplierName);
+    // 普通采购已经按审批单分组。不能在选档前再次按执行期间丢弃部分档位。
+    var latest = quotes != null ? raw : SupplierRatioPricePolicy.forPrimarySupplier(
+        OdsTierPriceVersions.latestPerSupplier(raw, context.priceAsOfTime().toLocalDate())
+            .values().stream().flatMap(List::stream).toList(),
+        ratios, OdsMaterialPriceRow::getSupplierCode, OdsMaterialPriceRow::getSupplierName);
     if(latest.isEmpty())return null;
     var adopted=new TreeMap<String,OdsMaterialPriceRow>();
     latest.stream().filter(input.selected()::contains).forEach(row->adopted.put(row.getSupplierCode().strip(),row));

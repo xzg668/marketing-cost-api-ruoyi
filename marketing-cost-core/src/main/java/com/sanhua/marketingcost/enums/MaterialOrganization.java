@@ -215,7 +215,7 @@ public enum MaterialOrganization {
     return normalized.startsWith("FI-SC-020") || compact.startsWith("FISC020");
   }
 
-  private static boolean isPlateProduct(String productName, String productModel, String materialNo) {
+  public static boolean isPlateProduct(String productName, String productModel, String materialNo) {
     String text = join(productName, productModel, materialNo);
     return PLATE_PRODUCT_KEYWORDS.stream().anyMatch(text::contains);
   }

@@ -13,6 +13,17 @@ import java.util.Set;
 public final class TechnicalDataPackageRules {
   public static final String QUANTITY_BASIS = "PACKAGE_PARENT";
   public static final String DIRECT_AMOUNT = "DIRECT_AMOUNT";
+  // 历史 MANUAL 行保留按规格取价的依据。新行以技术员填写的型号或图号作为取价料号。
+  static final String MODEL_CODE = "MODEL_CODE";
+  static final String UPLOAD_CODE = "UPLOAD_CODE";
+
+  /** 包装表自身已提供取价编号和单位，无需用料品档案补全。 */
+  public static boolean declaredCode(QuoteTechPackageItem item,
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PackageItemEvidence evidence) {
+    return evidence != null && (UPLOAD_CODE.equals(evidence.kind())
+        || MODEL_CODE.equals(evidence.kind()) && Objects.equals(item.getComponentMaterialNo(), evidence.model()));
+  }
+
   static final Set<String> ENTRY_MODES = Set.of("MANUAL", "UPLOAD", "REFERENCE", DIRECT_AMOUNT);
   private static final String LEGACY_PARENT_UNIT = "包装组件/件产品";
   private TechnicalDataPackageRules() {}

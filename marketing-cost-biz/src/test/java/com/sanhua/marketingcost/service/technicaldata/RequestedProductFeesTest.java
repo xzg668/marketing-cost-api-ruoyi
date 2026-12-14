@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 
 class RequestedProductFeesTest {
   private final TechnicalDataSharedModuleRepository repo = mock(TechnicalDataSharedModuleRepository.class);
-  private final TechnicalDataSharedModules shared = new TechnicalDataSharedModules(repo);
+  private final TechnicalDataSharedModules shared = new TechnicalDataSharedModules(repo, null, null, null);
 
   @Test void optionalFeesBelongToOneQuoteLineAndMonthAndDoNotClaimTheSharedProfile() {
     var owner = new TechnicalDataSharedModuleRepository.Owner(31, 41, 51, 492, "1003900000371",
@@ -19,21 +19,19 @@ class RequestedProductFeesTest {
     assertEquals(owner, shared.requestedFees(492, "2026-12"));
     assertNull(shared.requestedFees(493, "2026-12"));
     assertNull(shared.requestedFees(492, "2026-11"));
-    verify(repo, never()).lockOrInsert(anyString(), anyString(), anyLong());
+    verify(repo, never()).working(any(), anyString());
   }
 
-  @Test void aPriorEmptySharedClaimCanMoveToTheNextGenuineProfile() {
+  @Test void ordinaryProfileChecksOnlyTheCurrentQuoteLineAndMonth() {
     var normal = new TechnicalDataSharedModuleRepository.Owner(32, 42, 52, 493, "1003900000371",
         "PROFILE", "UNASSIGNED", "PENDING", null, null, null, null, "COMMERCIAL", "210", "2026-12");
     when(repo.module(42, "PROFILE")).thenReturn(normal);
-    when(repo.lockOrInsert("MATERIAL:1003900000371", "PROFILE", 32)).thenReturn(31L);
-    when(repo.isRequestedFeeClaim(31)).thenReturn(true);
     shared.requireOwnership(42, "PROFILE");
-    verify(repo).transfer("MATERIAL:1003900000371", "PROFILE", 31, 32);
+    verify(repo).working(TechnicalDataSharedModules.Scope.of(normal), "PROFILE");
   }
 
   @Test void optionalFeeRequirementSurvivesSharedSourcesWithoutReadingOtherOwners() {
-    var query = new TechnicalDataSharedModuleQuery(shared, null, null, null, null, null, null, null, null);
+    var query = new TechnicalDataSharedModuleQuery(shared, null, null, null, null, null, null, null);
     var fact = new TechnicalDataSourceFact(TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.MISSING,
         "JJB_PRODUCT_FEES_REQUESTED", "本次报价需补录新品费用", "JJB_PRODUCT_FEES:492:2026-12",
         java.time.LocalDateTime.of(2026, 12, 5, 12, 0));

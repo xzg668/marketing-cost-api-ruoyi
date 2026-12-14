@@ -43,7 +43,7 @@ class TechnicalDataCostingSourcesTest {
     when(forms.selectById(1L)).thenReturn(form);
     when(contexts.resolveOrganization(form,item)).thenReturn(new QuoteDataOrganization("210","COMMERCIAL"));
     fact("PACKAGE", TechnicalDataAvailability.MISSING);
-    when(shared.find("PRODUCT",10L,"PACKAGE")).thenReturn(owner("PACKAGE","COMMERCIAL","2026-08"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("PACKAGE"))).thenReturn(owner("PACKAGE","COMMERCIAL","2026-08"));
     var product = new QuoteTechProduct(); product.setId(20L); product.setTaskId(30L); product.setActiveFlag(1);
     product.setProductStatus("APPROVED"); product.setEffectiveVersionId(40L);
     task = new QuoteTechTask(); task.setId(30L); task.setActiveFlag(1); task.setTaskStatus("APPROVED");
@@ -149,10 +149,10 @@ class TechnicalDataCostingSourcesTest {
   }
 
   @Test void organizationAndAnnualDataCannotBeSilentlyReused() {
-    when(shared.find("PRODUCT",10L,"PACKAGE")).thenReturn(owner("PACKAGE","PLATE","2026-08"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("PACKAGE"))).thenReturn(owner("PACKAGE","PLATE","2026-08"));
     assertBlocked("TECH_DATA_SOURCE_SCOPE_MISMATCH");
     fact("SALARY",TechnicalDataAvailability.MISSING);
-    when(shared.find("PRODUCT",10L,"SALARY")).thenReturn(owner("SALARY","COMMERCIAL","2025-08"));
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("SALARY"))).thenReturn(owner("SALARY","COMMERCIAL","2025-08"));
     assertBlocked("TECH_DATA_SOURCE_SCOPE_MISMATCH");
   }
 

@@ -36,16 +36,18 @@ public class TechnicalBomPreparationSource {
   /** Only an effective submitted BOM may back a formal costing preparation. */
   public boolean matchesSavedPreparation(QuoteBomPreparationRecord record, List<QuoteEffectiveBomNode> nodes) {
     if (nodes.isEmpty() || nodes.stream().noneMatch(node -> isTechnical(node.getSourceBomType()))) return false;
-    var product = repository.findActiveProduct(record.getOaFormItemId(), record.getCostPeriodMonth()).orElse(null);
-    if (product == null || product.getEffectiveVersionId() == null || !TechnicalDataSubmissionState.submitted(product.getProductStatus())) return false;
-    var task = repository.findTask(product.getTaskId()).orElseThrow();
-    var current = saved.read(contexts.read(task, product).context());
-    if (current == null) return false;
+    var context = approvals.context(record.getOaFormItemId(), record.getCostPeriodMonth());
+    var current = saved.read(context);
+    if (current == null || !submitted(current.product(),current)) return false;
+    var owner = shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
+    if (owner == null || !Objects.equals(owner.productId(), current.product().getId())) return false;
+    var effective = approvals.requireSource(context, owner);
     var snapshot = snapshots.selectById(nodes.getFirst().getOriginMonthlySnapshotId());
     return snapshot != null && "SUCCESS".equals(snapshot.getSyncStatus()) && isTechnical(snapshot.getBomSource())
         && Objects.equals(snapshot.getSourceOaFormItemId(), record.getOaFormItemId())
         && Objects.equals(snapshot.getCostPeriodMonth(), record.getCostPeriodMonth())
         && Objects.equals(snapshot.getPriceOrgCode(), record.getPriceOrgCode())
+        && Objects.equals(snapshot.getBomVersion(), "TB-" + effective.version().getId())
         && Objects.equals(snapshot.getStructureFingerprint(), current.fingerprint())
         && nodes.stream().allMatch(node -> Objects.equals(node.getOriginMonthlySnapshotId(), snapshot.getId())
             && (isTechnical(node.getSourceBomType()) && Objects.equals(node.getSourceBomBatchId(), snapshot.getBomBatchId())
@@ -57,7 +59,7 @@ public class TechnicalBomPreparationSource {
     if(product==null) return false;
     var task=repository.findTask(product.getTaskId()).orElseThrow();
     var current=saved.read(contexts.read(task,product).context());
-    return current!=null && !submitted(product,current);
+    return current!=null && !submitted(current.product(),current);
   }
 
   private static boolean submitted(QuoteTechProduct product,TechnicalBomSavedSourceQuery.Saved current) {
@@ -76,10 +78,9 @@ public class TechnicalBomPreparationSource {
   }
 
   private QuoteBomMonthlySnapshot resolveSnapshot(Long itemId,String month,String businessUnit,String organization,String customer,String packageMethod,boolean prepare) {
-    var product=repository.findActiveProduct(itemId,month).orElse(null); if(product==null) return null;
-    var task=repository.findTask(product.getTaskId()).orElseThrow();
-    var context=contexts.read(task,product).context();
+    var context=approvals.context(itemId,month);
     var current=saved.read(context); if(current==null) return null;
+    var product=current.product();
     if (!prepare && !submitted(product,current)) return null;
     if(!Objects.equals(businessUnit,context.businessUnitType())||!Objects.equals(organization,context.priceOrgCode()))
       throw new IllegalArgumentException("完整BOM组织与本次核算不一致");
@@ -87,7 +88,7 @@ public class TechnicalBomPreparationSource {
     if("U9".equals(available.state())||"GALLERY".equals(available.state())) return null;
     if(!available.allowsEntry()) throw new IllegalStateException(available.message());
     if (!submitted(product,current)) return null;
-    var owner=shared.find(product.getMaterialNo(),itemId,"DRAWING_BOM");
+    var owner=shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
     if(owner==null||!Objects.equals(owner.productId(),product.getId())) throw new IllegalStateException("完整BOM的当前办理来源不一致");
     Long versionId=approvals.requireSource(context,owner).version().getId();
     String batch="TB:"+versionId+":"+current.fingerprint().substring(0,32);
@@ -108,6 +109,7 @@ public class TechnicalBomPreparationSource {
     if (!prepare) return null;
     var now=LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var rows=rows(current.bom(),versionId,batch,now);
+    rows.forEach(row -> row.setEffectiveFrom(YearMonth.parse(month).atDay(1)));
     var result=new QuoteBomMonthlySnapshot(); result.setProductCode(context.productCode()); result.setPriceOrgCode(organization);
     result.setBusinessUnitType(businessUnit); result.setMaterialOrganizationCode(context.materialOrganizationCode());
     result.setCustomerCode(Objects.toString(customer,"")); result.setPackageMethod(Objects.toString(packageMethod,"")); result.setCostPeriodMonth(month);

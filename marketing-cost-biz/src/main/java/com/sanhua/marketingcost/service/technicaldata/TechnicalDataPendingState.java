@@ -37,6 +37,7 @@ public class TechnicalDataPendingState {
       w.last_checked_at IS NOT NULL AND w.technical_check_json IS NOT NULL
       AND w.technical_check_fingerprint IS NOT NULL
       AND (JSON_CONTAINS(JSON_EXTRACT(w.technical_check_json,'$.check.modules[*].required'),'true')
+        OR JSON_SEARCH(w.technical_check_json,'one','SHARED!_MODULE!_%','!','$.check.modules[*].reasonCode') IS NOT NULL
         OR JSON_CONTAINS(JSON_EXTRACT(w.technical_check_json,'$.check.modules[*].reasonCode'),'"PRICE_BASIS_UNCONFIRMED"')
         OR JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType','SALARY','availability','UNCONFIRMED',
           'reasonCode','SALARY_SOURCE_UNCONFIRMED'),'$.check.modules') OR
@@ -72,6 +73,10 @@ public class TechnicalDataPendingState {
     for(String module:change.modules()) {
       if(!first) sql.append(" OR ");first=false;
       sql.append("JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType',?,'required',CAST('true' AS JSON)),'$.check.modules')");
+      args.add(module);
+      sql.append(" OR EXISTS (SELECT 1 FROM JSON_TABLE(w.technical_check_json,'$.check.modules[*]' COLUMNS (")
+          .append("kind VARCHAR(40) PATH '$.moduleType', why VARCHAR(80) PATH '$.reasonCode')) x ")
+          .append("WHERE x.kind=? AND LEFT(x.why,14)='SHARED_MODULE_')");
       args.add(module);
       if("SALARY".equals(module)) {
         sql.append(" OR ").append(INDIRECT_ONLY);

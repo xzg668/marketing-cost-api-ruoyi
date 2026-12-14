@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.pricing;
 
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
+import com.sanhua.marketingcost.entity.SupplierSupplyRatio;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
@@ -24,16 +25,18 @@ import org.springframework.stereotype.Service;
 @Service
 public class SupplierPriceReviewMaterials {
   public record Material(String scopeKey, String materialName, String specification,
-      String model, String unit, String materialShape) {}
+      String model, String unit, String materialShape, SupplierQuickRatios quickRatios) {}
 
   private final MaterialMasterRawMapper mapper;
+  private final SupplierPriceSelectionService selections;
   private final PricePrepareItemMapper items;
   private final MonthlyPriceStorage monthlyPrices;
   private final MonthlyPriceDocumentCodec codec;
   private final MonthlyPreparationEvidence evidence;
 
   public SupplierPriceReviewMaterials(MaterialMasterRawMapper mapper, PricePrepareItemMapper items,
-      MonthlyPriceStorage monthlyPrices, MonthlyPriceDocumentCodec codec) {
+      MonthlyPriceStorage monthlyPrices, MonthlyPriceDocumentCodec codec, SupplierPriceSelectionService selections) {
+    this.selections = selections;
     this.mapper = mapper;
     this.items = items;
     this.monthlyPrices = monthlyPrices;
@@ -107,12 +110,24 @@ public class SupplierPriceReviewMaterials {
       }
       materials.put(organization, byCode);
     });
+    // 仅对本次缺比率的物料按事业部批量读完整供货关系，包括没有本次报价的供应商。
+    Map<String, Set<String>> byUnit = new LinkedHashMap<>();
+    for (var review : reviews) {
+      if (SupplierQuickRatios.offer(review) != null) byUnit
+          .computeIfAbsent(review.scope().businessUnitType(), unit -> new LinkedHashSet<>())
+          .add(review.scope().materialCode());
+    }
+    Map<String, Map<String, List<SupplierSupplyRatio>>> inputs = new LinkedHashMap<>();
+    byUnit.forEach((unit, codes) -> inputs.put(unit, selections.prepareRatios(unit, codes, null)));
     List<Material> result = new ArrayList<>();
     for (var review : reviews) {
       var row = materials.get(organization(review)).get(review.scope().materialCode());
       result.add(new Material(review.scopeKey(), row == null ? null : row.getMaterialName(),
           row == null ? null : row.getMaterialSpec(), row == null ? null : row.getMaterialModel(),
-          row == null ? null : row.getUnit(), row == null ? null : row.getShapeAttr()));
+          row == null ? null : row.getUnit(), row == null ? null : row.getShapeAttr(),
+          row == null || !org.springframework.util.StringUtils.hasText(row.getMaterialName())
+              ? null : SupplierQuickRatios.offer(review, inputs.getOrDefault(review.scope().businessUnitType(), Map.of())
+                  .getOrDefault(review.scope().materialCode(), List.of()))));
     }
     return result;
   }

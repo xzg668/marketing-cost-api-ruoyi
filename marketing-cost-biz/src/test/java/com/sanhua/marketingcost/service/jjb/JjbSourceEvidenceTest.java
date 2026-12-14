@@ -5,6 +5,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 class JjbSourceEvidenceTest {
+  @Test void businessChoiceIsShownOnlyOnTheCapturedRatioVersions() throws Exception {
+    var result = JjbSourceEvidence.describe(new ObjectMapper().readTree("""
+        {"sourceKind":"PURCHASE_FIXED","source":{"selectionRule":"RATIO_MAX","ratios":[
+          {"supplierCode":"A","supplierName":"甲","supplyRatio":0.51,"sourceType":"QUOTE_SELECT"},
+          {"supplierCode":"B","supplierName":"乙","supplyRatio":0.49,"sourceType":"EXCEL"}]}}
+        """));
+    assertThat(result.get("ratios")).isEqualTo("A 甲：51%（业务自行选择）；B 乙：49%");
+  }
+
   @Test void explainsTheCapturedApprovalDateRuleWithoutChangingHistoricalDateFields() throws Exception {
     var result=JjbSourceEvidence.describe(new ObjectMapper().readTree("""
         {"sourceKind":"ODS_ORDER","source":{"selectionRule":"RATIO_MAX","ratios":[],

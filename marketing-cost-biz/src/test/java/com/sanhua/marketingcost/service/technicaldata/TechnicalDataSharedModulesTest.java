@@ -3,85 +3,62 @@ package com.sanhua.marketingcost.service.technicaldata;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.sanhua.marketingcost.entity.QuoteTechTask;
+import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModuleRepository.Owner;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModules.Scope;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class TechnicalDataSharedModulesTest {
   private final TechnicalDataSharedModuleRepository repository = mock(TechnicalDataSharedModuleRepository.class);
-  private final TechnicalDataSharedModules shared = new TechnicalDataSharedModules(repository);
-  private static final String IDENTITY = "MATERIAL:1145100050625";
+  private final QuoteTechTaskMapper tasks = mock(QuoteTechTaskMapper.class);
+  private final TechnicalDataSharedModules shared = new TechnicalDataSharedModules(repository, tasks, null, null);
+  private final Scope target = new Scope("1145100050625", 5, "COMMERCIAL", "210", "2026-12");
 
-  @Test void cancelledUnsubmittedClaimDoesNotBlockAnOldOrNewQuote() {
-    for (String version : new String[] {null, "DRAFT", "READY"}) {
-      when(repository.find(IDENTITY, "SOLDER")).thenReturn(owner(41L, "CANCELLED", version));
-      when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of());
-      assertThat(shared.find("1145100050625", 5L, "SOLDER")).isNull();
-      assertThat(shared.find("1145100050625", 6L, "SOLDER")).isNull();
-    }
-    verify(repository, never()).transfer(anyString(), anyString(), anyLong(), anyLong());
+  @Test void localWorkIsVisibleToItsOwnLineAndCannotBeDuplicated() {
+    var own = owner(51L, 5, "SOLDER", "2026-12");
+    when(repository.working(target, "SOLDER")).thenReturn(List.of(own));
+    assertThat(shared.find(target, "SOLDER")).isSameAs(own);
+    when(repository.module(50L, "SOLDER")).thenReturn(own);
+    shared.requireOwnership(50L, "SOLDER");
+    when(repository.working(target, "SOLDER")).thenReturn(List.of(own, owner(61, 5, "SOLDER", "2026-12")));
+    assertThatThrownBy(() -> shared.requireOwnership(50L, "SOLDER")).hasMessageContaining("重复办理");
+    assertThatThrownBy(() -> shared.find(target, "SOLDER")).hasMessageContaining("重复办理");
   }
 
-  @Test void replacementActiveOwnerIsUsedWhileCancelledClaimAwaitsTransfer() {
-    var active = owner(51L, "IN_PROGRESS", "DRAFT");
-    when(repository.find(IDENTITY, "SOLDER")).thenReturn(owner(41L, "CANCELLED", "DRAFT"));
-    when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of(active));
-    assertThat(shared.find("1145100050625", 5L, "SOLDER")).isSameAs(active);
+  @Test void submittedWithoutConfirmationDoesNotBlockLocalDraft() {
+    var other = owner(61L, 6, "PACKAGE", "2026-11");
+    var own = owner(51L, 5, "PACKAGE", "2026-12");
+    when(repository.submitted(target, "PACKAGE")).thenReturn(List.of(other));
+    when(tasks.selectById(other.taskId())).thenReturn(new QuoteTechTask());
+    assertThat(shared.find(target, "PACKAGE")).isNull();
+    when(repository.working(target, "PACKAGE")).thenReturn(List.of(own));
+    assertThat(shared.find(target, "PACKAGE")).isSameAs(own);
   }
 
-  @Test void emptyUnassignedClaimDoesNotBlockEitherQuoteOrMutateTheClaimOnRead() {
-    when(repository.find(IDENTITY, "SOLDER")).thenReturn(emptyOwner());
-    when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of());
-    assertThat(shared.find("1145100050625", 5L, "SOLDER")).isNull();
-    assertThat(shared.find("1145100050625", 6L, "SOLDER")).isNull();
-    verify(repository, never()).transfer(anyString(), anyString(), anyLong(), anyLong());
-    verify(repository, never()).lockOrInsert(anyString(), anyString(), anyLong());
+  @Test void firstEffectiveSourceWinsWithinScopeOnly() {
+    var old = owner(61L, 6, "NET_LOSS", "2025-10");
+    var first = owner(71L, 7, "NET_LOSS", "2026-11");
+    var next = owner(51L, 5, "NET_LOSS", "2026-12");
+    when(repository.submitted(target, "NET_LOSS")).thenReturn(List.of(old, first, next));
+    var published = new QuoteTechTask();
+    published.setActiveFlag(1); published.setTaskStatus("SUBMITTED");
+    published.setSourceSystem(TechnicalDataAdminDirectSave.SOURCE); published.setAssigneeUserId(1L);
+    when(tasks.selectById(first.taskId())).thenReturn(published);
+    assertThat(shared.find(target, "NET_LOSS")).isSameAs(first);
+    verify(tasks, never()).selectById(old.taskId());
   }
 
-  @Test void dispatchTransfersAnEmptyClaimButCannotTakeAnotherPersonsActiveWork() {
-    var current = owner(61L, "UNASSIGNED", null);
-    when(repository.module(60L, "SOLDER")).thenReturn(current);
-    when(repository.lockOrInsert(IDENTITY, "SOLDER", 61L)).thenReturn(51L);
-    when(repository.find(IDENTITY, "SOLDER")).thenReturn(emptyOwner());
-    when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of());
-    shared.requireOwnership(60L, "SOLDER");
-    verify(repository).transfer(IDENTITY, "SOLDER", 51L, 61L);
-
-    clearInvocations(repository);
-    when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of(owner(71L, "IN_PROGRESS", "DRAFT")));
-    assertThatThrownBy(() -> shared.requireOwnership(60L, "SOLDER"))
-        .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("不能重复补录");
-    verify(repository, never()).transfer(anyString(), anyString(), anyLong(), anyLong());
+  @Test void noMaterialNeverSharesByModel() {
+    var noCode = new Scope(null, 5, "COMMERCIAL", "210", "2026-12");
+    assertThat(shared.find(noCode, "SOLDER")).isNull();
+    verify(repository, never()).submitted(any(), anyString());
+    assertThat(TechnicalDataSharedModules.identity("  ", 5)).isEqualTo("QUOTE_LINE:5");
   }
 
-  @Test void activeDraftAndSubmittedCancelledHistoryStillKeepTheirOwner() {
-    for (var owner : List.of(owner(41L, "IN_PROGRESS", "DRAFT"),
-        owner(41L, "UNASSIGNED", "DRAFT"), owner(41L, "UNASSIGNED", null),
-        owner(41L, "CANCELLED", "SUBMITTED"), owner(41L, "CANCELLED", "APPROVED"))) {
-      when(repository.find(IDENTITY, "SOLDER")).thenReturn(owner);
-      when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of());
-      assertThat(shared.find("1145100050625", 6L, "SOLDER")).isSameAs(owner);
-    }
-  }
-
-  @Test void multipleActiveOwnersAndConflictingSubmittedClaimsStillFail() {
-    when(repository.existing(IDENTITY, "SOLDER"))
-        .thenReturn(List.of(owner(51L, "IN_PROGRESS", "DRAFT"), owner(61L, "IN_PROGRESS", "DRAFT")));
-    assertThatThrownBy(() -> shared.find("1145100050625", 6L, "SOLDER"))
-        .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("重复办理");
-    when(repository.existing(IDENTITY, "SOLDER")).thenReturn(List.of(owner(51L, "IN_PROGRESS", "DRAFT")));
-    when(repository.find(IDENTITY, "SOLDER")).thenReturn(owner(41L, "CANCELLED", "SUBMITTED"));
-    assertThatThrownBy(() -> shared.find("1145100050625", 6L, "SOLDER"))
-        .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("不一致");
-  }
-
-  private TechnicalDataSharedModuleRepository.Owner owner(long moduleId, String taskStatus, String versionStatus) {
-    return new TechnicalDataSharedModuleRepository.Owner(moduleId, 40L, 4L, 6L, "1145100050625", "SOLDER",
-        taskStatus, "PENDING", 888L, "技术员", versionStatus == null ? null : 90L, versionStatus,
-        "COMMERCIAL", "210", "2026-10");
-  }
-
-  private TechnicalDataSharedModuleRepository.Owner emptyOwner() {
-    return new TechnicalDataSharedModuleRepository.Owner(51L, 6L, 6L, 6L, "1145100050625", "SOLDER",
-        "UNASSIGNED", "PENDING", null, null, null, null, "COMMERCIAL", "210", "2026-10");
+  private Owner owner(long moduleId, long itemId, String type, String month) {
+    return new Owner(moduleId, moduleId - 1, moduleId + 1, itemId, "1145100050625", type,
+        "SUBMITTED", "SUBMITTED", 123L, "原办理人", 123L, "SUBMITTED", "COMMERCIAL", "210", month);
   }
 }

@@ -130,7 +130,7 @@ class SupplierPriceReviewExportServiceTest {
   }
 
   private SupplierPriceReviewMaterials.Material material(String scope, String model) {
-    return new SupplierPriceReviewMaterials.Material(scope, "物料名称", "真正规格", model, "件", "采购件");
+    return new SupplierPriceReviewMaterials.Material(scope, "物料名称", "真正规格", model, "件", "采购件", null);
   }
 
   private SupplierPriceReview review(String scope, String material, String status, String... suppliers) {

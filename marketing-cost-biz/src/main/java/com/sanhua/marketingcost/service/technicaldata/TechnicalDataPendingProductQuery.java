@@ -19,7 +19,7 @@ import org.springframework.stereotype.Repository;
 @lombok.extern.slf4j.Slf4j
 public class TechnicalDataPendingProductQuery {
   // 已保存的待办投影直接参与计数和分页；来源变化时更新投影，列表不触发业务检查。
-  // 原有共享办理资料仍保留提交/审批约束；不能通过列表覆盖原办理人的状态。
+  // 本产品已有实际图库的，旧记录里另一张单据的办理状态不再遮挡它。
   private static final String CURRENT_DRAWING_SOURCE = """
       SELECT v.id FROM lp_quote_bom_preparation_record p
       JOIN lp_quote_bom_supplement_version v ON v.id=p.electronic_source_version_id
@@ -37,6 +37,8 @@ public class TechnicalDataPendingProductQuery {
       """;
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalDataSharedModuleQuery sharedSources;
 
   public TechnicalDataPendingProductQuery(JdbcTemplate jdbc, ObjectMapper json) {
     this.jdbc = jdbc;
@@ -105,13 +107,28 @@ public class TechnicalDataPendingProductQuery {
               module_type VARCHAR(40) PATH '$.moduleType', required_flag INT PATH '$.required',
               reason_code VARCHAR(80) PATH '$.reasonCode',
               availability VARCHAR(40) PATH '$.availability', checked_at VARCHAR(64) PATH '$.checkedAt')) m
-            WHERE (m.required_flag=1 OR (m.module_type='SALARY' AND m.reason_code='SALARY_SOURCE_UNCONFIRMED'
+            WHERE (m.required_flag=1 OR m.reason_code IN ('SHARED_MODULE_SAVED','SHARED_MODULE_IN_PROGRESS',
+                'SHARED_MODULE_CONDITION_MISMATCH','SHARED_MODULE_SUBMITTED','PRICE_SHARED_SAVED','PRICE_WAIT_ORIGINAL_OWNER')
+              OR (m.module_type='SALARY' AND m.reason_code='SALARY_SOURCE_UNCONFIRMED'
               AND m.availability='UNCONFIRMED' AND m.checked_at IS NOT NULL))
               AND (m.module_type<>'DRAWING_BOM' OR (%s) IS NULL)
               AND NOT EXISTS (
               SELECT 1 FROM JSON_TABLE(COALESCE(JSON_EXTRACT(w.technical_check_json,'$.pending.check'),JSON_EXTRACT(w.technical_check_json,'$.check')), '$.sharedModules[*]' COLUMNS (
-                module_type VARCHAR(40) PATH '$.moduleType', source_status VARCHAR(40) PATH '$.status')) s
-              WHERE s.module_type=m.module_type AND s.source_status IN ('SUBMITTED','APPROVED')))
+                module_type VARCHAR(40) PATH '$.moduleType', source_status VARCHAR(40) PATH '$.status',
+                task_id BIGINT PATH '$.sourceTaskId', version_id BIGINT PATH '$.sourceVersionId')) s
+              JOIN lp_quote_tech_task t ON t.id=s.task_id AND t.active_flag=1
+              JOIN lp_quote_tech_product p ON p.task_id=t.id AND p.active_flag=1
+              JOIN lp_quote_tech_module sm ON sm.product_id=p.id AND BINARY sm.module_type=BINARY s.module_type
+                AND sm.current_version_id=s.version_id AND sm.module_status IN ('SUBMITTED','APPROVED')
+              LEFT JOIN lp_oa_technical_flow flow ON flow.id=t.oa_flow_id AND flow.oa_form_id=t.oa_form_id
+              WHERE s.module_type=m.module_type AND s.source_status IN ('SUBMITTED','APPROVED')
+                AND s.module_type<>'PRICE' AND p.effective_version_id IS NOT NULL
+                AND BINARY TRIM(p.material_no)=BINARY TRIM(i.material_no) AND TRIM(i.material_no)<>''
+                AND BINARY t.business_unit_type=BINARY w.business_unit_type
+                AND (s.module_type NOT IN ('SALARY','NET_LOSS') OR BINARY LEFT(p.accounting_month,4)=BINARY LEFT(w.period_month,4))
+                AND t.task_status IN ('SUBMITTED','APPROVED') AND p.product_status IN ('SUBMITTED','APPROVED')
+                AND (t.source_system IN ('QUOTE_ADMIN_DIRECT','QUOTE_LOCAL_ADMIN_DIRECT')
+                  OR flow.finance_ready=1 AND flow.finance_confirmed_fingerprint IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_task t
             WHERE t.oa_form_item_id=i.id AND t.active_flag=1
               AND (BINARY t.accounting_month=BINARY w.period_month OR %s))
@@ -214,7 +231,13 @@ public class TechnicalDataPendingProductQuery {
     },args.toArray());
     java.util.function.Function<Candidate,TechnicalDataWorkbenchRowResponse> project=row -> {
       var check=TechnicalDataSalarySupplement.apply(row.check());Long drawingSourceId=row.drawing();
-      var modules=TechnicalDataSharedModuleQuery.applySharedSources(check.modules(),check.sharedModules()).stream().map(module ->
+      if (!check.sharedModules().isEmpty() || check.modules().stream()
+          .anyMatch(m -> TechnicalDataSharedModuleQuery.legacyReference(m.reasonCode()))) {
+        var verified=sharedSources.current(row.id(),row.month(),check.modules());
+        check=new TechnicalDataSourceCheckResponse(row.id(),row.month(),check.fingerprint(),check.checkedAt(),
+            TechnicalDataSharedModuleQuery.applySharedSources(check.modules(),verified),check.taskUpdateMessage(),verified);
+      }
+      var modules=check.modules().stream().map(module ->
           "DRAWING_BOM".equals(module.moduleType()) && drawingSourceId!=null
               ? new TechnicalDataModuleResponse(null,module.moduleType(),false,"DRAWING_SOURCE_AVAILABLE",
                   "已有电子图库明细表，制造件原材料等核算资料单独检查",null,"NOT_REQUIRED",null,0,null,

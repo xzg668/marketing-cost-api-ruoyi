@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.entity.ProductProperty;
 import com.sanhua.marketingcost.entity.ProductPropertyRule;
+import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -15,6 +16,35 @@ public final class ProductPropertyCoefficients {
   public static final String MISSING_MESSAGE = "请补录产品属性对照表";
 
   private ProductPropertyCoefficients() {}
+
+  /** 报价业务单元可能仍为商用，板换归属由料品组织或产品属性表判定。 */
+  public static boolean isPlateOrganization(String organization) {
+    if (organization == null) return false;
+    var plate = MaterialOrganization.PLATE;
+    String value = organization.trim();
+    return plate.getCode().equalsIgnoreCase(value) || plate.getLabel().equals(value)
+        || plate.getPriceOrgCode().equals(value);
+  }
+
+  public static boolean isPlate(ProductProperty row) {
+    if (row == null) return false;
+    return isPlateOrganization(row.getBusinessUnitType()) || isPlate(row.getBusinessDivision(),
+        row.getProductName(), row.getProductModel(), row.getProductCode());
+  }
+
+  public static boolean isPlate(String division, String name, String model, String code) {
+    return isPlateOrganization(division)
+        || (division != null && "板换事业部".equals(division.trim()))
+        || MaterialOrganization.isPlateProduct(name, model, code);
+  }
+
+  public static boolean allPlate(List<ProductProperty> rows) {
+    return !rows.isEmpty() && rows.stream().allMatch(ProductPropertyCoefficients::isPlate);
+  }
+
+  public static boolean fixedAtOne(ProductProperty property) {
+    return isPlate(property) || qualifiesAsStandardByUsage(property);
+  }
 
   /** 对照表先查同组织裸品，缺行才查成品。两个料号均未命中时才允许按型号查询。 */
   public static List<String> lookupCodes(String productCode, String bareCode) {
@@ -48,8 +78,9 @@ public final class ProductPropertyCoefficients {
     var ruleCoefficients = new HashMap<String, BigDecimal>();
     var attributes = new LinkedHashSet<String>();
     for (var candidate : candidates) {
-      boolean standardByUsage = qualifiesAsStandardByUsage(candidate);
-      var coefficient = standardByUsage ? BigDecimal.ONE
+      boolean plate = isPlate(candidate);
+      boolean standardByUsage = !plate && qualifiesAsStandardByUsage(candidate);
+      var coefficient = plate || standardByUsage ? BigDecimal.ONE
           : ruleCoefficients.computeIfAbsent(candidate.getProductAttr(), annualCoefficient);
       if (coefficient == null) return new ModelMatch(null, null, false);
       if (common != null && common.compareTo(coefficient) != 0) return new ModelMatch(null, null, true);

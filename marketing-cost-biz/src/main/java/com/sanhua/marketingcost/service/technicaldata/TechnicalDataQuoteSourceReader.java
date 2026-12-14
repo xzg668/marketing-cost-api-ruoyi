@@ -104,7 +104,8 @@ public class TechnicalDataQuoteSourceReader {
     boolean mixedPrice = saved.modules().stream().anyMatch(row -> "PRICE".equals(row.moduleType())
         && "PRICE_BASIS_UNCONFIRMED".equals(row.reasonCode()));
     var selected = saved.modules().stream().filter(row -> (row.required() || TechnicalDataSalarySupplement.indirectOnly(row)
-        || legacyMaterialExemption(row)) && !"DRAWING_BOM".equals(row.moduleType()))
+        || legacyMaterialExemption(row)) && !"DRAWING_BOM".equals(row.moduleType())
+        || TechnicalDataSharedModuleQuery.legacyReference(row.reasonCode()))
         .map(row -> TechnicalDataModuleType.valueOf(row.moduleType())).collect(java.util.stream.Collectors.toUnmodifiableSet());
     return inspect(form, item, month, workspace, mixedPrice ? null : selected, true).source().check();
   }
@@ -130,6 +131,9 @@ public class TechnicalDataQuoteSourceReader {
         || !Objects.equals(check.accountingMonth(), context.month())) {
       throw error(TechnicalDataTaskErrorCode.VERSION_CONFLICT,
           "一键核算保存的资料检查范围不一致，请重新发起核算");
+    }
+    if (check.modules().stream().anyMatch(row -> TechnicalDataSharedModuleQuery.legacyReference(row.reasonCode()))) {
+      return check(context.form(), context.item(), context.month(), context.workspace());
     }
     return new Source(context.product(), List.of(), check);
   }

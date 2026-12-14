@@ -28,7 +28,7 @@ class SupplierPriceReviewConfirmationTest {
   private final QuotePricePrepareWorkbenchService prices = mock(QuotePricePrepareWorkbenchService.class);
   private final SupplierPriceDecisionMapper decisions = mock(SupplierPriceDecisionMapper.class);
   private final SupplierPriceReviewWorkflow workflow = spy(new SupplierPriceReviewWorkflow(prices, decisions,
-      mock(OaFormItemMapper.class), unit -> "2026-11"));
+      mock(OaFormItemMapper.class), unit -> "2026-11", mock(com.sanhua.marketingcost.service.supplier.SupplierSupplyRatioEditService.class)));
   private final SupplierPriceReviewController controller = new SupplierPriceReviewController(workflow,
       mock(SupplierPriceReviewExportService.class));
   private final SupplierPriceReviewWorkflow.Confirmation request = new SupplierPriceReviewWorkflow.Confirmation(

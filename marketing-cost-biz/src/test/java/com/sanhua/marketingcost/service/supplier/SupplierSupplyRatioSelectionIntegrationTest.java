@@ -58,7 +58,7 @@ class SupplierSupplyRatioSelectionIntegrationTest {
     }
     @Bean SupplierPriceImportRetry retry() {
       return new SupplierPriceImportRetry(sql.getMapper(SupplierPriceDecisionMapper.class),
-          new SupplierPriceReviewWorkflow(workbench,sql.getMapper(SupplierPriceDecisionMapper.class),null, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth()));
+          new SupplierPriceReviewWorkflow(workbench,sql.getMapper(SupplierPriceDecisionMapper.class),null, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(), null));
     }
     @Bean PlatformTransactionManager transactionManager() { return new DataSourceTransactionManager(ds); }
     @Bean SupplierSupplyRatioImportService imports(ApplicationEventPublisher events) {
@@ -81,6 +81,7 @@ class SupplierSupplyRatioSelectionIntegrationTest {
       var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mrp03_selection_test < /tmp/monthly.sql");
       assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var config=new com.baomidou.mybatisplus.core.MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
     for(var type:List.of(SupplierSupplyRatioMapper.class, BusinessChangeLogMapper.class,
         SupplierPriceDecisionMapper.class, MonthlySupplierInputMapper.class, MonthlyFixedSourceMapper.class,

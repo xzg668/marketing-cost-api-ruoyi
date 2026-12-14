@@ -73,19 +73,16 @@ public final class MonthlyFixedPriceSource {
           try{
             String requested=SupplierSupplyRatioNormalizeUtils.normalizeToNull(request.family().requestedSupplierCode());
             var scoped=requested==null?candidates:candidates.stream().filter(row->requested.equals(SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode()))).toList();
-            if (quotes != null) {
-              var asOf = context.priceAsOfTime().toLocalDate();
-              scoped = scoped.stream().filter(row -> row.getEffectiveFrom() == null || !row.getEffectiveFrom().isAfter(asOf))
-                  .filter(row -> row.getUnit() == null || request.family().unit().equals(row.getUnit().strip())).toList();
-            }
-            var preferred=SupplyPriceDatePolicy.preferCurrentOrLatestPeriod(scoped,context.priceAsOfTime().toLocalDate(),PriceFixedItem::getEffectiveFrom,PriceFixedItem::getEffectiveTo);
             var actualRatios=ratios.getOrDefault(code,List.of());
             if (quotes != null) {
-              collectQuotes(request, quotes, preferred, actualRatios);
+              var matching = scoped.stream()
+                  .filter(row -> row.getUnit() == null || request.family().unit().equals(row.getUnit().strip())).toList();
+              collectQuotes(request, quotes, matching, actualRatios);
               continue;
             }
+            var preferred=SupplyPriceDatePolicy.preferCurrentOrLatestPeriod(scoped,context.priceAsOfTime().toLocalDate(),PriceFixedItem::getEffectiveFrom,PriceFixedItem::getEffectiveTo);
             preferred=SupplierRatioPricePolicy.forPrimarySupplier(preferred,actualRatios,PriceFixedItem::getSupplierCode,PriceFixedItem::getSupplierName);
-            var versions=versions(preferred);
+            var versions=versions(preferred, false);
             if(versions.isEmpty())continue;
             var active=List.copyOf(versions.values());for(var row:active)validateBasis(request,row);
             var supplierCandidates=versions.entrySet().stream().map(entry->new SupplierPriceCandidate(entry.getKey(),entry.getKey(),entry.getValue().getSupplierName(),entry.getValue().getFixedPrice(),entry.getValue().getEffectiveFrom(),entry.getValue().getEffectiveTo())).toList();
@@ -108,15 +105,13 @@ public final class MonthlyFixedPriceSource {
 
   private void collectQuotes(MonthlyPriceRequest request, MonthlyPurchaseQuotes quotes,
       List<PriceFixedItem> rows, List<SupplierSupplyRatio> ratios) {
-    var applicable = versions(rows);
+    var applicable = versions(rows, true);
     for (var row : applicable.values()) validateBasis(request, row);
     for (var entry : applicable.entrySet()) {
       var row = entry.getValue();
-      var supplier = new SupplierPriceCandidate(entry.getKey(), entry.getKey(), row.getSupplierName(),
-          row.getFixedPrice(), row.getEffectiveFrom(), row.getEffectiveTo());
-      quotes.add(request, new MonthlyPurchaseQuotes.Quote(MonthlyPurchaseQuotes.Source.FIXED, supplier,
-          PurchasePriceApproval.parse(row.getRemark()),
-          candidate(request, row, List.of(row), ratios, "SINGLE")), ratios);
+      quotes.add(request, MonthlyPurchaseQuotes.Quote.of(MonthlyPurchaseQuotes.Source.FIXED,
+          entry.getKey(), row.getSupplierName(), row.getFixedPrice(), row.getEffectiveFrom(), row.getEffectiveTo(),
+          row.getRemark(), candidate(request, row, List.of(row), ratios, "SINGLE")), ratios);
     }
   }
 
@@ -139,14 +134,18 @@ public final class MonthlyFixedPriceSource {
         && (row.getEffectiveFrom() == null || !row.getEffectiveFrom().isAfter(asOf))
         && (allowExpired || row.getEffectiveTo() == null || !row.getEffectiveTo().isBefore(asOf));
   }
-  private LinkedHashMap<String,PriceFixedItem> versions(List<PriceFixedItem> candidates){
+  private LinkedHashMap<String,PriceFixedItem> versions(List<PriceFixedItem> candidates, boolean ordinaryPurchase){
     var result=new LinkedHashMap<String,PriceFixedItem>();
     for(var row:candidates){
       String supplier=SupplierSupplyRatioNormalizeUtils.normalizeToNull(row.getSupplierCode());if(supplier==null)throw new IllegalArgumentException("固定采购价缺少供应商代码");
       var old=result.get(supplier);if(old==null){result.put(supplier,row);continue;}
       int order=PurchasePriceApproval.compareDates(row.getRemark(),old.getRemark());
-      if(order==0) order=Comparator.comparing(PriceFixedItem::getEffectiveFrom,Comparator.nullsFirst(Comparator.naturalOrder()))
-          .thenComparing(PriceFixedItem::getEffectiveTo,Comparator.nullsFirst(Comparator.naturalOrder())).compare(row,old);
+      if (order == 0 && ordinaryPurchase && PurchasePriceApproval.parse(row.getRemark()) != null) {
+        order = row.getFixedPrice().compareTo(old.getFixedPrice());
+      } else if (order == 0) {
+        order = Comparator.comparing(PriceFixedItem::getEffectiveFrom, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PriceFixedItem::getEffectiveTo, Comparator.nullsFirst(Comparator.naturalOrder())).compare(row, old);
+      }
       if(order>0)result.put(supplier,row);else if(order==0 && row.getFixedPrice().compareTo(old.getFixedPrice())!=0)throw new IllegalArgumentException("同供应商同有效期间存在冲突价格");
     }
     return result;

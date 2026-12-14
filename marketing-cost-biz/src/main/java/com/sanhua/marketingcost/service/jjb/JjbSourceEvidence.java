@@ -57,7 +57,8 @@ final class JjbSourceEvidence {
     for(var r:source.path("ratios")) {
       var ratio=r.path("supplyRatio");
       ratios.add(r.path("supplierCode").asText("")+" "+r.path("supplierName").asText("")+"："
-          +(ratio.isNull() || ratio.isMissingNode()?"未维护":new java.math.BigDecimal(ratio.asText()).multiply(new java.math.BigDecimal("100")).stripTrailingZeros().toPlainString()+"%"));
+          +(ratio.isNull() || ratio.isMissingNode()?"未维护":new java.math.BigDecimal(ratio.asText()).multiply(new java.math.BigDecimal("100")).stripTrailingZeros().toPlainString()+"%")
+          +("QUOTE_SELECT".equals(r.path("sourceType").asText()) ? "（业务自行选择）" : ""));
     }
     if(!ratios.isEmpty())result.put("ratios",String.join("；",ratios));
     if(source.has("selectedPublication")) {

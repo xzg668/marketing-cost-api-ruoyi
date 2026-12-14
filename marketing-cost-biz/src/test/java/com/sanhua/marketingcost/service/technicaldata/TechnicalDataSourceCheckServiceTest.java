@@ -64,6 +64,15 @@ class TechnicalDataSourceCheckServiceTest {
     when(prices.calculate(any())).thenReturn(priceResult(List.of(), "READY"));
   }
 
+  @Test void plateDoesNotRequireAClassificationToDetermineItsCoefficient() {
+    var plate = new QuoteBomReadContext(1L, 2L, "OA-1", "2026-09", "COMMERCIAL",
+        "PRODUCT", "板换", "SPEC", "MODEL", "220", "PLATE", LocalDate.of(2026,9,15), LocalDateTime.of(2026,9,15,12,0));
+    var result = productMaterials.profile(plate);
+    assertThat(result.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    assertThat(result.reason()).contains("板换", "1.0");
+    assertThat(productMaterials.profile(context).availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
   void bareAndGalleryUseIndependentProductAuxiliaryAndSolderSources(boolean bare) {
@@ -415,7 +424,7 @@ class TechnicalDataSourceCheckServiceTest {
 
   @Test void readyDrawingDoesNotBypassExistingTechnicalAssignmentApproval() {
     when(u9.read(any())).thenReturn(CurrentU9BomResult.notFound("无原始 BOM"));
-    when(shared.find("PRODUCT", 2L, "DRAWING_BOM"))
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("DRAWING_BOM")))
         .thenReturn(new TechnicalDataSharedModuleRepository.Owner(8L, 7L, 6L, 2L, "PRODUCT", "DRAWING_BOM",
             "IN_PROGRESS", "READY", 9L, "技术员", 10L, "DRAFT", "COMMERCIAL", "210", "2026-09"));
     when(drawings.load(2L, "COMMERCIAL", "210", "2026-09"))

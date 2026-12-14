@@ -309,7 +309,8 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
     save(task, DING, "2.50");
     saveRate(task, "1");
-    assertThat(views.detail(task, DING).products().getFirst().profile().plateMaterial().sourceChanged()).isTrue();
+    // 档案来源编号更新、适用结论未变，不再要求技术员重新填写。
+    assertThat(views.detail(task, DING).products().getFirst().profile().plateMaterial().sourceChanged()).isFalse();
     assertThat(validation.validate(task, DING.userId(), DING).valid()).isTrue();
     assertThat(repository.findModules(product.getId()).stream().filter(m -> "PROFILE".equals(m.getModuleType())))
         .singleElement().satisfies(m -> assertThat(m.getLastValidationCode()).isEqualTo("REUSED_SUBMITTED"));
@@ -332,7 +333,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(before.products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
     assertThat(before.products().getFirst().currentEditVersionId())
         .isEqualTo(repository.findProducts(f.taskIds().getFirst()).getFirst().getCurrentEditVersionId());
-    assertThatThrownBy(() -> save(f.taskIds().getFirst(),ADMIN,"99")).hasMessageContaining("未分派给本人");
+    assertThatThrownBy(() -> save(f.taskIds().getFirst(),PAN,"99")).isInstanceOf(TechnicalDataTaskException.class);
     var product=repository.findProducts(f.taskIds().getFirst()).getFirst();
     var module=repository.findModules(product.getId()).stream().filter(row -> "PROFILE".equals(row.getModuleType())).findFirst().orElseThrow();
     assertThat(readPolicy.version(product,module,ADMIN,product.getCurrentEditVersionId())).isEqualTo(product.getCurrentEditVersionId());
@@ -672,6 +673,161 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.submit(form,request(form,DING),DING).status()).isEqualTo("SUCCESS");
     var submitted = submissionMapper.selectById(people.current(taskId).getFirst().latestSubmissionId());
     assertThat(submitted.getModuleTypesJson()).contains("PROFILE","AUXILIARY","SOLDER");
+  }
+
+  @Test void aReturnedTaskDoesNotAcceptConfirmationFromAnEarlierRound() {
+    var f = dispatched(1, false);
+    long task = f.taskIds().getFirst();
+    save(task, DING, "2.5");
+    var oldConfirmation = request(f.formId(), DING);
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    enterCostingNode(f);
+    materialActor();
+    assertThat(returns.submit(returnRequest(task, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+    save(task, DING, "4.5");
+    assertThatThrownBy(() -> documents.submit(f.formId(), oldConfirmation, DING)).hasMessageContaining("待办范围");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+  }
+
+  @Test void submittingUsesLastSavedContentEvenWhenWorkIsCheckedOrSavedAgain() {
+    var fixture = dispatched(1, false);
+    long task = fixture.taskIds().getFirst(), form = fixture.formId();
+    save(task, DING, "2.5");
+    var displayed = request(form, DING);
+    save(task, DING, "4.5");
+    jdbc.update("UPDATE lp_quote_tech_task SET task_version=task_version+1 WHERE id=?", task);
+    assertThat(documents.submit(form, displayed, DING).status()).isEqualTo("SUCCESS");
+    assertThat(documents.submit(form, displayed, DING).status()).isEqualTo("SUCCESS");
+    assertThat(views.detail(task, ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("4.5");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, task)).isOne();
+  }
+
+  @Autowired TechnicalDataSharedModules sharedModules;
+
+  @Test void firstEffectiveSubmissionWinsAndAlreadySavedOtherQuoteCanStillSubmit() {
+    String code = "SAME-" + IDS.incrementAndGet();
+    java.util.function.Consumer<QuoteTechProduct> product = row -> {
+      row.setMaterialNo(code);
+      jdbc.update("UPDATE oa_form_item SET material_no=? WHERE id=?",code,row.getOaFormItemId());
+    };
+    var a = dispatched(1,false,false,product);
+    long older = a.taskIds().getFirst();
+    save(older,DING,"2.5");
+    var b = dispatched(1,false,false,product);
+    long newer = b.taskIds().getFirst();
+    save(newer,DING,"4.5");
+    var third = new TechnicalDataSharedModules.Scope(code, IDS.incrementAndGet(), "COMMERCIAL","210",accountingMonth());
+    assertThat(sharedModules.find(third,"PROFILE")).isNull();
+    assertThat(documents.submit(b.formId(),request(b.formId(),DING),DING).status()).isEqualTo("SUCCESS");
+    assertThat(sharedModules.find(third,"PROFILE")).isNull();
+    materialActor();
+    var tx = new TransactionTemplate(manager);
+    tx.executeWithoutResult(status -> costingSubmissions.accept(b.formId(),1L));
+    assertThat(sharedModules.find(third,"PROFILE").taskId()).isEqualTo(newer);
+    assertThat(views.detail(older,DING).products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
+    save(older,DING,"3.5");
+    assertThat(documents.submit(a.formId(),request(a.formId(),DING),DING).status()).isEqualTo("SUCCESS");
+    tx.executeWithoutResult(status -> costingSubmissions.accept(a.formId(),1L));
+    assertThat(sharedModules.find(third,"PROFILE").taskId()).isEqualTo(newer);
+    var olderProduct = views.detail(older,ADMIN).products().getFirst();
+    assertThat(olderProduct.profile().unitToolingFee()).isEqualTo("3.5");
+    assertThat(views.detail(newer,ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("4.5");
+    var own = new TechnicalDataSharedModules.Scope(code,olderProduct.oaFormItemId(),"COMMERCIAL","210",accountingMonth());
+    assertThat(sharedModules.find(own,"PROFILE").taskId()).isEqualTo(newer);
+    assertThat(sharedModules.find(new TechnicalDataSharedModules.Scope(code,third.itemId(),"COMMERCIAL","220",accountingMonth()),"PROFILE")).isNull();
+    assertThat(olderProduct.modules()).filteredOn(m->"PROFILE".equals(m.moduleType())).singleElement().satisfies(m->{
+      assertThat(m.requirementReason()).contains("先前生效","本单提交已保留");
+      assertThat(m.moduleStatus()).isEqualTo("SUBMITTED");
+    });
+  }
+
+  @Test void freshMissingMaterialIsReturnedToOriginalRecipientInsteadOfAnotherDispatch() {
+    var f = submittedFixture(1,false);
+    long task = f.taskIds().getFirst();
+    var tx=new TransactionTemplate(manager);
+    var item = repository.findProducts(task).getFirst().getOaFormItemId();
+    tx.executeWithoutResult(status -> requirementRefresh.reconcile(item,accountingMonth(),"210",List.of(
+        new TechnicalDataModuleRequirement("PACKAGE", true, "PACKAGE_MISSING","待补包装",
+            TechnicalDataAvailability.MISSING,null,java.time.LocalDateTime.now()))));
+    assertThatThrownBy(() -> tx.execute(status -> dispatch.prepare(List.of(taskMapper.selectByIdForUpdate(task)),
+        102L,Map.of(),UUID.randomUUID().toString(),"c".repeat(64),ADMIN))).hasMessageContaining("退回原技术员");
+    assertThat(people.current(task)).singleElement().satisfies(person -> {
+      assertThat(person.userId()).isEqualTo(DING.userId());
+      assertThat(person.assignmentVersion()).isEqualTo(1);
+    });
+    verify(oa,never()).submit(any());
+  }
+
+  @Autowired TechnicalDataGalleryReturnMaterials materialGaps;
+  @Autowired TechnicalDataPackageApplicationService packages;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"OPEN", "RETURN", "RECHECK", "ALREADY_RETURNED"})
+  void existingLinkKeepsTheSameTechnicianAndAllowsPreviouslyHiddenModules(String route) {
+    var fixture = dispatched(1, false);
+    long task = fixture.taskIds().getFirst(), form = fixture.formId();
+    var product = repository.findProducts(task).getFirst();
+    long id = product.getId();
+    var original = people.current(task).getFirst();
+    save(task, DING, "2.50");
+    Runnable legacyCheck = () ->jdbc.update("""
+        UPDATE lp_quote_tech_module SET requirement_reason_code='SHARED_MODULE_SAVED',
+          module_status='PENDING',source_reference='TECH_SHARED:60::',source_availability='UNCONFIRMED'
+        WHERE product_id=? AND module_type IN ('PACKAGE','NET_LOSS')
+        """, id);
+    if (!"ALREADY_RETURNED".equals(route)) legacyCheck.run();
+    if (!"OPEN".equals(route)) {
+      assertThat(documents.submit(form, request(form, DING), DING).status()).isEqualTo("SUCCESS");
+      enterCostingNode(fixture);
+      materialActor();
+      if ("ALREADY_RETURNED".equals(route)) {
+        assertThat(returns.submit(returnRequest(task, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+        legacyCheck.run();
+      }
+    }
+    var context = costingSources.context(product.getOaFormItemId(), accountingMonth());
+    var facts = publicSources.previewDataSources(context,
+        Set.of(TechnicalDataModuleType.PACKAGE, TechnicalDataModuleType.NET_LOSS));
+    assertThat(facts).hasSize(2).allSatisfy(fact ->
+        assertThat(fact.availability()).as(fact.toString()).isEqualTo(TechnicalDataAvailability.MISSING));
+    if ("RECHECK".equals(route)) {
+      new TransactionTemplate(manager).executeWithoutResult(tx -> requirementRefresh.reconcile(
+          product.getOaFormItemId(), accountingMonth(), "210", new TechnicalDataModuleRequirementEvaluator().evaluate(facts)));
+    }
+    if ("RECHECK".equals(route) || "RETURN".equals(route)) {
+      assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+      assertThat(returns.candidates(List.of(task), ADMIN).getFirst().modules())
+          .extracting(TechnicalDataReturnService.Module::moduleType).containsExactlyInAnyOrder("PROFILE", "PACKAGE", "NET_LOSS");
+      assertThat(people.current(task).getFirst().modules()).containsExactly("PROFILE");
+      assertThat(returns.submit(returnRequest(task, "PROFILE", "PACKAGE", "NET_LOSS"), ADMIN).status()).isEqualTo("SUCCESS");
+    } else {
+      assertThat(materialGaps.reconcileOpenDraft(task, DING)).containsExactlyInAnyOrder("PACKAGE", "NET_LOSS");
+    }
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    var reopened = people.current(task).getFirst();
+    assertThat(reopened.id()).isEqualTo(original.id());
+    assertThat(reopened.userId()).isEqualTo(DING.userId());
+    assertThat(reopened.assignmentVersion()).isEqualTo(original.assignmentVersion());
+    assertThat(reopened.processingModules()).containsExactlyInAnyOrder("PROFILE", "PACKAGE", "NET_LOSS");
+    assertThat(views.detail(task, DING).products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
+    assertThat(packages.get(id, null, DING).editable()).isTrue();
+    assertThat(netLoss.get(id, null, DING).editable()).isTrue();
+    assertThatThrownBy(() -> save(task, PAN, "77")).isInstanceOf(TechnicalDataTaskException.class);
+    save(task, DING, "3.50");
+    var input = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPackageSaveRequest();
+    input.setExpectedVersion(packages.get(id, null, DING).expectedVersion());
+    input.setEntryMode(TechnicalDataPackageRules.DIRECT_AMOUNT);
+    input.setItems(List.of());
+    input.setDirectAmount(new java.math.BigDecimal("2.375"));
+    packages.save(id, input, DING);
+    saveRate(task, "0.3");
+    assertThat(documents.workbench(form, DING).canSubmit()).isTrue();
+    assertThat(documents.submit(form, request(form, DING), DING).status()).isEqualTo("SUCCESS");
+    var latest = submissionMapper.selectById(people.current(task).getFirst().latestSubmissionId());
+    assertThat(latest.getModuleTypesJson()).contains("PROFILE", "PACKAGE", "NET_LOSS");
+    assertThat(views.detail(task, ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("3.5");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_oa_recipient WHERE task_id=?", Integer.class, task)).isOne();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_technical_batch WHERE oa_form_id=? AND operation='I02'", Integer.class, form)).isOne();
   }
 
   @Test void returnedTechnicianCanResubmitAndOriginalQuoterCanCostWithoutApprovalCallback() {

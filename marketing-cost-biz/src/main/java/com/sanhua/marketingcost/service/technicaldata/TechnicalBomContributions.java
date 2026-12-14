@@ -3,7 +3,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
-import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.MaterialLine;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -19,21 +19,31 @@ import org.springframework.stereotype.Service;
 /** 将批准的包装、焊料数量接入现有组树；不写 U9 原始资料，也不在这里计算价格。 */
 @Service
 public class TechnicalBomContributions {
-  private final EffectiveTechnicalDataQueryService inputs;
+  private final EffectiveTechnicalDataQueryServiceImpl inputs;
   private final MaterialMasterRawMapper materials;
-  public TechnicalBomContributions(EffectiveTechnicalDataQueryService inputs, MaterialMasterRawMapper materials) {
+  public TechnicalBomContributions(EffectiveTechnicalDataQueryServiceImpl inputs, MaterialMasterRawMapper materials) {
     this.inputs = inputs;
     this.materials = materials;
   }
 
-  public List<BomRawHierarchy> merge(Long itemId, String month, List<BomRawHierarchy> original) {
-    var materialItems = inputs.preparationMaterials(itemId, month);
-    return merge(original,materialItems);
+  /** 单件总额可为零。与按用量计价的包装子件互斥，不能用空明细判断是否已经填过包装。 */
+  public record Inputs(List<MaterialLine> items, BigDecimal directPackageAmount) {
+    public Inputs {
+      items = List.copyOf(items);
+      if (directPackageAmount != null && items.stream().anyMatch(line -> "PACKAGE".equals(line.moduleType()))) {
+        throw new IllegalArgumentException("包装总额与包装子件不能同时参与核算");
+      }
+    }
   }
 
-  public List<BomRawHierarchy> merge(List<BomRawHierarchy> original,
-      List<com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.MaterialLine> materialItems) {
-    if (materialItems.isEmpty()) return original;
+  public List<BomRawHierarchy> merge(Long itemId, String month, List<BomRawHierarchy> original) {
+    return merge(original, inputs.preparationInputs(itemId, month));
+  }
+
+  public List<BomRawHierarchy> merge(List<BomRawHierarchy> original, Inputs input) {
+    var materialItems = input.items();
+    boolean direct = input.directPackageAmount() != null;
+    if (!direct && materialItems.isEmpty()) return original;
     var roots = original.stream().filter(row -> Integer.valueOf(0).equals(row.getLevel())).toList();
     if (roots.size() != 1) throw new IllegalArgumentException("补录材料缺少唯一的本产品 BOM 根节点");
     var root = roots.getFirst();
@@ -50,14 +60,15 @@ public class TechnicalBomContributions {
     // 无 U9 原始 BOM 时，技术确认的焊料清单代表本次全部焊料；不能再叠加图库原用量。
     var removedPaths = new ArrayList<>(original.stream().filter(row -> replaceSolder && isSolder(masters.get(row.getMaterialCode())))
         .map(BomRawHierarchy::getPath).toList());
-    if (materialItems.stream().anyMatch(row -> "PACKAGE".equals(row.moduleType()))) {
+    if (direct || materialItems.stream().anyMatch(row -> "PACKAGE".equals(row.moduleType()))) {
       var packageCodes = masters.values().stream().filter(row -> "包装组件".equals(row.getMainCategoryName()))
           .map(MaterialMasterRaw::getMaterialCode).collect(Collectors.toSet());
       var nodes = original.stream().map(row -> new TechnicalDataPackageStructure.Node(row.getMaterialCode(),
           row.getParentCode(), row.getPath(), row.getLevel(), row.getPriceOrgCode())).toList();
-      // 补录数量是每产品缺口的合计：替换无下级的包装节点，保留其他已有完整包装，避免叠加旧空壳。
-      removedPaths.addAll(TechnicalDataPackageStructure.missingParents(nodes, packageCodes).stream()
-          .map(TechnicalDataPackageStructure.Node::path).toList());
+      // 直接填的是整件产品的包装总额。按子件补录只替换缺失的部分，保留其他完整包装。
+      var replaced = direct ? nodes.stream().filter(node -> node.level() != null && node.level() > 0
+          && packageCodes.contains(node.code())).toList() : TechnicalDataPackageStructure.missingParents(nodes, packageCodes);
+      removedPaths.addAll(replaced.stream().map(TechnicalDataPackageStructure.Node::path).toList());
     }
     List<BomRawHierarchy> result = new ArrayList<>(original.stream().filter(row ->
         removedPaths.stream().noneMatch(path -> row.getPath().startsWith(path))).toList());

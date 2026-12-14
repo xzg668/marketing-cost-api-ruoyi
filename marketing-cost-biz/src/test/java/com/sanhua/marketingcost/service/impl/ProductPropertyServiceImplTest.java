@@ -43,6 +43,27 @@ class ProductPropertyServiceImplTest {
     when(propertyMapper.selectList(any())).thenReturn(List.of());
   }
 
+  @Test void platePageUsesNoUpliftAndRetainsTheActualAttribute() {
+    var rows = List.of("标准品", "非标品", "定制品", "OEM", "非标品").stream().map(attr -> {
+      var row = new ProductProperty();
+      row.setProductAttr(attr);
+      row.setBusinessDivision("板换事业部");
+      row.setPropertyYear(2026);
+      return row;
+    }).toList();
+    rows.getLast().setBusinessDivision("商用事业部");
+    var page = new com.baomidou.mybatisplus.extension.plugins.pagination.Page<ProductProperty>();
+    page.setRecords(rows);
+    when(propertyMapper.selectPage(any(com.baomidou.mybatisplus.extension.plugins.pagination.Page.class), any())).thenReturn(page);
+    var actual = service.page(2026, null, null, null, null, null, "COMMERCIAL", 1, 20).getRecords();
+    assertThat(actual).extracting(ProductProperty::getProductAttr).containsExactly("标准品", "非标品", "定制品", "OEM", "非标品");
+    assertThat(actual.subList(0, 4)).allSatisfy(row -> {
+      assertThat(row.getCoefficient()).isEqualByComparingTo("1");
+      assertThat(row.getUpliftRate()).isZero();
+    });
+    assertThat(actual.getLast().getCoefficient()).isEqualByComparingTo("1.05");
+  }
+
   @Test
   void importsNamedSecondSheetAndUsesCachedFormulaDivisionFromExcel() throws Exception {
     MaterialMasterRaw database = material("1007900000147", "数据库事业部");

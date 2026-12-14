@@ -130,6 +130,42 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     }
   }
 
+  @Autowired TechnicalBomPreparationSource completeSources;
+
+  @Test void onlyAnEffectiveCompleteBomCanSupplyTheSameMaterialOnAnotherQuotation() {
+    String other=code+"-OTHER";
+    jdbc.update("""
+        INSERT INTO oa_form(oa_no,business_unit_type,copper_price,process_code,accounting_period_month,source_business_division,
+          applicant_dept,expense_product_category)
+        SELECT ?,business_unit_type,copper_price,process_code,accounting_period_month,source_business_division,
+          applicant_dept,expense_product_category FROM oa_form WHERE id=?
+        """,other,form);
+    Long otherForm=jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?",Long.class,other);
+    jdbc.update("INSERT INTO oa_form_item(oa_form_id,material_no,product_name,sunl_model,business_unit_type,shipping_fee) VALUES(?,?,?,?,'COMMERCIAL',0)",otherForm,code,code,code+"-MODEL");
+    Long otherItem=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,otherForm);
+    var prep=new QuoteBomPreparationRecord();prep.setOaFormId(otherForm);prep.setOaFormItemId(otherItem);prep.setOaNo(other);prep.setQuoteProductCode(costingCode);
+    prep.setProductType("NON_BARE");prep.setCostPeriodMonth(month);prep.setPriceOrgCode("210");prep.setMaterialOrganizationCode("COMMERCIAL");
+    prep.setPreparationStatus("NEED_TECH");prep.setActiveFlag(1);prep.setElectronicWorkflowVersion(0);
+    prep.setElectronicWorkflowStage(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowStage.NOT_FOUND);
+    preparations.insert(prep);
+    jdbc.update("INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,workspace_status,gap_count,last_checked_at) VALUES(?,?,?,?,'COMMERCIAL','WAIT_TECH_DATA',1,NOW())",other,otherItem,code,month);
+    saveFullReference();
+    assertThat(completeSources.snapshot(otherItem,month,"COMMERCIAL","210","","DEFAULT")).isNull();
+    saveRequiredMaterialFees(true);
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    var result=submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN);
+    assertThat(result.validation().issues()).isEmpty();
+    var snapshot=completeSources.snapshot(otherItem,month,"COMMERCIAL","210","","DEFAULT");
+    assertThat(snapshot).isNotNull();
+    assertThat(snapshot.getSourceOaFormItemId()).isEqualTo(otherItem);
+    assertThat(snapshot.getSourceOaNo()).isEqualTo(other);
+    assertThat(snapshot.getBomSource()).isEqualTo("TECH_REFERENCE");
+    assertThat(completeSources.existingSnapshot(otherItem,month,"COMMERCIAL","210","","DEFAULT").getId()).isEqualTo(snapshot.getId());
+    assertThat(repository.findActiveProduct(otherItem,month)).isEmpty();
+    var cost=pipeline.execute(new ProductCostingRequest(other,otherItem,month,"other-bom",true));
+    assertThat(cost.getPipelineStatus()).as(cost.getMessage()).isEqualTo("SUCCESS");
+  }
+
   @Test void referenceBomWithPackagingNeedsNoDuplicatePackageInput() {
     jdbc.update("UPDATE lp_quote_tech_data_version SET packaging_json=NULL WHERE product_id=?",product);
     jdbc.update("DELETE FROM lp_quote_tech_package_item WHERE version_id IN (SELECT id FROM lp_quote_tech_data_version WHERE product_id=?)",product);
@@ -138,6 +174,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends OriginalPricingIntegrat
     var module=taskRepository.findModules(product).stream().filter(m->"PACKAGE".equals(m.getModuleType())).findFirst().orElseThrow();
     assertThat(module.getRequiredFlag()).isZero();
     assertThat(module.getAssigneeUserId()).isNull();
+    saveRequiredMaterialFees(true);
     assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
     assertThat(currentSubmission.validate(task,ADMIN.userId(),ADMIN).issues()).isEmpty();
     var result=submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN);

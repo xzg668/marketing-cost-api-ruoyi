@@ -255,7 +255,7 @@ public class TechnicalDataPublicSourceCheck {
 
   private com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkContext materialDrawing(
       QuoteBomReadContext context, boolean localGallery) {
-    var owner = localGallery ? null : shared.find(context.productCode(), context.oaFormItemId(), "DRAWING_BOM");
+    var owner = localGallery ? null : shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
     if (!localGallery && (owner == null || owner.versionId() == null
         || !Objects.equals(owner.businessUnit(), context.businessUnitType())
         || !Objects.equals(owner.organization(), context.priceOrgCode()))) return null;
@@ -272,7 +272,7 @@ public class TechnicalDataPublicSourceCheck {
       var drawing = repriceBom.drawing(context, () -> drawingContexts.load(context.oaFormItemId(),
           context.businessUnitType(), context.priceOrgCode(), context.accountingMonth()));
       if (drawingReuse.verifiedRevision(drawing)
-          || shared.find(context.productCode(), context.oaFormItemId(), "DRAWING_BOM") == null) {
+          || shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM") == null) {
         if (drawing != null && drawing.active() && drawing.sourceVersionId() != null) {
           var savedRows = repriceBom.drawingRows(context);
           boolean hasDetails = savedRows == null
@@ -339,7 +339,7 @@ public class TechnicalDataPublicSourceCheck {
                 : "已确认 BOM 中制造件缺少下级关系：" + String.join("、", missing),
             "MONTHLY_BOM:" + repriceBom.snapshotId(context));
       }
-      var owner = shared.find(context.productCode(), context.oaFormItemId(), "DRAWING_BOM");
+      var owner = shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
       var localDrawing = repriceBom.drawing(context, () -> drawingContexts.load(context.oaFormItemId(),
           context.businessUnitType(), context.priceOrgCode(), context.accountingMonth()));
       boolean verifiedLocal = drawingReuse.verifiedRevision(localDrawing);

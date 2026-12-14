@@ -279,19 +279,14 @@ class TechnicalDataNetLossApplicationIntegrationTest extends BomMapperTestBase {
     var approved = versions.transition(submitted, "APPROVED", 101L);
     versions.state(repository.lockProduct(productId).orElseThrow(), recipient(), approved.getId(), "APPROVED");
     var original = content(approved);
-    var shared = sharedModules.find(key, 999999L, "NET_LOSS");
-    assertThat(shared.productId()).isEqualTo(productId);
-    assertThat(shared.versionId()).isEqualTo(approved.getId());
-    assertThat(shared.moduleStatus()).isEqualTo("APPROVED");
-    assertThat(shared.assigneeName()).isEqualTo("王工");
+    // Only this participant has approved. The product and task are still in progress.
+    assertThat(sharedModules.find(new TechnicalDataSharedModules.Scope(key, 999999L, "COMMERCIAL", "210", "2026-10"),
+        "NET_LOSS")).isNull();
     var target = new TechnicalDataProductSource(20L, "OTHER", 999999L, "OTHER", 1, key, "同产品",
         null, null, null, null, null, null, null, "COMMERCIAL", "210", "COMMERCIAL");
     var publicMissing = new TechnicalDataSourceFact(TechnicalDataModuleType.NET_LOSS, TechnicalDataAvailability.MISSING,
         "PUBLIC_MISSING", "公共配置缺失", null, LocalDateTime.now());
-    var sharedInfo = sharedQuery.describe(target, "2026-10", List.of(publicMissing)).getFirst();
-    assertThat(sharedInfo.status()).isEqualTo("SUBMITTED");
-    assertThat(sharedInfo.sourceVersionId()).isEqualTo(approved.getId());
-    assertThat(sharedInfo.sourceFingerprint()).isEqualTo(approved.getContentFingerprint());
+    assertThat(sharedQuery.describe(target, "2026-10", List.of(publicMissing))).isEmpty();
     var fallback = service.get(productId, null, WANG);
     assertThat(fallback.applicableRate().sourceType()).isEqualTo("TECH_SUPPLEMENTAL");
     assertThat(fallback.applicableRate().rate()).isEqualByComparingTo("0.00475");

@@ -95,6 +95,36 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
     assertThat(pendingState.initializeLegacy()).isZero();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"SAVED", "IN_PROGRESS", "CONDITION_MISMATCH", "SUBMITTED"})
+  void legacyOtherTaskCannotHideAnUnassignedProductWithoutAnEffectiveSource(String status) throws Exception {
+    var now = LocalDateTime.now();
+    var saved = new TechnicalDataSourceCheckResponse(itemId, "2026-11", "old-check", now, List.of(
+        new TechnicalDataModuleRequirement("NET_LOSS", false, "SHARED_MODULE_" + status, "旧占用",
+            "SUBMITTED".equals(status) ? TechnicalDataAvailability.AVAILABLE : TechnicalDataAvailability.UNCONFIRMED,
+            "TECH_SHARED:9999999::", now)), null, List.of(
+        new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSharedModuleInfo(
+            "NET_LOSS", status, 9999999L, 8888888L, null, null, "旧办理人", "旧占用")));
+    jdbc.update("UPDATE lp_quote_costing_workspace SET technical_check_json=? WHERE oa_form_item_id=?",
+        json.writeValueAsString(Map.of("check",saved,"pending",Map.of("check",saved))),itemId);
+    var before = protectedRows();
+    clearInvocations(sources);
+    var page = tasks.workbench(1, 20, null, "2026-11", null, oaNo, ADMIN);
+    assertThat(page.total()).isOne();
+    var row = page.records().getFirst();
+    assertThat(row.product().modules()).singleElement().satisfies(m -> {
+      assertThat(m.required()).isTrue();
+      assertThat(m.sourceReference()).isNull();
+      assertThat(m.sourceAvailability()).isEqualTo("MISSING");
+    });
+    assertThat(row.sourceCheck().sharedModules()).isEmpty();
+    verifyNoInteractions(sources);
+    assertThat(protectedRows()).isEqualTo(before);
+    current(true, true);
+    refreshPending();
+    assertThat(pending.hasPendingItem(oaNo, itemId)).isFalse();
+  }
+
   @Test void oldUnapprovedSalaryAppearsWithoutReplayingCostingOrWritingSavedCheck() throws Exception {
     var now=LocalDateTime.now();
     var saved=new TechnicalDataSourceCheckResponse(itemId,"2026-11","old-check",now,List.of(

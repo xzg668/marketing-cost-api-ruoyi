@@ -26,7 +26,12 @@ public class SupplierPriceSelectionService {
       var ratio = SupplierRatioPricePolicy.match(bySupplier, candidate);
       return new SupplierPriceReview.Candidate(candidate, ratio == null ? null : ratio.getSupplyRatio());
     }).toList();
-    return new SupplierPriceReview(scopeKey(scope), fingerprint(candidates, ratios), scope, views,
+    // 确认时必须仍是页面看到的供应商和单据，即使新单价格恰好相同。
+    var displayed = candidates.stream().sorted(Comparator.comparing(SupplierPriceSelectionService::candidateIdentity))
+        .map(candidate -> digest(List.of(text(candidate.supplierName()), text(candidate.sourceType()),
+            text(candidate.source()), text(candidate.approvalDate())))).toList();
+    var snapshot = digest(List.of(fingerprint(candidates, ratios), digest(displayed)));
+    return new SupplierPriceReview(scopeKey(scope), snapshot, scope, views,
         WAIT_IMPORT, null, null, "固定采购价、阶梯价和订单价存在多家供应商，请补齐供货比率");
   }
 
@@ -213,7 +218,7 @@ public class SupplierPriceSelectionService {
         .orElseThrow()).toList();
   }
 
-  private static boolean samePrice(List<SupplierPriceCandidate> candidates) {
+  public static boolean samePrice(List<SupplierPriceCandidate> candidates) {
     if (candidates.size() < 2 || candidates.get(0).unitPrice() == null) return false;
     BigDecimal price = candidates.get(0).unitPrice();
     return price.signum() >= 0 && candidates.stream()

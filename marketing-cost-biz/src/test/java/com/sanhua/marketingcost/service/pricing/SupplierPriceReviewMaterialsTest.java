@@ -48,7 +48,7 @@ class SupplierPriceReviewMaterialsTest {
     var mapper = mock(MaterialMasterRawMapper.class);
     var prices = mock(com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceStorage.class);
     var codec = new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec(new com.fasterxml.jackson.databind.ObjectMapper());
-    var service = new SupplierPriceReviewMaterials(mapper, mock(com.sanhua.marketingcost.mapper.PricePrepareItemMapper.class), prices, codec);
+    var service = new SupplierPriceReviewMaterials(mapper, mock(com.sanhua.marketingcost.mapper.PricePrepareItemMapper.class), prices, codec, mock(SupplierPriceSelectionService.class));
     var pending = review("210");
     var highest = new SupplierPriceReview(pending.scopeKey(), pending.fingerprint(), pending.scope(), pending.candidates(), "FALLBACK_HIGH", "finance", null, "已确认最高价");
     var family = new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceFamilyKey(
@@ -82,6 +82,6 @@ class SupplierPriceReviewMaterialsTest {
   private SupplierPriceReviewMaterials service(MaterialMasterRawMapper mapper) {
     return new SupplierPriceReviewMaterials(mapper, mock(com.sanhua.marketingcost.mapper.PricePrepareItemMapper.class),
         mock(com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceStorage.class),
-        new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec(new com.fasterxml.jackson.databind.ObjectMapper()));
+        new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec(new com.fasterxml.jackson.databind.ObjectMapper()), mock(SupplierPriceSelectionService.class));
   }
 }

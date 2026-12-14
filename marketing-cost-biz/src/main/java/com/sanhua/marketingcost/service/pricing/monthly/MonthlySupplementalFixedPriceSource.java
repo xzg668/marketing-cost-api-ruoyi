@@ -81,11 +81,28 @@ public final class MonthlySupplementalFixedPriceSource {
       if(!owners.isEmpty()) {
         rows.fixed(context.businessUnitType(),owners.keySet()).forEach(row->fixed.computeIfAbsent(row.getTechnicalVersionId(),ignored->new ArrayList<>()).add(row));
       }
+      // 包装价格的编号、单位取自本次捕获的生效版本。草稿不能给其他版本提供取价依据。
+      var packageUnits = new HashMap<Long, Set<List<String>>>();
+      for (var owner : owners.values()) {
+        var version = owner.effectiveVersionId();
+        if (version == null || packageUnits.containsKey(version)) continue;
+        var declared = new HashSet<List<String>>();
+        for (var line : capturedProducts.get(owner.productId()).packages().getOrDefault(version, List.of())) {
+          if (TechnicalDataPackageRules.declaredCode(line, content.packageEvidence(line))
+              && line.getComponentMaterialNo() != null && line.getOriginalUnit() != null) {
+            declared.add(List.of(line.getComponentMaterialNo(), line.getOriginalUnit()));
+          }
+        }
+        packageUnits.put(version, declared);
+      }
       var masterByOrganization=new HashMap<String,Map<String,List<MaterialMasterRaw>>>();
       var organizations=new TreeSet<String>();batch.forEach(code->byCode.get(code).forEach(request->organizations.add(request.priceOrgCode())));
       for(String organization:organizations) {
         var found=new HashMap<String,List<MaterialMasterRaw>>();
-        if(!owners.isEmpty())rows.materials(MaterialOrganization.fromPriceOrgCode(organization).getCode(),batch)
+        var masterCodes = batch.stream().filter(code -> byCode.get(code).stream().anyMatch(request ->
+            organization.equals(request.priceOrgCode()) && (isDrawingScrap(request)
+                || packageUnits.values().stream().noneMatch(units -> units.contains(List.of(code, request.family().unit())))))).toList();
+        if(!owners.isEmpty() && !masterCodes.isEmpty())rows.materials(MaterialOrganization.fromPriceOrgCode(organization).getCode(),masterCodes)
             .forEach(row->found.computeIfAbsent(row.getRequestedMaterialCode(),ignored->new ArrayList<>()).add(row.reference()));
         masterByOrganization.put(organization,found);
       }
@@ -152,7 +169,11 @@ public final class MonthlySupplementalFixedPriceSource {
           throw new IllegalArgumentException("补录来源没有声明本次指定供应商");
         var masterRows=masterByOrganization.get(request.priceOrgCode()).getOrDefault(code,List.of());
         boolean drawingScrap = isDrawingScrap(request);
-        if (drawingScrap || !request.family().specificationOnly() && masterRows.isEmpty()) {
+        boolean packagePrice = !drawingScrap && !request.family().specificationOnly()
+            && declaration.unit().equals(request.family().unit())
+            && packageUnits.getOrDefault(owner.effectiveVersionId(), Set.of()).contains(List.of(code, declaration.unit()));
+        if (packagePrice) masterRows = List.of();
+        if (drawingScrap || !packagePrice && !request.family().specificationOnly() && masterRows.isEmpty()) {
           var effective = capturedProducts.get(owner.productId()).versions().get(owner.effectiveVersionId());
           boolean declared = TechnicalDataDrawingPriceInputs.from(content.manufacturing(effective)).stream()
               .anyMatch(input -> input.matches(code, request.family().unit())

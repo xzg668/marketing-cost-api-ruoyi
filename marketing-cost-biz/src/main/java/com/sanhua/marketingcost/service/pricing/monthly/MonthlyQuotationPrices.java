@@ -371,7 +371,8 @@ public final class MonthlyQuotationPrices {
       requests.put(item, requestsFor(context, item, scopes.get(item)).stream()
           .map(MonthlyQuotationPrices::processingFeeRequest).toList());
     }
-    var rules = specialPolicies.read(requests.values().stream().flatMap(List::stream).toList(), false);
+    var all = requests.values().stream().flatMap(List::stream).toList();
+    var rules = onlyUnconfirmed ? specialPolicies.read(all, false) : specialPolicies.processingFeeReviewRules(all);
     if (onlyUnconfirmed) requests.values().removeIf(variants -> hasProcessingFeeRule(variants, rules));
     return processingFeeReview.read(context, requests, rules);
   }
@@ -399,7 +400,7 @@ public final class MonthlyQuotationPrices {
       if (!review.requiresConfirmation()) return;
       inputs.remove(item);
       issues.put(item, new Problem(MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED,
-          ProcessingFeePriceReview.CONFIRMATION_MESSAGE));
+          review.confirmationMessage()));
     });
   }
 

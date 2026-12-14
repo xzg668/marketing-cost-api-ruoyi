@@ -1,7 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSharedModuleInfo;
-import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -20,16 +19,14 @@ public class TechnicalDataSharedModuleQuery {
   private final com.sanhua.marketingcost.mapper.OaFormItemMapper items;
   private final com.sanhua.marketingcost.mapper.OaFormMapper forms;
   private final com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver contexts;
-  private final TechnicalDataPriceRequirements prices;
 
   public TechnicalDataSharedModuleQuery(TechnicalDataSharedModules shared, QuoteTechnicalDataRepository versions,
       TechnicalDataVersionContentCodec codec, TechnicalDataDependencies dependencies, TechnicalDataTaskRepository tasks,
       com.sanhua.marketingcost.mapper.OaFormItemMapper items, com.sanhua.marketingcost.mapper.OaFormMapper forms,
-      com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver contexts, TechnicalDataPriceRequirements prices) {
+      com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver contexts) {
     this.tasks = tasks;
     this.shared = shared; this.versions = versions; this.codec = codec; this.dependencies = dependencies;
     this.items = items; this.forms = forms; this.contexts = contexts;
-    this.prices = prices;
   }
 
   /** 列表只刷新共享资料状态，不重新核算、不写任务，也不暴露他人的草稿内容。 */
@@ -43,18 +40,14 @@ public class TechnicalDataSharedModuleQuery {
     var item = items.selectById(itemId);
     var form = item == null ? null : forms.selectById(item.getOaFormId());
     if (form == null) return List.of();
-    boolean priceNeeded = requirements.stream().anyMatch(row -> "PRICE".equals(row.moduleType())
-        && (row.required() || Objects.toString(row.reasonCode(), "").startsWith("SHARED_MODULE_")
-            || Set.of("PRICE_SHARED_SAVED", "PRICE_WAIT_ORIGINAL_OWNER").contains(Objects.toString(row.reasonCode(), ""))));
-    boolean otherSource = requirements.stream().filter(row -> !"PRICE".equals(row.moduleType())
-        && (row.required() || Objects.toString(row.reasonCode(), "").startsWith("SHARED_MODULE_"))).anyMatch(row -> {
-          try {
-            var owner = shared.find(item.getMaterialNo(), itemId, row.moduleType());
-            return owner != null && (!Objects.equals(owner.quoteItemId(), itemId) || !Objects.equals(owner.accountingMonth(), month));
-          } catch (RuntimeException inconsistent) { return true; }
-        });
-    if (!priceNeeded && !otherSource) return List.of();
-    var organization = contexts.resolveOrganization(form, item);
+    com.sanhua.marketingcost.dto.QuoteDataOrganization organization;
+    try {
+      organization = contexts.resolveOrganization(form, item);
+    } catch (com.sanhua.marketingcost.service.ingest.QuoteIngestException unresolved) {
+      // 只读的跨单提示不能阻断原任务的打开及提交。组织不明时不展示其他报价资料。
+      log.warn("补录列表暂不引用跨单资料：item={}, month={}, reason={}", itemId, month, unresolved.getMessage());
+      return List.of();
+    }
     var product = new TechnicalDataProductSource(form.getId(), form.getOaNo(), itemId,
         item.getExternalLineId(), item.getSeq(), item.getMaterialNo(), item.getProductName(), item.getSunlModel(),
         item.getSpec(), item.getProductAttr(), null, item.getAnnualVolume(), null, item.getPackageMethod(),
@@ -75,26 +68,13 @@ public class TechnicalDataSharedModuleQuery {
           || TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(fact.reasonCode())) continue;
       String type = fact.moduleType().name();
       try {
-        var owner = shared.find(product.materialNo(), product.oaFormItemId(), type);
+        var owner = shared.find(TechnicalDataSharedModules.Scope.of(product, month), type);
         if (owner == null || "CANCELLED".equals(owner.taskStatus()) && !TechnicalDataSubmissionState.submitted(owner.versionStatus())) continue;
         if (owner.quoteItemId() == product.oaFormItemId() && Objects.equals(owner.accountingMonth(), month)) continue;
-        if (!Objects.equals(owner.businessUnit(), product.businessUnitType())
-            || !Objects.equals(owner.organization(), product.applicableOrgCode())) {
-          result.add(new TechnicalDataSharedModuleInfo(type, "CONDITION_MISMATCH", null, null, null, null, null,
-              "同产品已有其他业务单元或组织的补录资料，请核实适用范围，不能重复补录"));
-          continue;
-        }
-        if (Set.of("SALARY", "NET_LOSS").contains(type)
-            && YearMonth.parse(owner.accountingMonth()).getYear() != YearMonth.parse(month).getYear()) {
-          result.add(info(owner, "CONDITION_MISMATCH", null, "原补录所属年度与本次不同，请核实原资料的年度适用性，不能重复补录"));
-          continue;
-        }
-        if (!TechnicalDataSubmissionState.submitted(owner.moduleStatus()) || !TechnicalDataSubmissionState.submitted(owner.versionStatus())) {
-          boolean saved = owner.versionId() != null;
-          result.add(info(owner, saved ? "SAVED" : "IN_PROGRESS", null,
-              (saved ? "已有资料" : "原任务办理中") + "，由" + name(owner.assigneeName()) + "维护，无需重复补录"));
-          continue;
-        }
+        if (!TechnicalDataSharedModules.Scope.of(product, month).applicable(owner)
+            || !TechnicalDataSubmissionState.submitted(owner.taskStatus())
+            || !TechnicalDataSubmissionState.submitted(owner.moduleStatus())
+            || !TechnicalDataSubmissionState.submitted(owner.versionStatus())) continue;
         var version = versions.findVersion(owner.versionId()).orElseThrow(() -> new IllegalStateException("原提交版本不存在"));
         if (!Objects.equals(version.getProductId(), owner.productId()) || !TechnicalDataSubmissionState.submitted(version.getVersionStatus())) {
           throw new IllegalStateException("原提交版本与办理来源不一致");
@@ -121,7 +101,12 @@ public class TechnicalDataSharedModuleQuery {
     return List.copyOf(result);
   }
 
-  /** 共享只占用对应板块；其余真实缺口仍可补录，不新建第二份共享资料。 */
+  static boolean legacyReference(String reason) {
+    return reason != null && (reason.startsWith("SHARED_MODULE_")
+        || "PRICE_SHARED_SAVED".equals(reason) || "PRICE_WAIT_ORIGINAL_OWNER".equals(reason));
+  }
+
+  /** 仅已生效且适用于当前产品的共享资料可以满足相应缺口。 */
   public static List<TechnicalDataModuleRequirement> applySharedSources(
       List<TechnicalDataModuleRequirement> requirements, List<TechnicalDataSharedModuleInfo> shared) {
     return requirements.stream().map(requirement -> {
@@ -129,9 +114,15 @@ public class TechnicalDataSharedModuleQuery {
           || Objects.toString(requirement.reasonCode(),"").startsWith("SHARED_MODULE_"))) {
         return new TechnicalDataModuleRequirement("PRICE",true,"PRICE_RECHECK","重新检查本单适用价格，缺项可在本单补录",TechnicalDataAvailability.MISSING,null,requirement.checkedAt());
       }
-      var source = shared.stream().filter(row -> requirement.moduleType().equals(row.moduleType())).findFirst().orElse(null);
-      if (source == null || !requirement.required() && !Objects.toString(requirement.reasonCode(), "").startsWith("SHARED_MODULE_")
-          && !Set.of("PRICE_SHARED_SAVED", "PRICE_WAIT_ORIGINAL_OWNER").contains(Objects.toString(requirement.reasonCode(), ""))) return requirement;
+      boolean legacy = legacyReference(requirement.reasonCode());
+      if (!requirement.required() && !legacy) return requirement;
+      var source = shared.stream().filter(row -> requirement.moduleType().equals(row.moduleType()))
+          .filter(row -> !Set.of("SAVED", "IN_PROGRESS", "CONDITION_MISMATCH").contains(row.status()))
+          .findFirst().orElse(null);
+      if (source == null) {
+        return legacy ? new TechnicalDataModuleRequirement(requirement.moduleType(), true, "TECH_SUPPLEMENT_RECHECK",
+            "暂无适用的生效资料，请在本单核实补齐", TechnicalDataAvailability.MISSING, null, requirement.checkedAt()) : requirement;
+      }
       var availability = "SUBMITTED".equals(source.status()) ? TechnicalDataAvailability.AVAILABLE
           : "ERROR".equals(source.status()) ? TechnicalDataAvailability.ERROR : TechnicalDataAvailability.UNCONFIRMED;
       String reference = source.sourceTaskId() == null ? null
@@ -157,5 +148,4 @@ public class TechnicalDataSharedModuleQuery {
         "SUBMITTED".equals(status) ? owner.versionId() : null, fingerprint, owner.assigneeName(), message);
   }
 
-  private String name(String name) { return name == null || name.isBlank() ? "原办理人" : name; }
 }

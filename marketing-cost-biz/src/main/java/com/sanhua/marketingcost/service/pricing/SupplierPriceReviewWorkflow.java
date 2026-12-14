@@ -14,6 +14,8 @@ import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import com.sanhua.marketingcost.service.supplier.SupplierSupplyRatioEditService;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,18 +31,29 @@ public class SupplierPriceReviewWorkflow {
   private static final int MAX_CONFIRMATIONS = 200;
   private final QuotePricingPeriod pricingPeriods;
 
+  private interface ReviewReference {
+    String scopeKey();
+    String fingerprint();
+    LocalDate pricingDate();
+  }
+
+  public record SupplierChoice(String periodMonth, String scopeKey, String fingerprint,
+      LocalDate pricingDate, String supplierCode) implements ReviewReference {}
+
   public record Confirmation(String periodMonth, String scopeKey, String fingerprint,
-      Boolean hasNewApproval, java.time.LocalDate pricingDate) {}
+      Boolean hasNewApproval, LocalDate pricingDate) implements ReviewReference {}
 
   public record SavedReview(Long decisionId, String scopeKey, String fingerprint, String decision) {}
 
   private final QuotePricePrepareWorkbenchService prices;
   private final SupplierPriceDecisionMapper decisions;
   private final OaFormItemMapper items;
+  private final SupplierSupplyRatioEditService ratios;
 
   public SupplierPriceReviewWorkflow(QuotePricePrepareWorkbenchService prices,
       SupplierPriceDecisionMapper decisions, OaFormItemMapper items,
-      QuotePricingPeriod pricingPeriods) {
+      QuotePricingPeriod pricingPeriods, SupplierSupplyRatioEditService ratios) {
+    this.ratios = ratios;
     this.pricingPeriods = pricingPeriods;
     this.prices = prices;
     this.decisions = decisions;
@@ -80,6 +93,29 @@ public class SupplierPriceReviewWorkflow {
     return List.copyOf(saved);
   }
 
+  /** 供货关系、变更记录和待取价记录同时提交。只接受供应商代码，价格和比例均由服务端重查计算。 */
+  @com.sanhua.marketingcost.service.reprice.QuotationWrite
+  @Transactional(rollbackFor = Exception.class)
+  public SavedReview chooseSupplier(String oaNo, Long itemId, SupplierChoice request, String actor) {
+    if (request == null || request.periodMonth() == null || request.periodMonth().isBlank()
+        || request.scopeKey() == null || request.fingerprint() == null
+        || request.supplierCode() == null || request.supplierCode().isBlank())
+      throw new IllegalArgumentException("请先选择本次报价的供应商");
+    if (!CostPricingPeriodUtils.currentPricingDate().equals(request.pricingDate()))
+      throw new IllegalArgumentException("取价日期已变化，请刷新工作台后重新选择供应商");
+    String month = pricingPeriods.requireActiveMonth(request.periodMonth());
+    requireItemLock(itemId);
+    var current = prices.checkPriceSources(oaNo, itemId, candidateQuery(request, month));
+    var review = findReview(oaNo, itemId, request, month, current.getSupplierPriceReviews());
+    var material = current.getSupplierPriceReviewMaterials().stream()
+        .filter(m -> review.scopeKey().equals(m.scopeKey()) && m.quickRatios() != null).findFirst()
+        .orElseThrow(() -> new IllegalArgumentException("该物料当前无法快选，请刷新核对供货比率"));
+    ratios.chooseForQuote(review, material, request.supplierCode(), actor);
+    var decision = insertDecision(review, "QUOTE_SELECT", actor, true);
+    if (decision.getId() == null) throw new IllegalStateException("供货选择保存失败");
+    return new SavedReview(decision.getId(), review.scopeKey(), review.fingerprint(), decision.getDecision());
+  }
+
   private void validate(Confirmation request) {
     if (request == null || request.scopeKey() == null || request.fingerprint() == null
         || request.hasNewApproval() == null || request.pricingDate() == null) {
@@ -93,7 +129,7 @@ public class SupplierPriceReviewWorkflow {
     if (item == null) throw new IllegalArgumentException("报价产品不存在");
   }
 
-  private QuotePricePrepareGenerateRequest candidateQuery(Confirmation request, String month) {
+  private QuotePricePrepareGenerateRequest candidateQuery(ReviewReference request, String month) {
     var query = new QuotePricePrepareGenerateRequest();
     query.setPeriodMonth(month);
     query.setRefreshCandidates(true);
@@ -101,7 +137,7 @@ public class SupplierPriceReviewWorkflow {
     return query;
   }
 
-  private SupplierPriceReview findReview(String oaNo, Long itemId, Confirmation request,
+  private SupplierPriceReview findReview(String oaNo, Long itemId, ReviewReference request,
       String month, List<SupplierPriceReview> current) {
     var review = current.stream()
         .filter(r -> request.scopeKey().equals(r.scopeKey())).findFirst()
@@ -140,6 +176,11 @@ public class SupplierPriceReviewWorkflow {
       }
       return latest;
     }
+    return insertDecision(review, choice, actor, deferred);
+  }
+
+  private SupplierPriceDecision insertDecision(SupplierPriceReview review, String choice, String actor, boolean deferred) {
+    var scope = review.scope();
     SupplierPriceDecision decision = new SupplierPriceDecision();
     decision.setScopeKey(review.scopeKey());
     decision.setFingerprint(review.fingerprint());

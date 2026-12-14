@@ -69,6 +69,26 @@ public class MaterialSpecialPriceConfiguration {
       if(changed!=1)throw new org.springframework.dao.OptimisticLockingFailureException("配置已被修改或无权修改，请刷新");
     }
   }
+  /** 只改变指定工序的来源和启用状态，保留财务维护的名称、规格、提醒等信息。 */
+  void chooseFixedInquiry(String code, String name, String org, long version, String actor) {
+    if (version == 0) {
+      try {
+        save(null, new Input(code, name, "", "", org, MaterialSpecialPricePolicy.INQUIRY_FIXED,
+            "LATEST_VALID", true, null, null, MaterialSpecialPricePolicy.OUTSOURCE_PROCESS_FEE), actor);
+        return;
+      } catch (org.springframework.dao.DuplicateKeyException changed) {
+        throw new IllegalArgumentException("加工费来源已变化，请刷新后重新选择", changed);
+      }
+    }
+    int changed = jdbc.update("""
+        UPDATE lp_material_price_type SET price_type=?,rule_enabled=1,rule_version=rule_version+1,
+          rule_updated_by=?,priority_updated_at=CURRENT_TIMESTAMP(6),updated_at=CURRENT_TIMESTAMP(6)
+        WHERE business_unit_type=? AND price_org_code=? AND material_code=? AND special_rule=2
+          AND price_usage='OUTSOURCE_PROCESS_FEE' AND rule_version=?
+        """, MaterialSpecialPricePolicy.INQUIRY_FIXED, actor, unit(), org, code, version);
+    if (changed != 1) throw new IllegalArgumentException("加工费来源已变化，请刷新后重新选择");
+  }
+
   private static String unit() {
     String unit=BusinessUnitContext.getCurrentBusinessUnitType();
     if(!Set.of("COMMERCIAL","HOUSEHOLD").contains(Objects.toString(unit,"")))throw new org.springframework.security.access.AccessDeniedException("请先选择业务单元");

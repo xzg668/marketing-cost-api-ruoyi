@@ -1296,18 +1296,45 @@ class CostRunCostItemServiceImplTest {
     assertThat(publicResult.technicalVersionId()).isNull();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"PLATE,商用事业部,非标品", "COMMERCIAL,板换事业部,定制品", "PLATE,板换事业部,OEM"})
+  void plateUsesOneWithoutChangingItsClassification(String org, String division, String attr) {
+    var lookup = mock(CostRunCacheLookupService.class);
+    var raw = mock(MaterialMasterRawMapper.class);
+    when(raw.selectActiveBareCode("P", org)).thenReturn("BODY");
+    var property = new ProductProperty();
+    property.setBusinessDivision(division);
+    property.setProductAttr(attr);
+    property.setCoefficient(new BigDecimal("1.05"));
+    property.setEstimatedAnnualUsageWan(BigDecimal.TEN);
+    when(lookup.findProductProperty("BODY", 2026, "COMMERCIAL")).thenReturn(property);
+    var result = buildWithLookupAndRawMapper(lookup, raw).lookupProductCoefficient("P", org, 2026, "COMMERCIAL", null);
+    assertThat(result.coefficient()).isEqualByComparingTo("1");
+    assertThat(result.remark()).contains("属性=" + attr, "板换", "属性匹配料号=BODY");
+    assertThat(property.getProductAttr()).isEqualTo(attr);
+  }
+
+  @Test void plateDoesNotDependOnU9AnnualUpliftRule() {
+    var lookup = mock(CostRunCacheLookupService.class);
+    var raw = mock(MaterialMasterRawMapper.class);
+    when(raw.selectActiveProductAttr("P-RAW", "PLATE")).thenReturn(" 非标品 ");
+    var result = buildWithLookupAndRawMapper(lookup, raw).lookupProductCoefficient("P-RAW", "PLATE", 2027, "COMMERCIAL", null);
+    assertThat(result.coefficient()).isEqualByComparingTo("1.0");
+    assertThat(result.remark()).contains("U9料品档案", "属性=非标品", "板换");
+  }
+
   @Test
   @DisplayName("产品属性表无匹配记录时保留U9属性后备，并按当前业务年度取属性规则")
   void rawProductAttributeRemainsFallbackWhenPropertyTableHasNoRow() {
     CostRunCacheLookupService lookup = mock(CostRunCacheLookupService.class);
     MaterialMasterRawMapper rawMapper = mock(MaterialMasterRawMapper.class);
-    when(rawMapper.selectActiveProductAttr("P-RAW", "PLATE")).thenReturn(" 非标品 ");
+    when(rawMapper.selectActiveProductAttr("P-RAW", "COMMERCIAL")).thenReturn(" 非标品 ");
     when(lookup.findProductPropertyCoefficient("非标品", 2026, "COMMERCIAL"))
         .thenReturn(new BigDecimal("1.050000"));
 
     CostRunCostItemServiceImpl svc = buildWithLookupAndRawMapper(lookup, rawMapper);
     CostRunCostItemServiceImpl.ProductCoefficientLookup result =
-        svc.lookupProductCoefficient("P-RAW", "PLATE", 2026, "COMMERCIAL", null);
+        svc.lookupProductCoefficient("P-RAW", "COMMERCIAL", 2026, "COMMERCIAL", null);
 
     assertThat(result.coefficient()).isEqualByComparingTo("1.05");
     assertThat(result.remark()).contains("U9料品档案", "非标品", "2026");

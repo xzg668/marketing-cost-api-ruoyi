@@ -54,7 +54,12 @@ public class TechnicalDataRequirementRefreshService {
     var current = modules.selectByTaskId(task.getId());
     if (Set.of("SUBMITTED", "APPROVED", "PENDING").contains(task.getTaskStatus())) {
       int additional = registerAdditionalRequirements(task, current, requirements);
-      if (additional > 0) return "发现新增资料缺口，请分派待补模块；原已提交资料保留";
+      if (additional > 0) {
+        var currentPeople = recipients.current(task.getId());
+        if (currentPeople.size() == 1) return "OPEN".equals(currentPeople.getFirst().todoStatus())
+            ? "发现新增资料缺口，请原技术员在原表单补齐" : "发现新增资料缺口，请退回原技术员在原表单补齐";
+        return "发现新增资料缺口，请核实原办理范围，原已提交资料保留";
+      }
     }
     var changed = current.stream().filter(module -> requirements.stream().anyMatch(next ->
         next.moduleType().equals(module.getModuleType()) && changed(module, next))).toList();
@@ -106,6 +111,8 @@ public class TechnicalDataRequirementRefreshService {
   }
 
   private boolean changed(QuoteTechModule module, TechnicalDataModuleRequirement next) {
+    // 别的报价较早生效不撤销本单已经填写的资料，也不改变原技术员的提交范围。
+    if (module.getCurrentVersionId() != null && TechnicalDataSharedModuleQuery.legacyReference(next.reasonCode())) return false;
     // 费用申请固定属于报价行和月份；公共来源变化可以阻断核算，但不能把该模块改为共享资料。
     if (TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(module.getRequirementReasonCode())
         && !TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(next.reasonCode())) return false;
@@ -148,7 +155,7 @@ public class TechnicalDataRequirementRefreshService {
               || "PRICE_SHARED_SAVED".equals(next.reasonCode())))) {
         throw conflict("原待补模块的来源尚未重新确认，请核实后再分派，原草稿已保留");
       }
-      String status = !next.required() ? "NOT_REQUIRED"
+      String status = next.availability() == TechnicalDataAvailability.AVAILABLE ? "NOT_REQUIRED"
           : module.getCurrentVersionId() == null ? "PENDING" : "EDITING";
       if (modules.refreshRequirement(module.getId(), module.getRowVersion(), next, status) != 1) {
         throw conflict("补录资料已被另一人更新，请刷新后再分派");
@@ -156,7 +163,7 @@ public class TechnicalDataRequirementRefreshService {
     }
   }
 
-  /** 后置缺口只登记从未分派、从未填写的板块；OA确认追加分派前不开放给原技术员。 */
+  /** 后置缺口只登记从未分派、从未填写的板块；已提交待办须经退回成功才能编辑。 */
   private int registerAdditionalRequirements(QuoteTechTask task, List<QuoteTechModule> current,
       List<TechnicalDataModuleRequirement> requirements) {
     if (!Set.of("SUBMITTED", "APPROVED", "PENDING").contains(task.getTaskStatus())

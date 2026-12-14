@@ -46,6 +46,29 @@ class CostInputRevisionServiceImplTest {
     assertThat(service.currentRevision(form, affected, "2026-11")).isEqualTo(previousMonth);
   }
 
+  @Test void onlyTheMatchedPlateProductUsesTheNewPolicyInSingleAndBatchRevisions() {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope("saved", java.util.Set.of(), java.util.Set.of(), true));
+    var masters = mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class);
+    ReflectionTestUtils.setField(service, "propertyMaterials", masters);
+    var form = form();
+    var affected = item(11L, "P-1");
+    var other = item(12L, "P-2");
+    var before = service.currentRevisions(form, List.of(affected, other), "2026-12");
+    int year = java.time.Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.PROPERTY_FALLBACK_SQL, "COMMERCIAL", year, "P-1",
+        "COMMERCIAL", year, "P-1", "COMMERCIAL", year, null))
+        .thenReturn(List.of(Map.of("priority", 0, "business_division", "板换事业部")));
+    String after = service.currentRevision(form, affected, "2026-12");
+    assertThat(after).isNotEqualTo(before.get(11L));
+    assertThat(service.currentRevisions(form, List.of(affected, other), "2026-12"))
+        .containsEntry(11L, after).containsEntry(12L, before.get(12L));
+    when(masters.selectActiveNamesForQuoteOrganization("P-2")).thenReturn(List.of("钎焊板式换热器"));
+    assertThat(service.currentRevision(form, other, "2026-12")).isNotEqualTo(before.get(12L));
+  }
+
   @Test void newPropertyFallbackInvalidatesOnlyAffectedReusedCosts() {
     var jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
@@ -61,7 +84,7 @@ class CostInputRevisionServiceImplTest {
     var before = service.currentRevisions(form, List.of(affected, other), "2026-11");
     int year = java.time.Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
     when(jdbc.queryForList(CostInputRevisionServiceImpl.PROPERTY_FALLBACK_SQL, "COMMERCIAL", year, "BARE",
-        "COMMERCIAL", year, "P-1", "COMMERCIAL", year, "Model")).thenReturn(List.of(Map.of("1", 1)));
+        "COMMERCIAL", year, "P-1", "COMMERCIAL", year, "Model")).thenReturn(List.of(Map.of("priority", 1)));
     String after = service.currentRevision(form, affected, "2026-11");
     assertThat(after).isNotEqualTo(before.get(11L));
     assertThat(service.currentRevisions(form, List.of(affected, other), "2026-11"))

@@ -140,6 +140,135 @@ class MonthlyOdsPriceSourceIntegrationTest {
     assertThat(selected(source.orders(context(null,null),Set.of(r)),r).fact().price()).isEqualByComparingTo("12");
   }
 
+  @Test void sameEffectivePriceAcrossPurchasingSourcesDoesNotNeedASupplierRatio() throws Exception {
+    String material = code();
+    var request = request(material, "1200");
+    var context = context("1200", "PIECES");
+    MonthlyFixedPriceSourceIntegrationTest.price(material, "210", "S1", "0.1120", "2026-08-01", "2026-12-31");
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='只',spec_model='SPEC',remark='固定价GDJGCG05202608180016' WHERE material_code=?", material);
+    order(material, "S2", null, "0.112");
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source='订单价格审批单-DDJGCG05202609110001' WHERE material_code=?", material);
+    var selection = selected(purchasingRouter().resolve(context, Set.of(request), MonthlyPriceSourcesTest::missing), request);
+    assertThat(selection.fact().price()).isEqualByComparingTo("0.112");
+    assertThat(context.supplierReviews().reviews()).isEmpty();
+    var adopted = operation.adopt(context, plan(request, selection)).plan().selections().get(request);
+    var evidence = new ObjectMapper().readTree(operation.lookup(Set.of(request)).values().get(request).fact().evidence().json());
+    assertThat(evidence.at("/source/selectionRule").asText()).isEqualTo("SAME_PRICE");
+    assertThat(evidence.path("purchaseSupplierOptions")).hasSize(2).allMatch(row -> !row.has("supplyRatio"));
+    assertThat(adopted.monthlyPriceId()).isPositive();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_supplier_supply_ratio WHERE material_code=?", Long.class, material)).isZero();
+  }
+
+  private void approvedFixed(String code, String supplier, String price, String start, String end, String source) {
+    MonthlyFixedPriceSourceIntegrationTest.price(code, "210", supplier, price, start, end);
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='只',spec_model='SPEC',remark=? WHERE material_code=? AND supplier_code=? AND remark IS NULL", source, code, supplier);
+  }
+
+  private void approvedOrder(String code, String supplier, String price, String start, String end, String source) {
+    order(code, supplier, start, price);
+    jdbc.update("UPDATE ods_sy_v_mm_material_order_price_cg05_df SET source=?,exp_date=? WHERE material_code=? AND supply_code=? AND source='fixture order'", source, end, code, supplier);
+  }
+
+  @Test void purchaseReviewKeepsOneLatestApprovalPerSupplierAndReportsItsOriginalSource() throws Exception {
+    String code = code();
+    var r = request(code, "1200");
+    var c = context("1200", "PIECES");
+    approvedFixed(code, "S1", "0.3558", "2025-01-01", "2026-09-30", "固定价GDJGCG05202609300006");
+    approvedFixed(code, "S1", "9.12", "2026-10-01", "2026-12-31", "固定价GDJGCG05202607010004");
+    approvedOrder(code, "S1", "1.7699", null, null, "订单价格审批单-DDJGCG05202603300003");
+    approvedOrder(code, "S1", "22", null, null, "订单价格审批单-DDJGCG05202610010001");
+    approvedFixed(code, "S2", "0.3558", "2026-01-01", "2026-12-31", "固定价GDJGCG05202602120006");
+    approvedOrder(code, "S2", "2.6549", "2026-12-01", "2027-12-31", "订单价格审批单-DDJGCG05202609120002");
+    approvedOrder(code, "S2", "3.23", "2026-01-01", "2026-12-31", "订单价格审批单-DDJGCG05202606120001");
+    tier(code, "S3", "2026-01-01", "2026-12-31", "0", null, "8");
+    tier(code, "S3", "2025-01-01", "2026-08-31", "0", "100", "7");
+    tier(code, "S3", "2025-01-01", "2026-08-31", "100", null, "6");
+    jdbc.update("UPDATE ods_sy_v_mm_material_jt_price_cg05_df SET source=IF(price=8,'阶梯价格审批单-JTJGCG05202607010002','阶梯价格审批单-JTJGCG05202609200008') WHERE material_code=?", code);
+    var router = purchasingRouter();
+    var pending = router.resolve(c, Set.of(r), MonthlyPriceSourcesTest::missing);
+    assertThat(pending.problems().get(r).reason()).isEqualTo(Failure.WAITING);
+    var review = c.supplierReviews().reviews().getFirst();
+    assertThat(review.candidates()).extracting(x -> x.price().supplierCode()).containsExactly("S1","S2","S3");
+    assertThat(review.candidates()).extracting(x -> x.price().unitPrice().stripTrailingZeros().toPlainString())
+        .containsExactly("0.3558","2.6549","6");
+    var saved = codec.encode(review);
+    var snapshot = codec.decode(saved, com.fasterxml.jackson.databind.JsonNode.class).path("candidates");
+    assertThat(snapshot.findValuesAsText("sourceType")).containsExactly("FIXED", "ORDER", "TIER");
+    assertThat(snapshot.findValuesAsText("source")).containsExactly("固定价GDJGCG05202609300006",
+        "订单价格审批单-DDJGCG05202609120002","阶梯价格审批单-JTJGCG05202609200008");
+    assertThat(snapshot.findValuesAsText("approvalDate")).containsExactly("2026-09-30","2026-09-12","2026-09-20");
+    assertThat(codec.decode(saved, review.getClass())).isEqualTo(review);
+    jdbc.update("UPDATE lp_price_fixed_item SET remark='固定价GDJGCG05202609300008' WHERE material_code=? AND supplier_code='S1' AND fixed_price=0.3558", code);
+    var refresh = context("1200","PIECES");
+    router.resolve(refresh, Set.of(r), MonthlyPriceSourcesTest::missing);
+    assertThat(refresh.supplierReviews().reviews().getFirst().fingerprint()).isNotEqualTo(review.fingerprint());
+    ratio(code, "S1", "0.20");
+    ratio(code, "S2", "0.25");
+    ratio(code, "S3", "0.55");
+    var price = selected(router.resolve(context("1200","PIECES"), Set.of(r), MonthlyPriceSourcesTest::missing), r);
+    assertThat(price.fact().price()).isEqualByComparingTo("6");
+    assertThat(price.fact().evidence().json()).contains("阶梯价格审批单-JTJGCG05202609200008","2026-08-31");
+    var small = request(code,"240");
+    assertThat(selected(router.resolve(context("240","PIECES"),Set.of(small),MonthlyPriceSourcesTest::missing),small)
+        .fact().price()).isEqualByComparingTo("7");
+  }
+
+  @Test void expiredAndFutureApprovalsInLaterSourcesCompeteWithoutExecutionDateFilters() {
+    String code = code();
+    var r = request(code, "1200");
+    var router = purchasingRouter();
+    approvedFixed(code, "S1", "12", "2026-01-01", "2026-12-31", "固定价GDJGCG05202601090001");
+    approvedOrder(code, "S1", "4", "2025-01-01", "2025-12-31", "订单价格审批单-DDJGCG05202609250002");
+    var order = selected(router.resolve(context("1200","PIECES"), Set.of(r), MonthlyPriceSourcesTest::missing), r);
+    assertThat(order.fact().price()).isEqualByComparingTo("4");
+    tier(code,"S1","2027-03-01","2028-12-31","0",null,"2");
+    jdbc.update("UPDATE ods_sy_v_mm_material_jt_price_cg05_df SET source='阶梯价格审批单-JTJGCG05202609300008' WHERE material_code=?",code);
+    var tier = selected(router.resolve(context("1200","PIECES"), Set.of(r), MonthlyPriceSourcesTest::missing), r);
+    assertThat(tier.fact().price()).isEqualByComparingTo("2");
+    approvedFixed(code, "S1", "1", "2027-03-01", "2027-05-31", "固定价GDJGCG05202609300017");
+    assertThat(selected(router.resolve(context("1200","PIECES"), Set.of(r), MonthlyPriceSourcesTest::missing), r)
+        .fact().price()).isEqualByComparingTo("1");
+  }
+
+  @Test void sameDayFixedDocumentsUseTheHigherPriceRegardlessOfExecutionPeriodOrSequence() {
+    String material = code();
+    approvedFixed(material,"S1","7","2026-01-01","2026-12-31","固定价GDJGCG05202609250999");
+    approvedFixed(material,"S1","9","2025-01-01","2025-12-31","固定价GDJGCG05202609250001");
+    var r = request(material, "1200");
+    var price = selected(purchasingRouter().resolve(context("1200","PIECES"), Set.of(r), MonthlyPriceSourcesTest::missing), r);
+    assertThat(price.fact().price()).isEqualByComparingTo("9");
+    assertThat(price.fact().evidence().json()).contains("GDJGCG05202609250001");
+  }
+
+  @Test void sameDayTierDocumentsCompeteAfterBandSelectionAndCannotReuseAcrossAnotherDocumentsBoundary() {
+    String material = code();
+    tier(material, "S1", "2026-01-01","2026-12-31","0",null,"6");
+    tier(material, "S1", "2025-01-01","2025-12-31","0","100","8");
+    tier(material, "S1", "2025-01-01","2025-12-31","100",null,"5");
+    jdbc.update("UPDATE ods_sy_v_mm_material_jt_price_cg05_df SET source=IF(price=6,'阶梯价格审批单-JTJGCG05202609250999','阶梯价格审批单-JTJGCG05202609250001') WHERE material_code=?",material);
+    var router = purchasingRouter();
+    var high = request(material, "1200");
+    var low = request(material, "240");
+    var c = context("1200","PIECES");
+    var large = selected(router.resolve(c, Set.of(high), MonthlyPriceSourcesTest::missing), high);
+    assertThat(large.fact().price()).isEqualByComparingTo("6");
+    assertThat(large.fact().evidence().json()).contains("JTJGCG05202609250999");
+    var small = selected(router.resolve(context("240","PIECES"),Set.of(low),MonthlyPriceSourcesTest::missing),low);
+    assertThat(small.fact().price()).isEqualByComparingTo("8");
+    assertThat(small.fact().evidence().json()).contains("JTJGCG05202609250001");
+    assertThat(large.applicability().matches(low)).isFalse();
+    operation.adopt(c,plan(high,large));
+    assertThat(operation.lookup(Set.of(low)).missing()).containsExactly(low);
+  }
+
+  private MonthlyPriceSources purchasingRouter() {
+    var fixture = new MonthlyPriceSourcesTest();
+    fixture.missingSources();
+    return new MonthlyPriceSources(fixture.priorities, fixture.household, MonthlyFixedPriceSourceIntegrationTest.source,
+        fixture.settlement, fixture.linked, fixture.originalLinked, fixture.range, fixture.originalRange, fixture.quantities,
+        fixture.rangeRows, fixture.supplemental, fixture.scrap, source, fixture.invoices, fixture.inquiries, fixture.historical);
+  }
+
   @Test void latestApplicableApprovalAcrossPurchasingSourcesStopsAtAccountingMonth() {
     String material=code();
     var r=request(material,"1200");

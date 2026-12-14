@@ -10,6 +10,12 @@ import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.*;
 import com.sanhua.marketingcost.service.impl.*;
 import com.sanhua.marketingcost.service.pricing.SupplierRatiosImported;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceCandidate;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceReviewMaterials;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceScope;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceSelectionService;
+import com.sanhua.marketingcost.service.pricing.SupplierQuickRatios;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.*;
 import java.math.BigDecimal;
@@ -44,6 +50,7 @@ class SupplierSupplyRatioIncrementalIntegrationTest {
   static AnnotationConfigApplicationContext context;static SupplierSupplyRatioImportService imports;
   static SupplierSupplyRatioService queries;static CommitObserver observer;
   @Configuration @EnableTransactionManagement static class Config {
+    @Bean JdbcTemplate jdbcTemplate() { return jdbc; }
     @Bean PlatformTransactionManager transactionManager(){return new DataSourceTransactionManager(ds);}
     @Bean SupplierSupplyRatioImportService imports(ApplicationEventPublisher events){return new SupplierSupplyRatioImportServiceImpl(sql.getMapper(SupplierSupplyRatioMapper.class),new SupplierSupplyRatioWorkbookParserImpl(),events,sql.getMapper(BusinessChangeLogMapper.class),new SupplierSupplyRatioImportLock(ds),new ObjectMapper());}
     @Bean SupplierSupplyRatioService queries(){return new SupplierSupplyRatioServiceImpl(sql.getMapper(SupplierSupplyRatioMapper.class),sql.getMapper(SupplierSupplyRatioHistoryMapper.class));}
@@ -104,6 +111,91 @@ class SupplierSupplyRatioIncrementalIntegrationTest {
         com.sanhua.marketingcost.security.BusinessUnitContext.getCurrentBusinessUnitType(), "finance-editor");
   }
   static long currentId(String supplier) { return ((Number)current(supplier).get("id")).longValue(); }
+
+  static SupplierPriceReview missingReview(String... codes) {
+    var date = com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingDate();
+    var scope = new SupplierPriceScope("COMMERCIAL", "FI-SC-006-20261212-006", 1L,
+        java.time.YearMonth.from(date).toString(), date, "210", "000M", SupplierPriceSelectionService.SRM_PURCHASE);
+    var prices = Arrays.stream(codes).map(code -> new SupplierPriceCandidate(code, code, "供应商" + code,
+        new BigDecimal(code.equals("A") ? "2.6549" : "1.7699"), null, null)).toList();
+    return SupplierPriceSelectionService.requireRatio(scope, prices, List.of());
+  }
+
+  static void choose(SupplierPriceReview review, String selected) {
+    var material = new SupplierPriceReviewMaterials.Material(review.scopeKey(), "O形圈", "T-OR-0140",
+        "T-OR-0140", "只", "采购件", SupplierQuickRatios.offer(review));
+    context.getBean(SupplierSupplyRatioEditService.class).chooseForQuote(review, material, selected, "quote-staff");
+  }
+
+  @Test void businessChoiceFillsOnlyCurrentCandidatesAndCanLaterBeCorrected() {
+    save(row("A", null), row("OFF", "0"), row("UNQUOTED", null), row("OTHER", "KEEP", "1"));
+    var oldId = currentId("A");
+    var off = current("OFF");
+    var untouched = current("UNQUOTED");
+    observer.committed.clear();
+    choose(missingReview("A", "B"), "B");
+    var batch = (String) current("B").get("source_batch_no");
+    assertThat(current("B")).containsEntry("source_type", "QUOTE_SELECT")
+        .containsEntry("supply_ratio", new BigDecimal("0.510000")).containsEntry("material_name", "O形圈");
+    assertThat(current("A")).containsEntry("supply_ratio", new BigDecimal("0.490000"))
+        .containsEntry("source_batch_no", batch);
+    assertThat(current("OFF")).isEqualTo(off);
+    assertThat(current("UNQUOTED")).isEqualTo(untouched);
+    assertThat(queries.changes("000M", null, batch, 1, 20, "COMMERCIAL").records()).hasSize(2)
+        .allSatisfy(change -> {
+          assertThat(change.changeReason()).contains("业务自行选择", "供应商B", "FI-SC-006-20261212-006");
+          assertThat(change.changedByName()).isEqualTo("quote-staff");
+          if (change.supplierCode().equals("A")) assertThat(change.previousVersionId()).isEqualTo(oldId);
+        });
+    assertThat(observer.committed).containsExactly(new SupplierRatiosImported("COMMERCIAL", Set.of("000M")));
+    edit(currentId("A"), "0.6", null);
+    edit(currentId("B"), "0.4", null);
+    assertThat(current("A")).containsEntry("supply_ratio", new BigDecimal("0.600000"));
+    assertThat(current("B")).containsEntry("supply_ratio", new BigDecimal("0.400000"));
+  }
+
+  @Test void staleQuickChoicesCannotReplaceExistingValuesOrRestoreWithdrawnSuppliers() throws Exception {
+    var review = missingReview("A", "B", "C");
+    assertThatThrownBy(() -> choose(review, "UNKNOWN")).hasMessageContaining("有效报价");
+    assertThat(all()).isEmpty();
+    save(row("B", "0"));
+    assertThatThrownBy(() -> choose(review, "A")).hasMessageContaining("已有供货比率");
+    assertThat(all()).hasSize(1);
+    save(row("B", null));
+    observer.committed.clear();
+    var successes = new java.util.concurrent.atomic.AtomicInteger();
+    concurrent(4, i -> {
+      try {
+        choose(review, i % 2 == 0 ? "B" : "C");
+        successes.incrementAndGet();
+      } catch (IllegalArgumentException stale) {
+        assertThat(stale).hasMessageContaining("已有供货比率");
+      }
+      return null;
+    });
+    assertThat(successes.get()).isOne();
+    assertThat(observer.committed).hasSize(1);
+    assertThat(List.of(current("A"), current("B"), current("C"))).extracting(r -> r.get("supply_ratio"))
+        .containsExactlyInAnyOrder(new BigDecimal("0.340000"), new BigDecimal("0.330000"), new BigDecimal("0.330000"));
+    assertThat(save(row("A", "0.6"), row("B", "0.3"), row("C", "0.1")).getChangedRelations()).isEqualTo(3);
+    assertThatThrownBy(() -> choose(review, "B")).hasMessageContaining("已有供货比率");
+    assertThat(current("A")).containsEntry("source_type", "EXCEL").containsEntry("supply_ratio", new BigDecimal("0.600000"));
+  }
+
+  @Test void quickChoiceRollsBackEarlierSuppliersWhenLastChangeLogFails() {
+    save(row("A", null));
+    var before = all();
+    observer.committed.clear();
+    jdbc.execute("CREATE TRIGGER quick_log_failure BEFORE INSERT ON lp_business_change_log FOR EACH ROW BEGIN IF NEW.after_value LIKE '%供应商B%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='QUICK_LOG_ROLLBACK'; END IF; END");
+    try {
+      assertThatThrownBy(() -> choose(missingReview("A", "B"), "A")).hasStackTraceContaining("QUICK_LOG_ROLLBACK");
+    } finally {
+      jdbc.execute("DROP TRIGGER quick_log_failure");
+    }
+    assertThat(all()).isEqualTo(before);
+    assertThat(logs()).isOne();
+    assertThat(observer.committed).isEmpty();
+  }
 
   @Test void discardedImportNeverRestoresOldRatiosAndCannotSelectUntilCorrected() {
     var highest = row("000C", null);

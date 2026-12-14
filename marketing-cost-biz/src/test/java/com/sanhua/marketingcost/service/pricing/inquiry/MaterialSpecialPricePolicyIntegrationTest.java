@@ -41,7 +41,8 @@ class MaterialSpecialPricePolicyIntegrationTest {
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql",
         "V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql",
         "V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql",
-        "V387__material_special_price_policy.sql","V403__outsource_processing_fee_price_usage.sql")) {
+        "V387__material_special_price_policy.sql","V403__outsource_processing_fee_price_usage.sql",
+            "V423__outsource_fee_fixed_inquiry.sql")) {
       db.mysql.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/special-policy.sql");
       var result=db.mysql.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 inquiry_pricing_test < /tmp/special-policy.sql");
       assertThat(result.getExitCode()).as(result.getStderr()).isZero();
@@ -80,6 +81,86 @@ class MaterialSpecialPricePolicyIntegrationTest {
   static void rule(String code,String mode){db.jdbc.update("INSERT INTO lp_material_price_type(business_unit_type,period,price_org_code,material_code,material_name,price_type,priority,special_rule,price_refresh_mode) VALUES('COMMERCIAL',NULL,'210',?,?,'INQUIRY',1,1,?)",code,"隔离测试物料",mode);}
   static void publish(String month,String code,String price)throws Exception{db.importFile(month,MonthlyInquiryPriceIntegrationTest.fixedRows(MonthlyInquiryPriceIntegrationTest.fixed(code,"测试规格","",price)));}
 
+  @Test void fixedInquiryFeeUsesExactCodeAcrossProductsAndMonthsWhileRetainingTheOriginalPurchase() throws Exception {
+    String code = "1009000300043";
+    String month = "2026-12";
+    var config = new MaterialSpecialPriceConfiguration(db.jdbc);
+    var auth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("quoter", null, List.of());
+    auth.setDetails(Map.of("businessUnitType", "COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(auth);
+    try {
+      publish(month, code, "2.23");
+      var purchase = request(code, month);
+      var whole = adopt(purchase, original("7.51"));
+      config.save(null, new MaterialSpecialPriceConfiguration.Input(code, "弹簧-委外加工费", "", "",
+          "210", "ORDER", "LATEST_VALID", true, null, null, "OUTSOURCE_PROCESS_FEE"), "finance");
+      var quote = new MonthlyQuotationPrices(prices, mock(HouseholdMonthlyPriceSource.class,
+          withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
+      ReflectionTestUtils.setField(quote, "specialPolicies", policies);
+      var fee = new MonthlyQuotationPrices.Item(code, "210", "只", "LTF16H-020002,发黑", TaxBasis.EXCLUDED, null,
+          NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
+      assertThat(quote.read(context(month), List.of(fee)).problems().get(fee).message()).contains("缺少已确认的适用订单价");
+      ReflectionTestUtils.setField(quote, "processingFeeReview", new ProcessingFeePriceReview(fixed, ods, codec, inquiry));
+      var review = quote.reviewProcessingFees(context(month), List.of(fee)).get(fee);
+      assertThat(review.confirmedType()).isEqualTo("ORDER");
+      assertThat(review.options()).extracting(ProcessingFeePriceReview.Option::type).containsExactly("INQUIRY_FIXED");
+      assertThat(review.options().getFirst().unitPrice()).isEqualByComparingTo("2.23");
+      assertThat(review.options().getFirst().unit()).isEqualTo("只");
+      assertThat(review.options().getFirst().inquiryRuleId()).isPositive();
+      assertThat(review.policyVersion()).isOne();
+      var policy = config.list(code).getFirst();
+      config.save(((Number)policy.get("id")).longValue(), new MaterialSpecialPriceConfiguration.Input(
+          code, "弹簧-委外加工费", "", "", "210", "INQUIRY_FIXED", "LATEST_VALID", true,
+          null, 1L, "OUTSOURCE_PROCESS_FEE"), "quoter");
+      var selected = quote.read(context(month), List.of(fee)).values().get(fee);
+      assertThat(selected.candidate().selection().fact().price()).isEqualByComparingTo("2.23");
+      var saved = adopt(selected.request(), selected.candidate().selection());
+      assertThat(saved.fact().evidence().json()).contains("INQUIRY_FIXED", "OUTSOURCE_PROCESS_FEE", "固定价");
+      assertThat(prices.lookup(List.of(purchase)).values().get(purchase)).isEqualTo(whole);
+      var next = new Context("COMMERCIAL", "OTHER-QUOTE", 42L, "OTHER-PRODUCT", YearMonth.of(2027, 1),
+          LocalDate.of(2027, 1, 12).atStartOfDay(), "test", "210");
+      assertThat(quote.read(next, List.of(fee)).values().get(fee).candidate().selection().fact().price())
+          .isEqualByComparingTo("2.23");
+      publish("2027-01", code, "2.51");
+      assertThat(quote.read(next, List.of(fee)).values().get(fee).candidate().selection().fact().price())
+          .isEqualByComparingTo("2.51");
+      assertThat(quote.read(context(month), List.of(fee)).values().get(fee).candidate().selection()).isEqualTo(saved);
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+  }
+
+  @Test void voidedFixedFeeDoesNotFallBackToOtherCodesOrRangePrices() throws Exception {
+    String month = "2026-10", code = "FEE-VOID-129";
+    db.publishFinance(month, "CU_90000");
+    var request = request(code, month);
+    var quote = new MonthlyQuotationPrices(prices, mock(HouseholdMonthlyPriceSource.class,
+        withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
+    ReflectionTestUtils.setField(quote, "specialPolicies", policies);
+    ReflectionTestUtils.setField(quote, "processingFeeReview", new ProcessingFeePriceReview(fixed, ods, codec, inquiry));
+    var fee = new MonthlyQuotationPrices.Item(code, "210", "只", null, TaxBasis.EXCLUDED, null,
+        NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
+    db.importFile(month, MonthlyInquiryPriceIntegrationTest.fixedRows(
+        MonthlyInquiryPriceIntegrationTest.fixed("", code, "", "99")));
+    try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(
+        InquiryRangePricingTest.workbook("RANGE-FEE-TEST", "7", "8")));
+        var bytes = new java.io.ByteArrayOutputStream()) {
+      for (int i = 1; i <= 2; i++) book.getSheetAt(0).getRow(i).getCell(0).setCellValue(code);
+      book.write(bytes);
+      db.importFile(month, bytes.toByteArray());
+    }
+    assertThat(inquiry.read(context(month), Set.of(request)).values()).containsKey(request);
+    assertThat(quote.reviewProcessingFees(context(month), List.of(fee)).get(fee).options()).isEmpty();
+    var active = db.importFile(month, MonthlyInquiryPriceIntegrationTest.fixedRows(
+        MonthlyInquiryPriceIntegrationTest.fixed(code, "固定价工序", "", "3.61")));
+    assertThat(quote.reviewProcessingFees(context(month), List.of(fee)).get(fee).options().getFirst().unitPrice()).isEqualByComparingTo("3.61");
+    var voids = new InquiryImportVoidService(db.repository, db.jdbc, codec,
+        mock(com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingState.class));
+    new org.springframework.transaction.support.TransactionTemplate(db.manager)
+        .execute(status -> voids.voidBatch("COMMERCIAL", active.batchId(), "finance"));
+    assertThat(quote.reviewProcessingFees(context(month), List.of(fee)).get(fee).options()).isEmpty();
+  }
+
   @Test void confirmedFeeUsesEffectiveSrmContractAcrossMonthsAndKeepsSameCodeWholePurchaseAndHistory() {
     var november = "2026-11";
     var code = "2012300161201";
@@ -105,7 +186,7 @@ class MaterialSpecialPricePolicyIntegrationTest {
     var quotation = new MonthlyQuotationPrices(prices, mock(HouseholdMonthlyPriceSource.class,
         withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
     ReflectionTestUtils.setField(quotation, "specialPolicies", policies);
-    ReflectionTestUtils.setField(quotation, "processingFeeReview", new ProcessingFeePriceReview(fixed,ods,codec));
+    ReflectionTestUtils.setField(quotation, "processingFeeReview", new ProcessingFeePriceReview(fixed, ods, codec, inquiry));
     var purchase = new MonthlyQuotationPrices.Item(code,"210","只",null,TaxBasis.EXCLUDED,null,
         NonCuConditions.empty(),BigDecimal.ONE,MonthlyQuotationPrices.Purpose.MATERIAL);
     var fee = new MonthlyQuotationPrices.Item(code,"210","只",null,TaxBasis.EXCLUDED,null,
@@ -244,7 +325,7 @@ class MaterialSpecialPricePolicyIntegrationTest {
     var quotation = new MonthlyQuotationPrices(prices, mock(HouseholdMonthlyPriceSource.class,
         withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
     ReflectionTestUtils.setField(quotation, "specialPolicies", policies);
-    ReflectionTestUtils.setField(quotation, "processingFeeReview", new ProcessingFeePriceReview(fixed, ods, codec));
+    ReflectionTestUtils.setField(quotation, "processingFeeReview", new ProcessingFeePriceReview(fixed, ods, codec, inquiry));
     var fee = new MonthlyQuotationPrices.Item(code, "210", "只", null, TaxBasis.EXCLUDED, null,
         NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
     var ordinary = context("2026-12");

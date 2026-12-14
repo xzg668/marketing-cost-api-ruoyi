@@ -186,7 +186,7 @@ public class TechnicalDataDocumentSubmissionService {
       readOnly,
       views,
       readOnly ? 0 : complete,
-      readOnly ? null : fingerprint(ids),
+      readOnly ? null : scopeFingerprint(ids, actor.userId()),
       !readOnly && open && !pending && complete == ids.size(),
       last
     );
@@ -262,8 +262,9 @@ public class TechnicalDataDocumentSubmissionService {
     var selected = ids.stream().map(tasks::selectByIdForUpdate)
         .filter(task -> "OPEN".equals(own(task.getId(), actor.userId()).todoStatus())).toList();
     if (selected.isEmpty()) throw conflict("本人没有待提交的补录或修订任务");
-    if (!fingerprint(ids).equals(request.fingerprint())) throw conflict(
-      "本人任务或资料已变化，请刷新后确认提交"
+    if (!scopeFingerprint(ids, actor.userId()).equals(request.fingerprint())
+        && !legacyFingerprint(ids).equals(request.fingerprint())) throw conflict(
+      "本次待办范围已变化，请刷新后确认要提交的产品"
     );
     for (var task : selected) {
       var person = own(task.getId(), actor.userId());
@@ -390,7 +391,17 @@ public class TechnicalDataDocumentSubmissionService {
     );
   }
 
-  private String fingerprint(List<Long> ids) {
+  // 只确认当前人员本轮的办理范围。核实图库、复查资料或保存草稿不改变范围，
+  // 提交始终在任务锁内读取最后保存的内容，不能沿用退回前的确认去提交另一轮。
+  private String scopeFingerprint(List<Long> ids, long userId) {
+    return codec.canonicalHash(ids.stream().map(id -> own(id, userId))
+        .filter(person -> person != null && "OPEN".equals(person.todoStatus()))
+        .map(person -> List.of(person.taskId(), person.id(), person.submissionRound()))
+        .toList());
+  }
+
+  // 发布时仍开着的旧表单可使用其已有的确认值。
+  private String legacyFingerprint(List<Long> ids) {
     return codec.canonicalHash(
       ids
         .stream()
