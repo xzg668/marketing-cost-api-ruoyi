@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
+import com.sanhua.marketingcost.dto.CostRunFeeQuery.U9PropertyModel;
 import java.util.Collection;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -19,6 +20,25 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
   String selectActiveProductAttr(
       @Param("materialCode") String materialCode,
       @Param("organizationCode") String organizationCode);
+
+  record ModelAttribute(String model, String organizationCode, String productAttr) {}
+
+  /** 同组织成品、裸品精确匹配。保留所有不同属性，不能截取前几行后判断是否一致。 */
+  @Select("""
+      <script>
+      <foreach collection="queries" item="q" separator=" UNION ALL ">
+        SELECT DISTINCT #{q.model} AS model, #{q.organizationCode} AS organization_code,
+               TRIM(product_attr) AS product_attr
+          FROM lp_material_master_raw
+         WHERE active_flag=1 AND organization_code=#{q.organizationCode}
+           AND (main_category_code LIKE '10%' OR main_category_code LIKE '11%')
+           AND LEFT(TRIM(material_model),8)=LEFT(#{q.model},8) AND TRIM(material_model)=#{q.model}
+           AND product_attr IS NOT NULL AND TRIM(product_attr) != ''
+      </foreach>
+      ORDER BY organization_code, model, product_attr
+      </script>
+      """)
+  List<ModelAttribute> selectModelAttributes(@Param("queries") List<U9PropertyModel> queries);
 
   /** 产品属性对照表使用的U9裸品码；按同一料品组织读取当前有效记录。 */
   @Select("SELECT bare_code FROM lp_material_master_raw "

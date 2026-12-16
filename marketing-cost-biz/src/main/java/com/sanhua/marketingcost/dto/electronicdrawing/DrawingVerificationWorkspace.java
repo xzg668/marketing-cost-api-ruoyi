@@ -27,6 +27,7 @@ public record DrawingVerificationWorkspace(
       Integer differenceCount,
       String editUrl,
       String errorMessage,
+      String errorCode,
       Long currentResultId,
       Long consumedResultId,
       LocalDateTime createdAt,

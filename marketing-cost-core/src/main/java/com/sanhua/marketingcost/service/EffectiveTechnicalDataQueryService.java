@@ -35,10 +35,14 @@ public interface EffectiveTechnicalDataQueryService {
         .sorted(java.util.Comparator.comparing(Object::toString)).toList();
     // PRICE-only resubmission also changes the composed anchor and whole-version hash. Neither is
     // a non-price input; module approval identities and actual product values provide this boundary.
-    return com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(codec.unwrap(codec.encode(
+    var identity = com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(codec.unwrap(codec.encode(
         java.util.Arrays.asList(input.accountingMonth(), modules, input.packageRequired(), input.auxiliaryRequired(),
             input.salaryRequired(), input.packageTotalAmount(), input.auxiliaryTotalAmount(), input.salaryTotalAmount(),
             input.packageItems(), input.auxiliaryItems(), input.salaryItems(), input.productFees(), input.netLossRate(),
             input.productProperty(), input.materialItems(), input.plateMaterial()))));
+    // 保持无关产品既有指纹。补录工资的直接、辅助来源按科目分别采用。
+    if (input.auxiliaryProductCode() == null && !input.salaryRequired()) return identity;
+    return com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(
+        identity + "/CMS_BY_SUBJECT/" + input.auxiliaryProductCode());
   }
 }

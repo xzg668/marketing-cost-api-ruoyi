@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -53,6 +54,8 @@ public class OaWorkflowNotificationHandler {
       if (ids.isEmpty()) throw conflict("RESULT_NOT_FOUND", "本单尚无成本提交记录，不能确认整单完成");
       return new Scope(List.of(), List.of(), ids.getFirst(), false);
     }
+    // 本次新增行还没有提交版本。同一人原有的已提交产品不能按人员级通知整批退回。
+    if (additionBatch(event, document) != null) return initialScope(event, document);
     List<Long> selected = new ArrayList<>();
     boolean localReturn = false;
     for (String employee : event.employeeNos()) {
@@ -99,20 +102,78 @@ public class OaWorkflowNotificationHandler {
   public OaWorkflowNotification resolveTechnicians(OaWorkflowNotification event,
       OaWorkflowNotificationRepository.Document document) {
     if (!event.technical()) return event;
+    // I05 按这次退回的原产品识别负责人。OA 只通知到达技术节点时，不能扩大到整单。
+    var returning = currentReturnEmployees(document.id());
+    if (!returning.isEmpty()) {
+      if (!event.employeeNos().isEmpty() && !event.employeeNos().containsAll(returning)) {
+        throw conflict("TECH_RETURN_SCOPE_MISMATCH", "通知未覆盖本次退回的全部技术员");
+      }
+      return new OaWorkflowNotification(event.requestId(), event.eventType(), returning, event.reason());
+    }
     confirmPendingDispatch(event, document);
     if (!event.employeeNos().isEmpty()) return event;
     var people = jdbc.queryForList("""
-        SELECT DISTINCT r.assignee_user_id,r.external_user_id
+        SELECT DISTINCT r.assignee_user_id,r.external_user_id,b.id AS batch_id
         FROM lp_quote_tech_oa_recipient r JOIN lp_quote_tech_task t ON t.id=r.task_id
+        LEFT JOIN lp_oa_integration_message m ON m.id=r.outbound_message_id AND m.interface_type='TASK_DISPATCH'
+        LEFT JOIN lp_oa_technical_batch b ON b.id=m.technical_batch_id AND b.oa_form_id=t.oa_form_id
+          AND b.operation='I02' AND b.status='SUCCESS' AND r.dispatch_status='CONFIRMED'
         WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1
         """, document.id());
     if (people.isEmpty()) throw conflict("TECHNICIAN_NOT_FOUND", "本单没有已生效的技术员分派，请先完成分派");
-    if (people.size() != 1) throw conflict("TECHNICIAN_AMBIGUOUS", "本单存在多位技术员，无法自动确定本次通知的办理人");
-    Object number = people.getFirst().get("external_user_id");
-    if (!(number instanceof String employee) || employee.isBlank()) {
-      throw conflict("TECHNICIAN_NOT_FOUND", "本单已分派技术员缺少工号");
+    var employees = new TreeSet<String>();
+    for (var person : people) {
+      if (!(person.get("external_user_id") instanceof String employee) || employee.isBlank()) {
+        throw conflict("TECHNICIAN_NOT_FOUND", "本单已分派技术员缺少工号");
+      }
+      employees.add(employee);
     }
-    return new OaWorkflowNotification(event.requestId(), event.eventType(), List.of(employee), event.reason());
+    if (people.stream().map(row -> row.get("assignee_user_id")).distinct().count() != employees.size()) {
+      throw conflict("TECHNICIAN_AMBIGUOUS", "技术员账号与工号对应关系不唯一");
+    }
+    if (employees.size() > 1) {
+      var ids = people.stream().map(row -> (String) row.get("batch_id")).distinct().toList();
+      if (ids.size() != 1 || ids.getFirst() == null
+          || !sameDispatch(ids.getFirst(), event.requestId(), employees)) {
+        throw conflict("TECHNICIAN_AMBIGUOUS", "本单存在多位技术员，无法自动确定本次通知的办理人");
+      }
+    }
+    return new OaWorkflowNotification(event.requestId(), event.eventType(), List.copyOf(employees), event.reason());
+  }
+
+  private List<String> currentReturnEmployees(long formId) {
+    var rows = jdbc.queryForList("""
+        SELECT DISTINCT b.id,r.external_user_id FROM lp_oa_technical_batch b
+        JOIN lp_oa_integration_message m ON m.technical_batch_id=b.id AND m.interface_type='TECH_RETURN'
+        JOIN lp_quote_tech_oa_recipient r ON r.return_message_id=m.id
+        JOIN lp_quote_tech_task t ON t.id=r.task_id AND t.oa_form_id=b.oa_form_id AND t.active_flag=1
+        WHERE b.oa_form_id=? AND b.operation='I05' AND b.return_step='REJECT'
+          AND b.status IN ('SENDING','OA_ACCEPTED','UNKNOWN','RETURN_FAILED','SUCCESS')
+          AND ((r.active_flag=1 AND r.todo_status IN ('RETURN_PENDING','OPEN')
+            AND m.raw_payload->>'$.payload.submissionId'=CAST(r.latest_submission_id AS CHAR))
+            OR (r.outbound_message_id=m.id AND r.latest_submission_id IS NULL
+              AND r.todo_status IN ('WAITING','OPEN')))
+        """, formId);
+    if (rows.isEmpty()) return List.of();
+    if (rows.stream().map(row -> row.get("id")).distinct().count() != 1) {
+      throw conflict("TECH_RETURN_SCOPE_MISMATCH", "本单存在多批退回，请核对本次通知的办理范围");
+    }
+    return rows.stream().map(row -> (String) row.get("external_user_id")).sorted().toList();
+  }
+
+  /** 只有同一原流程的一次分派，且 OA 报文和本地接收人完全对应，才能省略多人名单。 */
+  private boolean sameDispatch(String batchId, String requestId, Set<String> employees) {
+    var batch = batches.find(batchId, false);
+    if (batch == null || !"I02".equals(batch.operation())
+        || !requestId.equals(batch.request().path("requestId").asText())) return false;
+    var details = batch.request().at("/formData/dataDetails/0");
+    if (!"jsy".equals(details.path("dataKey").asText())) return false;
+    var sent = new TreeSet<String>();
+    for (var option : details.path("dataOptions")) {
+      if (!"resource".equals(option.path("type").asText())) return false;
+      sent.add(option.path("optionId").asText());
+    }
+    return sent.equals(employees);
   }
 
   private void confirmPendingDispatch(OaWorkflowNotification event,
@@ -135,7 +196,7 @@ public class OaWorkflowNotificationHandler {
     var rows = batches.messageIds(batchId).stream().map(recipients::findByMessage).toList();
     var employees = rows.stream().map(TechnicalDataOaRecipientRepository.Recipient::externalUserId)
         .collect(java.util.stream.Collectors.toSet());
-    if (event.employeeNos().isEmpty() && employees.size() != 1) {
+    if (event.employeeNos().isEmpty() && employees.size() != 1 && !sameDispatch(batchId, event.requestId(), employees)) {
       throw conflict("TECHNICIAN_AMBIGUOUS", "本次分派存在多位技术员，无法自动确定办理人");
     }
     if (!event.employeeNos().isEmpty() && !event.employeeNos().containsAll(employees)) {
@@ -157,14 +218,52 @@ public class OaWorkflowNotificationHandler {
     for (String employee : event.employeeNos()) {
       ids.addAll(jdbc.queryForList("""
           SELECT r.id FROM lp_quote_tech_oa_recipient r JOIN lp_quote_tech_task t ON t.id=r.task_id
-          WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 AND r.external_user_id=? ORDER BY t.id,r.id
+          WHERE t.oa_form_id=? AND t.active_flag=1 AND (r.active_flag=1 OR
+            (r.todo_status='WAITING' AND r.dispatch_status='QUEUED' AND r.return_message_id=r.outbound_message_id))
+            AND r.external_user_id=? ORDER BY t.id,r.id
           """, Long.class, document.id(), employee));
     }
     return new Scope(List.copyOf(ids), List.of(), null, false);
   }
 
+  /** 把提前通知、成功后通知及重复通知绑定到同一批新增办理记录。 */
+  private String additionBatch(OaWorkflowNotification event, OaWorkflowNotificationRepository.Document document) {
+    if (!"TECHNICAL".equals(event.eventType())) return null;
+    var rows = jdbc.queryForList("""
+        SELECT DISTINCT b.id,r.external_user_id,b.status FROM lp_oa_technical_batch b
+        JOIN lp_oa_integration_message m ON m.technical_batch_id=b.id AND m.direction='OUTBOUND'
+        JOIN lp_quote_tech_oa_recipient r ON r.outbound_message_id=m.id AND r.return_message_id=m.id
+        JOIN lp_quote_tech_task t ON t.id=r.task_id AND t.oa_form_id=b.oa_form_id AND t.active_flag=1
+        WHERE b.oa_form_id=? AND b.operation='I05' AND r.latest_submission_id IS NULL AND
+          ((r.todo_status='WAITING' AND r.dispatch_status='QUEUED' AND r.active_flag=0)
+           OR (b.status='SUCCESS' AND r.todo_status='OPEN' AND r.active_flag=1))
+        """, document.id());
+    for (var row : rows) {
+      if (!"SUCCESS".equals(row.get("status"))) {
+        if (!event.employeeNos().contains(row.get("external_user_id")))
+          throw conflict("TECH_RETURN_SCOPE_MISMATCH", "通知未覆盖本次追加产品的原技术员");
+        return (String) row.get("id");
+      }
+    }
+    return rows.stream().filter(row -> event.employeeNos().contains(row.get("external_user_id")))
+        .map(row -> (String) row.get("id")).findFirst().orElse(null);
+  }
+
+  /** 同一原链接再次退回时，OA 可能重用上次完全相同的通知内容。本轮 I05 有独立的发出记录。 */
+  boolean laterReturn(Scope scope, long previousNotificationId) {
+    for (long id : scope.recipientIds()) {
+      var person = recipients.findById(id);
+      if (person.returnMessageId() != null && person.returnMessageId() > previousNotificationId
+          && person.latestSubmissionId() != null && pendingLocalReturn(person)) return true;
+    }
+    return false;
+  }
+
   private boolean pendingLocalReturn(long id) {
-    var person = recipients.findById(id);
+    return pendingLocalReturn(recipients.findById(id));
+  }
+
+  private boolean pendingLocalReturn(TechnicalDataOaRecipientRepository.Recipient person) {
     if (!Set.of("OPEN", "RETURN_PENDING").contains(person.todoStatus()) || person.returnMessageId() == null) return false;
     return Boolean.TRUE.equals(jdbc.queryForObject("""
         SELECT EXISTS(SELECT 1 FROM lp_oa_integration_message m JOIN lp_oa_technical_batch b ON b.id=m.technical_batch_id
@@ -218,7 +317,13 @@ public class OaWorkflowNotificationHandler {
 
   private boolean technical(OaMessageRepository.Message message, OaWorkflowNotification event,
       OaWorkflowNotificationRepository.Document document, OaWorkflowNotificationRepository.Flow flow, Scope scope) {
-    if (scope.submissionIds().isEmpty()) return enterTechnical(flow, scope);
+    if (scope.submissionIds().isEmpty()) {
+      String addition = additionBatch(event, document);
+      if (addition == null) return enterTechnical(flow, scope);
+      // 只同步流程节点。具体哪些产品开放由 I05 两步成功回执决定。
+      if ("SUCCESS".equals(batches.find(addition, true).status())) return !"TECHNICAL".equals(flow.state());
+      return returns.confirmFromNotification(addition, event, message.id());
+    }
     if (!scope.localReturn() && deferUntilSubmissionReceipt(message, scope)) return false;
     boolean changed = false;
     boolean waitingForReturnReceipt = false;
@@ -229,8 +334,8 @@ public class OaWorkflowNotificationHandler {
       var submission = submissions.selectById(person.latestSubmissionId());
       lifecycle.requireCurrent(task, submission);
       requireVersion(submission.getId(), document.sourceVersion(), "lp_quote_tech_submission");
-      if ("OPEN".equals(person.todoStatus()) && ("RETURNED".equals(submission.getSubmissionStatus()) || pendingLocalReturn(person.id()))) continue;
-      if (pendingLocalReturn(person.id())) {
+      if ("OPEN".equals(person.todoStatus()) && ("RETURNED".equals(submission.getSubmissionStatus()) || pendingLocalReturn(person))) continue;
+      if (pendingLocalReturn(person)) {
         var batchId = jdbc.queryForObject("SELECT technical_batch_id FROM lp_oa_integration_message WHERE id=?",
             String.class, person.returnMessageId());
         if (returns.confirmFromNotification(batchId, event, message.id())) changed = true;

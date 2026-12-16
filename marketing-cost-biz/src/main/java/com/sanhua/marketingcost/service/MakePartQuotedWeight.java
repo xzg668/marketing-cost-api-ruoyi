@@ -30,6 +30,10 @@ public record MakePartQuotedWeight(BigDecimal grams, String source) {
       if (!material.equals(selected.path("materialCode").asText())) return null;
 
       String label = linked ? "SRM联动价表" : "SRM区间价表";
+      if ("LINKED".equals(kind) && archives != null) {
+        BigDecimal corrected = archives.correctedNetWeight(captured.request().family().businessUnitType(), selected);
+        if (corrected != null) return new MakePartQuotedWeight(corrected, label);
+      }
       JsonNode band = range ? selectedBand(basis) : selected;
       if (band.isMissingNode()) return null;
       JsonNode field = band.path("netWeight");

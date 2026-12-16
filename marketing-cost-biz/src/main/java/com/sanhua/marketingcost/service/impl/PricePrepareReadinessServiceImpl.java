@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareBatchPageResponse;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareBatchQueryRequest;
@@ -27,6 +29,7 @@ import org.springframework.util.StringUtils;
 @Service
 public class PricePrepareReadinessServiceImpl implements PricePrepareReadinessService {
 
+  private static final ObjectMapper JSON = new ObjectMapper();
   private static final String STATUS_SUCCESS = "SUCCESS";
   private static final String STATUS_PARTIAL = "PARTIAL";
   private static final String STATUS_FAILED = "FAILED";
@@ -228,6 +231,13 @@ public class PricePrepareReadinessServiceImpl implements PricePrepareReadinessSe
     List<PricePrepareGap> currentGaps =
         loadScopedGaps(oaNo, oaFormItemId, topProductCode, periodMonth);
     int workspaceGapCount = workspace.getGapCount() == null ? 0 : workspace.getGapCount();
+    // 核算工作区也用 gap_count 记录待补板块。缺焊料不应在取价和最终价格各显示一次缺价。
+    if (workspaceGapCount > 0 && currentGaps.isEmpty()) {
+      String wait = technicalWaitMessage(workspace);
+      if (wait != null) {
+        return blocked(STATUS_PARTIAL, wait, workspace.getCurrentPrepareNo(), periodMonth, 0, List.of());
+      }
+    }
     if (workspaceGapCount > 0
         || "PRICE_BLOCKED".equals(workspace.getWorkspaceStatus())
         || "PRICE_ERROR".equals(workspace.getWorkspaceStatus())) {
@@ -300,6 +310,28 @@ public class PricePrepareReadinessServiceImpl implements PricePrepareReadinessSe
     var ready = readyResult(prepareNo, periodMonth, warningCount);
     ready.setSourceRevision(oaBatch.getSourceRevision());
     return ready;
+  }
+
+  private static String technicalWaitMessage(QuoteCostingWorkspace workspace) {
+    if (!"WAIT_TECH_DATA".equals(workspace.getWorkspaceStatus()) || workspace.getTechnicalCheckJson() == null)
+      return null;
+    try {
+      var check = JSON.readTree(workspace.getTechnicalCheckJson());
+      var prices = check.at("/evidence/PRICE/gaps");
+      if (prices.isArray()) return prices.isEmpty() ? "请先完成技术补录，再生成最终价格" : null;
+      // BOM 尚未确定时不会生成价格证据。只处理明确的前置等待，读失败和已有财务缺口仍按原状显示。
+      if (!prices.isMissingNode()) return null;
+      for (var module : check.at("/check/modules")) {
+        if (!"PRICE".equals(module.path("moduleType").asText())) continue;
+        return switch (module.path("reasonCode").asText()) {
+          case "PRICE_BOM_NOT_READY", "PRICE_ITEMS_NOT_READY" -> "等待计价 BOM 确定后检查价格";
+          default -> null;
+        };
+      }
+    } catch (JsonProcessingException invalid) {
+      return null;
+    }
+    return null;
   }
 
   private PricePrepareReadinessResult readyResult(

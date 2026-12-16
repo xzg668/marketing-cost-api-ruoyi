@@ -24,7 +24,7 @@ class TechnicalDataAttachmentLifecycleIntegrationTest extends BomMapperTestBase 
   @Autowired PlatformTransactionManager manager;
   @TempDir Path root;
   final TechnicalDataActor actor=new TechnicalDataActor(101L,"上传人",Set.of("*:*:*"));
-  final TechnicalDataActor other=new TechnicalDataActor(102L,"其他人",Set.of("*:*:*"));
+  final TechnicalDataActor other=new TechnicalDataActor(102L,"其他人",Set.of("ROLE_admin","*:*:*"),null,"admin");
   final MutableClock clock=new MutableClock();
   TechnicalDataAttachmentStore store;TechnicalDataAttachmentLifecycle files;long productId,taskId;
   @BeforeEach void setup() {
@@ -82,6 +82,8 @@ class TechnicalDataAttachmentLifecycleIntegrationTest extends BomMapperTestBase 
   }
   @Test void anotherUploaderAndProductCannotBeClearedByThisSession() {
     String hash=stage(8);
+    var outside = new TechnicalDataActor(103L, "其他任务", Set.of("technical:data:task:list"));
+    assertThatThrownBy(() -> files.discard(productId,hash,outside)).hasMessageContaining("无权");
     assertThatThrownBy(()->files.discard(productId,hash,other)).hasMessageContaining("其他人");
     assertThat(files.read(productId,hash).bytes()).containsExactly(8);
     assertThatThrownBy(()->files.read(productId+100000,hash)).hasMessageContaining("不存在");

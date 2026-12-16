@@ -14,6 +14,31 @@ import java.util.Objects;
 public final class TechnicalDataManufacturingRules {
   private TechnicalDataManufacturingRules() {}
 
+  /** 旧草稿可以查看。制造件自身的料号、图号和以前的材质快捷填法不能作为新提交的采购原料。 */
+  static String rawIdentityIssue(String name, String parent, String drawing, String raw, String basis) {
+    String part = Objects.toString(name, "自制件") + "（" + parent + "）";
+    String prompt = "请填写实际原材料料号并确认回收废料";
+    if (raw != null && raw.trim().equalsIgnoreCase(parent))
+      return part + " 不能用自身料号作原料，" + prompt;
+    if (raw != null && !blank(drawing) && raw.trim().equalsIgnoreCase(drawing.trim()))
+      return part + " 的图号 " + drawing.trim() + " 不能作原料，" + prompt;
+    if ("SPEC".equals(basis)) return part + " 尚未指定原材料，" + prompt;
+    return null;
+  }
+
+  static String drawingRawIssue(RawMaterial row) {
+    if (row == null || row.evidence() == null) return null;
+    var evidence = row.evidence();
+    return rawIdentityIssue(evidence.parentName(), row.parentMaterialNo(), evidence.parentDrawingNo(),
+        row.rawMaterialNo(), evidence.materialBasis());
+  }
+
+  static List<String> drawingRawIssues(Manufacturing content) {
+    if (content == null || content.items() == null) return List.of();
+    return content.items().stream().map(TechnicalDataManufacturingRules::drawingRawIssue)
+        .filter(Objects::nonNull).distinct().toList();
+  }
+
   public static List<String> validate(Manufacturing content, QuoteTechProduct product) {
     var issues = new ArrayList<String>();
     if (content == null || content.items() == null || content.evidence() == null) {

@@ -8,13 +8,14 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface BusinessChangeLogMapper extends BaseMapper<BusinessChangeLog> {
-  // 计价与技术待办共用沿用链。同一版转正式时匹配原草稿指纹，组成变化或断链时停止。
+  // 补录试算用 ED_PREVIEW 标识当前图库版本。与计价、技术待办共用沿用链，只认同组成的草稿和正式版。
   String DRAWING_REMOVED_PATHS = """
       ), matching_versions AS (
         SELECT id, reused_from_version_id, preparation_id, composition_fingerprint
         FROM lp_quote_bom_supplement_version
         WHERE oa_form_item_id = #{itemId} AND oa_no = #{oaNo}
-          AND CONCAT('SUPPLEMENT_VERSION:', id) = (SELECT batch FROM requested)
+          AND (CONCAT('SUPPLEMENT_VERSION:', id) = (SELECT batch FROM requested)
+            OR (composition_fingerprint <> '' AND CONCAT('ED_PREVIEW:', id) = (SELECT batch FROM requested)))
         UNION ALL
         SELECT p.id, p.reused_from_version_id, p.preparation_id, p.composition_fingerprint
         FROM matching_versions v JOIN lp_quote_bom_supplement_version p

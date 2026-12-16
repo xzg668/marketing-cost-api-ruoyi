@@ -67,6 +67,12 @@ class MonthlyRepriceChangedInputIntegrationTest extends MonthlyRepriceCostingFix
           long item=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
           if(customerIndex==0) {
             template=form;ordinarySources(product,material,form,date);
+            // 正常报价须有当月有效的非包装辅料，零金额不会改变本用例的计价基数。
+            jdbc.update("""
+                INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+                    source_table,source_row_ids,amount_yuan,business_unit_type)
+                VALUES (?,'AUX_SUBJECT',?,?,'0201','工艺辅料','cms_product_subject_cost_raw','[1]',0,?)
+                """,date.getYear(),product,old.toString(),unit);
             if(financial) {
               linkedRule(material,old.toString());
               new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx->effective.generateScope(unit,priceOrg));

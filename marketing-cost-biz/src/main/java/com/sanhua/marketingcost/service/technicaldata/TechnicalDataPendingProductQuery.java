@@ -246,7 +246,7 @@ public class TechnicalDataPendingProductQuery {
                   module.required()?"PENDING":"NOT_REQUIRED",null,0,null,module.availability().name(),module.sourceReference(),module.checkedAt(),null,null)).toList();
       var product=new TechnicalDataProductResponse(null,row.id(),row.seq(),row.code(),row.name(),row.model(),row.spec(),row.volume(),null,row.oaNo(),
           row.month(),null,check.fingerprint(),"UNASSIGNED",null,null,null,null,null,modules,null,null);
-      return new TechnicalDataWorkbenchRowResponse(null,null,row.oaNo(),row.month(),null,null,"UNASSIGNED",null,null,null,List.of(),List.of(),product,check);
+      return new TechnicalDataWorkbenchRowResponse(null,null,row.oaNo(),row.month(),null,null,"UNASSIGNED",null,null,null,List.of(),List.of(),product,check,null);
     };
     return stored.stream().map(project).toList();
   }

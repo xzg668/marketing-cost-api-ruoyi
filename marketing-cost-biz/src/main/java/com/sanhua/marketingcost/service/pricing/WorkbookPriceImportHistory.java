@@ -1,9 +1,12 @@
 package com.sanhua.marketingcost.service.pricing;
 
 import com.sanhua.marketingcost.mapper.FactorIdentityMapper;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.pricing.monthly.VoidedSourceMonthlyPrices;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingState;
+import java.time.LocalDateTime;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -12,6 +15,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class WorkbookPriceImportHistory {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
+
   public enum Kind { SCRAP_PRICE, RANGE_ORIGINAL }
   public record Page(List<Map<String,Object>> rows,long total) {}
   public record Original(String fileName,byte[] bytes) {}
@@ -52,6 +58,15 @@ public class WorkbookPriceImportHistory {
           IF(SUM(status='VOIDED')=COUNT(*),'VOIDED','PUBLISHED') status,
           MAX(voided_at) voided_at,MAX(voided_by) voided_by
         """+from+" GROUP BY "+group+" ORDER BY imported_at DESC,id DESC LIMIT :size OFFSET :offset",args);
+    // 两类工作簿由 Java 记录导入时间，作废时间由数据库记录。
+    if (businessTimes.utcBefore() != null) {
+      rows = rows.stream().map(row -> {
+        if (!(row.get("imported_at") instanceof LocalDateTime imported)) return row;
+        var display = new LinkedHashMap<>(row);
+        display.put("imported_at", businessTimes.fromOldJvm(imported));
+        return display;
+      }).toList();
+    }
     return new Page(rows,jdbc.queryForObject("SELECT COUNT(DISTINCT "+group+")"+from,args,Long.class));
   }
 

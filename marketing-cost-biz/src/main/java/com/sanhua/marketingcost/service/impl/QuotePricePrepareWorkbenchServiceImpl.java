@@ -168,7 +168,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     if (request != null && request.isRefreshCandidates()) {
       var response = baseResponse(scope);
       response.setBatches(loadBatches(scope));
-      return previewResponse(scope,
+      return previewResponse(scope, request,
           pricePrepareService.calculate(buildOaGenerateRequest(scope, request, true)), response);
     }
     var readiness = pricePrepareReadinessService.check(
@@ -176,7 +176,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     if (readiness == null || !"READY".equalsIgnoreCase(readiness.getStatus())) {
       var response = baseResponse(scope);
       response.setBatches(loadBatches(scope));
-      return previewResponse(scope,
+      return previewResponse(scope, request,
           pricePrepareService.calculate(buildOaGenerateRequest(scope, request, true)), response);
     }
     QuotePricePrepareWorkbenchResponse persisted = queryResponse(scope, readiness);
@@ -190,7 +190,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     }
     PricePrepareCalculationResult calculation =
         pricePrepareService.calculate(buildOaGenerateRequest(scope, request, true));
-    return previewResponse(scope, calculation, persisted);
+    return previewResponse(scope, request, calculation, persisted);
   }
 
   @Override
@@ -336,7 +336,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
   }
 
   private QuotePricePrepareWorkbenchResponse previewResponse(
-      Scope scope, PricePrepareCalculationResult calculation,
+      Scope scope, QuotePricePrepareGenerateRequest request, PricePrepareCalculationResult calculation,
       QuotePricePrepareWorkbenchResponse response) {
     List<PricePrepareItem> items =
         calculation == null || calculation.getItems() == null ? List.of() : calculation.getItems();
@@ -353,6 +353,15 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     response.setReadiness(previewReadiness(preview, gaps));
     // 纯检查只返回本次候选明细，不把任何旧批次标为本次已生成的最终价格。
     populateScenarioComparison(response, scope, new PricePrepareBatchPageResponse(0, List.of()));
+    if (request != null && Boolean.TRUE.equals(request.getIncludeFinanceComparison()) && !items.isEmpty()) {
+      // 和正式生成使用同一份 OA 用量。缺价时保留能核对的明细，不把缺价行当成 0 元。
+      var ready = items.stream().filter(row -> "READY".equals(row.getStatus())).toList();
+      var projected = financePricePrepareService.preview(ready);
+      var finance = new PricePrepareItemPageResponse(projected.size(), projected);
+      response.getOaScenario().setItems(response.getItems());
+      response.getFinanceScenario().setItems(finance);
+      if (ready.size() == items.size() && gapRecords.isEmpty()) populateDifferences(response, response.getItems(), finance);
+    }
     response.setSupplierPriceReviews(
         calculation == null ? List.of() : calculation.getSupplierPriceReviews());
     reviewMaterials.restoreHighest(response, items);

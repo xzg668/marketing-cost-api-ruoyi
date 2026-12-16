@@ -35,15 +35,30 @@ public final class CostRunManufacturingSources {
   }
 
   public record Demand(Integer costYear, String businessUnitType, String pricingMonth,
-      Set<String> materialCodes, boolean salaryNeeded, boolean auxiliaryNeeded) {
+      Set<String> materialCodes, boolean salaryNeeded, boolean auxiliaryNeeded, Set<String> auxiliaryCodes) {
+    public Demand(Integer costYear, String businessUnitType, String pricingMonth, Set<String> materialCodes,
+        boolean salaryNeeded, boolean auxiliaryNeeded) {
+      this(costYear, businessUnitType, pricingMonth, materialCodes, salaryNeeded, auxiliaryNeeded, materialCodes);
+    }
     public Demand {
-      materialCodes = Collections.unmodifiableSet(new LinkedHashSet<>(materialCodes));
-      if (materialCodes.size() > 256
-          || materialCodes.stream().anyMatch(code -> code == null || code.isBlank())) {
-        throw new IllegalArgumentException("每个公共制造资料请求必须使用实际料号，最多256个");
-      }
+      materialCodes = validCodes(materialCodes);
+      auxiliaryCodes = validCodes(auxiliaryCodes);
       businessUnitType = businessUnitType == null ? "" : businessUnitType;
     }
+    private static Set<String> validCodes(Set<String> codes) {
+      if (codes.size() > 256 || codes.stream().anyMatch(code -> code == null || code.isBlank())) {
+        throw new IllegalArgumentException("每个公共制造资料请求必须使用实际料号，最多256个");
+      }
+      return Collections.unmodifiableSet(new LinkedHashSet<>(codes));
+    }
+  }
+
+  /** 只替换当前报价成品在对应费用科目中的取数料号，保留其他参与汇总的料号。 */
+  public static Set<String> selectedCodes(Set<String> codes, String product, String selected) {
+    if (selected == null || selected.equals(product) || !codes.contains(product)) return codes;
+    var result = new LinkedHashSet<String>();
+    for (String code : codes) result.add(product.equals(code) ? selected : code);
+    return Collections.unmodifiableSet(result);
   }
 
   /** DTOs are copied per consumer. Mutating one consumer cannot alter another consumer's inputs. */
@@ -97,7 +112,7 @@ public final class CostRunManufacturingSources {
   private static Scope scope(Demand demand, boolean monthly) {
     // Annual salary intentionally ignores pricing month. Auxiliary costs retain its cutoff.
     return new Scope(demand.costYear(), demand.businessUnitType(),
-        monthly ? demand.pricingMonth() : null, demand.materialCodes());
+        monthly ? demand.pricingMonth() : null, monthly ? demand.auxiliaryCodes() : demand.materialCodes());
   }
 
   private static void slot(Map<Scope, Integer> slots, Scope scope) {

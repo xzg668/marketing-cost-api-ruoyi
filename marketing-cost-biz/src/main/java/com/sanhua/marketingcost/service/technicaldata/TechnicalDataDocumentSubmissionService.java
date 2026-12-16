@@ -33,6 +33,17 @@ public class TechnicalDataDocumentSubmissionService {
 
   public record Result(String batchId, String status, OaWorkflowResult oaResult, String requestKey) {}
 
+  /** 只统计本人本轮开放的待办。历史产品保留在列表中，退回时不占本轮分母。 */
+  public record PersonalProgress(
+    int totalProducts,
+    List<Long> readyTaskIds,
+    Map<Long, String> issues,
+    Map<Long, List<PendingInput>> pendingInputs
+  ) {}
+
+  /** moduleType 为空时是整款的办理提示，例如退回意见，不要求每个模块重填。 */
+  public record PendingInput(String moduleType, String message) {}
+
   public record Workbench(
     long formId,
     String oaNo,
@@ -42,7 +53,8 @@ public class TechnicalDataDocumentSubmissionService {
     int completedProducts,
     String fingerprint,
     boolean canSubmit,
-    Result lastSubmission
+    Result lastSubmission,
+    PersonalProgress progress
   ) {}
 
   private final JdbcTemplate jdbc;
@@ -127,50 +139,41 @@ public class TechnicalDataDocumentSubmissionService {
       .stream()
       .map(id -> taskViews.detail(id, actor))
       .toList();
-    int complete = 0;
-    boolean open = false;
+    var readyIds = new ArrayList<Long>();
+    var issues = new LinkedHashMap<Long, String>();
+    var pendingInputs = new LinkedHashMap<Long, List<PendingInput>>();
+    int open = 0;
+    int submitted = 0;
     boolean pending = false;
-    for (long id : ids) {
-      var person = own(id, actor.userId());
-      if (person == null) {
-        continue;
+    if (!readOnly) {
+      for (var view : views) {
+        var person = own(view.id(), actor.userId());
+        if (person == null) continue;
+        if (TechnicalDataSubmissionState.submittedTodo(person.todoStatus())) {
+          submitted++;
+          continue;
+        }
+        if (awaitingConfirmation(person)) pending = true;
+        if (!"OPEN".equals(person.todoStatus())) continue;
+        open++;
+        var remaining = inputsToComplete(person, view);
+        if (!remaining.isEmpty()) {
+          pendingInputs.put(view.id(), remaining);
+          continue;
+        }
+        // 已保存仍可能缺少新发现的必填项或引用已失效。只复查本人的产品，查询不写草稿。
+        var check = validation.validate(view.id(), actor.userId(), actor);
+        if (check.valid()) readyIds.add(view.id());
+        else {
+          issues.put(view.id(), check.issues().getFirst().message());
+          // 列表定位到每个有问题的模块。逐行校验明细仍在填写页查看。
+          var byModule = new LinkedHashMap<String, PendingInput>();
+          for (var issue : check.issues()) {
+            byModule.putIfAbsent(issue.moduleType(), new PendingInput(issue.moduleType(), issue.message()));
+          }
+          pendingInputs.put(view.id(), List.copyOf(byModule.values()));
+        }
       }
-      if ("OPEN".equals(person.todoStatus())) open = true;
-      if (Set.of("PREPARED", "RETURN_PENDING").contains(person.todoStatus())) pending = true;
-      var productView = views.stream().filter(view -> view.id() == id).findFirst().orElseThrow()
-          .products().getFirst();
-      var modules = taskRepository.findModules(productView.id());
-      var product = products.findProduct(productView.id()).orElseThrow();
-      var draft = product.getCurrentEditVersionId() == null ? null
-          : products.findVersion(product.getCurrentEditVersionId()).orElseThrow();
-      boolean savedInRound = modules.stream().anyMatch(module ->
-          person.processingModules().contains(module.getModuleType()) && "READY".equals(module.getModuleStatus()));
-      var plate = productView.profile().plateMaterial();
-      boolean plateConfirmed = !person.processingModules().contains("PROFILE") || plate == null
-          || plate.historical() || plate.saved() != null && !plate.sourceChanged();
-      if (!plateConfirmed) {
-        // 与提交校验、冻结共用规则：退回后未修改的资料可沿用原提交快照。
-        plateConfirmed = reuse.unchanged(product, draft, "PROFILE");
-      }
-      if (
-        plateConfirmed && !person.processingModules().isEmpty() &&
-        person
-          .processingModules()
-          .stream()
-          .allMatch(type ->
-            modules
-              .stream()
-              .anyMatch(
-                module ->
-                  type.equals(module.getModuleType()) &&
-                  (Set.of("READY", "FROZEN", "SUBMITTED", "APPROVED").contains(module.getModuleStatus())
-                      || savedInRound && "RETURNED".equals(module.getModuleStatus()) && reuse.unchanged(product, draft, type)
-                      || "PRICE".equals(type) && productView.modules().stream().anyMatch(view ->
-                          "PRICE".equals(view.moduleType()) && Set.of("SHARED_MODULE_SAVED", "SHARED_MODULE_SUBMITTED")
-                              .contains(view.requirementReasonCode())))
-              )
-          )
-      ) complete++;
     }
     var lastIds = jdbc.queryForList(
       "SELECT id FROM lp_oa_technical_batch WHERE operation='I03' AND oa_form_id=? AND actor_user_id=? ORDER BY created_at DESC,id DESC LIMIT 1",
@@ -185,11 +188,72 @@ public class TechnicalDataDocumentSubmissionService {
       actor.name(),
       readOnly,
       views,
-      readOnly ? 0 : complete,
+      submitted + readyIds.size(),
       readOnly ? null : scopeFingerprint(ids, actor.userId()),
-      !readOnly && open && !pending && complete == ids.size(),
-      last
+      !readOnly && actor.canEdit() && open > 0 && !pending && readyIds.size() == open,
+      last,
+      new PersonalProgress(open, List.copyOf(readyIds), Map.copyOf(issues), Map.copyOf(pendingInputs))
     );
+  }
+
+  // 共享价格在提交事务内自动记录引用，工作台 GET 不能为它补写草稿。
+  private boolean requiresSharedPriceReference(TechnicalDataTaskResponse view) {
+    return view.products().getFirst().modules().stream().anyMatch(module -> "PRICE".equals(module.moduleType())
+        && Set.of("SHARED_MODULE_SAVED", "SHARED_MODULE_SUBMITTED").contains(module.requirementReasonCode()));
+  }
+
+  private List<PendingInput> inputsToComplete(Recipient person, TechnicalDataTaskResponse view) {
+    var productView = view.products().getFirst();
+    var modules = taskRepository.findModules(productView.id());
+    var product = products.findProduct(productView.id()).orElseThrow();
+    var draft = product.getCurrentEditVersionId() == null ? null
+        : products.findVersion(product.getCurrentEditVersionId()).orElseThrow();
+    // 同轮还有追加产品时，不要求为了提交新产品去空保存原产品。仍逐模块核验原提交快照和依赖。
+    boolean allowReuse = modules.stream().anyMatch(module ->
+        person.processingModules().contains(module.getModuleType()) && "READY".equals(module.getModuleStatus()))
+        || recipients.includesNewProduct(person);
+    var plate = productView.profile().plateMaterial();
+    boolean plateConfirmed = !person.processingModules().contains("PROFILE") || plate == null
+        || plate.historical() || plate.saved() != null && !plate.sourceChanged();
+    if (!plateConfirmed) {
+      // 与提交校验、冻结共用规则：退回后未修改的资料可沿用原提交快照。
+      plateConfirmed = reuse.unchanged(product, draft, "PROFILE");
+    }
+    if (person.processingModules().isEmpty()) {
+      return List.of(new PendingInput(null, "当前没有分派给你的模块，请联系分派人核对"));
+    }
+    var remaining = new ArrayList<PendingInput>();
+    boolean needsRevision = false;
+    for (String type : person.processingModules()) {
+      if ("PROFILE".equals(type) && !plateConfirmed) {
+        remaining.add(new PendingInput(type, "请确认板片材质并保存产品资料"));
+        continue;
+      }
+      var row = modules.stream().filter(module -> type.equals(module.getModuleType())).findFirst().orElse(null);
+      if (row != null) {
+        String status = row.getModuleStatus();
+        if (Set.of("READY", "FROZEN", "SUBMITTED", "APPROVED").contains(status)
+            || "PRICE".equals(type) && requiresSharedPriceReference(view)) continue;
+        if ("RETURNED".equals(status)) {
+          if (!allowReuse) needsRevision = true;
+          else if (!reuse.unchanged(product, draft, type)) {
+            remaining.add(new PendingInput(type, "与上次提交的资料不同，请核对并保存"));
+          }
+          continue;
+        }
+        if ("TECHNICAL_BOM_PRICE_FAILED".equals(row.getRequirementReasonCode())) {
+          remaining.add(new PendingInput(type, "查价未完成，请重新检查价格。已保存的资料可以继续使用"));
+          continue;
+        }
+      }
+      remaining.add(new PendingInput(type, null));
+    }
+    if (needsRevision) {
+      String reason = person.returnReason();
+      remaining.add(new PendingInput(null, reason == null || reason.isBlank()
+          ? "请按退回要求修改并保存" : "退回意见：" + reason));
+    }
+    return List.copyOf(remaining);
   }
 
   @Transactional(readOnly = true)
@@ -224,7 +288,8 @@ public class TechnicalDataDocumentSubmissionService {
       views.size(),
       null,
       false,
-      result(batch)
+      result(batch),
+      new PersonalProgress(0, List.of(), Map.of(), Map.of())
     );
   }
 
@@ -260,7 +325,12 @@ public class TechnicalDataDocumentSubmissionService {
     if (ids.isEmpty()) throw forbidden("本人在本张 OA 单据没有补录任务");
     // 已提交且未退回的其他产品继续保留；本次只冻结本人待补录/待修改的产品。
     var selected = ids.stream().map(tasks::selectByIdForUpdate)
-        .filter(task -> "OPEN".equals(own(task.getId(), actor.userId()).todoStatus())).toList();
+        .filter(task -> {
+          var person = own(task.getId(), actor.userId());
+          if (person == null) throw conflict("本次待办范围已变化，请刷新后确认要提交的产品");
+          if (awaitingConfirmation(person)) throw conflict("本人有提交或退回待确认的资料，请先核实 OA 结果");
+          return "OPEN".equals(person.todoStatus());
+        }).toList();
     if (selected.isEmpty()) throw conflict("本人没有待提交的补录或修订任务");
     if (!scopeFingerprint(ids, actor.userId()).equals(request.fingerprint())
         && !legacyFingerprint(ids).equals(request.fingerprint())) throw conflict(
@@ -275,7 +345,16 @@ public class TechnicalDataDocumentSubmissionService {
       ) {
         throw conflict("本人已有待确认或已提交资料，请查看原提交结果");
       }
-      taskViews.detail(task.getId(), actor);
+      var view = taskViews.detail(task.getId(), actor);
+      var product = view.products().getFirst();
+      // 退回时旧快照本身可能通过字段校验。逐款复用列表的判定，避免重交未处理的旧资料。
+      // 同轮追加产品时，仍允许沿用未变的原产品。检查必须在自动记录价格引用之前。
+      if (product.modules().stream().anyMatch(module -> "RETURNED".equals(module.moduleStatus())
+          && person.processingModules().contains(module.moduleType())) && !inputsToComplete(person, view).isEmpty()) {
+        var name = java.util.stream.Stream.of(product.materialNo(), product.sourceModel(), product.sourceSpec())
+            .filter(value -> value != null && !value.isBlank()).findFirst().orElse("明细 " + product.oaFormItemId());
+        throw conflict("退回产品 " + name + " 尚未补齐，请先核对并保存本轮修改");
+      }
       sharedPrices.prepareSharedReference(task.getId(), actor);
     }
     String employee = context.technicianEmployeeNo(actor.userId());
@@ -379,16 +458,7 @@ public class TechnicalDataDocumentSubmissionService {
   }
 
   private List<Long> ownTaskIds(long formId, TechnicalDataActor actor) {
-    if (actor.userId() == null) return List.of();
-    return jdbc.queryForList(
-      """
-      SELECT DISTINCT t.id FROM lp_quote_tech_task t JOIN lp_quote_tech_oa_recipient r ON r.task_id=t.id
-      WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 AND r.assignee_user_id=? AND NOT (%s) ORDER BY t.id
-      """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL),
-      Long.class,
-      formId,
-      actor.userId()
-    );
+    return recipients.assignedTaskIds(formId, actor.userId());
   }
 
   // 只确认当前人员本轮的办理范围。核实图库、复查资料或保存草稿不改变范围，
@@ -421,6 +491,10 @@ public class TechnicalDataDocumentSubmissionService {
         })
         .toList()
     );
+  }
+
+  private static boolean awaitingConfirmation(Recipient person) {
+    return "PREPARED".equals(person.todoStatus()) || "RETURN_PENDING".equals(person.todoStatus());
   }
 
   private Recipient own(long taskId, Long userId) {

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceNodeRepository;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowContextPort;
 import com.sanhua.marketingcost.service.quotebom.CurrentU9BomGateway;
@@ -20,6 +21,10 @@ public class TechnicalDataPublicSourceCheck {
   static final String MANUFACTURING_WAIT_FINANCE = "MANUFACTURING_WAIT_FINANCE";
   private final com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes;
   private final TechnicalBomSavedSourceQuery completeBoms;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.costing.QuoteItemOemStore quoteItemOem;
+  @org.springframework.beans.factory.annotation.Autowired
+  private OemCompressorPricing compressors;
   private final TechnicalDataProductMaterialCheck productMaterials;
   private final TechnicalBomAbsenceQuery completeBomEntry;
   private final TechnicalDataSharedModules shared;
@@ -107,16 +112,53 @@ public class TechnicalDataPublicSourceCheck {
     return checkSelectedSources(context,java.util.Set.copyOf(selected),u9::preview);
   }
 
+  private TechnicalDataSourceFact profile(QuoteBomReadContext context, QuoteItemOem option) {
+    var result = productMaterials.profile(context, true, option);
+    if (option.enabled() && "OEM_DEFAULT:标准品".equals(result.sourceReference())) {
+      // 公共资料缺失时，仍优先按已提交的技术属性校验并取数。未提交草稿不覆盖 OEM 缺省值。
+      var source = shared.find(TechnicalDataSharedModules.Scope.of(context), "PROFILE");
+      if (source != null && TechnicalDataSubmissionState.submitted(source.versionStatus())) {
+        return productMaterials.profile(context, true);
+      }
+    }
+    return result;
+  }
+
   private List<TechnicalDataSourceFact> checkSelectedSources(QuoteBomReadContext context,
       java.util.Set<TechnicalDataModuleType> selected,
       java.util.function.Function<QuoteBomReadContext, CurrentU9BomResult> originalReader) {
     List<TechnicalDataSourceFact> facts = new ArrayList<>();
+    var option = quoteItemOem == null ? QuoteItemOem.ORDINARY : quoteItemOem.forItem(context.oaFormItemId());
+    if (option.enabled() && compressors != null) {
+      var purchase = compressors.resolve(context, option);
+      if (purchase != null) {
+        for (var module : TechnicalDataModuleType.values()) {
+          if (!selected.contains(module) || module == TechnicalDataModuleType.PRICE) continue;
+          facts.add(fact(context, module, TechnicalDataAvailability.AVAILABLE, QuoteItemOem.COMPRESSOR,
+                  "OEM 压缩机按整机取价，无需补录" + module.displayName(), purchase.evidence()));
+        }
+        return List.copyOf(facts);
+      }
+    }
+    if (option.enabled() && !selected.isEmpty()) {
+      var remaining = java.util.EnumSet.copyOf(selected);
+      if (remaining.remove(TechnicalDataModuleType.SOLDER)) {
+        facts.add(fact(context, TechnicalDataModuleType.SOLDER, TechnicalDataAvailability.AVAILABLE,
+            "OEM_SOLDER_EXCLUDED", "OEM 产品不单计焊料，无需补录", "OEM:" + context.oaFormItemId()));
+      }
+      if (remaining.remove(TechnicalDataModuleType.AUXILIARY)) {
+        facts.add(option.auxiliaryRequired() ? productMaterials.auxiliary(context)
+            : fact(context, TechnicalDataModuleType.AUXILIARY, TechnicalDataAvailability.AVAILABLE,
+                "OEM_AUXILIARY_EXCLUDED", "OEM 产品已选择无需辅料", "OEM:" + context.oaFormItemId()));
+      }
+      selected = remaining;
+    }
     boolean needsBom = selected.stream().anyMatch(type -> java.util.Set.of(TechnicalDataModuleType.PROFILE,
         TechnicalDataModuleType.DRAWING_BOM, TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER,
         TechnicalDataModuleType.PACKAGE, TechnicalDataModuleType.MANUFACTURING).contains(type));
     var productType = needsBom ? productTypes.resolve(context.productCode(), context.materialOrganizationCode()) : null;
     boolean bare = productType != null && productType.productType() == com.sanhua.marketingcost.enums.QuoteProductType.BARE;
-    var originalBom = needsBom ? checkOriginalBom(context, facts, selected, bare, originalReader) : null;
+    var originalBom = needsBom ? checkOriginalBom(context, facts, selected, bare, option, originalReader) : null;
     if (selected.contains(TechnicalDataModuleType.PACKAGE)) {
       TechnicalDataSourceFact source;
       try {
@@ -140,7 +182,7 @@ public class TechnicalDataPublicSourceCheck {
 
   private TechnicalDataAvailability checkOriginalBom(
       QuoteBomReadContext context, List<TechnicalDataSourceFact> facts,
-      java.util.Set<TechnicalDataModuleType> selected, boolean bare,
+      java.util.Set<TechnicalDataModuleType> selected, boolean bare, QuoteItemOem option,
       java.util.function.Function<QuoteBomReadContext, CurrentU9BomResult> originalReader) {
     CurrentU9BomResult result;
     try {
@@ -193,12 +235,8 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.SOLDER)) {
       if (!selected.contains(type)) continue;
       if (type == TechnicalDataModuleType.PROFILE) {
-        boolean modelOnly = com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients
-            .isModelOnly(context.productCode(), context.productModel());
-        var profile = bare || gallery || modelOnly || availability == TechnicalDataAvailability.MISSING
-            ? productMaterials.profile(context) : null;
-        boolean publicProfile = profile == null ? availability == TechnicalDataAvailability.AVAILABLE
-            : profile.availability() == TechnicalDataAvailability.AVAILABLE;
+        var profile = availability == TechnicalDataAvailability.ERROR ? null : profile(context, option);
+        boolean publicProfile = profile != null && profile.availability() == TechnicalDataAvailability.AVAILABLE;
         if (publicProfile && shared.requestedFees(context.oaFormItemId(), context.accountingMonth()) != null) {
           facts.add(fact(context, type, TechnicalDataAvailability.MISSING, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,
               "本报价已申请补录新品单件费用", "JJB_PRODUCT_FEES:" + context.oaFormItemId() + ":" + context.accountingMonth()));
@@ -210,11 +248,11 @@ public class TechnicalDataPublicSourceCheck {
         }
       }
       if (type == TechnicalDataModuleType.AUXILIARY
-          && (availability == TechnicalDataAvailability.AVAILABLE || bare || gallery)) {
-        facts.add(productMaterials.auxiliary(context));
+          && (availability == TechnicalDataAvailability.AVAILABLE || bare || gallery || complete != null)) {
+        facts.add(productMaterials.auxiliary(context, complete == null ? null : complete.bom()));
         continue;
       }
-      if ((bare || gallery) && type == TechnicalDataModuleType.SOLDER
+      if ((availability == TechnicalDataAvailability.AVAILABLE || bare || gallery || complete != null) && type == TechnicalDataModuleType.SOLDER
           && availability != TechnicalDataAvailability.ERROR && completeError == null) {
         Long drawingVersion = drawing != null && drawing.compositionFingerprint() != null ? drawing.sourceVersionId() : null;
         facts.add(productMaterials.solder(context, result, complete, drawingVersion, savedDrawingRows));
@@ -223,15 +261,12 @@ public class TechnicalDataPublicSourceCheck {
       if (entry != null && entry.allowsEntry()
           && java.util.Set.of(TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER).contains(type)) {
         facts.add(fact(context, type, TechnicalDataAvailability.UNCONFIRMED, "TECH_BOM_WAITING",
-            "待完整BOM确认后检查，辅料和焊料应随BOM提供", entry.evidence()));
+            "上传或参考 BOM 后，系统会检查辅料和焊料", entry.evidence()));
         continue;
       }
       if (java.util.Set.of(TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER).contains(type)
-          && (complete != null || completeError != null)) {
-        facts.add(fact(context, type, completeError == null ? TechnicalDataAvailability.AVAILABLE : TechnicalDataAvailability.ERROR,
-            completeError == null ? "TECH_BOM_MATERIALS_AVAILABLE" : "TECH_BOM_SOURCE_ERROR",
-            completeError == null ? "已有（来自BOM），按完整子件清单核算，无需重复补录" : completeError,
-            complete == null ? null : "TECH_BOM:" + complete.version().getId() + ":" + complete.fingerprint()));
+          && completeError != null) {
+        facts.add(fact(context, type, TechnicalDataAvailability.ERROR, "TECH_BOM_SOURCE_ERROR", completeError, null));
         continue;
       }
       if (type == TechnicalDataModuleType.DRAWING_BOM
@@ -419,7 +454,12 @@ public class TechnicalDataPublicSourceCheck {
   private TechnicalDataSourceFact checkSalary(QuoteBomReadContext context) {
     try {
       int year = YearMonth.parse(context.accountingMonth()).getYear();
-      var rows = salary.read(context.productCode(), year, context.businessUnitType());
+      var match = productMaterials.cmsProduct(context);
+      if (match.awaitingChoice()) return TechnicalDataProductMaterialCheck.awaitingCms(context, TechnicalDataModuleType.SALARY);
+      String code = match.selected();
+      if (code == null) return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.MISSING,
+          "SALARY_SOURCE_MISSING", "同组织未找到该型号的成品，请补录直接人工工资", null);
+      var rows = salary.read(code, year, context.businessUnitType());
       boolean lacksDirect = rows.stream().noneMatch(row -> "SALARY_DIRECT".equals(row.getSourceType()));
       boolean invalid =
           rows.stream()
@@ -453,7 +493,7 @@ public class TechnicalDataPublicSourceCheck {
             "工资来源金额异常或同类重复，请财务核实",
             reference);
       if (financeWages != null) {
-        var corrected = financeWages.latestCorrection(context.productCode(), YearMonth.parse(context.accountingMonth()).getYear(),
+        var corrected = financeWages.latestCorrection(code, YearMonth.parse(context.accountingMonth()).getYear(),
             context.businessUnitType());
         if (corrected != null && corrected.active()) {
           return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.AVAILABLE,
@@ -462,7 +502,7 @@ public class TechnicalDataPublicSourceCheck {
         }
       }
       if (financeWages != null && lacksDirect) {
-        var wage = financeWages.find(context.productCode(), YearMonth.parse(context.accountingMonth()).getYear());
+        var wage = financeWages.find(code, YearMonth.parse(context.accountingMonth()).getYear());
         if (wage != null) {
           return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.AVAILABLE,
               "SALARY_SOURCE_AVAILABLE", "直接人工工资采用财务补录", codec.write(Map.of(
@@ -470,7 +510,7 @@ public class TechnicalDataPublicSourceCheck {
         }
       }
       if (lacksDirect && !rows.isEmpty()) {
-        var blocked = salary.unapprovedHours(context.productCode(), year, context.businessUnitType());
+        var blocked = salary.unapprovedHours(code, year, context.businessUnitType());
         if (!blocked.isEmpty()) {
           return fact(context, TechnicalDataModuleType.SALARY, TechnicalDataAvailability.MISSING,
               "SALARY_HOURS_UNAPPROVED", "直接人工缺少生效工资，" + String.join("、", blocked)
@@ -478,7 +518,7 @@ public class TechnicalDataPublicSourceCheck {
               codec.write(Map.of("unapprovedHoursPeriods", blocked, "effectiveWages", rows)));
         }
       }
-      if (!rows.isEmpty()) {
+      if (!lacksDirect) {
         return fact(
             context,
             TechnicalDataModuleType.SALARY,
@@ -492,7 +532,7 @@ public class TechnicalDataPublicSourceCheck {
           TechnicalDataModuleType.SALARY,
           TechnicalDataAvailability.MISSING,
           "SALARY_SOURCE_MISSING",
-          "本成品没有生效的直接人工或辅助人员工资，请补录并送审",
+          rows.isEmpty() ? "本成品没有生效的直接人工工资，请补录并送审" : "已有辅助人员工资，还缺直接人工工资，请补录并送审",
           reference);
     } catch (RuntimeException exception) {
       return fact(

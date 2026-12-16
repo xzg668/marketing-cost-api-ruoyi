@@ -11,6 +11,7 @@ final class JjbSourceEvidence {
     var selected=source.has("selected")?source.path("selected"):source.has("selectedRule")?source.path("selectedRule"):source;
     result.put("name",Objects.toString(JjbPricePresentation.source(kind),"历史未记录"));
     result.put("table",switch(kind) {
+      case "TECH_PACKAGE" -> "lp_quote_tech_package_item";
       case "PURCHASE_FIXED", "TECH_FIXED" -> "lp_price_fixed_item";
       case "LINKED", "LINKED_LEGACY" -> "lp_price_linked_item";
       case "RANGE_FACTOR", "RANGE_LEGACY_FACTOR" -> "lp_price_range_factor_rule";
@@ -35,8 +36,9 @@ final class JjbSourceEvidence {
     put(result,"orderLineNo",selected,"orderLineNo","order_line_no");
     put(result,"effectiveFrom",selected,"effectiveFrom","effDate");
     put(result,"effectiveTo",selected,"effectiveTo","expDate");
-    var rule=source.path("selectionRule").asText();
+    var rule="TECH_PACKAGE".equals(kind) ? kind : source.path("selectionRule").asText();
     result.put("selectionReason",switch(rule) {
+      case "TECH_PACKAGE" -> "按审批通过的包装子件单价取价";
       case "SINGLE", "SINGLE_SUPPLIER" -> "保存时仅该来源有单一供应商价格";
       case "RATIO_MAX" -> "按供货比率确定主供方；并列时取最高价";
       case "SAME_PRICE" -> "各供应商有效价格相同";

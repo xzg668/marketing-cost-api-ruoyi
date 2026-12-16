@@ -17,7 +17,7 @@ class TechnicalDataRequestProductFeesTest {
   final TechnicalDataRequirementRefreshService refresh = mock(TechnicalDataRequirementRefreshService.class);
   final TechnicalDataTaskApplicationServiceImpl service = new TechnicalDataTaskApplicationServiceImpl(
       repository, null, snapshots, mock(PlatformTransactionManager.class), reader, null, null, null, null,
-      refresh, null, null, null, null);
+      refresh, null, null, null, null, null);
   final String month = "2026-12";
   final TechnicalDataActor actor = new TechnicalDataActor(9L,"报价员",java.util.Set.of("ROLE_bu_staff","ingest:quote:cost-run:execute"));
   final OaForm form = new OaForm();

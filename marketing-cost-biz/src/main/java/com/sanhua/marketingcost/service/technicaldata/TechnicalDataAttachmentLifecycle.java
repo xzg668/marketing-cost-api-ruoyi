@@ -55,6 +55,27 @@ public class TechnicalDataAttachmentLifecycle {
       return files.discard(productId,hash,actor.userId(),()->referenced(productId,hash));
     }));
   }
+  /** 替换草稿的事务真正提交后再检查历史引用，回滚时原附件保持可用。 */
+  void retireAfterCommit(Long productId, String hash, Long owner) {
+    org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+        new org.springframework.transaction.support.TransactionSynchronization() {
+          @Override public void afterCommit() {
+            try {
+              writes.executeWithoutResult(status -> {
+                var product = repository.findProduct(productId).orElseThrow();
+                repository.lockTask(product.getTaskId()).orElseThrow();
+                repository.lockProduct(productId).orElseThrow();
+                var lease = files.lease(productId, hash);
+                if (lease != null && lease.owners().contains(owner))
+                  files.discard(productId, hash, owner, () -> referenced(productId, hash));
+              });
+            } catch (RuntimeException error) {
+              log.warn("BOM 已保存，旧附件待过期清理 product={}", productId, error);
+            }
+          }
+        });
+  }
+
   @Scheduled(fixedDelayString="${quote.technical-data.attachment-cleanup-delay-ms:3600000}",initialDelayString="${quote.technical-data.attachment-cleanup-initial-ms:300000}")
   public void cleanupExpired() {
     if(!cleanupEnabled) return;

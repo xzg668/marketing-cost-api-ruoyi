@@ -52,6 +52,12 @@ public class TechnicalDataOaWorkflowRepository {
   }
 
   public void bindDispatch(QuoteTechTask task, Flow flow, int assignmentVersion, long messageId) {
+    reserveDispatch(task, flow, assignmentVersion, messageId);
+    invalidateFinance(flow.id());
+  }
+
+  /** 退回追加先占用产品行。两步回执确认后再更新原技术流程的资料确认状态。 */
+  public void reserveDispatch(QuoteTechTask task, Flow flow, int assignmentVersion, long messageId) {
     if (jdbc.update("""
         UPDATE lp_quote_tech_task SET oa_flow_id=?,oa_environment=?,oa_assignment_version=?,oa_dispatch_message_id=?,
           external_system=?,external_task_status='SYNC_PENDING',external_last_error=NULL,
@@ -60,7 +66,6 @@ public class TechnicalDataOaWorkflowRepository {
         """, flow.id(), flow.environment(), assignmentVersion, messageId, flow.sourceSystem(), task.getId(), task.getTaskVersion()) != 1) {
       throw OaIntegrationException.conflict("OA_DISPATCH_CONFLICT", "分派时任务版本已变化");
     }
-    invalidateFinance(flow.id());
   }
 
   public void bindExternalFlow(QuoteTechTask task, String externalFlowId) {

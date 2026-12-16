@@ -455,6 +455,37 @@ class CmsPlanPeriodEligibilityMysqlTest {
   }
 
   @Test
+  void previewingMarchKeepsJanuaryUntilConfirmedAndLaterSyncPreservesEachSelectedPeriod() {
+    raw("A", "2026-01", 100);
+    raw("A", "2026-03", 300);
+    plan("A", "2026-01", "2026-11", null, "COMMERCIAL");
+    plan("A", "2026-03", "2026-11", null, "COMMERCIAL");
+    sync();
+    var direct = request("SALARY_DIRECT");
+    direct.setNewPeriod("2026-03");
+    var aux = request("AUX_SUBJECT");
+    aux.setNewPeriod("2026-03");
+    assertThat(salary.previewDirectSource("A", "2026-03", "COMMERCIAL").getAmountYuan()).isEqualByComparingTo("3");
+    assertThat(auxiliary.previewSource(aux, "COMMERCIAL").getAmountYuan()).isEqualByComparingTo("9");
+    assertSource("A", "SALARY_DIRECT", "2026-01", "1");
+    assertSource("A", "AUX_SUBJECT", "2026-01", "3");
+    assertThat(salaryFact("A").sourceReference()).contains("2026-01").doesNotContain("2026-03");
+
+    transaction.execute(ignored -> salary.refreshSource(direct, "tester", "COMMERCIAL"));
+    sync();
+    assertSource("A", "SALARY_DIRECT", "2026-03", "3");
+    assertSource("A", "SALARY_INDIRECT", "2026-01", "2");
+    assertSource("A", "AUX_SUBJECT", "2026-01", "3");
+    assertThat(salaryFact("A").sourceReference()).contains("2026-01", "2026-03");
+
+    transaction.execute(ignored -> auxiliary.refreshSource(aux, "tester", "COMMERCIAL"));
+    sync();
+    assertSource("A", "SALARY_DIRECT", "2026-03", "3");
+    assertSource("A", "SALARY_INDIRECT", "2026-01", "2");
+    assertSource("A", "AUX_SUBJECT", "2026-03", "9");
+  }
+
+  @Test
   void unapprovedHoursRequireTechnicalSalaryEvenWithEffectiveIndirectWage() {
     String code = "1108900030940";
     raw(code, "2026-10", 156);
@@ -467,16 +498,20 @@ class CmsPlanPeriodEligibilityMysqlTest {
     jdbc.update("UPDATE cms_plan_cost_raw SET unapproved_items='' WHERE parent_code=?", code);
     plan(code, "2026-11", "2026-12", "工时", "HOUSEHOLD");
     plan(code, "2025-11", "2026-12", "工时", "COMMERCIAL");
-    assertThat(salaryFact(code).availability().name()).isEqualTo("AVAILABLE");
+    // 工时刚获批时，生效来源仍只有辅助工资。要等直接人工实际进入生效表。
+    assertThat(salaryFact(code).reasonCode()).isEqualTo("SALARY_SOURCE_MISSING");
+    assertThat(salaryFact(code).reason()).contains("直接人工");
     sync();
     assertSource(code, "SALARY_DIRECT", "2026-10", "1.56");
+    assertThat(salaryFact(code).availability().name()).isEqualTo("AVAILABLE");
   }
 
   private TechnicalDataSourceFact salaryFact(String code) {
     var codec = new OaMessageCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
     var query = new TechnicalDataSalarySourceQuery(session.getMapper(CmsCostSourceEffectiveMapper.class), null, null, codec, eligibility);
     var check = new TechnicalDataPublicSourceCheck(org.mockito.Mockito.mock(CurrentU9BomGateway.class), query, codec,
-        null, null, null, null, null, null, null, null, null, null, null, null);
+        null, null, null, null, null, null, null, null, null, null, null,
+        new TechnicalDataProductMaterialCheck(null, null, null, null, null));
     var context = new QuoteBomReadContext(1L, 2L, "OA-TEST-ZERO-WAGE", "2026-11", "COMMERCIAL",
         code, "测试产品", null, "TEST-MODEL", "210", "210", null, java.time.LocalDateTime.now());
     return check.checkDataSources(context, Set.of(TechnicalDataModuleType.SALARY)).getFirst();

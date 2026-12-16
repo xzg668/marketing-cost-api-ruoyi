@@ -39,6 +39,7 @@ class MonthlyPriceTypeRecognitionIntegrationTest extends OriginalPricingIntegrat
   @Autowired QuotePriceTypeRecognitionService recognition;
   @Autowired MonthlyMaterialPrices monthly;
   @Autowired HouseholdInquiryService inquiries;
+  @Autowired com.sanhua.marketingcost.service.financefactor.FinanceFactorPublicationService inquiryFinance;
   @Autowired com.sanhua.marketingcost.mapper.BomRawHierarchyMapper rawHierarchy;
   @Autowired com.sanhua.marketingcost.mapper.QuoteEffectiveBomNodeMapper effectiveNodes;
   @Autowired com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper preparationRecords;
@@ -72,6 +73,13 @@ class MonthlyPriceTypeRecognitionIntegrationTest extends OriginalPricingIntegrat
   }
 
   @Test void householdWholeParentUsesItsSavedTypeWithoutExpandingMissingChildren() throws Exception {
+    String month = com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth();
+    try (var in = getClass().getResourceAsStream("/finance-factor/commercial-original.xlsx")) {
+      byte[] finance = in.readAllBytes();
+      var scope = new com.sanhua.marketingcost.dto.FinanceFactorImportContext("COMMERCIAL","210",month,null,"CU_90000");
+      var preview = inquiryFinance.preview(finance, "商用基价.xlsx", scope);
+      inquiryFinance.publish(finance, "商用基价.xlsx", scope, preview.previewFingerprint(), "recognition-fixture");
+    }
     var f = fixture(true, new BigDecimal("2.5"));
     household(f);
     var before = counts(f);
@@ -128,6 +136,8 @@ class MonthlyPriceTypeRecognitionIntegrationTest extends OriginalPricingIntegrat
       raw.setShapeAttr(shape); raw.setBomPurpose("主制造"); raw.setBomVersion("MPP12"); raw.setBomStatus("已核准");
       raw.setEffectiveFrom(date.toLocalDate()); raw.setEffectiveTo(java.time.LocalDate.of(2099, 1, 1));
       raw.setIsLeaf(level == (household ? 2 : 1) ? 1 : 0); raw.setU9IsCostFlag(1); raw.setSourceType("U9");
+      // 单一路径的普通子件。冻结时必须具备 U9 子件类型，避免用不完整夹具提前阻断价格识别。
+      if (level > 0) raw.setChildType("NORMAL");
       raw.setSourceImportBatchId(key); raw.setBuildBatchId(key); raw.setBuiltAt(date);
       raw.setPriceOrgCode("210"); raw.setBusinessUnitType("COMMERCIAL");
       if (household && level == 1) { raw.setMaterialCategory1("15155"); raw.setMaterialCategory2("包装组件"); }

@@ -24,4 +24,22 @@ public class QuoteCostingWorkspaceResponse {
   private Long lastTaskId;
   private Integer lockVersion;
   private LocalDateTime lastCheckedAt;
+
+  /** 旧的无 BOM / 取图失败仅留在原记录，当前整机取价只提示重新核算。 */
+  public static void projectCompressor(QuoteBomStatusItemResponse bom, QuoteCostingWorkspaceResponse current) {
+    if (bom != null && !com.sanhua.marketingcost.service.costing.QuoteItemOem.COMPRESSOR.equals(bom.getBomSource())) {
+      bom.setErrorMessage(null);
+      bom.setBomStatus("NOT_CHECKED");
+    }
+    if (current == null || !"WAIT_BOM".equals(current.workspaceStatus)) return;
+    current.workspaceStatus = "STALE";
+    current.inputChanged = true;
+    current.currentStep = "PRICE_PREPARE";
+    current.attentionCode = "INPUT_CHANGED";
+    current.staleReasonCode = "SOURCE_CHANGED";
+    current.gapCount = 0;
+    current.lastErrorStep = null;
+    current.lastErrorCode = null;
+    current.lastErrorMessage = null;
+  }
 }

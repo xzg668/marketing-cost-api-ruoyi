@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
+import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,10 +29,12 @@ public class QuoteModelBomProducts {
   public record Match(String model, String month, String organization, List<Candidate> candidates, String selected, boolean saved) {}
   private final JdbcTemplate jdbc;
   private final LiveU9BomGateway live;
+  private final QuoteItemOemStore oem;
   private record AvailabilityKey(Long itemId, String snapshotIdentity, LocalDate effectiveDate) {}
   private final ThreadLocal<Map<AvailabilityKey, Boolean>> previewAvailability = new ThreadLocal<>();
 
-  public QuoteModelBomProducts(JdbcTemplate jdbc, LiveU9BomGateway live) {
+  public QuoteModelBomProducts(JdbcTemplate jdbc, LiveU9BomGateway live, QuoteItemOemStore oem) {
+    this.oem = oem;
     this.jdbc = jdbc;
     this.live = live;
   }
@@ -52,7 +55,7 @@ public class QuoteModelBomProducts {
   }
 
   public Match inspect(OaForm form, OaFormItem item, String month) {
-    if (!modelOnly(item)) return null;
+    if (!modelOnly(item) || oem.directPurchase(form, item, oem.forItem(item.getId()))) return null;
     var org = MaterialOrganization.quoteDataForQuoteProduct(form.getProcessCode(), form.getOaNo(),
         item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), null);
     String model = item.getSunlModel().trim();

@@ -1,15 +1,15 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Objects;
 import org.apache.pdfbox.Loader;
@@ -22,7 +22,7 @@ import org.springframework.stereotype.Component;
 public class TechnicalDataSalaryPdfStore {
   public static final int MAX_BYTES = 10 * 1024 * 1024;
   private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
-      .withZone(ZoneId.of("Asia/Shanghai"));
+      .withZone(CostPricingPeriodUtils.BUSINESS_ZONE);
   private final Path root;
   private final ObjectMapper json;
   private final Clock clock;
@@ -79,7 +79,7 @@ public class TechnicalDataSalaryPdfStore {
           break;
         } catch (FileAlreadyExistsException collision) { /* Keep the existing file and try a suffix. */ }
       }
-      var document = new Document(fileName, hash, bytes.length, uploadedAt.toString(), actorId);
+      var document = new Document(fileName, hash, bytes.length, CostPricingPeriodUtils.businessTimestamp(uploadedAt), actorId);
       Path manifest = manifest(productId);
       Files.createDirectories(manifest.getParent());
       temporary = Files.createTempFile(manifest.getParent(), ".current-", ".tmp");

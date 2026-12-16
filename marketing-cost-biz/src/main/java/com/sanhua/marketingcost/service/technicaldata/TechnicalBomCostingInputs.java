@@ -25,6 +25,12 @@ public class TechnicalBomCostingInputs {
   public Map<String,TechnicalManufacturingInputs.Input> read(TechnicalBomContent bom,Long versionId) {
     var paths=paths(bom,versionId); var result=new LinkedHashMap<String,TechnicalManufacturingInputs.Input>();
     for(var parent:bom.nodes()) {
+      if (parent.rawMaterial() != null && parent.quantityPerTop().signum() > 0) {
+        String path = paths.get(parent.input().hierarchy());
+        // 同图库按位置补的用料。原料独立计价时带回收项，父件上卷时由制造件成本处理。
+        result.put(path, new TechnicalManufacturingInputs.Input(versionId, path, parent.rawMaterial(), false, true));
+        continue;
+      }
       if(!"制造件".equals(parent.input().attribute()) || parent.quantityPerTop().signum() == 0) continue;
       var children=children(bom,parent.input().hierarchy());
       if(children.size()!=1||!"采购件".equals(children.getFirst().input().attribute())) continue;

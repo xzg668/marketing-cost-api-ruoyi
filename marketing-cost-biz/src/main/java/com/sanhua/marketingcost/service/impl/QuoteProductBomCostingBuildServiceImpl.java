@@ -21,6 +21,11 @@ import com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomStatusMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.service.BomByproductCostRuleQueryService;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceProblem;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationBomPricing;
+import com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing;
 import com.sanhua.marketingcost.service.BomSettlementRuleQueryService;
 import com.sanhua.marketingcost.service.QuoteProductBomCostingBuildService;
 import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomRepository;
@@ -60,6 +65,8 @@ public class QuoteProductBomCostingBuildServiceImpl
   private static final String SOURCE_ELECTRONIC_DRAWING = "E_DRAWING";
   private static final int ACTIVE = 1;
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.costing.QuoteItemOemStore quoteItemOem;
   private final BomSettlementRuleQueryService settlementRuleQueryService;
   private final BomByproductCostRuleQueryService byproductRuleQueryService;
   private final BomByproductSettlementAdapter byproductSettlementAdapter;
@@ -485,6 +492,9 @@ public class QuoteProductBomCostingBuildServiceImpl
   private BuildPlan applyRules(QuoteBomPreparationRecord record,LocalDate quoteDate,String periodMonth,
       List<PreparedLine> inputLines,String requiredBuildBatchId,Map<String,String> frozenUnits,LocalDateTime priceAsOfTime,
       Map<String,com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input> manufacturing) {
+    if (quoteItemOem != null && quoteItemOem.forItem(record.getOaFormItemId()).enabled()) {
+      inputLines = withoutOemSolder(inputLines);
+    }
     List<PreparedLine> lines =
         inputLines.stream()
             .filter(line -> trimToNull(line.materialCode()) != null || trimToNull(line.materialSpec()) != null)
@@ -509,8 +519,18 @@ public class QuoteProductBomCostingBuildServiceImpl
       nodes.add(toSettlementNode(record, line, settlementScope,
           childrenByParentPath.getOrDefault(line.path(), List.of()).isEmpty()));
     }
-    var pricing = monthlyPricing.select(record.getOaNo(), record.getOaFormItemId(), settlementScope, periodMonth,
-        organization.priceOrgCode(), priceAsOfTime, nodes, frozenUnits);
+    MonthlyQuotationBomPricing.View pricing;
+    try {
+      pricing = monthlyPricing.select(record.getOaNo(), record.getOaFormItemId(), settlementScope, periodMonth,
+          organization.priceOrgCode(), priceAsOfTime, nodes, frozenUnits);
+    } catch (MonthlyPriceProblem problem) {
+      if (QuoteItemOem.COMPRESSOR.equals(record.getReuseType()) && lines.size() == 1
+          && problem.reason() == MonthlyAdoptionRetryPolicy.Failure.MISSING) {
+        var unit = lines.getFirst();
+        throw new OemCompressorPricing.MissingPrice(firstText(unit.materialSpec(), unit.materialCode()), problem);
+      }
+      throw problem;
+    }
     var originalNodes = List.copyOf(nodes);
     nodes = new ArrayList<>(pricing.visible());
     BomByproductSettlementReadResult byproductRead =
@@ -862,6 +882,27 @@ public class QuoteProductBomCostingBuildServiceImpl
         sourceTypeCounts == null ? Map.of() : Map.copyOf(sourceTypeCounts),
         warnings == null ? List.of() : List.copyOf(warnings),
         LocalDateTime.now());
+  }
+
+  // 在月价、取价以及结算之前排除焊料分支，原始 BOM 和其他报价行保持原样。
+  private static List<PreparedLine> withoutOemSolder(List<PreparedLine> lines) {
+    var removed = new java.util.HashSet<String>();
+    for (var line : lines) {
+      if (line.level() == null || line.level() < 1) continue;
+      if ("TECH_SOLDER".equals(line.sourceType())
+          || com.sanhua.marketingcost.service.technicaldata.TechnicalDataSolderRules.eligible(line.mainCategoryCode())
+          || (!"181811435".equals(line.mainCategoryCode()) && ("No103".equals(line.costElementCode())
+              || "主要材料-焊料".equals(line.costElementCode())))) {
+        removed.add(line.path());
+      }
+    }
+    if (removed.isEmpty()) return lines;
+    return lines.stream().filter(line -> {
+      for (String path = line.path(); path != null; path = parentPathOf(path)) {
+        if (removed.contains(path)) return false;
+      }
+      return true;
+    }).toList();
   }
 
   private static String parentPathOf(String path) {

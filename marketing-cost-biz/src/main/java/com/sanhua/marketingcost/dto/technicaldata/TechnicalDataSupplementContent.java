@@ -152,7 +152,21 @@ public final class TechnicalDataSupplementContent {
 
   public record PackageItemEvidence(String kind, String model, Long parentNodeId, Long sourceNodeId,
       String sourceTopProductCode, String sourceVersion, String sourcePath, String sourceFingerprint,
-      BigDecimal sourceQuantity, String sourceUnit) {}
+      BigDecimal sourceQuantity, String sourceUnit,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      BigDecimal confirmedUnitPrice) {
+    public PackageItemEvidence(String kind, String model, Long parentNodeId, Long sourceNodeId,
+        String sourceTopProductCode, String sourceVersion, String sourcePath, String sourceFingerprint,
+        BigDecimal sourceQuantity, String sourceUnit) {
+      this(kind, model, parentNodeId, sourceNodeId, sourceTopProductCode, sourceVersion,
+          sourcePath, sourceFingerprint, sourceQuantity, sourceUnit, null);
+    }
+
+    public PackageItemEvidence withPrice(BigDecimal price) {
+      return new PackageItemEvidence(kind, model, parentNodeId, sourceNodeId, sourceTopProductCode,
+          sourceVersion, sourcePath, sourceFingerprint, sourceQuantity, sourceUnit, price);
+    }
+  }
 
   public record Solder(List<SolderItem> items,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)

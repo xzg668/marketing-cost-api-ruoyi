@@ -243,7 +243,7 @@ public class ElectronicDrawingHybridBomAssembler {
         material.unit(), path, 1, SOURCE_TECHNICAL_RAW, parent.sourceNodeId(), null, null, SOURCE_TECHNICAL_RAW));
   }
 
-  static BigDecimal electronicQuantity(ElectronicNode source) {
+  public static BigDecimal electronicQuantity(ElectronicNode source) {
     BigDecimal pieces = positive(source.quantity(), "电子图库节点数量");
     if (text(source.quantityUnit()) != null) {
       if (!source.quantityUnit().trim().equalsIgnoreCase(required(source.material().unit(), "料品用量单位")))
@@ -272,7 +272,7 @@ public class ElectronicDrawingHybridBomAssembler {
     return pieces.multiply("kg".equals(unit) ? grams.movePointLeft(3) : grams);
   }
 
-  static String weightUnit(String value) {
+  public static String weightUnit(String value) {
     if (value == null) return null;
     return switch (value.trim().toLowerCase(Locale.ROOT)) {
       case "g", "克" -> "g";

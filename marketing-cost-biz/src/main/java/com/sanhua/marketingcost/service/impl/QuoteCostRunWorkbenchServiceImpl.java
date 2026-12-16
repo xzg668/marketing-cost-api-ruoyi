@@ -1,7 +1,5 @@
 package com.sanhua.marketingcost.service.impl;
 
-import com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts;
-import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.CostRunCostItemDto;
 import com.sanhua.marketingcost.dto.CostRunPartItemDto;
@@ -11,8 +9,8 @@ import com.sanhua.marketingcost.dto.financequote.QuoteCuAdjustmentCalcResult;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareReadinessResult;
 import com.sanhua.marketingcost.dto.quotecosting.QuoteCostRunSummaryResponse;
 import com.sanhua.marketingcost.dto.quotecosting.QuoteCostRunTrialRequest;
-import com.sanhua.marketingcost.dto.quotecosting.QuoteCostRunWorkbenchResponse;
 import com.sanhua.marketingcost.dto.quotecosting.QuoteCostRunWorkbenchResponse.CostRunVersionItemResponse;
+import com.sanhua.marketingcost.dto.quotecosting.QuoteCostRunWorkbenchResponse;
 import com.sanhua.marketingcost.entity.CostRunCostItem;
 import com.sanhua.marketingcost.entity.CostRunPartItem;
 import com.sanhua.marketingcost.entity.OaForm;
@@ -26,6 +24,7 @@ import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostRunVersionMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.CostInputRevisionService;
 import com.sanhua.marketingcost.service.CostRunResultService;
 import com.sanhua.marketingcost.service.PricePrepareReadinessService;
@@ -33,8 +32,10 @@ import com.sanhua.marketingcost.service.QuoteCostRunVersionNoGenerator;
 import com.sanhua.marketingcost.service.QuoteCostRunWorkbenchService;
 import com.sanhua.marketingcost.service.QuoteCostingWorkspaceService;
 import com.sanhua.marketingcost.service.QuoteCuAdjustmentCalcService;
+import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
+import com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.io.IOException;
@@ -54,6 +55,9 @@ import org.springframework.util.StringUtils;
 
 @Service
 public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchService {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
+
   @org.springframework.beans.factory.annotation.Autowired
   private QuoteModelBomProducts modelProducts;
 
@@ -800,8 +804,8 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
     item.setAlgorithmVersion(version.getAlgorithmVersion());
     item.setPartItemCount(version.getPartItemCount());
     item.setCostItemCount(version.getCostItemCount());
-    item.setTrialFinishedAt(version.getTrialFinishedAt());
-    item.setConfirmedAt(version.getConfirmedAt());
+    item.setTrialFinishedAt(businessTimes.trial(version, version.getTrialFinishedAt()));
+    item.setConfirmedAt(businessTimes.confirmation(version));
     item.setConfirmedBy(version.getConfirmedBy());
     item.setCanViewSheet(version.getId() != null && StringUtils.hasText(version.getCostRunNo()));
     item.setCanViewTrace(
@@ -920,10 +924,10 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
     response.setFinalQuoteAmount(version.getFinalQuoteAmount());
     response.setPartItemCount(version.getPartItemCount());
     response.setCostItemCount(version.getCostItemCount());
-    response.setTrialStartedAt(version.getTrialStartedAt());
-    response.setTrialFinishedAt(version.getTrialFinishedAt());
+    response.setTrialStartedAt(businessTimes.trial(version, version.getTrialStartedAt()));
+    response.setTrialFinishedAt(businessTimes.trial(version, version.getTrialFinishedAt()));
     response.setConfirmedBy(version.getConfirmedBy());
-    response.setConfirmedAt(version.getConfirmedAt());
+    response.setConfirmedAt(businessTimes.confirmation(version));
     response.setConfirmMessage(version.getConfirmMessage());
     return response;
   }

@@ -11,5 +11,8 @@ public record TechnicalDataPriceRequirement(String itemKey, String materialNo, S
   }
   public String claimKey(String businessUnit) { return TechnicalDataPriceIdentity.claim(materialNo,specification,organizationCode,businessUnit,unit,currency); }
   public String label() { return materialNo==null || materialNo.isBlank()?specification:materialNo; }
+  public boolean fixedOnly() {
+    return roles != null && roles.contains(com.sanhua.marketingcost.service.costing.QuoteItemOem.COMPRESSOR);
+  }
   public boolean requiresEntry() { return "MISSING".equals(status) || "REVISION".equals(status); }
 }

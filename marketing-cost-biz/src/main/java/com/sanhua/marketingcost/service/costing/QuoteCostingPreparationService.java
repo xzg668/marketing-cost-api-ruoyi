@@ -12,6 +12,7 @@ import com.sanhua.marketingcost.service.ProductCostingPipeline;
 import com.sanhua.marketingcost.service.QuoteBatchCostRunService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingProductQuery;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataGapStatusQuery;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,6 +36,7 @@ public class QuoteCostingPreparationService {
       String oaState,
       boolean canCost,
       boolean hasSupplement,
+      boolean canRecheckSupplement,
       int totalProducts,
       String message,
       List<TechnicalDataGapStatusQuery.Status> supplements) {}
@@ -54,6 +56,7 @@ public class QuoteCostingPreparationService {
   private final QuoteBatchCostRunService batches;
   private final BusinessUnitRepriceLockGuard repriceLock;
   private final QuoteCostingSubmissionService technicalSubmissions;
+  private final TechnicalDataQuoteSourceReader technicalSources;
   private final TechnicalDataPendingProductQuery pendingProducts;
   private final TechnicalDataGapStatusQuery gaps;
   private final TransactionTemplate transaction;
@@ -63,9 +66,10 @@ public class QuoteCostingPreparationService {
       BusinessUnitRepriceLockGuard repriceLock, QuoteCostingSubmissionService technicalSubmissions,
       TechnicalDataPendingProductQuery pendingProducts, PlatformTransactionManager manager,
       com.sanhua.marketingcost.service.technicaldata.TechnicalDataOaSubmissionLifecycle lifecycle,
-      TechnicalDataGapStatusQuery gaps,
+      TechnicalDataGapStatusQuery gaps, TechnicalDataQuoteSourceReader technicalSources,
       QuotePricingPeriod pricingPeriods) {
     this.pricingPeriods = pricingPeriods;
+    this.technicalSources = technicalSources;
     this.gaps = gaps;
     this.lifecycle = lifecycle;
     this.jdbc = jdbc;
@@ -89,16 +93,23 @@ public class QuoteCostingPreparationService {
     if (itemId != null && !items.contains(itemId)) throw new IllegalArgumentException("所选产品不属于当前报价单");
     var view = access.view(formId);
     boolean pending = itemId != null && technicalSubmissions.hasPendingSubmissions(formId, itemId);
-    boolean allowed = (view == null || view.canCost()) && !pending;
+    String month = pricingPeriods.currentMonth();
+    var supplements = gaps.forForm(formId, itemId, month);
+    boolean awaiting = itemId != null && supplements.stream().anyMatch(row -> "WAIT_APPROVAL".equals(row.status()));
+    boolean reviewable = (view == null || view.canCost()) && !awaiting;
+    boolean retry = reviewable && pending && onlyUntouchedAdditions(supplements)
+        && technicalSources.additionsAvailable(supplements.getFirst());
+    boolean allowed = reviewable && (!pending || retry);
     String message = itemId == null ? "整单按产品处理：资料齐全的核算，已有最新结果的沿用，缺资料的单独提示"
         : "点击核算检查本产品资料，资料齐全后开始计算";
-    if (pending) message = "等待技术员提交补录资料，可查看已提交内容及任务进度";
+    if (retry) message = "新增缺项已有资料，点击核算将重新检查并沿用原提交";
+    else if (pending) message = supplements.stream().map(TechnicalDataGapStatusQuery.Status::pendingAction)
+        .filter(java.util.Objects::nonNull).findFirst().orElse("等待技术员提交补录资料，可查看已提交内容及任务进度");
+    else if (awaiting) message = "技术资料待领导审批，审批通过后可核算";
     else if (view != null && !view.canCost()) {
       message = view.syncError() != null ? view.syncError() : "当前为" + view.label() + "，暂不能核算";
     }
-    String month = pricingPeriods.currentMonth();
     // 存在旧任务不代表当前还有可填写内容；入口必须与当前月份实际模块／待补产品一致。
-    var supplements = gaps.forForm(formId, itemId, month);
     boolean supplement = !supplements.isEmpty()
         || (itemId == null
             ? pendingProducts.count("ALL", null, month, null, oaNo) > 0
@@ -109,10 +120,15 @@ public class QuoteCostingPreparationService {
         view == null ? null : view.state(),
         allowed,
         supplement,
+        retry,
         itemId == null ? items.size() : 1,
         message,
         supplements);
 
+  }
+
+  private boolean onlyUntouchedAdditions(List<TechnicalDataGapStatusQuery.Status> supplements) {
+    return supplements.size() == 1 && gaps.onlyUntouchedAdditions(supplements.getFirst());
   }
 
   @com.sanhua.marketingcost.service.reprice.QuotationWrite(holdUntilCompletion=false)
@@ -137,12 +153,16 @@ public class QuoteCostingPreparationService {
     if (monthCloseLocks != null) {
       monthCloseLocks.requireOpen(BusinessUnitContext.getCurrentBusinessUnitType(), month, itemId);
     }
-    technicalSubmissions.requireSubmitted(formId, itemId);
     repriceLock.assertCostRunAllowed(oaNo);
     var scope = access.costingScope(formId);
     long actorId = scope.actorId();
     transaction.executeWithoutResult(status -> {
       jdbc.queryForObject("SELECT id FROM oa_form WHERE id=? AND deleted=0 FOR UPDATE", Long.class, formId);
+      // GET 只判断是否可复查。核算时锁住原单，按最新公开资料复查后仍须通过全部提交及审批校验。
+      if (technicalSubmissions.hasPendingSubmissions(formId, itemId)) {
+        var supplements = gaps.forForm(formId, itemId, month);
+        if (onlyUntouchedAdditions(supplements)) technicalSources.refreshAdditions(supplements.getFirst());
+      }
       technicalSubmissions.requireSubmitted(formId, itemId);
       lifecycle.prepareSubmittedMaterials(formId, itemId);
       technicalSubmissions.beginReview(formId, actorId, itemId);
@@ -191,6 +211,7 @@ public class QuoteCostingPreparationService {
             current.oaState(),
             current.canCost(),
             current.hasSupplement() || (technical != null && technical.modules().stream().anyMatch(module -> module.required())),
+            current.canRecheckSupplement(),
             1,
             message, current.supplements()),
         List.of(checkResult),

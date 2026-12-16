@@ -298,7 +298,12 @@ public class ElectronicDrawingPreparationSource {
   /** Uses the original scoped conversion without allocating a draft monthly snapshot. */
   public record PreviewRows(List<BomRawHierarchy> rows,
       List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues,
-      List<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail> details) {
+      List<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail> details,
+      java.util.Set<Long> deferredRawParents) {
+    public PreviewRows(List<BomRawHierarchy> rows,List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues,
+        List<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail> details) {
+      this(rows, issues, details, java.util.Set.of());
+    }
     public PreviewRows(List<BomRawHierarchy> rows,List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues) {
       this(rows,issues,List.of());
     }
@@ -322,7 +327,8 @@ public class ElectronicDrawingPreparationSource {
   private PreviewRows previewRows(ElectronicDrawingWorkContext context,
       List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> manufacturing,
       java.util.function.Function<ElectronicDrawingWorkContext,List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode>> savedInputs) {
-    if (context.published() && manufacturing!=null) throw new IllegalArgumentException("已发布图库不能带入当前制造件修改");
+    // 退回修改仅预览本次输入。已发布资料继续供无输入的查询使用，保存由制造件服务另建修订。
+    if (context.published() && manufacturing != null) requireVersion(context, true);
     if (manufacturing==null && (context.published()
         || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()) && !draftRulesChanged(context))) {
       requireVersion(context, context.published());
@@ -342,7 +348,13 @@ public class ElectronicDrawingPreparationSource {
       var partial=hybrid.preview(context,manufacturing==null?List.of():manufacturing);
       var rows=partial.details().isEmpty()?List.<BomRawHierarchy>of():converter.preview(new PublicationContext(context.sourceVersionId(),context.quoteProductCode(),
           context.temporaryProductKey(),context.priceOrgCode(),context.businessUnitType(),context.accountingMonth()),"ED_PREVIEW:"+context.sourceVersionId(),partial.details());
-      return new PreviewRows(rows,partial.issues(),partial.details());
+      // 组树器已校验所有传入原料的父节点身份。计价母件有缺口时，同分支已填的兄弟件也会暂时退出预览。
+      var deferred = new java.util.HashSet<Long>();
+      if (manufacturing != null && !rows.isEmpty() && !partial.issues().isEmpty()) {
+        for (var raw : manufacturing) deferred.add(raw.parentSourceNodeId());
+        for (var detail : partial.details()) deferred.remove(detail.getSourceElectronicNodeId());
+      }
+      return new PreviewRows(rows, partial.issues(), partial.details(), java.util.Set.copyOf(deferred));
     }
     var shared = technicalSources.sharedDrawing(context.oaFormItemId(), context.accountingMonth());
     if (shared == null) return new PreviewRows(List.of(),List.of());

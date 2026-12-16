@@ -14,7 +14,10 @@ import org.springframework.util.StringUtils;
 @Component
 public class ProductCostingFailurePolicy {
   public Failure classify(String stage, RuntimeException exception) {
-    if (exception instanceof OemProductConfigStore.MissingRate missing) {
+    if (exception instanceof com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing.MissingPrice missing) {
+      return new Failure("WAIT_PRICE", "PRICE_PREPARE", "PRICE_MISSING", missing.getMessage(), 1, false);
+    }
+    if (exception instanceof QuoteItemOem.MissingRate missing) {
       return new Failure("WAIT_PRICE", "COST_RUN", "OEM_RATE_MISSING", missing.getMessage(), 1, false);
     }
     if(exception instanceof com.sanhua.marketingcost.service.materialshape.QuotationMaterialShapeGap gap)

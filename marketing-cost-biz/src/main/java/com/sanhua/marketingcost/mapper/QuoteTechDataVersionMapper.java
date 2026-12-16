@@ -12,6 +12,20 @@ import org.apache.ibatis.annotations.Update;
 public interface QuoteTechDataVersionMapper extends BaseMapper<QuoteTechDataVersion> {
 
   @Select("""
+      SELECT EXISTS(
+        SELECT 1 FROM lp_quote_tech_product p
+        JOIN lp_quote_tech_module m ON m.product_id=p.id AND m.module_type='MANUFACTURING'
+        JOIN lp_quote_tech_data_version v ON v.id=p.current_edit_version_id AND v.product_id=p.id
+         WHERE v.id=#{draftId} AND v.version_status='DRAFT' AND p.active_flag=1
+           AND p.oa_form_item_id=#{itemId} AND p.accounting_month=#{month}
+           AND m.required_flag=1 AND m.current_version_id=v.id
+           AND m.module_status IN ('RETURNED','EDITING','READY')
+      )
+      """)
+  boolean isOpenManufacturingDraft(@Param("draftId") Long draftId, @Param("itemId") Long itemId,
+      @Param("month") String month);
+
+  @Select("""
       SELECT approved.* FROM lp_quote_tech_data_version draft
       JOIN lp_quote_tech_product p ON p.id=draft.product_id AND p.active_flag=1
       JOIN lp_quote_tech_module m ON m.product_id=p.id AND m.module_type='MANUFACTURING'

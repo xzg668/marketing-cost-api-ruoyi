@@ -10,7 +10,7 @@ import java.util.Objects;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
-/** Material inputs now come from the complete BOM; existing OA participants still submit their own scope. */
+/** 按保存后的实际来源重新核对材料模块。OA 已分派模块保留原经办人及提交范围。 */
 @Component
 public class TechnicalBomModuleCoverage {
   public static final Set<String> TYPES = Set.of("MANUFACTURING", "AUXILIARY", "SOLDER", "PACKAGE");
@@ -19,13 +19,13 @@ public class TechnicalBomModuleCoverage {
   private final QuoteTechModuleMapper modules;
   private final TechnicalDataVersionContentCodec content;
   private final OaMessageCodec json;
-  private final com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes;
+  private final com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem;
   private final TechnicalDataProductMaterialCheck materialChecks;
 
   public TechnicalBomModuleCoverage(QuoteTechnicalDataRepository repository, QuoteTechModuleMapper modules,
       TechnicalDataVersionContentCodec content, OaMessageCodec json,
-      com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes, TechnicalDataProductMaterialCheck materialChecks) {
-    this.productTypes = productTypes;
+      com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem, TechnicalDataProductMaterialCheck materialChecks) {
+    this.oem = oem;
     this.materialChecks = materialChecks;
     this.repository = repository;
     this.modules = modules;
@@ -42,17 +42,29 @@ public class TechnicalBomModuleCoverage {
   /** Caller holds task/product/module locks. Never changes an assignee or a frozen module. */
   public void saved(QuoteTechDataVersion draft, TechnicalBomContent bom, LocalDateTime now) {
     String fingerprint = json.dataFingerprint(bom.inputBasis());
-    boolean bare = bare(bom);
     for (var module : repository.lockModules(draft.getProductId())) {
       if (!TYPES.contains(module.getModuleType())
           || !Set.of("PENDING", "NOT_REQUIRED", "EDITING", "READY", "RETURNED").contains(module.getModuleStatus())) continue;
-      var fact = bare ? independentFact(bom, module.getModuleType(), fingerprint, now) : null;
-      if (fact != null && fact.availability() == TechnicalDataAvailability.ERROR) throw conflict(fact.reason());
+      if (!bom.ready() && ("MANUFACTURING".equals(module.getModuleType())
+          || !bom.classificationsKnown() && !"AUXILIARY".equals(module.getModuleType()))) continue;
+      var fact = independentFact(bom, module.getModuleType(), fingerprint, now);
+      if (fact != null && fact.availability() != TechnicalDataAvailability.MISSING
+          && fact.availability() != TechnicalDataAvailability.AVAILABLE) {
+        if (module.getAssigneeUserId() == null) {
+          var error = new TechnicalDataModuleRequirement(module.getModuleType(),false,fact.reasonCode(),
+              fact.reason(),fact.availability(),fact.sourceReference(),now);
+          if (modules.refreshRequirement(module.getId(),module.getRowVersion(),error,"PENDING") != 1)
+            throw conflict("材料资料已变化，请刷新后保存");
+        }
+        continue;
+      }
       var missing = fact != null && fact.availability() == TechnicalDataAvailability.MISSING
           || "PACKAGE".equals(module.getModuleType()) && !completePackaging(bom);
       if (missing) {
         String message = fact == null ? "当前BOM不再包含完整包装，请核对保留的包装输入" : fact.reason();
-        if (module.getAssigneeUserId()==null && (fact != null || "TECH_BOM_MATERIALS_AVAILABLE".equals(module.getRequirementReasonCode()))) {
+        if (module.getAssigneeUserId() == null) {
+          if (module.getCurrentVersionId() != null && !covered(module) && "READY".equals(module.getModuleStatus())
+              && Integer.valueOf(1).equals(module.getRequiredFlag())) continue;
           var requirement=new TechnicalDataModuleRequirement(module.getModuleType(),true,fact == null ? "PACKAGE_SOURCE_MISSING" : fact.reasonCode(),
               message,TechnicalDataAvailability.MISSING,fact == null ? fingerprint : fact.sourceReference(),now);
           if(modules.refreshRequirement(module.getId(),module.getRowVersion(),requirement,
@@ -101,7 +113,7 @@ public class TechnicalBomModuleCoverage {
       return List.of("完整BOM尚未校验保存，请先处理BOM补录");
     var version = repository.findVersion(source.getCurrentVersionId()).orElseThrow();
     var bom = content.technicalBom(version);
-    var fact = bom != null && bare(bom) ? independentFact(bom, covered.getModuleType(), covered.getReferenceFingerprint(), bom.checkedAt()) : null;
+    var fact = bom != null ? independentFact(bom, covered.getModuleType(), covered.getReferenceFingerprint(), bom.checkedAt()) : null;
     if (fact != null && fact.availability() != TechnicalDataAvailability.AVAILABLE) return List.of(fact.reason());
     if (!Objects.equals(version.getProductId(), covered.getProductId()) || bom == null
         || "PACKAGE".equals(covered.getModuleType()) && !completePackaging(bom)
@@ -112,17 +124,15 @@ public class TechnicalBomModuleCoverage {
     return List.of();
   }
 
-  private boolean bare(TechnicalBomContent bom) {
-    var type = productTypes.resolve(bom.scope().costingProductCode(), bom.scope().materialOrgCode());
-    return type != null && type.productType() == com.sanhua.marketingcost.enums.QuoteProductType.BARE;
-  }
-
   private TechnicalDataSourceFact independentFact(TechnicalBomContent bom, String type, String reference, LocalDateTime now) {
     if (!"AUXILIARY".equals(type) && !"SOLDER".equals(type)) return null;
     var s = bom.scope();
+    var option = oem.forItem(s.oaFormItemId());
+    if (option.enabled() && ("SOLDER".equals(type) || !option.auxiliaryRequired())) return null;
     var context = new com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext(null,s.oaFormItemId(),s.oaNo(),
-        s.accountingMonth(),s.businessUnit(),s.costingProductCode(),null,null,null,s.priceOrgCode(),s.materialOrgCode(),null,now);
-    return "AUXILIARY".equals(type) ? materialChecks.auxiliary(context) : materialChecks.completeSolder(context, bom, reference);
+        s.accountingMonth(),s.businessUnit(),s.costingProductCode(),bom.product().name(),bom.product().specification(),
+        bom.product().model(),s.priceOrgCode(),s.materialOrgCode(),null,now);
+    return "AUXILIARY".equals(type) ? materialChecks.auxiliary(context, bom) : materialChecks.completeSolder(context, bom, reference);
   }
 
   private static boolean completePackaging(TechnicalBomContent bom) {

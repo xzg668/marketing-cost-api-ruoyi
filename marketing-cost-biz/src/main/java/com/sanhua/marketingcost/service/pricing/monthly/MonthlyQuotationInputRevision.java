@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.entity.PricePrepareItem;
 import com.sanhua.marketingcost.entity.QuoteEffectiveBomNode;
 import com.sanhua.marketingcost.mapper.BomCostingRowMapper;
 import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
+import com.sanhua.marketingcost.mapper.PriceLinkedItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteEffectiveBomNodeMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper;
 import com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs;
@@ -37,6 +38,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
   private final MonthlyBomSnapshotDetailService snapshots;
   private final BomCostingRowMapper costingRows;
   private final MonthlyQuotationPrices quotationPrices;
+  private final PriceLinkedItemMapper linkedItems;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader financeFactors;
 
@@ -44,7 +46,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
       QuoteEffectiveBomNodeMapper nodes, QuoteCostingWorkspaceService workspaces,
       MonthlyMaterialPrices prices, MonthlyPriceDocumentCodec codec, OaFormItemExtraFieldMapper extraFields,
       U9BomQuantityBasis quantityBasis, MonthlyBomSnapshotDetailService snapshots,
-      BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices) {
+      BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices, PriceLinkedItemMapper linkedItems) {
     this.preparations = preparations;
     this.nodes = nodes;
     this.workspaces = workspaces;
@@ -56,6 +58,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     this.snapshots = snapshots;
     this.costingRows = costingRows;
     this.quotationPrices = quotationPrices;
+    this.linkedItems = linkedItems;
   }
 
   @Override public Scope read(OaForm form, OaFormItem item, String month) {
@@ -73,8 +76,9 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     original.forEach(node -> byPath.put(MonthlyBomPricingScope.pathKey(node.getNodePath()), node));
     var rows = new LinkedHashMap<PricePrepareItem, MonthlyPreparationInputs>();
     var ids = new TreeSet<Long>();
+    var weightRules = new TreeSet<Long>();
     for (var row : prepared) {
-      var input = evidence.read(row);
+      var input = evidence.read(row, weightRules);
       rows.put(row, input);
       if (input != null) input.prices().forEach(price -> {
         if (price.selection().monthlyPriceId() == null)
@@ -96,6 +100,11 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         extraFields.selectAnnualVolumeUnit(item.getId())).piecesIfKnown() : null;
     var canonical = new TreeSet<String>();
     if (quantityRevision != null) canonical.add(quantityRevision);
+    if (!weightRules.isEmpty()) {
+      for (var rule : linkedItems.correctedWeights(item.getBusinessUnitType(), weightRules)) {
+        canonical.add("LINKED_NET_WEIGHT:" + rule.getId() + ":" + rule.getNetWeight().stripTrailingZeros().toPlainString());
+      }
+    }
     if (workspace != null && workspace.getCurrentBomBuildBatchId() != null
         && requiresProcessingFeeConfirmation(form, item, month, workspace.getCurrentBomBuildBatchId())) {
       // The current source choice must be checked before reusing prepared prices or a saved success.

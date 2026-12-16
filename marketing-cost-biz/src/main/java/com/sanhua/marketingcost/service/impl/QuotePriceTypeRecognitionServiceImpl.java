@@ -716,8 +716,9 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
       }
       inputs.put(row, new QuotationPriceSession.Input(row.getMaterialCode(), row.getPriceOrgCode(),
           unit, specification, scrap ? TaxBasis.EXCLUDED : null, null, session.conditions(row.getPriceOrgCode()),
-          quantity.abs(), scrap ? QuotationPriceSession.Purpose.SCRAP : fee
-              ? QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE : QuotationPriceSession.Purpose.MATERIAL));
+          quantity.abs(), scrap ? QuotationPriceSession.Purpose.SCRAP
+              : ordinary && original != null && original.isSupplementalPackaging() ? QuotationPriceSession.Purpose.PACKAGE
+              : fee ? QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE : QuotationPriceSession.Purpose.MATERIAL));
     }
     var read = session.read(inputs.values());
     var feeReviews = !withFeeReview || monthlyQuotationPrices == null
@@ -742,9 +743,15 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
           && com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicy.INQUIRY_FIXED.equals(
               source.at("/specialPricePolicy/type").asText());
       row.setPriceType(fixedInquiryFee ? "询价-固定价" : monthlyPriceType(source.path("sourceKind").asText()));
-      row.setPriceTypeSource(selection.monthlyPriceId() == null
-          ? "TECH_FIXED".equals(source.path("sourceKind").asText()) ? "TECHNICAL_SUPPLEMENT" : "FORMAL_PRICE_SOURCE"
-          : "MONTHLY_PRICE");
+      String kind = source.path("sourceKind").asText();
+      if ("TECH_PACKAGE".equals(kind)) {
+        row.setPriceTypeSource("TECHNICAL_SUPPLEMENT");
+        row.setMessage("已采用审批通过的包装单价");
+      } else {
+        row.setPriceTypeSource(selection.monthlyPriceId() == null
+            ? "TECH_FIXED".equals(kind) ? "TECHNICAL_SUPPLEMENT" : "FORMAL_PRICE_SOURCE"
+            : "MONTHLY_PRICE");
+      }
       row.setTypeStatus(STATUS_RECOGNIZED);
       if (Boolean.TRUE.equals(row.getOutsourceProcessingFee())) {
         row.setProcessingFeeUnitPrice(value.customerPrice());
@@ -779,7 +786,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
 
   private String monthlyPriceType(String sourceKind) {
     return switch (sourceKind) {
-      case "PURCHASE_FIXED", "TECH_FIXED" -> "固定价";
+      case "PURCHASE_FIXED", "TECH_FIXED", "TECH_PACKAGE" -> "固定价";
       case "ODS_ORDER" -> "订单价";
       case "INVOICE" -> "发票价";
       case "INQUIRY" -> "询价";

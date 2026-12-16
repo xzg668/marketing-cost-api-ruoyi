@@ -155,4 +155,18 @@ public interface BomCostingRowMapper extends BaseMapper<BomCostingRow> {
       + "AND s.sync_status != 'SUCCESS')")
   boolean hasUnsubmittedTechnicalBatch(@Param("batch") String batch);
 
+  /** 当前月份的技术退回修订还未发布时，已存的上一批结算行不能代表本轮 BOM。 */
+  @Select("""
+      SELECT EXISTS (
+        SELECT 1 FROM lp_quote_bom_preparation_record p
+        JOIN lp_quote_bom_supplement_version v
+          ON v.id = p.electronic_source_version_id AND v.preparation_id = p.id
+          AND v.oa_form_item_id = p.oa_form_item_id AND v.period_month = p.cost_period_month
+        WHERE p.oa_form_item_id = #{itemId} AND p.cost_period_month = #{month}
+          AND p.active_flag = 1 AND v.active_flag = 1 AND p.preparation_status = 'NEED_TECH'
+          AND p.electronic_workflow_stage = 'E_DRAWING_COMPOSED'
+          AND v.version_status = 'DRAFT' AND v.reused_from_version_id IS NOT NULL)
+      """)
+  boolean hasPendingDrawingRevision(@Param("itemId") Long itemId, @Param("month") String month);
+
 }

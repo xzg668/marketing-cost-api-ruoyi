@@ -4,6 +4,7 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.dto.FinanceFactorImportContext;
 import com.sanhua.marketingcost.dto.FinanceFactorImportPreview;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.financefactor.FinanceFactorCuAdjustmentService;
 import com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader;
 import com.sanhua.marketingcost.service.financefactor.FinanceFactorPublicationService;
@@ -12,8 +13,9 @@ import com.sanhua.marketingcost.service.pricing.FactorPriceScope.Condition;
 import com.sanhua.marketingcost.service.pricing.FactorPriceSnapshot;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.security.Principal;
 import java.nio.charset.StandardCharsets;
+import java.security.Principal;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -32,6 +34,9 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/v1/finance-factor-publications")
 public class FinanceFactorPublicationController {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
+
   private final FinanceFactorPublicationService service;
   private final FinanceFactorPriceReader reader;
   private final FinanceFactorCuAdjustmentService copper;
@@ -120,7 +125,14 @@ public class FinanceFactorPublicationController {
   private FactorPriceSnapshot displaySnapshot(
       String month, String organization, String scheme, Condition condition, Integer revision) {
     try {
-      return reader.read(context(month, organization, null, scheme), condition, revision);
+      var snapshot = reader.read(context(month, organization, null, scheme), condition, revision);
+      if (snapshot == null) return null;
+      // 调整维护页的显示副本，核算、导出和发布指纹继续使用原始快照。
+      var time = businessTimes.financePublication(snapshot.batchId(), snapshot.publishedAt());
+      if (java.util.Objects.equals(time, snapshot.publishedAt())) return snapshot;
+      return new FactorPriceSnapshot(snapshot.scope(), snapshot.batchId(), snapshot.revision(),
+          snapshot.fileName(), snapshot.fileSha256(), snapshot.contentHash(), snapshot.factors(),
+          snapshot.schemeCodes(), snapshot.publishedBy(), time, snapshot.publicationNote(), snapshot.cuBands());
     } catch (FinanceFactorPriceReader.MissingPublicationException missing) {
       if (revision != null) throw missing;
       return null;

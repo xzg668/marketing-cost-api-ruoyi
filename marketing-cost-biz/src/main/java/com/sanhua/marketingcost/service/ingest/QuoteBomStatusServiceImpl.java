@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.ingest;
 
+import com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.QuoteDataOrganization;
 import com.sanhua.marketingcost.dto.ingest.QuoteBomStatusItemResponse;
@@ -33,6 +35,9 @@ import org.springframework.util.StringUtils;
 
 @Service
 public class QuoteBomStatusServiceImpl implements QuoteBomStatusService {
+  @org.springframework.beans.factory.annotation.Autowired
+  private OemCompressorPricing compressors;
+
   private static final String SNAPSHOT_STATUS_SUCCESS = "SUCCESS";
   private static final String SNAPSHOT_SYNC_TYPE_AUTO = "AUTO";
 
@@ -217,6 +222,14 @@ public class QuoteBomStatusServiceImpl implements QuoteBomStatusService {
     QuoteBomReuseKey key = QuoteBomReuseKey.from(context);
     applyReuseKey(status, key, item, now);
 
+    if (!monthlyReprice && compressors != null) {
+      var unit = compressors.snapshot(scanContext(form, item, context, now),
+          key.getCustomerCode(), key.getPackageMethod(), true);
+      if (unit != null) {
+        applyReusedSnapshot(status, unit, now);
+        return;
+      }
+    }
     CurrentU9BomResult u9;
     if (!QuoteProductIdentityUtils.hasFormalMaterialNo(item)
         && Objects.equals(context.productCode(), QuoteProductIdentityUtils.resolveCostingCode(item))) {

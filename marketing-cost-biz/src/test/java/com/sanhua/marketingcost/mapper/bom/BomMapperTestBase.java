@@ -309,6 +309,7 @@ public abstract class BomMapperTestBase {
       runScriptViaMysqlCli("/db/V398__invoice_scrap_range_import_void.sql", "V398");
       runScriptViaMysqlCli("/db/V399__individual_price_withdrawal.sql", "V399");
       runScriptViaMysqlCli("/db/V400__quote_model_bom_choice.sql", "V400");
+      runScriptViaMysqlCli("/db/V429__quote_model_cms_choice.sql", "V429");
       runScriptViaMysqlCli("/db/V359__monthly_price_folder_import.sql", "V359");
       // One-time initialization of this fresh disposable database, including monthly reverse reads.
       runScriptViaMysqlCli("/db/V345__monthly_price_reference_lookup_index.sql", "V345");
@@ -321,6 +322,9 @@ public abstract class BomMapperTestBase {
       runScriptViaMysqlCli("/db/V405__drawing_supply_item_no.sql", "V405");
       runScriptViaMysqlCli("/db/V389__oem_product_config.sql", "V389");
       runScriptViaMysqlCli("/db/V391__quote_item_oem_rate.sql", "V391");
+      runScriptViaMysqlCli("/db/V426__quote_item_oem_auxiliary.sql", "V426");
+      runScriptViaMysqlCli("/db/V427__special_model_product_property.sql", "V427");
+      runScriptViaMysqlCli("/db/V428__retire_oem_product_config_menu.sql", "V428");
       runScriptViaMysqlCli("/db/V392__quote_month_close.sql", "V392");
       runScriptViaMysqlCli("/db/V393__quote_month_close_revocation.sql", "V393");
       runScriptViaMysqlCli("/db/V406__monthly_first_quote.sql", "V406");

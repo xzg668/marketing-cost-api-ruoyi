@@ -42,6 +42,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   private com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy oaWorkflowAccess;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.CostRunCostItemService costItems;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem;
 
   @org.springframework.beans.factory.annotation.Autowired
   public void setOaWorkflowAccess(
@@ -203,6 +205,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       }
       // 财务确认刚生成的完整价格仍有效时，沿用它所属的计价行；重新启动工作台
       // 会清空该指针并重复生成 BOM/两侧价格。资料变化时仍走完整准备链。
+      boolean direct = oem != null && oem.directPurchase(scope.form(), scope.item(), oem.forItem(scope.itemId()));
       trace.begin("currentForCosting");
       QuotePricePrepareWorkbenchResponse prices =
           pricePrepareService.currentForCosting(scope.oaNo(), scope.itemId(), scope.periodMonth());
@@ -230,8 +233,10 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         return bomBlocked;
       }
       // BOM 行生成后再同步本轮实际涉及的料号，避免前置同步读取上一轮成本行。
-      trace.begin("syncProduct");
-      materialMasterSyncService.syncProduct(scope.oaNo(), scope.itemId(), scope.periodMonth());
+      if (!direct) {
+        trace.begin("syncProduct");
+        materialMasterSyncService.syncProduct(scope.oaNo(), scope.itemId(), scope.periodMonth());
+      }
 
       stage = STEP_PRICE;
       QuotePricePrepareGenerateRequest priceRequest = new QuotePricePrepareGenerateRequest();
@@ -243,7 +248,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
             : pricePrepareService.generateForCosting(scope.oaNo(), scope.itemId(), priceRequest);
       }
       trace.begin("checkPrices");
-      ProductCostingResult priceBlocked = priceBlock(scope, prices, preparationOnly);
+      ProductCostingResult priceBlocked = priceBlock(scope, prices, preparationOnly, direct);
       if (priceBlocked != null) {
         return priceBlocked;
       }
@@ -424,7 +429,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   }
 
   private ProductCostingResult priceBlock(
-      ProductCostingContext scope, QuotePricePrepareWorkbenchResponse prices, boolean preparationOnly) {
+      ProductCostingContext scope, QuotePricePrepareWorkbenchResponse prices, boolean preparationOnly, boolean direct) {
     var correction = prices == null ? null : prices.getTechnicalPriceCorrection();
     if (correction != null && !correction.items().isEmpty())
       return blocked(
@@ -449,8 +454,15 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     String message =
         firstText(readiness == null ? null : readiness.getMessage(), "存在 " + gaps + " 项最终价格缺口");
     message = com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation.summary(prices, message);
-    var result = blocked(scope, "WAIT_PRICE", STEP_PRICE,
-        com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation.blockingCode(prices), message, gaps);
+    String code = com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation.blockingCode(prices);
+    if (direct && "PRICE_MISSING".equals(code) && prices != null && prices.getGaps() != null
+        && prices.getGaps().getRecords() != null && !prices.getGaps().getRecords().isEmpty()
+        && prices.getGaps().getRecords().stream().allMatch(gap ->
+            "MISSING_PRICE".equals(gap.getGapType()) && "MISSING".equals(gap.getReasonCode()))) {
+      message = "OEM 压缩机“" + firstText(scope.item().getMaterialNo(), scope.item().getSunlModel(),
+          scope.item().getSpec(), scope.productCode()) + "”缺少整机价格，请在技术补录中填写固定不含税单价";
+    }
+    var result = blocked(scope, "WAIT_PRICE", STEP_PRICE, code, message, gaps);
     if (prices != null && prices.getGaps() != null && prices.getGaps().getRecords() != null)
       result.setPriceGaps(java.util.List.copyOf(prices.getGaps().getRecords()));
     return result;

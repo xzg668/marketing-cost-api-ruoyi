@@ -15,6 +15,7 @@ import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostRunVersionMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.MonthlyRepriceQueryService;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.time.LocalDateTime;
@@ -27,6 +28,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -39,6 +41,9 @@ import org.springframework.util.StringUtils;
  */
 @Service
 public class QuoteCostResultHistoryServiceImpl implements QuoteCostResultHistoryService {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
+
   private static final Set<String> VISIBLE_QUOTE_STATUSES =
       Set.of("HISTORY", "SUCCESS", "CONFIRMED");
   private static final String MONTHLY_CONFIRMED = "CONFIRMED";
@@ -244,7 +249,9 @@ public class QuoteCostResultHistoryServiceImpl implements QuoteCostResultHistory
     row.setTotalCost(version.getTotalCost());
     row.setCuMaterialAdjustment(version.getCuMaterialAdjustment());
     row.setFinalQuoteAmount(version.getFinalQuoteAmount());
-    row.setCompletedAt(firstTime(version.getConfirmedAt(), version.getTrialFinishedAt(), version.getUpdatedAt()));
+    row.setCompletedAt(firstTime(
+        businessTimes.confirmation(version),
+        businessTimes.trial(version, version.getTrialFinishedAt()), version.getUpdatedAt()));
     row.setFullCostSheetAvailable(version.getTotalCost() != null);
     return row;
   }

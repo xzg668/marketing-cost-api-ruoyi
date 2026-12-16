@@ -103,7 +103,8 @@ public class TechnicalDataAdminDirectSave {
     product = repository.lockProduct(product.getId()).orElseThrow();
     var submitted = versions.transition(frozen, "SUBMITTED", actor.userId());
     var required = repository.lockModules(product.getId()).stream()
-        .filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())).toList();
+        .filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag()))
+        .filter(module -> Objects.equals(module.getCurrentVersionId(), submitted.getId())).toList();
     for (var module : required) {
       module.setModuleStatus("SUBMITTED");
       if (!assignedDirect) {
@@ -125,7 +126,9 @@ public class TechnicalDataAdminDirectSave {
     var effective = versions.activate(product, actor.userId());
     if (effective == null) throw new IllegalStateException("资料依赖尚未全部通过，不能用于报价");
     if (actor.admin() && required.stream().anyMatch(module -> "PRICE".equals(module.getModuleType()))) prices.confirmProduct(product.getId());
-    if (acceptedPackages != null && actor.admin()) acceptedPackages.confirmDirect(product.getId());
+    if (acceptedPackages != null && actor.admin() && required.stream().anyMatch(module -> "PACKAGE".equals(module.getModuleType()))) {
+      acceptedPackages.confirmDirect(product.getId());
+    }
     audit.record(task, product, effective.getId(), actor.admin() ? "ADMIN_DIRECT_SAVE" : "QUOTE_FEE_DIRECT_SAVE",
         previousStatus, "SUBMITTED", actor.admin() ? "管理员确认保存，资料直接生效用于报价，无 OA 审批"
             : "报价办理人确认提交本产品新品费用，费用生效用于报价", actor,
@@ -135,7 +138,7 @@ public class TechnicalDataAdminDirectSave {
 
   private void requireUnassigned(QuoteTechTask task, List<QuoteTechModule> current,
       TechnicalDataActor actor, boolean feeEntry) {
-    if (!actor.canFillUnassigned(task) && !(feeEntry && actor.canSubmitUnassignedProductFees(task, current))) {
+    if (!actor.canFillUnassigned(task) && !actor.canCompleteAdminSupplement(task) && !(feeEntry && actor.canSubmitUnassignedProductFees(task, current))) {
       throw forbidden("已有分派或其他待办资料，请按原技术流程办理");
     }
   }

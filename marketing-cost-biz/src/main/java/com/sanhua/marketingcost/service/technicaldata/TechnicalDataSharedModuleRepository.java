@@ -61,6 +61,29 @@ public class TechnicalDataSharedModuleRepository {
         """, this::owner, type, scope.itemId(), scope.month(), scope.material());
   }
 
+  /** 先按本月包装子件缩小范围。读取价格前仍须校验原提交版本、审批和资料确认。 */
+  public List<Owner> packagePrices(String businessUnit, String organization, String month, List<String> codes) {
+    if (codes.isEmpty()) return List.of();
+    var params = new java.util.ArrayList<Object>(List.of("PACKAGE", businessUnit, organization, month));
+    params.addAll(codes);
+    return jdbc.query(OWNER_SELECT + """
+        JOIN lp_quote_tech_data_version ev ON ev.id=p.effective_version_id AND ev.product_id=p.id
+        LEFT JOIN lp_oa_technical_flow f ON f.id=t.oa_flow_id AND f.oa_form_id=t.oa_form_id
+        """ + ACTIVE_MODULE + """
+        AND t.business_unit_type=? AND t.applicable_org_code=? AND p.accounting_month=?
+        AND t.task_status IN ('SUBMITTED','APPROVED') AND p.product_status IN ('SUBMITTED','APPROVED')
+        AND m.module_status IN ('SUBMITTED','APPROVED') AND v.product_id=p.id
+        AND v.version_status IN ('SUBMITTED','APPROVED') AND ev.version_status IN ('SUBMITTED','APPROVED')
+        AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_module pending
+          WHERE pending.product_id=p.id AND pending.required_flag=1 AND pending.module_status NOT IN ('SUBMITTED','APPROVED'))
+        AND EXISTS (SELECT 1 FROM lp_quote_tech_package_item pi WHERE pi.version_id=ev.id
+          AND pi.source_snapshot_json LIKE '%"confirmedUnitPrice"%'
+          AND pi.component_material_no IN (""" + String.join(",", java.util.Collections.nCopies(codes.size(), "?")) + """
+        ))
+        ORDER BY COALESCE(f.finance_confirmed_at,t.submitted_at,p.effective_at) DESC, m.id DESC
+        """, this::owner, params.toArray());
+  }
+
   public List<Owner> submitted(Scope scope, String type) {
     return jdbc.query(OWNER_SELECT + """
         JOIN lp_quote_tech_data_version ev ON ev.id=p.effective_version_id AND ev.product_id=p.id

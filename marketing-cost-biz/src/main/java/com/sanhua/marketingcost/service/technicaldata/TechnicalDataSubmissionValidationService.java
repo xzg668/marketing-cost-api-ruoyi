@@ -94,11 +94,7 @@ public class TechnicalDataSubmissionValidationService {
         add(issues, product, "TASK", "taskStatus", null, "ASSIGNED_DIRECT_SCOPE_NOT_OPEN", "补录含已冻结或不可办理的板块，请核对待办状态", "task-status");
       if (own.isEmpty()) add(issues, product, "TASK", "assigneeUserId", null, "PERSON_SCOPE_EMPTY", "此人没有负责的补录模块", "task-status");
       var priceCheck = byType.get("PRICE");
-      boolean preparingBom = own.stream().anyMatch(module -> (Set.of("MANUFACTURING", "PACKAGE", "SOLDER").contains(module.getModuleType())
-          || "DRAWING_BOM".equals(module.getModuleType()) && Set.of("TECH_REFERENCE", "TECH_UPLOAD").contains(Objects.toString(module.getReferenceSourceType(), "")))
-          && !TechnicalDataSubmissionState.submitted(module.getModuleStatus()));
-      if (preparingBom && priceCheck != null && ("TECHNICAL_BOM_PRICE_FAILED".equals(priceCheck.getRequirementReasonCode())
-          || "PRICE_BOM_NOT_READY".equals(priceCheck.getRequirementReasonCode()))) {
+      if (pendingBomPriceCheck(priceCheck, own)) {
         add(issues, product, "PRICE", "sourceAvailability", null, "BOM_PRICE_CHECK_REQUIRED",
             "计价物料尚未检查完成：" + priceCheck.getRequirementReason(), anchor(product, "PRICE"));
       }
@@ -148,7 +144,9 @@ public class TechnicalDataSubmissionValidationService {
                 task.getBusinessUnitType(),task.getApplicableOrgCode(),product.getId(),product.getRowVersion(),null,null),actor);
         for(var checked:current.modules()) {
           var original=byType.get(checked.type().name());
-          boolean responsible=own.contains(original) || !feesOnly && original!=null && actor.canPreviewModule(task,original);
+          boolean responsible = own.contains(original) || !feesOnly && original != null
+              && !TechnicalAdminSupplement.previouslySubmitted(task, original)
+              && actor.canPreviewModule(task, original);
           if(responsible && !Set.of(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.AVAILABLE,
               com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.INPUT_COMPLETE,
               com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.NOT_APPLICABLE).contains(checked.state()))
@@ -449,6 +447,15 @@ public class TechnicalDataSubmissionValidationService {
       add(issues, product, module, field, line, "BUSINESS_KEY_DUPLICATED",
           message, anchor(product, module));
     }
+  }
+
+  /** 未分派补价也可能是查价失败。列表进度与提交时的原有校验使用同一判断。 */
+  static boolean pendingBomPriceCheck(QuoteTechModule price, List<QuoteTechModule> own) {
+    if (price == null || !("TECHNICAL_BOM_PRICE_FAILED".equals(price.getRequirementReasonCode())
+        || "PRICE_BOM_NOT_READY".equals(price.getRequirementReasonCode()))) return false;
+    return own.stream().anyMatch(module -> (Set.of("MANUFACTURING", "PACKAGE", "SOLDER").contains(module.getModuleType())
+        || "DRAWING_BOM".equals(module.getModuleType()) && TechnicalBomPreparationSource.isTechnical(module.getReferenceSourceType()))
+        && !TechnicalDataSubmissionState.submitted(module.getModuleStatus()));
   }
 
   private boolean requiredModule(QuoteTechModule module) {

@@ -6,6 +6,7 @@ import com.sanhua.marketingcost.entity.SupplierSupplyRatio;
 import com.sanhua.marketingcost.mapper.BusinessChangeLogMapper;
 import com.sanhua.marketingcost.mapper.SupplierSupplyRatioImportBatchMapper;
 import com.sanhua.marketingcost.mapper.SupplierSupplyRatioMapper;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingState;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.time.LocalDateTime;
@@ -14,14 +15,18 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /** Discard the selected import's current versions. Historical versions are never reactivated. */
 @Service
 public class SupplierSupplyRatioVoidService {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
+
   private final SupplierSupplyRatioMapper ratios;
   private final SupplierSupplyRatioImportBatchMapper batches;
   private final BusinessChangeLogMapper changes;
@@ -104,7 +109,12 @@ public class SupplierSupplyRatioVoidService {
     String unit = SupplierSupplyRatioScope.require(businessUnitType);
     if (page < 1 || pageSize < 1 || pageSize > 200)
       throw new IllegalArgumentException("导入记录分页参数无效");
-    return new Page(batches.count(unit), batches.list(unit, pageSize, (long) (page - 1) * pageSize));
+    var records = batches.list(unit, pageSize, (long) (page - 1) * pageSize);
+    return new Page(batches.count(unit), records.stream()
+        .map(batch -> new SupplierSupplyRatioImportBatchMapper.Batch(
+            batch.batchNo(), batch.fileName(), batch.importedBy(), businessTimes.fromOldJvm(batch.importedAt()),
+            batch.importedRows(), batch.activeRows(), batch.voided()))
+        .toList());
   }
 
   @Transactional

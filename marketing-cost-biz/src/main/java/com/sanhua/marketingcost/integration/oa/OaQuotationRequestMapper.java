@@ -24,6 +24,8 @@ public class OaQuotationRequestMapper {
       List<SourceLine> lines,
       List<OaQuotationResponse.InputIssue> issues) {}
 
+  private static final String SR_BATCH_FIELDS = "plpmxb";
+  private static final String SR_NEW_FIELDS = "xpmxb";
   private final OaMessageCodec codec;
 
   public OaQuotationRequestMapper(OaMessageCodec codec) {
@@ -106,15 +108,19 @@ public class OaQuotationRequestMapper {
     List<SourceLine> lines = new ArrayList<>();
     Set<String> identities = new HashSet<>();
     Set<Integer> orders = new HashSet<>();
+    // 家代商新品、衍生品共用第二张明细表。仅在对应业务类型内接受 OA 的表名和对象别名。
     String expectedTable = sr && !batch ? "明细表2" : "明细表1";
+    String tableAlias = batch ? "批量品明细表" : "新品明细表";
+    String fieldsAlias = batch ? SR_BATCH_FIELDS : SR_NEW_FIELDS;
+    Set<String> rowKeys = sr
+        ? Set.of("tableKey", "rowId", "rowIndex", "fields", fieldsAlias)
+        : Set.of("tableKey", "rowId", "rowIndex", "fields");
     for (int i = 0; i < rows.size(); i++) {
       JsonNode row = rows.get(i);
       String path = "detailData[" + i + "]";
-      object(row, path, sr && batch
-          ? Set.of("tableKey", "rowId", "rowIndex", "fields", "plpmxb")
-          : Set.of("tableKey", "rowId", "rowIndex", "fields"));
+      object(row, path, rowKeys);
       String table = text(row, "tableKey", 64), rowId = text(row, "rowId", 128);
-      if (!expectedTable.equals(table) && !(sr && batch && "批量品明细表".equals(table)))
+      if (!expectedTable.equals(table) && !(sr && tableAlias.equals(table)))
         fail(path + ".tableKey", "当前类型应使用" + expectedTable);
       long ordinal = positive(row.path("rowIndex"), path + ".rowIndex");
       if (ordinal > 1000 || !orders.add((int) ordinal))
@@ -122,7 +128,11 @@ public class OaQuotationRequestMapper {
       // 表名别称不改变产品行身份；原表名仍留在来源字段和回执中。
       String externalId = codec.canonicalHash(List.of(expectedTable, rowId));
       if (!identities.add(externalId)) fail(path + ".rowId", "同一明细表的行标识不能重复");
-      String fieldsKey = detailFieldsKey(row, sr && batch, path);
+      if (row.hasNonNull("fields") && row.hasNonNull(fieldsAlias)
+          && !row.get("fields").equals(row.get(fieldsAlias))) {
+        fail(path, "fields与" + fieldsAlias + "内容不一致，无法确定产品明细");
+      }
+      String fieldsKey = detailFieldsKey(row);
       String fieldsPath = path + "." + fieldsKey;
       JsonNode f = row.path(fieldsKey);
       validateStorageValues(f, details, false, sr && batch, process, fieldsPath);
@@ -167,12 +177,11 @@ public class OaQuotationRequestMapper {
         List.copyOf(issues));
   }
 
-  private String detailFieldsKey(JsonNode row, boolean srBatch, String path) {
-    if (!srBatch || !row.hasNonNull("plpmxb")) return "fields";
-    if (!row.hasNonNull("fields")) return "plpmxb";
-    if (!row.path("fields").equals(row.path("plpmxb")))
-      fail(path, "fields与plpmxb内容不一致，无法确定产品明细");
-    return "fields";
+  /** 已校验的原文在接单和修订比较时必须读取同一个明细对象。 */
+  static String detailFieldsKey(JsonNode row) {
+    if (row.hasNonNull("fields")) return "fields";
+    if (row.hasNonNull(SR_NEW_FIELDS)) return SR_NEW_FIELDS;
+    return row.hasNonNull(SR_BATCH_FIELDS) ? SR_BATCH_FIELDS : "fields";
   }
 
   private JsonNode mappedFields(JsonNode source, List<Field> definitions) {

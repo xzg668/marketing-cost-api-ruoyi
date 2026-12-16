@@ -4,12 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
 import java.util.function.Predicate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** Stop reuse of adopted prices while keeping historical prices readable by ID. */
 @Component
 public class VoidedSourceMonthlyPrices {
-  private record Adopted(long id, boolean fromImport, Set<Long> dependencies) {}
+  private record Adopted(long id, boolean selected, Set<Long> dependencies) {}
 
   private final NamedParameterJdbcTemplate jdbc;
   private final MonthlyPriceDocumentCodec codec;
@@ -17,6 +20,34 @@ public class VoidedSourceMonthlyPrices {
   public VoidedSourceMonthlyPrices(NamedParameterJdbcTemplate jdbc, MonthlyPriceDocumentCodec codec) {
     this.jdbc = jdbc;
     this.codec = codec;
+  }
+
+  @Transactional(isolation = Isolation.REPEATABLE_READ)
+  public int voidAdoptedPrice(String unit, long id) {
+    if (!"COMMERCIAL".equals(unit) && !"HOUSEHOLD".equals(unit))
+      throw new AccessDeniedException("缺少有效业务单元");
+    if (id <= 0) throw new IllegalArgumentException("月价ID必须大于0");
+    var scope = jdbc.query("""
+        SELECT pricing_month,disabled FROM lp_material_monthly_price
+        WHERE id=:id AND business_unit_type=:unit
+        """, Map.of("id", id, "unit", unit),
+        (row, index) -> Map.entry(row.getString("pricing_month"), row.getBoolean("disabled")));
+    if (scope.isEmpty()) throw new AccessDeniedException("月价不存在或不属于当前业务单元");
+    var target = scope.getFirst();
+    if (target.getValue()) return 0;
+
+    // Saved dependencies share the price month. The range lock also covers a concurrent adoption
+    // that would otherwise add a dependent between reading the graph and disabling its inputs.
+    var rows = jdbc.query("""
+        SELECT id,first_use_json
+        FROM lp_material_monthly_price FORCE INDEX (idx_monthly_price_query)
+        WHERE business_unit_type=:unit AND pricing_month=:month AND disabled=0
+        ORDER BY family_hash,applicability_hash,id FOR UPDATE
+        """, Map.of("unit", unit, "month", target.getKey()), (row, index) -> {
+      long rowId = row.getLong("id");
+      return adopted(rowId, rowId == id, row.getString("first_use_json"));
+    });
+    return disable(unit, rows);
   }
 
   public void household(String unit, Collection<Long> ids) {
@@ -89,18 +120,27 @@ public class VoidedSourceMonthlyPrices {
         WHERE business_unit_type=:unit AND disabled=0
         ORDER BY family_hash,applicability_hash,id FOR UPDATE
         """, Map.of("unit", unit), (row, index) -> {
-      var dependencies = new HashSet<Long>();
-      codec.decode(row.getString("first_use_json"), JsonNode.class).path("dependencies")
-          .forEach(value -> dependencies.add(value.path("monthlyPriceId").asLong()));
-      return new Adopted(row.getLong("id"),
+      return adopted(row.getLong("id"),
           blocked.contains(row.getLong("id")) || (types.contains(row.getString("source_type"))
               && (fromBatch == null ? sourceIds.contains(row.getLong("source_record_id"))
-                  : fromBatch.test(codec.decode(row.getString("source_evidence_json"),JsonNode.class)))), dependencies);
+                  : fromBatch.test(codec.decode(row.getString("source_evidence_json"),JsonNode.class)))),
+          row.getString("first_use_json"));
     });
+    disable(unit, rows);
+  }
+
+  private Adopted adopted(long id, boolean selected, String firstUse) {
+    var dependencies = new HashSet<Long>();
+    codec.decode(firstUse, JsonNode.class).path("dependencies")
+        .forEach(value -> dependencies.add(value.path("monthlyPriceId").asLong()));
+    return new Adopted(id, selected, dependencies);
+  }
+
+  private int disable(String unit, List<Adopted> rows) {
     var dependents = new HashMap<Long, List<Long>>();
     var retired = new LinkedHashSet<Long>();
     for (var row : rows) {
-      if (row.fromImport()) retired.add(row.id());
+      if (row.selected()) retired.add(row.id());
       for (long dependency : row.dependencies())
         dependents.computeIfAbsent(dependency, ignored -> new ArrayList<>()).add(row.id());
     }
@@ -108,9 +148,13 @@ public class VoidedSourceMonthlyPrices {
     while (!queue.isEmpty())
       for (long id : dependents.getOrDefault(queue.removeFirst(), List.of()))
         if (retired.add(id)) queue.addLast(id);
-    var updates = retired.stream().map(id -> Map.of("id", id)).toList();
+    var updates = retired.stream().map(id -> Map.of("id", id, "unit", unit)).toList();
     if (!updates.isEmpty())
-      jdbc.batchUpdate("UPDATE lp_material_monthly_price SET disabled=1 WHERE id=:id AND disabled=0",
+      jdbc.batchUpdate("""
+          UPDATE lp_material_monthly_price SET disabled=1
+          WHERE id=:id AND business_unit_type=:unit AND disabled=0
+          """,
           updates.toArray(Map[]::new));
+    return retired.size();
   }
 }

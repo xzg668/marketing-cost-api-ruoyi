@@ -6,6 +6,7 @@ import lombok.Data;
 @Data
 public class QuoteCostingWorkbenchItemResponse {
   private Long id;
+  private boolean oemCompressor;
   private Integer seq;
   private String externalLineId;
   private String materialNo;

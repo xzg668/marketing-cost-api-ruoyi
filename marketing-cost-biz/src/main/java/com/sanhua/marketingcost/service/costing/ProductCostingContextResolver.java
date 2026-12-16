@@ -59,7 +59,7 @@ public class ProductCostingContextResolver {
         StringUtils.hasText(request.initiatedBy()) ? request.initiatedBy().trim() : "system", null);
   }
 
-  private void requireOaCostingInputs(OaForm form) {
+  public static void requireOaCostingInputs(OaForm form) {
     if (!"WEAVER_OA".equals(form.getSourceType())) return;
     // I01 允许保存未填全的原单，但不能让下游把缺值当作“否”或使用默认取率维度。
     if (form.getApplyDate() == null) throw new QuoteIngestException("OA需求缺少申请日期，请更正原单后重新推送");
@@ -76,7 +76,7 @@ public class ProductCostingContextResolver {
         && !StringUtils.hasText(salesMode);
     if (!"FI-SC-020".equals(process) && !commercialDefault
         && !"是".equals(salesMode) && !"否".equals(salesMode)) {
-      throw new QuoteIngestException("OA需求缺少有效的海外销售标识，请在OA原单填写是或否后重新推送");
+      throw new QuoteIngestException("OA需求缺少有效的海外销售标识，请在OA原单的“是否通过海外三花销售”填写是或否后重新推送");
     }
   }
 

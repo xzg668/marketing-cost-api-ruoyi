@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
+import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Purpose;
 import java.util.ArrayList;
@@ -10,6 +11,12 @@ import java.util.Objects;
 /** Prices explicitly identified by the drawing declaration when there is no material master. */
 public record TechnicalDataDrawingPriceInputs(String code, String name, String specification,
     String unit, Purpose purpose, String role) {
+
+  public static List<TechnicalDataDrawingPriceInputs> fromVersion(TechnicalDataVersionContentCodec content,
+      QuoteTechDataVersion version) {
+    var complete = content.technicalBom(version);
+    return complete == null ? from(content.manufacturing(version)) : fromBom(complete);
+  }
 
   public static List<TechnicalDataDrawingPriceInputs> from(Manufacturing manufacturing) {
     if (manufacturing == null) return List.of();
@@ -35,6 +42,34 @@ public record TechnicalDataDrawingPriceInputs(String code, String name, String s
         for (var scrap : evidence.scrapMappings()) {
           inputs.add(new TechnicalDataDrawingPriceInputs(scrap.materialNo(), scrap.name(),
               ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo()), "KG", Purpose.SCRAP, "SCRAP"));
+        }
+      }
+    }
+    return List.copyOf(inputs);
+  }
+
+  /** 只声明本次补录树中已经确认的计价身份。是否用价仍取决于结算行。 */
+  private static List<TechnicalDataDrawingPriceInputs> fromBom(TechnicalBomContent bom) {
+    if (bom == null || !bom.ready()) return List.of();
+    var inputs = new ArrayList<TechnicalDataDrawingPriceInputs>();
+    for (var node : bom.nodes()) {
+      if (ElectronicDrawingSupplyMode.isPriceCode(node.resolvedMaterialCode())) {
+        boolean fee = "委外加工件".equals(node.input().attribute());
+        inputs.add(new TechnicalDataDrawingPriceInputs(node.resolvedMaterialCode(), node.input().name(),
+            node.input().specification(), node.purchasingUnit(),
+            fee ? Purpose.OUTSOURCE_PROCESS_FEE : Purpose.MATERIAL, fee ? "OUTSOURCE_PROCESS_FEE" : "DRAWING_PURCHASE"));
+      }
+      var raw = node.rawMaterial();
+      if (raw == null) continue;
+      var evidence = raw.evidence();
+      if (evidence.manualRaw()) {
+        inputs.add(new TechnicalDataDrawingPriceInputs(raw.rawMaterialNo(), evidence.rawMaterialName(),
+            evidence.rawMaterialSpec(), raw.unit(), Purpose.MATERIAL, "RAW"));
+      }
+      if ("MATCHED".equals(evidence.scrapStatus())) {
+        for (var scrap : evidence.scrapMappings()) {
+          String spec = ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo());
+          inputs.add(new TechnicalDataDrawingPriceInputs(scrap.materialNo(), scrap.name(), spec, "KG", Purpose.SCRAP, "SCRAP"));
         }
       }
     }

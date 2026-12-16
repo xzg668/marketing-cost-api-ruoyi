@@ -36,7 +36,7 @@ class JjbReadIntegrationTest {
     var sql=new SqlSessionTemplate(factory.getObject());
     var materials=sql.getMapper(MaterialMasterRawMapper.class);
     reader=new JjbReadService(new JjbVersionAccess(sql.getMapper(QuoteCostRunVersionMapper.class),sql.getMapper(OaFormMapper.class),sql.getMapper(OaFormItemMapper.class)),
-        costing,new JjbProjection(new ObjectMapper()),sql.getMapper(CostRunTraceSnapshotMapper.class),sql.getMapper(PricePrepareItemMapper.class),
+        costing,new JjbProjection(new ObjectMapper().findAndRegisterModules()),sql.getMapper(CostRunTraceSnapshotMapper.class),sql.getMapper(PricePrepareItemMapper.class),
         new JjbMeasurementUnits(org.mockito.Mockito.mock(MaterialMasterRawMapper.class)), materials,
         new QuoteBomContextResolver(materials, null));
   }
@@ -94,8 +94,8 @@ class JjbReadIntegrationTest {
       lines.add(new MonthlyProductCost.MaterialLine(path,first.materialCode(),quantity,
           first.monthlyPriceIds(),first.financeAmount().multiply(quantity),first.customerAmount().multiply(quantity),null));
       bindings.put(path,new com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.PreparationBinding(
-          prepare(original.version(),use.request(),original.version().getFinancePricePrepareNo(),path,quantity,d("100")),
-          prepare(original.version(),use.request(),original.version().getOaPricePrepareNo(),path,quantity,d("92"))));
+          prepare(original.version(),use.request(),original.version().getFinancePricePrepareNo(),path,quantity,first.financeAmount()),
+          prepare(original.version(),use.request(),original.version().getOaPricePrepareNo(),path,quantity,first.customerAmount())));
     }
     var o=original.ordinary();
     var ordinary=new MonthlyProductCost.Ordinary(lines,o.nonBomMaterial(),o.directLabor(),o.indirectLabor(),
@@ -146,8 +146,17 @@ class JjbReadIntegrationTest {
     assertThat(reader.read(f.version().getOaNo(),1L,f.version().getId()).sheet()).isEqualTo(before);
     jdbc.update("DELETE FROM lp_material_master_raw WHERE id IN (90001,90002)");
   }
+  /** 这两组样本需要客户铜价直接联动，未指定销售方式时系统另走铜价档。 */
+  private Fixture saveLinked(String quantity, String copper) throws Exception {
+    var customer = new com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices(
+        d(copper), null, null, null, null, null, "联动");
+    var f = fixture(quantity, copper, true, customer);
+    costing.calculateAndSaveMaterials("COMMERCIAL", f.version().getId(), f.plan(), f.ordinary(), f.technical(), customer, f.bindings());
+    finishSaved(f.version().getId());
+    return f;
+  }
   @Test void actualPersistedGoldenHasExactDPEQFAiAndThreeSavedTotals() throws Exception {
-    var f=fixture("2","92000",true);saveCompleted(f);prepared.set(0);
+    var f=saveLinked("2","92000");prepared.set(0);
     var view=reader.read(f.version().getOaNo(),1L,f.version().getId());var m=view.sheet();
     assertThat(prepared.get()).as("saved details and their product-master lookup").isLessThanOrEqualTo(10);
     assertThat(m.identity().versionId()).isEqualTo(f.version().getId());assertThat(m.identity().monthly()).isTrue();
@@ -256,7 +265,7 @@ class JjbReadIntegrationTest {
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({"92000,-8", "100000,0", "120000,20"})
   void exportedCalculationDetailsUseSavedFactorsAndReconcile(String customer, String delta) throws Exception {
-    var f=fixture("2.5",customer,true);saveCompleted(f);
+    var f=saveLinked("2.5",customer);
     var before=jdbc.queryForMap("SELECT * FROM lp_quote_cost_run_version WHERE id=?",f.version().getId());
     var m=reader.read(f.version().getOaNo(),1L,f.version().getId()).sheet();
     var explanation=m.explanation();assertThat(explanation).isNotNull();

@@ -109,6 +109,7 @@ final class JjbPricePresentation {
       case "LINKED", "LINKED_LEGACY", "LINKED_PRICE", "联动价格" -> "联动价";
       case "RANGE_FACTOR", "RANGE_LEGACY_FACTOR", "RANGE_QTY", "RANGE_PRICE" -> "区间价";
       case "PURCHASE_FIXED", "FIXED", "FIXED_PRICE", "固定采购价" -> "固定价";
+      case "TECH_PACKAGE" -> "固定价（包装确认价）";
       case "TECH_FIXED" -> "固定价（技术补录）";
       case "ODS_TIER", "TIER" -> "阶梯价";
       case "ODS_ORDER", "ORDER" -> "订单价";

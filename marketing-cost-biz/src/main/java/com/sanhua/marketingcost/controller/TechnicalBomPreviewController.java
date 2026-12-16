@@ -81,7 +81,7 @@ public class TechnicalBomPreviewController {
   }
 
   @GetMapping("/template")
-  public ResponseEntity<?> template(@PathVariable Long itemId, @RequestParam String accountingMonth, @RequestParam String exampleCode) {
+  public ResponseEntity<?> template(@PathVariable Long itemId, @RequestParam String accountingMonth, @RequestParam(required=false) String exampleCode) {
     var result=execute(() -> service.templateForQuote(itemId, accountingMonth, exampleCode, actors.current()));
     if (result.getCode()!=0) return ResponseEntity.status(result.getCode()).body(result);
     var file=result.getData();

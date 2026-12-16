@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
@@ -16,6 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 /** Converts the scoped, saved full BOM to immutable monthly rows consumed by the existing builder. */
 @Service
 public class TechnicalBomPreparationSource {
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalModuleAcceptance acceptance;
   private final QuoteTechnicalDataRepository repository;
   private final TechnicalBomContextQuery contexts;
   private final TechnicalBomSavedSourceQuery saved;
@@ -38,7 +41,7 @@ public class TechnicalBomPreparationSource {
     if (nodes.isEmpty() || nodes.stream().noneMatch(node -> isTechnical(node.getSourceBomType()))) return false;
     var context = approvals.context(record.getOaFormItemId(), record.getCostPeriodMonth());
     var current = saved.read(context);
-    if (current == null || !submitted(current.product(),current)) return false;
+    if (current == null || !accepted(current)) return false;
     var owner = shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
     if (owner == null || !Objects.equals(owner.productId(), current.product().getId())) return false;
     var effective = approvals.requireSource(context, owner);
@@ -54,12 +57,20 @@ public class TechnicalBomPreparationSource {
                 || Set.of("TECH_PACKAGE", "TECH_SOLDER").contains(Objects.toString(node.getSourceBomType(), ""))));
   }
 
-  public boolean hasPendingBom(Long itemId,String month) {
+  public enum Pending { EDITING, APPROVAL }
+
+  public Pending pending(Long itemId,String month) {
     var product=repository.findActiveProduct(itemId,month).orElse(null);
-    if(product==null) return false;
+    if(product==null) return null;
     var task=repository.findTask(product.getTaskId()).orElseThrow();
-    var current=saved.read(contexts.read(task,product).context());
-    return current!=null && !submitted(current.product(),current);
+    var current=saved.forInspection(contexts.read(task,product).context());
+    if (current==null || accepted(current)) return null;
+    return submitted(current.product(),current) ? Pending.APPROVAL : Pending.EDITING;
+  }
+
+  private boolean accepted(TechnicalBomSavedSourceQuery.Saved current) {
+    return submitted(current.product(),current)
+        && acceptance.accepted(current.task(),current.module().getId(),current.version().getId());
   }
 
   private static boolean submitted(QuoteTechProduct product,TechnicalBomSavedSourceQuery.Saved current) {
@@ -81,13 +92,12 @@ public class TechnicalBomPreparationSource {
     var context=approvals.context(itemId,month);
     var current=saved.read(context); if(current==null) return null;
     var product=current.product();
-    if (!prepare && !submitted(product,current)) return null;
+    if (!accepted(current)) return null;
     if(!Objects.equals(businessUnit,context.businessUnitType())||!Objects.equals(organization,context.priceOrgCode()))
       throw new IllegalArgumentException("完整BOM组织与本次核算不一致");
     var available=absence.read(context);
     if("U9".equals(available.state())||"GALLERY".equals(available.state())) return null;
     if(!available.allowsEntry()) throw new IllegalStateException(available.message());
-    if (!submitted(product,current)) return null;
     var owner=shared.find(TechnicalDataSharedModules.Scope.of(context), "DRAWING_BOM");
     if(owner==null||!Objects.equals(owner.productId(),product.getId())) throw new IllegalStateException("完整BOM的当前办理来源不一致");
     Long versionId=approvals.requireSource(context,owner).version().getId();
@@ -130,7 +140,16 @@ public class TechnicalBomPreparationSource {
     var paths=new HashMap<String,String>();
     for(var node:bom.nodes()) {
       var input=node.input(); var row=new BomRawHierarchy(); String parent=TechnicalBomRows.parent(input.hierarchy());
-      row.setTopProductCode(scope.costingProductCode()); row.setParentCode(parent==null?scope.costingProductCode():byHierarchy.get(parent).resolvedMaterialCode());
+      var parentNode = parent == null ? null : byHierarchy.get(parent);
+      row.setTopProductCode(scope.costingProductCode());
+      row.setParentCode(parentNode == null ? scope.costingProductCode() : parentNode.resolvedMaterialCode());
+      // 同图库。供货方式和补入的用料可能没有 U9 档案，随树保留该位置确认的单位。
+      if (ElectronicDrawingSupplyMode.isPriceCode(node.resolvedMaterialCode())
+          || parentNode != null && parentNode.rawMaterial() != null) {
+        if (TechnicalBomRows.blank(node.purchasingUnit()))
+          throw new IllegalArgumentException(input.hierarchy() + " " + input.name() + " 缺少计价单位");
+        row.setFrozenPricingUnit(node.purchasingUnit());
+      }
       row.setMaterialCode(node.resolvedMaterialCode()); row.setMaterialName(input.name()); row.setMaterialSpec(input.specification());
       row.setPath(path(input.hierarchy(),byHierarchy,paths,root.getPath())); row.setLevel(input.hierarchy().split("\\.").length); row.setSortSeq(result.size());
       row.setQtyPerParent(node.quantityPerParent()); row.setQtyPerTop(node.quantityPerTop()); row.setShapeAttr(input.attribute()); row.setSourceCategory(input.attribute());

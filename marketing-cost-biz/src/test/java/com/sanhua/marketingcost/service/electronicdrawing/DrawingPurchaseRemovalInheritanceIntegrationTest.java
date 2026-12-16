@@ -104,6 +104,25 @@ class DrawingPurchaseRemovalInheritanceIntegrationTest {
     }
   }
 
+  @Test void supplementPricePreviewHonorsOnlyTheCurrentDrawingAndItsMatchingPredecessors() {
+    try (var session = sessions.openSession()) {
+      var changes = session.getMapper(BusinessChangeLogMapper.class);
+      for (String batch : new String[]{"ED_PREVIEW:150", "ED_PREVIEW:151"}) {
+        assertThat(changes.removedDrawingPurchasePaths(849L, "002", "2026-12", "210", batch))
+            .as(batch).containsExactly("/model/direct-blank/");
+      }
+      for (long version : new long[]{152, 153, 154, 155, 156}) {
+        assertThat(changes.removedDrawingPurchasePaths(849L, "002", "2026-12", "210", "ED_PREVIEW:" + version))
+            .as("preview of version %d", version).isEmpty();
+      }
+      assertThat(changes.removedDrawingPurchasePaths(749L, "006", "2026-12", "210", "ED_PREVIEW:144"))
+          .containsExactlyInAnyOrder("/product/blank/", "/product/ball/");
+      assertThat(changes.removedDrawingPurchasePaths(749L, "006", "2027-01", "210", "ED_PREVIEW:144")).isEmpty();
+      assertThat(changes.removedDrawingPurchasePaths(749L, "006", "2026-12", "220", "ED_PREVIEW:144")).isEmpty();
+      assertThat(changes.removedDrawingPurchasePaths(749L, "006", "2026-12", "210", "TB:PREVIEW")).isEmpty();
+    }
+  }
+
   @Test void repeatedCostingReadsPriorDecisionsAndTheCurrentTechnicalNodes() {
     try (var session = sessions.openSession()) {
       var changes = session.getMapper(BusinessChangeLogMapper.class);

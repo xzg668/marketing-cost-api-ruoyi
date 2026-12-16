@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.oa.directory.*;
+import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository;
 import com.sanhua.marketingcost.security.*;
 import com.sanhua.marketingcost.service.SysUserService;
 import com.sanhua.marketingcost.service.technicaldata.*;
@@ -17,6 +18,7 @@ class OaOAuthSecurityTest {
   JwtUtils jwt = new JwtUtils(Base64.getEncoder().encodeToString(new byte[32]),7200000);
   OaPersonDirectoryRepository directory = mock(OaPersonDirectoryRepository.class);
   SysUserService users = mock(SysUserService.class);
+  TechnicalDataOaRecipientRepository recipients = mock(TechnicalDataOaRecipientRepository.class);
   UserDetailsService details = mock(UserDetailsService.class);
   JwtAuthenticationFilter filter;
   @BeforeEach void setup() {
@@ -33,7 +35,13 @@ class OaOAuthSecurityTest {
   @Test void mapsEmployeeNumberWithoutInheritingAdminPermissions() throws Exception {
     when(directory.findActiveByEmployeeNo("00123")).thenReturn(new OaPersonDirectoryIdentity(1L,"00123"));
     authenticate("/api/v2/technical-data/forms/10/workbench","TEST");
-    var actor=new SecurityTechnicalDataActorProvider(users).current();
+    when(recipients.assignedTaskIds(10L, 1L)).thenReturn(List.of(5L, 7L));
+    var actor=new SecurityTechnicalDataActorProvider(users, recipients).current();
+    assertThat(actor.canReadTask(task(10))).isTrue();
+    var peer = task(10);
+    peer.setId(6L);
+    assertThat(actor.canReadTask(peer)).isFalse();
+    assertThat(actor.canEditModule(peer, module(1L))).isFalse();
     assertThat(actor.userId()).isEqualTo(1);
     assertThat(actor.oaSession()).isTrue();
     assertThat(actor.admin()).isFalse();
@@ -43,7 +51,7 @@ class OaOAuthSecurityTest {
   }
   @Test void viewerDoesNotNeedSystemAccount() throws Exception {
     authenticate("/api/v1/auth/oa/me","TEST");
-    var actor=new SecurityTechnicalDataActorProvider(users).current();
+    var actor=new SecurityTechnicalDataActorProvider(users, recipients).current();
     assertThat(actor.userId()).isNull();
     assertThat(actor.canReadTask(task(10))).isTrue();
     assertThat(actor.canReadTask(task(11))).isFalse();

@@ -249,6 +249,8 @@ public class ElectronicDrawingWorkflowOrchestrator {
 
   private WorkflowResult awaiting(
       ElectronicDrawingWorkContext context, DrawingVerificationTask task) {
+    if (DrawingVerificationService.confirmedMissing(task))
+      return result(context, ElectronicDrawingWorkflowStage.NOT_FOUND, task.getErrorMessage(), false, 0);
     String stage =
         switch (task.getTaskState()) {
           case "WAIT_REVIEW" -> ElectronicDrawingWorkflowStage.WAIT_REVIEW;

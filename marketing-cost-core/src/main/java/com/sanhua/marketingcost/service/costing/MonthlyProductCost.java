@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
+import java.util.function.Function;
 
 /** Pure versioned computation. MAKE/PACK amounts and non-BOM material retain their existing rules. */
 public final class MonthlyProductCost {
@@ -194,35 +195,42 @@ public final class MonthlyProductCost {
           household, fees.stream().map(fee -> new FeeAmounts(fee.code(), fee.amount(), fee.state())).toList());
     }
     public NumericInputs inputs() { return inputs; }
-    private List<HouseholdLine> bindHousehold(List<HouseholdAmount> numbers) {
+    private List<HouseholdLine> bindHousehold(List<HouseholdAmount> numbers, Function<Use, String> bomCode) {
       if (numbers.size() != inputs.household().size()) throw new IllegalArgumentException("Shared household scope differs");
-      var pathsByPrice = new HashMap<Long, List<String>>();
+      var usesByPrice = new HashMap<Long, List<Use>>();
       var separatePaths = ordinary.materials().stream().filter(line -> line.separateRule() != null)
           .map(MaterialLine::path).collect(java.util.stream.Collectors.toSet());
       for (var use : plan.uses()) {
         var selected = plan.selections().get(use.request());
         if (selected.fact().type() == PricingType.HOUSEHOLD_INQUIRY && !separatePaths.contains(MonthlyBomPricingScope.pathKey(use.path())))
-          pathsByPrice.computeIfAbsent(selected.monthlyPriceId(), ignored -> new ArrayList<>()).add(use.path());
+          usesByPrice.computeIfAbsent(selected.monthlyPriceId(), ignored -> new ArrayList<>()).add(use);
       }
       var result = new ArrayList<HouseholdLine>();
       for (int i = 0; i < numbers.size(); i++) {
         var number = numbers.get(i); var input = inputs.household().get(i);
         if (number.monthlyPriceId() != input.monthlyPriceId())
           throw new IllegalArgumentException("Shared household identity differs");
-        var paths = pathsByPrice.get(input.monthlyPriceId()).stream().sorted().toList();
-        result.add(new HouseholdLine(input.monthlyPriceId(), input.materialCode(), input.pricingUnit(),
+        // 按月价汇总用量，部品跟随保存时绑定的首条路径。按图号取得的询价可能没有料号。
+        var uses = usesByPrice.get(input.monthlyPriceId());
+        uses.sort(Comparator.comparing(Use::path));
+        var paths = uses.stream().map(Use::path).toList();
+        result.add(new HouseholdLine(input.monthlyPriceId(), bomCode.apply(uses.getFirst()), input.pricingUnit(),
             input.sourceEvidenceHash(), input.price(), input.householdRate(), input.salesRate(), input.quantity(), number.amount(), paths, input.customerPrice(), number.customerAmount()));
       }
       return List.copyOf(result);
     }
     public Result bind(Numbers numbers) {
+      return bind(numbers, use -> use.request().drawingUse() == null
+          ? use.request().materialCode() : use.request().drawingUse().bomMaterialCode());
+    }
+    Result bind(Numbers numbers, Function<Use, String> bomCode) {
       if (!CalculationInputEquality.same(inputs, numbers.inputs()))
         throw new IllegalArgumentException("Shared monthly calculation inputs differ from this consumer");
       return new Result(ALGORITHM_VERSION, ProductFeeContract.POLICY_VERSION, ordinary, numbers.ordinary(),
           plan.selections().entrySet().stream()
               .sorted(Comparator.comparing(entry -> entry.getKey().family().canonical() + entry.getKey().priceOrgCode() + entry.getKey().conditions()))
               .map(entry -> new AdoptedPrice(entry.getKey(), entry.getValue())).toList(), plan.uses(), plan.suppressedPaths(),
-          bindHousehold(numbers.household()), fees, numbers.financeMaterialCost(), numbers.householdSubtotal(),
+          bindHousehold(numbers.household(), bomCode), fees, numbers.financeMaterialCost(), numbers.householdSubtotal(),
           numbers.householdContribution(), numbers.productFeeTotal(), numbers.totalCost(), numbers.cuMaterialAdjustment(),
           numbers.finalQuoteAmount(), technical);
     }

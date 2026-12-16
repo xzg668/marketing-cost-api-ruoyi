@@ -17,7 +17,12 @@ public record TechnicalDataActor(
     Set<String> authorities,
     Long scopedFormId,
     String username,
-    boolean localAssignedDirectEnabled) {
+    boolean localAssignedDirectEnabled,
+    Set<Long> scopedTaskIds) {
+  public TechnicalDataActor(Long userId, String name, Set<String> authorities, Long scopedFormId, String username,
+      boolean localAssignedDirectEnabled) {
+    this(userId, name, authorities, scopedFormId, username, localAssignedDirectEnabled, Set.of());
+  }
   public TechnicalDataActor(Long userId, String name, Set<String> authorities, Long scopedFormId, String username) {
     this(userId, name, authorities, scopedFormId, username, false);
   }
@@ -30,6 +35,7 @@ public record TechnicalDataActor(
 
   public TechnicalDataActor {
     authorities = authorities == null ? Set.of() : Set.copyOf(authorities);
+    scopedTaskIds = Set.copyOf(scopedTaskIds);
   }
 
   public boolean has(String authority) {
@@ -77,7 +83,8 @@ public record TechnicalDataActor(
   }
 
   public boolean canAccessTask(QuoteTechTask task) {
-    return task != null && canAccessForm(task.getOaFormId());
+    return task != null && canAccessForm(task.getOaFormId())
+        && (scopedTaskIds.isEmpty() || task.getId() != null && scopedTaskIds.contains(task.getId()));
   }
 
   public boolean canAccessForm(Long formId) {
@@ -104,7 +111,12 @@ public record TechnicalDataActor(
             && Objects.equals(module.getAssigneeUserId(), userId));
   }
 
-  /** 管理员仅可填写尚未进入任何 OA 分派的产品。 */
+  /** 原管理员只办理本人直提后新发现的未分派板块。 */
+  public boolean canCompleteAdminSupplement(QuoteTechTask task) {
+    return admin() && TechnicalAdminSupplement.open(task)
+        && Objects.equals(userId, task.getAssigneeUserId()) && canAccessTask(task);
+  }
+
   public boolean canFillUnassigned(QuoteTechTask task) {
     return admin() && unassignedForLocalEntry(task);
   }
@@ -117,7 +129,7 @@ public record TechnicalDataActor(
   }
 
   public boolean canSubmitAdminDirect(QuoteTechTask task) {
-    return canFillUnassigned(task) || canSubmitAssignedDirect(task);
+    return canFillUnassigned(task) || canCompleteAdminSupplement(task) || canSubmitAssignedDirect(task);
   }
 
   public boolean canFillUnassignedProductFee(QuoteTechTask task, QuoteTechModule module) {
@@ -147,7 +159,8 @@ public record TechnicalDataActor(
     boolean adminDraft = admin() && task != null && module != null && module.getAssigneeUserId() != null
         && "PUBLISHED".equals(task.getExternalTaskStatus())
         && Set.of("IN_PROGRESS", "PARTIALLY_RETURNED", "PENDING").contains(task.getTaskStatus());
-    if (userId == null || canViewSupplementOverview() && !unassigned && !adminDraft) return false;
+    boolean addition = canCompleteAdminSupplement(task);
+    if (userId == null || canViewSupplementOverview() && !unassigned && !adminDraft && !addition) return false;
     if (task == null || module == null || Integer.valueOf(0).equals(module.getOaEditAllowed())
         || (!canEdit() && !feeEntry) || !canAccessTask(task)
         || !Integer.valueOf(1).equals(task.getActiveFlag())
@@ -156,6 +169,9 @@ public record TechnicalDataActor(
         || !Set.of("PENDING", "EDITING", "READY", "RETURNED").contains(module.getModuleStatus())
         || (task.getOaAssignmentVersion() != null && task.getOaAssignmentVersion() > 0
             && !"PUBLISHED".equals(task.getExternalTaskStatus()))) return false;
+    if (TechnicalAdminSupplement.open(task)) {
+      return addition && module.getAssigneeUserId() == null && !"RETURNED".equals(module.getModuleStatus());
+    }
     Long owner = module.getAssigneeUserId() == null ? task.getAssigneeUserId() : module.getAssigneeUserId();
     return adminDraft || (unassigned ? owner == null : Objects.equals(owner, userId));
   }

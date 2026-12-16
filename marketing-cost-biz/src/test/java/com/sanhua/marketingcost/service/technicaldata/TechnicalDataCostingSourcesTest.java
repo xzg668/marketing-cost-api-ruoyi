@@ -165,6 +165,26 @@ class TechnicalDataCostingSourcesTest {
     assertBlocked("TECH_DATA_SOURCE_CHANGED");
   }
 
+  @Test void addedModulePreviewsItsDraftAndKeepsPreviousEffectiveVersionForCosting() {
+    var product = repository.findProduct(20L).orElseThrow();
+    product.setOaFormItemId(10L); product.setAccountingMonth("2026-09");
+    task.setTaskStatus("PENDING");
+    var draft = repository.findVersion(39L).orElseThrow(); draft.setProductId(20L); draft.setVersionStatus("DRAFT");
+    when(shared.find(any(TechnicalDataSharedModules.Scope.class), eq("PACKAGE"))).thenReturn(
+        new TechnicalDataSharedModuleRepository.Owner(21L,20L,30L,10L,"PRODUCT","PACKAGE",
+            "PENDING","READY",null,null,39L,"DRAFT","COMMERCIAL","210","2026-09"));
+    var originalCheck = publicSources.checkDataSources(null);
+    when(publicSources.previewDataSources(any())).thenReturn(originalCheck);
+    var selected = service.previewPreparationSources(10L,"2026-09",java.util.Set.of("PACKAGE"));
+    assertThat(selected.issues()).isEmpty();
+    assertThat(selected.sources().get("PACKAGE").version().getId()).isEqualTo(39L);
+    assertThat(service.preparationSources(10L,"2026-09").get("PACKAGE").version().getId()).isEqualTo(40L);
+    task.setSourceSystem(TechnicalDataAdminDirectSave.SOURCE); task.setAssigneeUserId(1L);
+    task.setOaFlowId(null); task.setActiveFlag(1); task.setOaAssignmentVersion(0);
+    assertThat(service.preparationSources(10L,"2026-09")).doesNotContainKey("PACKAGE");
+    assertBlocked("TECH_DATA_TASK_NOT_SUBMITTED");
+  }
+
   @Test void ownDraftCanPreparePricesButCannotBecomeFinalCostInput() {
     var product = repository.findProduct(20L).orElseThrow();
     product.setOaFormItemId(10L); product.setAccountingMonth("2026-09"); product.setEffectiveVersionId(null);

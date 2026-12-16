@@ -21,6 +21,7 @@ import org.mybatis.spring.SqlSessionTemplate;
 class CostRunPublicInputPreparationIntegrationTest {
   static SqlSessionTemplate sql;
   static CostRunCostItemServiceImpl costing;
+  static CostRunCacheLookupService cache;
   static CostRunPublicInputPreparation preparation;
   static EffectiveTechnicalDataQueryService technical;
   static OaFormMapper forms;
@@ -36,7 +37,7 @@ class CostRunPublicInputPreparationIntegrationTest {
       String attribute, String uplift, String usage, String effectiveAttribute, String coefficient) {
     var f=fixture();String bare=f.product()+"-BARE";
     var jdbc=CostRunFeeSourcesIntegrationTest.jdbc;
-    jdbc.update("UPDATE lp_material_master_raw SET bare_code=? WHERE material_code=? AND organization_code='COMMERCIAL'",bare,f.product());
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL, bare_code=? WHERE material_code=? AND organization_code='COMMERCIAL'",bare,f.product());
     insert("lp_product_property",Map.of("property_year",year,"business_unit_type","COMMERCIAL",
         "product_code",bare,"product_attr",attribute));
     jdbc.update("UPDATE lp_product_property SET estimated_annual_usage_wan=? WHERE product_code=?",usage,bare);
@@ -70,6 +71,7 @@ class CostRunPublicInputPreparationIntegrationTest {
       String source, String usage, String category, String rate) {
     var f = fixture();
     var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL WHERE material_code=?", f.product());
     String bare = f.product() + "-B", model = f.product() + "-M";
     if (!"NO_BARE".equals(source)) {
       jdbc.update("UPDATE lp_material_master_raw SET bare_code=? WHERE material_code=?", bare, f.product());
@@ -107,7 +109,76 @@ class CostRunPublicInputPreparationIntegrationTest {
     assertThat(batch.getRemark()).isEqualTo(single.getRemark());
   }
 
-  @Test void duplicateModelConflictBlocksCodedCostAfterBothCodesMissEvenWithU9Attribute() {
+  @Test void currentU9RowIsSharedAcrossYearsWhileRulesAndFallbackRowsUseTheirOwnYear() {
+    var f = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    String unit = "COMMERCIAL";
+    String code = f.product();
+    int nextYear = year + 1;
+    insert("lp_product_property_rule", Map.of("property_year",nextYear,"product_attr","非标品",
+        "business_unit_type",unit,"uplift_rate","0.08"));
+    insert("lp_product_property", Map.of("property_year",year,"business_unit_type",unit,
+        "product_code",code,"product_attr","非标品","estimated_annual_usage_wan","10"));
+    var raw = mapper(MaterialMasterRawMapper.class);
+    var current = new ProductPropertyResolver(cache, raw, null, year, unit);
+    var next = new ProductPropertyResolver(cache, raw, null, nextYear, unit);
+    var now = current.resolve(code, code, unit, null);
+    assertThat(now.attribute()).isEqualTo("标准品");
+    assertThat(now.remark()).contains("档案值=102", "年用量达到10万只");
+    var byCode = next.resolve(code, code, unit, null);
+    var byModel = next.resolve(null, code, unit, null);
+    assertThat(byCode.remark()).contains("档案值=102", "属性匹配料号=" + code, "规则年度=" + nextYear);
+    assertThat(byModel.remark()).contains("档案值=102", "属性匹配型号=" + code, "规则年度=" + nextYear);
+    assertThat(byCode.coefficient()).isEqualByComparingTo("1.08");
+    assertThat(byModel.coefficient()).isEqualByComparingTo("1.08");
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr='101' WHERE material_code=?", code);
+    assertThat(next.resolve(code, code, unit, null).attribute()).isEqualTo("标准品");
+    assertThat(next.resolve(null, code, unit, null).attribute()).isEqualTo("标准品");
+  }
+
+  @Test void u9UsesExactActiveProductModelOnlyAfterCodeMissAndChecksAllRowsInBothPaths() {
+    var f = fixture();
+    var request = requests(f, 1).getFirst();
+    var context = request.context();
+    var input = context.getQuotationInput();
+    var item = input.item();
+    String model = f.product() + "-U9";
+    item.setSunlModel(" " + model + " ");
+    context.setQuotationInput(new CostRunQuotationInput(input.form(), item));
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL, material_model=? WHERE material_code=?", model, f.product());
+    jdbc.update("DELETE FROM lp_product_property_rule WHERE property_year=? AND business_unit_type='COMMERCIAL' AND product_attr IN ('标准品','非标品')", year);
+    for (String attr : List.of("标准品", "非标品")) {
+      insert("lp_product_property_rule", Map.of("property_year",year,"product_attr",attr,
+          "business_unit_type","COMMERCIAL","uplift_rate","标准品".equals(attr) ? "0" : "0.05"));
+    }
+    for (int i=0; i<7; i++) {
+      insert("lp_material_master_raw", Map.of("material_code", model+i, "organization_code", i==2 ? "PLATE" : "COMMERCIAL",
+          "active_flag", i==3 ? 0 : 1, "main_category_code", i==4 ? "20" : "10",
+          "material_model", i==5 ? model+"-suffix" : " "+model+" ", "product_attr", i<2 ? "102" : i==6 ? "999" : "101"));
+    }
+    var serial = adjustment(context);
+    assertThat(serial.getRate()).isEqualByComparingTo("1.05");
+    assertThat(serial.getRemark()).contains("属性匹配型号=" + model, "属性=非标品", "U9料品档案");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    int before = statements();
+    assertThat(adjustment(context).getRemark()).isEqualTo(serial.getRemark());
+    assertThat(statements()).isEqualTo(before);
+    context.setPreparedInputs(null);
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr='101' WHERE material_code=?", model+"6");
+    assertThatThrownBy(() -> adjustment(context)).hasMessageContaining("U9").hasMessageContaining("不一致");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    assertThatThrownBy(() -> adjustment(context)).hasMessageContaining("不一致");
+    context.setPreparedInputs(null);
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr='101' WHERE material_code=?", f.product());
+    var direct = adjustment(context);
+    assertThat(direct.getRate()).isEqualByComparingTo("1");
+    assertThat(direct.getRemark()).contains("属性匹配料号=" + f.product(), "属性=标准品");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    assertThat(adjustment(context).getRemark()).isEqualTo(direct.getRemark());
+  }
+
+  @Test void duplicateImportedModelOnlyBlocksWhenU9CannotClassify() {
     var f = fixture();
     String model = f.product() + "-DUP";
     var request = requests(f, 1).getFirst();
@@ -127,9 +198,80 @@ class CostRunPublicInputPreparationIntegrationTest {
       insert("lp_product_property", Map.of("property_year", year, "business_unit_type", "COMMERCIAL",
           "product_code",model+attr, "product_model",model, "product_attr",attr));
     }
+    assertThat(adjustment(context).getRemark()).contains("U9料品档案", "属性=非标品");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    assertThat(adjustment(context).getRemark()).contains("U9料品档案", "属性=非标品");
+    context.setPreparedInputs(null);
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL WHERE material_code=?", f.product());
     assertThatThrownBy(() -> adjustment(context)).hasMessageContaining("系数不一致");
     context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
     assertThatThrownBy(() -> adjustment(context)).hasMessageContaining("系数不一致");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "102,9.999999,TEN_THOUSAND_PIECES,9.99,,非标品,1.05",
+      "102,10,TEN_THOUSAND_PIECES,1,,标准品,1",
+      "102,99999,PIECES,6,,非标品,1.05",
+      "102,100000,PIECES,1,,标准品,1",
+      "102,6,TEN_THOUSAND_PIECES,6,,非标品,1.05",
+      "102,100000,UNKNOWN,6,,非标品,1.05",
+      "102,1,TEN_THOUSAND_PIECES,10,,标准品,1",
+      "101,1,TEN_THOUSAND_PIECES,1,,标准品,1",
+      "101,100,TEN_THOUSAND_PIECES,100,非标品,非标品,1.05",
+      "102,1,PIECES,1,标准品,标准品,1",
+      ",100000,PIECES,1,,标准品,1"})
+  void annualUsageAndForcedModelsHaveEqualSingleAndFrozenBatchResults(String raw, String volume, String unit,
+      String imported, String forced, String attr, String rate) {
+    var f = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=? WHERE material_code=?", raw, f.product());
+    jdbc.update("DELETE FROM lp_product_property_rule WHERE property_year=? AND business_unit_type='COMMERCIAL' AND product_attr='标准品'", year);
+    insert("lp_product_property_rule", Map.of("property_year",year, "product_attr","标准品",
+        "business_unit_type","COMMERCIAL","uplift_rate","0"));
+    insert("lp_product_property", Map.of("property_year",year, "business_unit_type","COMMERCIAL",
+        "product_code",f.product(), "product_attr","非标品", "estimated_annual_usage_wan",imported));
+    String model = f.product().toLowerCase(java.util.Locale.ROOT);
+    String key = com.sanhua.marketingcost.dto.CostRunFeeQuery.PropertyContext.modelKey(model);
+    if (forced != null) insert("lp_special_model_property", Map.of("business_unit_type","COMMERCIAL",
+        "product_model",model, "model_key",key, "product_attr",forced));
+    insert("lp_special_model_property", Map.of("business_unit_type","HOUSEHOLD",
+        "product_model",model, "model_key",key, "product_attr","标准品".equals(attr) ? "非标品" : "标准品"));
+    var requests = requests(f, 2);
+    try {
+      for (int i = 0; i < 2; i++) {
+        var ctx = requests.get(i).context();
+        var input = ctx.getQuotationInput();
+        var item = input.item();
+        item.setSunlModel(" " + model + " ");
+        item.setAnnualVolume(new BigDecimal(i == 0 ? volume : "1"));
+        ctx.setQuotationInput(new CostRunQuotationInput(input.form(), item));
+        insert("oa_form_item", Map.of("id",item.getId(),"annual_volume",item.getAnnualVolume()));
+        insert("lp_oa_form_item_extra_field", Map.of("oa_form_item_id",item.getId(),"field_code","ANNUAL_VOLUME_UNIT","field_value",unit));
+      }
+      var single = requests.stream().map(r -> adjustment(r.context())).toList();
+      assertThat(single.getFirst().getRate()).isEqualByComparingTo(rate);
+      assertThat(single.getFirst().getRemark()).contains("；属性=" + attr + "；",
+          forced != null ? "财务特殊型号" : raw == null ? "lp_product_property" : "U9料品档案");
+      if (forced != null) assertThat(single.getFirst().getRemark()).doesNotContain("年用量");
+      if ("102".equals(raw) && forced == null && new BigDecimal(imported).compareTo(BigDecimal.TEN) < 0)
+        assertThat(single.getLast().getRate()).isEqualByComparingTo("1.05");
+      var frozen = preparation.prepare(requests);
+      jdbc.update("UPDATE oa_form_item SET annual_volume=999999 WHERE id IN (1000,1001)");
+      jdbc.update("DELETE FROM lp_special_model_property WHERE model_key=?", key);
+      int before = statements();
+      for (int i = 0; i < requests.size(); i++) {
+        var ctx = requests.get(i).context();
+        ctx.setPreparedInputs(frozen.get(i));
+        var batch = adjustment(ctx);
+        assertThat(batch.getRemark()).isEqualTo(single.get(i).getRemark());
+        assertThat(batch.getRate()).isEqualByComparingTo(single.get(i).getRate());
+      }
+      assertThat(statements()).isEqualTo(before);
+    } finally {
+      jdbc.update("DELETE FROM lp_oa_form_item_extra_field WHERE oa_form_item_id IN (1000,1001)");
+      jdbc.update("DELETE FROM oa_form_item WHERE id IN (1000,1001)");
+    }
   }
 
   private static CostRunCostItemDto adjustment(CostRunContext context) {
@@ -153,7 +295,7 @@ class CostRunPublicInputPreparationIntegrationTest {
     context.setEffectiveTechnicalData(input);
     var single = calculate(context).stream().filter(row -> "ADJUSTED_MANUFACTURE_COST".equals(row.getCostCode())).findFirst().orElseThrow();
     assertThat(single.getRate()).isEqualByComparingTo("1.05");
-    preparation.prepare(List.of(request));
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
     var batched = calculate(context).stream().filter(row -> "ADJUSTED_MANUFACTURE_COST".equals(row.getCostCode())).findFirst().orElseThrow();
     assertThat(batched.getRate()).isEqualByComparingTo(single.getRate());
     assertThat(batched.getRemark()).isEqualTo(single.getRemark()).contains("非标品");
@@ -179,6 +321,18 @@ class CostRunPublicInputPreparationIntegrationTest {
     insert("lp_product_property_rule", Map.of("property_year",year,"product_attr","标准品","business_unit_type","COMMERCIAL","uplift_rate","0"));
     insert("lp_product_property_rule", Map.of("property_year",year,"product_attr","非标品","business_unit_type","COMMERCIAL","uplift_rate","0.05"));
     assertThatThrownBy(() -> calculate(context)).hasMessageContaining("请补录产品属性对照表");
+    String bare = fixture.product() + "-BARE";
+    insert("lp_material_master_raw", Map.of("material_code", bare, "organization_code", "COMMERCIAL",
+        "active_flag", 1, "main_category_code", "11", "material_model", model, "product_attr", "102"));
+    var u9 = adjustment(context);
+    assertThat(u9.getRate()).isEqualByComparingTo("1.05");
+    assertThat(u9.getRemark()).contains("U9料品档案", "属性匹配型号=" + model, "属性=非标品");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    int before = statements();
+    assertThat(adjustment(context).getRemark()).isEqualTo(u9.getRemark());
+    assertThat(statements()).isEqualTo(before);
+    context.setPreparedInputs(null);
+    jdbc.update("UPDATE lp_material_master_raw SET active_flag=0 WHERE material_code=?", bare);
     for (var values : List.of(Map.of("property_year",year,"business_unit_type","COMMERCIAL","product_code",model+"-1",
                                   "product_attr","标准品","product_model",model),
                               Map.of("property_year",year,"business_unit_type","COMMERCIAL","product_code",model+"-2",
@@ -205,8 +359,13 @@ class CostRunPublicInputPreparationIntegrationTest {
 
   @BeforeAll static void start() throws Exception {
     CostRunFeeSourcesIntegrationTest.start(); sql = CostRunFeeSourcesIntegrationTest.session;
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    jdbc.execute("CREATE TABLE IF NOT EXISTS oa_form_item (id BIGINT PRIMARY KEY, annual_volume DECIMAL(22,6))");
+    jdbc.execute("CREATE TABLE IF NOT EXISTS lp_oa_form_item_extra_field (oa_form_item_id BIGINT, field_code VARCHAR(64), field_value VARCHAR(255))");
+    var migration = new org.springframework.core.io.ClassPathResource("db/V427__special_model_product_property.sql");
+    jdbc.execute(migration.getContentAsString(java.nio.charset.StandardCharsets.UTF_8).split(";")[0]);
     year = Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
-    var cache = new CostRunCacheLookupServiceImpl(mapper(ManufactureRateMapper.class), mapper(ThreeExpenseRateMapper.class),
+    cache = new CostRunCacheLookupServiceImpl(mapper(ManufactureRateMapper.class), mapper(ThreeExpenseRateMapper.class),
         mapper(DepartmentFundRateMapper.class), mapper(OtherExpenseRateMapper.class), mapper(ProductPropertyMapper.class),
         mapper(ProductPropertyRuleMapper.class), mapper(ThreeExpenseDimensionMappingMapper.class));
     forms = mock(OaFormMapper.class); items = mock(OaFormItemMapper.class);
@@ -221,7 +380,7 @@ class CostRunPublicInputPreparationIntegrationTest {
     preparation = new CostRunPublicInputPreparation(costing, CostRunFeeSourcesIntegrationTest.reader,
         CostRunManufacturingSourcesIntegrationTest.reader, technical,
         new NetLossRateQuery(mapper(MaterialMasterRawMapper.class), mapper(QualityLossRateMapper.class),
-            mapper(BomRawHierarchyMapper.class)), unit -> year + "-10");
+            mapper(BomRawHierarchyMapper.class)), unit -> year + "-10", mapper(MaterialMasterRawMapper.class), cache);
   }
   @AfterAll static void stop() { CostRunFeeSourcesIntegrationTest.stop(); }
   @BeforeEach void resetProvider() { reset(technical); clearInvocations(forms, items); }
@@ -255,6 +414,79 @@ class CostRunPublicInputPreparationIntegrationTest {
     }
   }
 
+  @Test void preparedCompressorKeepsItsOwnRateAndSourceWhenDepartmentOemRateIsAbsent() {
+    var f = fixture();
+    var requests = requests(f, 2);
+    var selections = mock(QuoteItemOemStore.class);
+    when(selections.forItem(1000L)).thenReturn(new QuoteItemOem(true, false));
+    when(selections.forItem(1001L)).thenReturn(new QuoteItemOem(true, false));
+    when(selections.compressorRate(any(), argThat(item -> item.getId() == 1000L), eq(f.product())))
+        .thenReturn(new OemCompressorRates.Rate(88L, new BigDecimal("0.04"), 3));
+    org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", selections);
+    try {
+      var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+      jdbc.update("DELETE FROM lp_three_expense_rate WHERE applicant_department=?", f.product() + "0-直销");
+      jdbc.update("UPDATE lp_three_expense_rate SET oem_expense_rate=0.12 WHERE applicant_department=?",
+          f.product() + "1-直销");
+      var single = requests.stream().map(r -> calculate(r.context())).toList();
+      var prepared = preparation.prepare(requests);
+      doReturn(new OemCompressorRates.Rate(88L, BigDecimal.ZERO, 4))
+          .when(selections).compressorRate(any(), any(), any());
+      for (int i = 0; i < requests.size(); i++) {
+        var context = requests.get(i).context();
+        context.setPreparedInputs(prepared.get(i));
+        var rows = calculate(context);
+        assertThat(rows).usingRecursiveComparison().isEqualTo(single.get(i));
+        var sales = rows.stream().filter(r -> "SALES_EXP".equals(r.getCostCode())).findFirst().orElseThrow();
+        assertThat(sales.getRate()).isEqualByComparingTo(i == 0 ? "0.04" : "0.12");
+        assertThat(sales.getSourceTable()).isEqualTo(i == 0 ? "lp_oem_product_config" : "lp_three_expense_rate");
+        if (i == 0) {
+          assertThat(sales.getSourceId()).isEqualTo(88L);
+          assertThat(sales.getRemark()).contains("压缩机", "（OEM）");
+          assertThat(prepared.get(i).resolvedFacts().get("fees").toString()).doesNotContain("ThreeExpenseSelection");
+        }
+      }
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", null);
+    }
+  }
+
+  @Test void oemTakesTheSelectedDepartmentsColumnInSingleAndPreparedCalculations() {
+    var f = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    var requests = requests(f, 3);
+    var selections = mock(QuoteItemOemStore.class);
+    when(selections.forItem(1000L)).thenReturn(new QuoteItemOem(true, false));
+    when(selections.forItem(1001L)).thenReturn(new QuoteItemOem(true, false));
+    when(selections.forItem(1002L)).thenReturn(QuoteItemOem.ORDINARY);
+    org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", selections);
+    try {
+      for (int i = 0; i < 2; i++) {
+        jdbc.update("UPDATE lp_three_expense_rate SET oem_expense_rate=? WHERE applicant_department=?",
+            i == 0 ? "0.12" : "0", f.product() + i + "-直销");
+      }
+      var single = requests.stream().map(r -> calculate(r.context())).toList();
+      var prepared = preparation.prepare(requests);
+      jdbc.update("UPDATE lp_three_expense_rate SET oem_expense_rate=NULL WHERE applicant_department=?",
+          f.product() + "0-直销");
+      for (int i = 0; i < requests.size(); i++) {
+        var context = requests.get(i).context();
+        context.setPreparedInputs(prepared.get(i));
+        var rows = calculate(context);
+        assertThat(rows).usingRecursiveComparison().isEqualTo(single.get(i));
+        var sales = rows.stream().filter(r -> "SALES_EXP".equals(r.getCostCode())).findFirst().orElseThrow();
+        assertThat(sales.getRate()).isEqualByComparingTo(List.of("0.12", "0", "0.01").get(i));
+        if (i < 2) {
+          assertThat(sales.getSourceTable()).isEqualTo("lp_three_expense_rate");
+          assertThat(sales.getSourceId()).isEqualTo(jdbc.queryForObject(
+              "SELECT id FROM lp_three_expense_rate WHERE applicant_department=?", Long.class, f.product() + i + "-直销"));
+        }
+      }
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", null);
+    }
+  }
+
   @Test void differentCustomersKeepTheirOwnFeesWhileOriginalAlgorithmReadsNoLivePublicSources() {
     var fixture = fixture(); var requests = requests(fixture, 16);
     int before = statements();
@@ -285,6 +517,8 @@ class CostRunPublicInputPreparationIntegrationTest {
       }
     }
     assertThat(selectedRules).as("16 笔报价分属两套取费条件").hasSize(2);
+    assertThat(prepared.get(0).resolvedFacts()).as("同样业务条件下，报价行号不改变月度调价复用分组")
+        .isEqualTo(prepared.get(2).resolvedFacts());
     assertThat(amount(actual.get(0), "TOTAL")).isNotNull().isPositive();
     assertThat(amount(actual.get(0), "MGMT_EXP")).isNotEqualByComparingTo(amount(actual.get(1), "MGMT_EXP"));
     assertThat(batchSql).isPositive().isLessThan(serialSql / 4);
@@ -396,8 +630,9 @@ class CostRunPublicInputPreparationIntegrationTest {
   private static Fixture fixture() {
     String product = "BATCH-" + UUID.randomUUID(), division = "DIV-" + UUID.randomUUID();
     insert("lp_material_master_raw", Map.of("material_code", product, "organization_code", "COMMERCIAL", "active_flag", 1,
-        "main_category_code", "11", "production_division", division, "material_model", "M1", "material_name", "测试成品", "product_attr", product));
-    insert("lp_product_property_rule", Map.of("property_year", year, "product_attr", product, "business_unit_type", "COMMERCIAL", "uplift_rate", "0.05"));
+        "main_category_code", "11", "production_division", division, "material_model", product, "material_name", "测试成品", "product_attr", "102"));
+    CostRunFeeSourcesIntegrationTest.jdbc.update("DELETE FROM lp_product_property_rule WHERE property_year=? AND business_unit_type='COMMERCIAL' AND product_attr='非标品'", year);
+    insert("lp_product_property_rule", Map.of("property_year", year, "product_attr", "非标品", "business_unit_type", "COMMERCIAL", "uplift_rate", "0.05"));
     insert("lp_quality_loss_rate", Map.of("rate_year", year, "bare_product_code", product, "business_unit_type", "COMMERCIAL", "loss_rate", "0.01"));
     insert("lp_manufacture_rate", Map.of("rate_year", year, "match_level", "DIVISION", "match_key", division, "business_unit_type", "COMMERCIAL", "fee_rate", "0.15"));
     for (String subject : List.of("大修费用", "工装零星费用", "水电费用")) insert("lp_department_fund_rate", Map.of(
@@ -423,7 +658,7 @@ class CostRunPublicInputPreparationIntegrationTest {
       form.setProcessCode("FI-SC-006"); form.setBusinessUnitType("COMMERCIAL"); form.setSourceBusinessDivision(fixture.division());
       form.setApplicantDept(fixture.product() + i % 2); form.setAccountingPeriodMonth(year + "-10"); form.setCustomer("C" + i);
       var item = new OaFormItem(); item.setId(1000L + i); item.setOaFormId(form.getId()); item.setMaterialNo(fixture.product());
-      item.setBusinessUnitType("COMMERCIAL"); item.setSunlModel("M1");
+      item.setBusinessUnitType("COMMERCIAL"); item.setSunlModel(fixture.product());
       var context = CostRunContext.monthlyReprice(year + "-10", "MRP1130-batch", "COMMERCIAL", form.getOaNo(), item.getId(),
           fixture.product(), null, form.getCustomer(), "object-" + i);
       context.setMaterialOrganizationCode("COMMERCIAL"); context.setPriceOrgCode("210");

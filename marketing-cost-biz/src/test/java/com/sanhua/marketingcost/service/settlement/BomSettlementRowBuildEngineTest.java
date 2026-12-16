@@ -586,10 +586,14 @@ class BomSettlementRowBuildEngineTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"制造件", "委外加工件"})
-  void explicitDrawingRecoveryUsesOnlyItsOwnOccurrenceWithoutCmsByproductRules(String shape) {
+  @org.junit.jupiter.params.provider.CsvSource({
+      "制造件,40,TECH_SUPPLY:40", "委外加工件,9999,TECH_SUPPLY:9999",
+      "制造件,10000,TS:7ps", "委外加工件,9223372036854775807,TS:1y2p0ij32e8e7"
+  })
+  void explicitDrawingRecoveryUsesOnlyItsOwnOccurrenceWithoutCmsByproductRules(
+      String shape, long versionId, String storedVersion) {
     var scoped = new BomSettlementByproduct(90L, "MAKE", "SCRAP", "铜屑", "回收铜屑",
-        new BigDecimal("0.002"), "KG", "主制造", "TECH_SUPPLY:40",
+        new BigDecimal("0.002"), "KG", "主制造", "TECH_SUPPLY:" + versionId,
         LocalDate.of(2026, 1, 1), null, "COMMERCIAL", "/P/A/");
     var result = engine.build(byproductRequest(List.of(
         node("P", "P", null, 0, "/P/", 0, "组件", null),
@@ -603,6 +607,7 @@ class BomSettlementRowBuildEngineTest {
           assertThat(row.getPath()).startsWith("/P/A/"); assertThat(row.getUnit()).isEqualTo("KG");
           assertThat(row.getQtyPerParent()).isEqualByComparingTo("-0.002");
           assertThat(row.getMaterialSpec()).isEqualTo("回收铜屑");
+          assertThat(row.getBomVersion()).isEqualTo(storedVersion).hasSizeLessThanOrEqualTo(16);
         });
   }
 

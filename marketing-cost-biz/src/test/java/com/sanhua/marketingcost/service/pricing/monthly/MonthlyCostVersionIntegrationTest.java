@@ -145,6 +145,10 @@ class MonthlyCostVersionIntegrationTest {
     row.setPriceOrgCode("210");row.setItemType("NORMAL");row.setStatus("READY");row.setCurrentFlag(1);row.setSettlementKey(path);row.setBusinessUnitType("COMMERCIAL");prepareMapper.insert(row);return row.getId();
   }
   static Fixture fixture(String q,String copper,boolean fees) throws Exception {
+    return fixture(q, copper, fees, com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.copperAndZinc(d(copper), null));
+  }
+  static Fixture fixture(String q, String copper, boolean fees,
+      com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices customer) throws Exception {
     int n=fixtureNumber.incrementAndGet();String month=YearMonth.of(2030,1).plusMonths(n).toString();String code=code(),hh=code();
     publication("COMMERCIAL",month,"210");var linked=rule(code,"COMMERCIAL",month,"210","S1","[cu]",false);publish("COMMERCIAL","210");household(hh,"20.9853");
     var normal=request(code,"COMMERCIAL",month,"210",NonCuConditions.empty());var h=request(hh,"COMMERCIAL",month,"210",NonCuConditions.empty());
@@ -153,7 +157,7 @@ class MonthlyCostVersionIntegrationTest {
     var adopted=operation.adopt(context,new MonthlyAdoptionPlan(selected,List.of(new MonthlyAdoptionPlan.Use("root/CU",normal,BigDecimal.ONE),new MonthlyAdoptionPlan.Use("root/HH",h,d(q))),Set.of("root/HH/included"))).plan();
     var version=versionService.createRunning(context.oaNo(),1L,"TOP",month,month,"FIN-"+n,"COMMERCIAL");
     version.setFinancePricePrepareNo("FIN-"+n);version.setOaPricePrepareNo("OA-"+n);versionMapper.updateById(version);
-    var pairs=MonthlyScenarioTestSupport.create(null).calculate(adopted.selections(),d(copper));
+    var pairs=MonthlyScenarioTestSupport.create(null).calculateMaterials(adopted.selections(),customer,Map.of());
     var bindings=new HashMap<String,PreparationBinding>();
     for(var use:adopted.uses()){
       var pair=pairs.get(adopted.selections().get(use.request()).monthlyPriceId());

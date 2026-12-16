@@ -6,7 +6,12 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.sanhua.marketingcost.entity.system.SysOperationLog;
 import com.sanhua.marketingcost.mapper.SysOperationLogMapper;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.SysOperationLogService;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
+import java.time.ZoneOffset;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -19,6 +24,8 @@ import java.util.List;
  */
 @Service
 public class SysOperationLogServiceImpl implements SysOperationLogService {
+    @Autowired(required = false)
+    private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
 
     private final SysOperationLogMapper operationLogMapper;
 
@@ -49,20 +56,43 @@ public class SysOperationLogServiceImpl implements SysOperationLogService {
         if (StringUtils.hasText(businessUnitType)) {
             wrapper.eq(SysOperationLog::getBusinessUnitType, businessUnitType);
         }
-        if (beginTime != null) {
-            wrapper.ge(SysOperationLog::getOperTime, beginTime);
+        // 先按同一口径过滤，再分页。切换后所有新行的本地时间都晚于历史 UTC 行。
+        LocalDateTime cutoff = businessTimes.utcBefore();
+        if (cutoff == null) {
+            wrapper.ge(beginTime != null, SysOperationLog::getOperTime, beginTime);
+            wrapper.le(endTime != null, SysOperationLog::getOperTime, endTime);
+        } else if (beginTime != null || endTime != null) {
+            wrapper.and(range -> range
+                .nested(old -> old.lt(SysOperationLog::getOperTime, cutoff)
+                    .ge(beginTime != null, SysOperationLog::getOperTime, asUtc(beginTime))
+                    .le(endTime != null, SysOperationLog::getOperTime, asUtc(endTime)))
+                .or(current -> current.ge(SysOperationLog::getOperTime, cutoff)
+                    .ge(beginTime != null, SysOperationLog::getOperTime, beginTime)
+                    .le(endTime != null, SysOperationLog::getOperTime, endTime)));
         }
-        if (endTime != null) {
-            wrapper.le(SysOperationLog::getOperTime, endTime);
-        }
-        // 列表默认按操作时间倒序：最新的在前
-        wrapper.orderByDesc(SysOperationLog::getOperTime);
-        return operationLogMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        wrapper.orderByDesc(SysOperationLog::getOperTime).orderByDesc(SysOperationLog::getOperId);
+        IPage<SysOperationLog> page = operationLogMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        return page.convert(this::forDisplay);
     }
 
     @Override
     public SysOperationLog getById(Long operId) {
-        return operationLogMapper.selectById(operId);
+        return forDisplay(operationLogMapper.selectById(operId));
+    }
+
+    private LocalDateTime asUtc(LocalDateTime beijingTime) {
+        return beijingTime == null ? null : beijingTime.atZone(CostPricingPeriodUtils.BUSINESS_ZONE)
+                .withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+    }
+
+    private SysOperationLog forDisplay(SysOperationLog row) {
+        if (row == null || businessTimes.utcBefore() == null) return row;
+        SysOperationLog copy = new SysOperationLog();
+        BeanUtils.copyProperties(row, copy);
+        copy.setOperTime(businessTimes.fromOldJvm(row.getOperTime()));
+        copy.setCreatedAt(businessTimes.fromOldJvm(row.getCreatedAt()));
+        copy.setUpdatedAt(businessTimes.fromOldJvm(row.getUpdatedAt()));
+        return copy;
     }
 
     @Override

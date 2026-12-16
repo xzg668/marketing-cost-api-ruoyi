@@ -21,6 +21,29 @@ class MonthlyPreparationFinanceProjectionTest {
   final MonthlyPreparationEvidence evidence = new MonthlyPreparationEvidence(codec);
   final MonthlyPreparationFinanceProjection projection = new MonthlyPreparationFinanceProjection(json, codec);
 
+  @Test void onlyUnsavedTrialRowsMayUseAMonthlySelectionWithoutAnAdoptedId() {
+    var row = direct(false);
+    assertThatThrownBy(() -> projection.preview(row)).isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("尚未保存");
+    var captured = codec.decode(row.getInputSnapshotJson(), MonthlyPreparationPrice.class);
+    var selection = new Selection(null, captured.selection().applicability(), captured.selection().fact());
+    var request = captured.request();
+    var uses = inputs("P/NORMAL", Map.of(request, selection), List.of(new Use("P/NORMAL", request, d("2.5"))));
+    row.setInputSnapshotJson(codec.encode(MonthlyPreparationPrice.of(
+        new QuotationPriceSession.Value(request, selection, d("10"), d("12")), "P/NORMAL", d("2.5")).withInputs(uses)));
+    row.setId(null);
+    row.setMonthlyPriceId(null);
+    row.setResultRefId(null);
+    row.setMonthlyPricingType(null);
+    assertThat(projection.preview(row).getAmount()).isEqualByComparingTo("25");
+    assertThat(row.getAmount()).isEqualByComparingTo("30");
+    assertThatThrownBy(() -> projection.project(row)).isInstanceOf(IllegalArgumentException.class);
+    row.setMonthlyPricingType(selection.fact().type().name());
+    assertThatThrownBy(() -> projection.project(row)).hasMessageContaining("已采用月价");
+    row.setMonthlyPriceId(999L);
+    assertThatThrownBy(() -> projection.preview(row)).hasMessageContaining("月价引用");
+  }
+
   @Test void compactMonthlyScrapStillIdentifiesItsSavedScrapSource() {
     var row = direct(false);
     var original = codec.decode(row.getInputSnapshotJson(), MonthlyPreparationPrice.class);

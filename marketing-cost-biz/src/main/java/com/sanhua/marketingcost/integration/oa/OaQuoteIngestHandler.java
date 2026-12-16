@@ -128,7 +128,7 @@ public class OaQuoteIngestHandler {
   }
 
   private JsonNode fields(JsonNode row) {
-    return row.has("fields") ? row.path("fields") : row.path("plpmxb");
+    return row.path(OaQuotationRequestMapper.detailFieldsKey(row));
   }
 
   private OaIntegrationException quotationNumberOwned() {

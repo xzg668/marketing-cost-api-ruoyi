@@ -5,6 +5,9 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskPublishReques
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskPublishResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataWorkbenchPageResponse;
+import com.sanhua.marketingcost.entity.QuoteTechTask;
+import java.util.List;
+import java.util.Map;
 
 public interface TechnicalDataTaskApplicationService {
   void requestProductFees(JjbVersionAccess.Owned owned, String month, TechnicalDataActor actor);
@@ -13,6 +16,10 @@ public interface TechnicalDataTaskApplicationService {
 
   TechnicalDataTaskPublishResponse publish(
       TechnicalDataTaskPublishRequest request, TechnicalDataActor actor);
+
+  List<QuoteTechTask> prepareReturnProducts(
+      long formId, String month, long assigneeId, String requestId,
+      Map<Long, String> checks, TechnicalDataActor actor);
 
   TechnicalDataWorkbenchPageResponse workbench(
       int current,

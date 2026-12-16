@@ -12,14 +12,17 @@ import org.springframework.transaction.annotation.Transactional;
 public class TechnicalDataGapStatusQuery {
   public record Status(long taskId, long oaFormItemId, String accountingMonth, String status,
       List<String> requiredModules, List<String> pendingModules,
-      List<String> resolvedPriceGapKeys, Integer remainingPriceGapCount) {}
+      List<String> resolvedPriceGapKeys, Integer remainingPriceGapCount, String pendingAction) {}
 
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance supplyAcceptance;
 
-  public TechnicalDataGapStatusQuery(JdbcTemplate jdbc, ObjectMapper json) {
+  private final TechnicalModuleAcceptance approval;
+
+  public TechnicalDataGapStatusQuery(JdbcTemplate jdbc, ObjectMapper json, TechnicalModuleAcceptance approval) {
+    this.approval = approval;
     this.jdbc = jdbc;
     this.json = json;
   }
@@ -33,7 +36,7 @@ public class TechnicalDataGapStatusQuery {
           COALESCE(s.source_form_version,0)=COALESCE(d.source_version,0) current_form,
           CASE WHEN m.module_type='MANUFACTURING' AND JSON_LENGTH(JSON_EXTRACT(v.manufacturing_json,'$.supplies'))>0
             THEN COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(v.manufacturing_json,'$.evidence.drawingSourceVersionId')) AS UNSIGNED),0) END drawing_supply_id,
-          (t.source_system='QUOTE_ADMIN_DIRECT' AND t.task_status='SUBMITTED' AND t.assignee_user_id>0
+          (t.source_system='QUOTE_ADMIN_DIRECT' AND t.task_status IN ('SUBMITTED','IN_PROGRESS','PENDING') AND t.assignee_user_id>0
             AND t.oa_flow_id IS NULL AND t.oa_dispatch_message_id IS NULL AND COALESCE(t.oa_assignment_version,0)=0
             AND t.external_task_id IS NULL AND t.external_task_status IS NULL AND p.effective_version_id IS NOT NULL
             OR (%3$s) AND p.effective_version_id IS NOT NULL) admin_direct,
@@ -59,10 +62,33 @@ public class TechnicalDataGapStatusQuery {
             TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL), formId, itemId, itemId, month);
     Map<Long, List<Map<String, Object>>> products = new LinkedHashMap<>();
     for (var row : rows) products.computeIfAbsent(number(row, "task_id"), ignored -> new ArrayList<>()).add(row);
-    return products.values().stream().map(this::status).toList();
+    var waiting = products.isEmpty() ? Set.<Long>of() : approval.awaitingApproval(formId, itemId);
+    return products.values().stream().map(group ->
+        status(group, waiting.contains(number(group.getFirst(), "oa_form_item_id")))).toList();
   }
 
-  private Status status(List<Map<String, Object>> rows) {
+  /** 已有有效提交后才可能新增空板块。分派、退回、草稿和未确认的 OA 发送不在自动复查范围内。 */
+  public boolean onlyUntouchedAdditions(Status status) {
+    if (!"PENDING".equals(status.status()) || status.pendingModules().isEmpty()
+        || status.requiredModules().size() == status.pendingModules().size()) return false;
+    var empty = jdbc.queryForList("""
+        SELECT m.module_type
+          FROM lp_quote_tech_task t
+          JOIN lp_quote_tech_product p ON p.task_id=t.id AND p.active_flag=1
+          JOIN lp_quote_tech_module m ON m.product_id=p.id AND m.required_flag=1
+         WHERE t.id=? AND t.active_flag=1 AND t.task_status='PENDING'
+           AND p.product_status IN ('SUBMITTED','APPROVED') AND p.effective_version_id IS NOT NULL
+           AND m.module_status='PENDING' AND m.assignee_user_id IS NULL AND m.current_version_id IS NULL
+           AND ((t.external_task_status='PUBLISHED' AND m.oa_edit_allowed=0)
+                OR (t.source_system='QUOTE_ADMIN_DIRECT' AND t.oa_flow_id IS NULL AND t.external_task_status IS NULL))
+           AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_oa_recipient r
+               WHERE r.task_id=t.id AND r.active_flag=1
+                 AND (r.todo_status NOT IN ('SUBMITTED','DONE') OR r.latest_submission_id IS NULL))
+        """, String.class, status.taskId());
+    return empty.containsAll(status.pendingModules());
+  }
+
+  private Status status(List<Map<String, Object>> rows, boolean waitingForApproval) {
     var first = rows.getFirst();
     boolean returned = rows.stream().anyMatch(row -> "RETURNED".equals(row.get("module_status"))
         || "RETURNED".equals(row.get("product_status")) || "RETURNED".equals(row.get("submission_status"))
@@ -74,11 +100,12 @@ public class TechnicalDataGapStatusQuery {
     var declaration = rows.stream().filter(row -> row.get("drawing_supply_id") != null).findFirst();
     String acceptance = declaration.map(row -> supplyAcceptance.status(number(first,"oa_form_item_id"),
         text(first,"accounting_month"), number(row,"drawing_supply_id"))).orElse(null);
-    boolean drawingPending = declaration.isPresent() && !"ACCEPTED".equals(acceptance);
+    boolean awaiting = waitingForApproval || "WAIT_APPROVAL".equals(acceptance);
+    boolean drawingPending = awaiting || declaration.isPresent() && !"ACCEPTED".equals(acceptance);
     var pending = returned || drawingPending ? required : rows.stream().filter(row -> !submitted(row))
         .map(row -> text(row, "module_type")).distinct()
         .sorted(Comparator.comparingInt(TechnicalDataModuleType::orderOf)).toList();
-    String status = returned ? "RETURNED" : pending.isEmpty() ? "SUBMITTED" : "WAIT_APPROVAL".equals(acceptance) ? "WAIT_APPROVAL" : "PENDING";
+    String status = returned ? "RETURNED" : pending.isEmpty() ? "SUBMITTED" : awaiting ? "WAIT_APPROVAL" : "PENDING";
     var prices = rows.stream().filter(row -> "PRICE".equals(row.get("module_type"))).findFirst().orElse(null);
     List<String> resolved = new ArrayList<>();
     Integer remaining = null;
@@ -107,8 +134,14 @@ public class TechnicalDataGapStatusQuery {
         }
       }
     }
+    String action = null;
+    if (adminDirect(first) && !pending.isEmpty() && Set.of("IN_PROGRESS", "PENDING").contains(text(first,"task_status"))) {
+      String labels = pending.stream().map(type -> TechnicalDataModuleType.valueOf(type).displayName())
+          .collect(java.util.stream.Collectors.joining("、"));
+      action = labels + "待确认，请原管理员进入“技术补录”，点击“补录新增项”";
+    }
     return new Status(number(first, "task_id"), number(first, "oa_form_item_id"),
-        text(first, "accounting_month"), status, required, pending, List.copyOf(resolved), remaining);
+        text(first, "accounting_month"), status, required, pending, List.copyOf(resolved), remaining, action);
   }
 
   private boolean submitted(Map<String, Object> row) {

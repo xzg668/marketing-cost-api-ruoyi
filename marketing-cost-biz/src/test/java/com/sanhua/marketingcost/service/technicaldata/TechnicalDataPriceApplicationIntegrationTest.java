@@ -472,7 +472,8 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   }
   private Long product(long assignee,String name,String month) {
     var key = "TW15-" + UUID.randomUUID();
-    var task = new QuoteTechTask(); task.setTaskNo(key); task.setOaFormId(10L); task.setOaFormItemId(System.nanoTime());
+    // 此夹具不绑定 OA 流程。固定使用 10 会命中前一组流程测试的真实待办。
+    var task = new QuoteTechTask(); task.setTaskNo(key); task.setOaFormId(System.nanoTime()); task.setOaFormItemId(System.nanoTime());
     task.setOaNo(key); task.setAccountingMonth(month); task.setBusinessUnitType("COMMERCIAL"); task.setApplicableOrgCode("210");
     task.setAssigneeUserId(assignee); task.setAssigneeName(name); var taskId = persistence.createTask(task).getId();
     var product = new QuoteTechProduct(); product.setTaskId(taskId); product.setOaFormItemId(task.getOaFormItemId()); product.setQuoteNo(key);

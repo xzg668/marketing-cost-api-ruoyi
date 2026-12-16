@@ -26,13 +26,18 @@ public class TechnicalBomApplicationService {
   private final TechnicalBomReferenceQuery references;
   private final TechnicalBomValidation validation;
   private final TechnicalBomWorkbook workbooks;
+  private final TechnicalBomManufacturing manufacturing;
+  private final TechnicalBomUploadResolver uploads;
   private final TechnicalDataAttachmentLifecycle files;
   private final OaMessageCodec json;
   public TechnicalBomApplicationService(QuoteTechnicalDataRepository repository, TechnicalDataTaskRepository tasks,
       TechnicalDataReadPolicy reads, TechnicalDataSharedModules shared, TechnicalDataVersionContentCodec content,
       TechnicalDataSourceSnapshotFactory snapshots, TechnicalBomContextQuery contexts, TechnicalBomAbsenceQuery absence,
       TechnicalBomReferenceQuery references, TechnicalBomValidation validation, TechnicalBomWorkbook workbooks,
-      TechnicalDataAttachmentLifecycle files, OaMessageCodec json, TechnicalBomModuleCoverage coverage) {
+      TechnicalDataAttachmentLifecycle files, OaMessageCodec json, TechnicalBomModuleCoverage coverage,
+      TechnicalBomUploadResolver uploads, TechnicalBomManufacturing manufacturing) {
+    this.manufacturing = manufacturing;
+    this.uploads = uploads;
     this.coverage = coverage;
     this.repository=repository; this.tasks=tasks; this.reads=reads; this.shared=shared; this.content=content;
     this.snapshots=snapshots; this.contexts=contexts; this.absence=absence; this.references=references;
@@ -131,6 +136,10 @@ public class TechnicalBomApplicationService {
     return referenceTemplate(contexts.read(scope.task(),scope.product()), exampleCode);
   }
   private TechnicalDataAttachmentStore.StoredFile referenceTemplate(TechnicalBomContextQuery.Target target, String code) {
+    if (TechnicalBomRows.blank(code)) {
+      var bytes = workbooks.blankTemplate();
+      return new TechnicalDataAttachmentStore.StoredFile("BOM填写模板.xlsx", TechnicalDataAttachmentStore.sha256(bytes), bytes);
+    }
     var source=references.read(target.context(),code);
     return new TechnicalDataAttachmentStore.StoredFile("BOM填写模板.xlsx",source.evidence().fingerprint(),workbooks.template(source.product(),source.rows(),source.evidence()));
   }
@@ -145,9 +154,9 @@ public class TechnicalBomApplicationService {
   }
   private Preview checkedUpload(TechnicalBomContextQuery.Target target, String fileName, byte[] bytes) {
     var parsed=workbooks.parse(fileName,bytes);
-    var issues=new ArrayList<>(parsed.issues());
-    if(issues.isEmpty()) issues.addAll(validation.validate(target.context(),target.product(),parsed.product(),parsed.rows(),Map.of()).issues());
-    return new Preview(parsed.product(),parsed.rows(),null,null,List.copyOf(issues));
+    if (!parsed.issues().isEmpty()) return new Preview(target.product(), parsed.rows(), null, null, parsed.issues());
+    var nodes = uploads.resolve(target.context(), parsed.rows(), Map.of());
+    return new Preview(target.product(), nodes.stream().map(TechnicalBomContent.Node::input).toList(), null, null, List.of());
   }
   @Transactional(readOnly=true)
   public TechnicalDataAttachmentStore.StoredFile file(Long productId,Long versionId,TechnicalDataActor actor) {
@@ -166,16 +175,21 @@ public class TechnicalBomApplicationService {
     var draft=draft(scope.product(),actor,now);
     if(content.drawingBom(draft)!=null) throw invalid("当前草稿已有图库明细，不能用完整技术BOM覆盖图库来源");
     var previous = content.technicalBom(draft);
+    bom = manufacturing.attach(scope.task(), scope.product(), draft.getId(), target.context(), bom, previous, request.getMaterials());
     if (previous != null && content.sameSourceEvidence(previous.inputBasis(), bom.inputBasis())) bom = previous;
     draft.setTechnicalBomJson(content.technicalBomJson(bom)); draft.setUpdatedBy(actor.userId());
     if(repository.updateDraftVersion(draft,draft.getRowVersion(),now)!=1) throw conflict("BOM草稿已变化，请刷新后保存");
-    var module=scope.module(); module.setEntryMode(bom.entryMode()); module.setCurrentVersionId(draft.getId()); module.setModuleStatus("READY");
+    var module=scope.module(); module.setEntryMode(bom.entryMode()); module.setCurrentVersionId(draft.getId()); module.setModuleStatus(bom.ready() ? "READY" : "EDITING");
     module.setReferenceSourceType("TECH_"+bom.entryMode()); module.setReferenceSourceId(bom.reference()!=null?bom.reference().productCode():bom.upload().sha256());
     module.setReferenceSourceVersion(bom.reference()!=null?String.join(",",bom.reference().versions()):bom.upload().sha256());
     module.setReferenceFingerprint(json.dataFingerprint(bom.inputBasis())); module.setReferenceSnapshotJson(content.technicalBomJson(bom)); module.setReferencedAt(now);
-    module.setLastValidationCode("TECH_BOM_VERIFIED"); module.setLastValidationMessage("完整BOM已校验保存，按原流程提交后用于核算");
+    module.setLastValidationCode(bom.ready() ? "TECH_BOM_VERIFIED" : "TECH_BOM_INCOMPLETE");
+    module.setLastValidationMessage(bom.ready() ? "BOM 已保存" : "BOM 已保存，还有 " + bom.pendingMessages().size() + " 个零件待处理");
     if(repository.updateModule(module,module.getRowVersion(),now)!=1) throw conflict("BOM模块已变化，请刷新后保存");
     coverage.saved(draft, bom, now);
+    if (previous != null && previous.upload() != null
+        && (bom.upload() == null || !Objects.equals(previous.upload().sha256(), bom.upload().sha256())))
+      files.retireAfterCommit(productId, previous.upload().sha256(), actor.userId());
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
     if(repository.updateProductPointers(scope.product(),request.getExpectedVersion(),now)!=1) throw conflict("产品资料已变化，请刷新后保存");
     repository.markTaskInProgress(scope.task().getId(),actor.userId(),now);
@@ -187,22 +201,28 @@ public class TechnicalBomApplicationService {
 
   private TechnicalBomContent prepare(Long productId, TechnicalBomContextQuery.Target target,
       TechnicalBomAbsenceQuery.Result missing, TechnicalBomSaveRequest request, TechnicalBomReferenceQuery.Result currentReference) {
-    TechnicalBomRows.Product product; List<TechnicalBomRows.Row> rows; TechnicalBomContent.Reference reference=null;
-    TechnicalBomContent.Upload upload=null; Map<String,TechnicalBomContent.ReferenceLine> lines=Map.of();
+    var product = target.product();
+    List<TechnicalBomContent.Node> nodes;
+    TechnicalBomContent.Reference reference = null;
+    TechnicalBomContent.Upload upload = null;
     if("REFERENCE".equals(request.getEntryMode())) {
       var input = currentReference == null ? referenceInput(target, request, false)
           : referenceRows(target, request, false, currentReference);
-      rows=input.rows(); product=target.product(); reference=input.reference(); lines=input.lines();
+      if (request.getSelections() != null) throw invalid("参考 BOM 请使用换件操作");
+      reference = input.reference();
+      var checked = validation.validate(target.context(), product, product, input.rows(), input.lines(), true);
+      requireValid(checked.issues());
+      nodes = checked.nodes();
     } else {
       if(request.getReferenceCode()!=null||request.getReferenceFingerprint()!=null||request.getQuantities()!=null||request.getReplacements()!=null) throw invalid("上传BOM请修改原表后重新上传，不接受客户端改写解析行");
       var stored=files.read(productId,request.getFileSha256()); var parsed=workbooks.parse(stored.fileName(),stored.bytes());
-      requireValid(parsed.issues()); product=parsed.product(); rows=parsed.rows();
+      requireValid(parsed.issues());
+      nodes = uploads.resolve(target.context(), parsed.rows(), request.getSelections());
       upload=new TechnicalBomContent.Upload(stored.fileName(),stored.sha256(),stored.bytes().length,TechnicalBomWorkbook.ENTRY);
     }
-    var checked=validation.validate(target.context(),target.product(),product,rows,lines,reference!=null); requireValid(checked.issues());
     var c=target.context();
-    return new TechnicalBomContent(1,request.getEntryMode(),new TechnicalBomContent.Scope(c.oaFormItemId(),c.oaNo(),c.accountingMonth(),c.businessUnitType(),
-        c.priceOrgCode(),c.materialOrganizationCode(),c.productCode()),product,checked.nodes(),reference,upload,missing.evidence(),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),request.getReplacements());
+    return new TechnicalBomContent(2,request.getEntryMode(),new TechnicalBomContent.Scope(c.oaFormItemId(),c.oaNo(),c.accountingMonth(),c.businessUnitType(),
+        c.priceOrgCode(),c.materialOrganizationCode(),c.productCode()),product,nodes,reference,upload,missing.evidence(),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),request.getReplacements());
   }
   record ReferenceInput(List<TechnicalBomRows.Row> rows, TechnicalBomContent.Reference reference,
       Map<String,TechnicalBomContent.ReferenceLine> lines) {}
@@ -274,15 +294,22 @@ public class TechnicalBomApplicationService {
   }
   public List<String> validateCurrent(QuoteTechProduct product,QuoteTechDataVersion version) {
     var bom=content.technicalBom(version); if(bom==null) return List.of("尚未保存完整BOM");
+    if (!bom.ready()) return bom.pendingMessages();
     try {
-      var target=contexts.read(repository.findTask(product.getTaskId()).orElseThrow(),product);
+      var task = repository.findTask(product.getTaskId()).orElseThrow();
+      var target=contexts.read(task,product);
       var missing=requireAbsent(target.context());
       var request=new TechnicalBomSaveRequest(); request.setEntryMode(bom.entryMode());
       TechnicalBomReferenceQuery.Result reference = null;
       if(bom.reference()!=null) { reference = references.read(target.context(), bom.reference().productCode());
-        var quantities=new LinkedHashMap<String,BigDecimal>(); bom.nodes().forEach(row->quantities.put(row.input().hierarchy(),row.input().quantity())); request.setQuantities(quantities); request.setReplacements(bom.replacements()); }
-      if(bom.upload()!=null) request.setFileSha256(bom.upload().sha256());
+        var quantities=new LinkedHashMap<String,BigDecimal>(); bom.sourceNodes().forEach(row->quantities.put(row.input().hierarchy(),row.input().quantity())); request.setQuantities(quantities); request.setReplacements(bom.replacements()); }
+      if (bom.upload() != null) {
+        request.setFileSha256(bom.upload().sha256());
+        request.setSelections(bom.selections());
+      }
       var current=prepare(product.getId(),target,missing,request,reference);
+      current = manufacturing.attach(task, product, version.getId(), target.context(), current, bom, null);
+      if (!current.ready()) return current.pendingMessages();
       var savedNodes = reference == null ? bom.nodes() : referenceBusinessNodes(bom.nodes());
       var currentNodes = reference == null ? current.nodes() : referenceBusinessNodes(current.nodes());
       if(!content.sameSourceEvidence(bom.scope(),current.scope())||!content.sameSourceEvidence(savedNodes,currentNodes)
@@ -301,7 +328,7 @@ public class TechnicalBomApplicationService {
       var relation = reference == null ? null : new TechnicalBomContent.ReferenceLine(null, null, reference.sourcePath(),
           null, null, null, reference.originalQuantityPerParent(), reference.priceOrgCode(), reference.materialOrgCode());
       return new TechnicalBomContent.Node(identity, node.resolvedMaterialCode(), node.categoryCode(), node.categoryName(),
-          node.costElementCode(), node.purchasingUnit(), node.quantityPerParent(), node.quantityPerTop(), relation);
+          node.costElementCode(), node.purchasingUnit(), node.quantityPerParent(), node.quantityPerTop(), relation, node.pending(), node.selection(), node.rawMaterial());
     }).toList();
   }
   private TechnicalBomAbsenceQuery.Result requireAbsent(QuoteBomReadContext context) {

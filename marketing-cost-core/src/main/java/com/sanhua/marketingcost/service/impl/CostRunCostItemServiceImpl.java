@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 
@@ -10,7 +11,10 @@ import com.sanhua.marketingcost.dto.CostRunContext;
 import com.sanhua.marketingcost.dto.CostRunFeeQuery;
 import com.sanhua.marketingcost.service.costing.CostRunPreparedInputs;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
-import com.sanhua.marketingcost.service.costing.OemProductConfigStore;
+import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
+import com.sanhua.marketingcost.service.costing.OemCompressorRates;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import com.sanhua.marketingcost.service.costing.ResolvedOrdinaryCost;
 import com.sanhua.marketingcost.service.costing.CmsCostCompositions;
 import com.sanhua.marketingcost.service.costing.CmsCompositionReader;
@@ -76,6 +80,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   private static final Logger log = LoggerFactory.getLogger(CostRunCostItemServiceImpl.class);
   private static final int AMOUNT_SCALE = 6;
 
+  private static final String COMPRESSOR_EXEMPT = "OEM 压缩机按整机取价，本项不计";
   private static final String DIRECT_LABOR = "DIRECT_LABOR";
   private static final String INDIRECT_LABOR = "INDIRECT_LABOR";
   private static final String CMS_SOURCE_EFFECTIVE = "CMS_EFFECTIVE";
@@ -95,6 +100,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   private static final String TOOLING_REPAIR = "TOOLING_REPAIR";
   private static final String WATER_POWER = "WATER_POWER";
   private static final String DEPT_OTHER = "DEPT_OTHER";
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.costing.CmsProductLookup cmsProducts;
   private static final String AUX_PREFIX = "AUX_";
   private static final String AUX_AMOUNT_MODE_DIRECT = "DIRECT";
   private static final BigDecimal DEFAULT_CMS_AUX_UPLIFT_RATE = new BigDecimal("1.05");
@@ -170,7 +177,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   @Autowired private CmsCompositionReader cmsCompositionReader;
   @Autowired(required=false) private com.sanhua.marketingcost.service.QuotationMaterialShapeInputs quoteShapeInputs;
   @Autowired(required=false) private com.sanhua.marketingcost.service.costing.CmsShapeCostAdjustment cmsShapeAdjustment;
-  @Autowired(required=false) private OemProductConfigStore oemProducts;
+  @Autowired private QuoteItemOemStore quoteItemOem;
 
   @Autowired
   public CostRunCostItemServiceImpl(
@@ -383,24 +390,17 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
 
   @Override
   public void requireQuoteOemRate(OaForm form, OaFormItem item, String productCode, String periodMonth) {
-    if (oemProducts == null) return;
+    if (quoteItemOem == null || !quoteItemOem.forItem(item.getId()).enabled()) return;
+    if (quoteItemOem.compressorRate(form, item, productCode) != null) return;
     var context = new CostRunContext();
     context.setPricingMonth(periodMonth);
     var sources = resolveCostSourceContext(form, List.of(item), productCode, context, null);
-    var option = oemProducts.quoteOption(item.getId(), sources.businessUnitType, productCode);
-    if (option.enabled() && option.rate() == null) {
-      requireOemSalesRate(findThreeExpenseRate(sources).rate(), productCode);
-    }
-  }
-
-  private BigDecimal requireOemSalesRate(ThreeExpenseRate threeExpenseRate, String productCode) {
-    BigDecimal rate = threeExpenseRate == null ? null : threeExpenseRate.getOemExpenseRate();
-    if (rate == null) throw new OemProductConfigStore.MissingRate(productCode);
-    return rate;
+    QuoteItemOem.requireSalesRate(findThreeExpenseRate(sources).rate(), productCode);
   }
 
   record InputDimensions(int year, String unit, String organization, String model,
-      String sourceDivision, String accountingMonth, ThreeExpenseMatchContext threeExpense) {}
+      String sourceDivision, String accountingMonth, ThreeExpenseMatchContext threeExpense,
+      CostRunFeeQuery.CompressorOemSelection oemSelection, OemCompressorRates.Rate compressorRate) {}
 
   InputDimensions inputDimensions(CostRunContext context) {
     var selected = Objects.requireNonNull(context.getQuotationInput(), "批量准备缺少选定OA资料");
@@ -408,8 +408,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     String organization = requiredMaterialOrganizationCode(context.getMaterialOrganizationCode());
     var resolved = resolveCostSourceContext(selected.form(), List.of(selected.item()),
         context.getProductCode(), context, organization);
+    context.setCmsProductCode(resolved.cmsProduct);
     return new InputDimensions(resolved.costYear, resolved.businessUnitType, organization,
-        resolved.productModel, resolved.sourceBusinessDivision, resolved.accountingPeriodMonth, resolved.threeExpenseMatchContext);
+        resolved.productModel, resolved.sourceBusinessDivision, resolved.accountingPeriodMonth,
+        resolved.threeExpenseMatchContext, resolved.oemSelection, resolved.compressorRate);
   }
 
   List<CostRunFeeQuery.Department> departmentRequests(String productCode, InputDimensions scope,
@@ -461,33 +463,45 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       List<CostRunPartItemDto> currentPartItems) {
     EffectiveTechnicalDataInput technicalData =
         costSourceContext == null ? null : costSourceContext.effectiveTechnicalData;
-    // 1) 先算人工 -> 部门经费。正式核算有成本年度时，工资金额只取 CMS 公共生效来源。
-    //    当前产品/月存在审核生效技术工资时，只读该版本；没有技术版本时才回退 CMS。
-    LaborCostResult laborResult = technicalData != null && technicalData.salaryRequired()
-        ? buildTechnicalLaborCostResult(technicalData)
-        : buildLaborCostResult(productCodeValue, materialCodes, costSourceContext);
+    boolean compressor = costSourceContext.compressorPurchase;
+    // 直接、辅助工资分别取数。财务确认的生效工资优先，技术补录只填仍然空缺的科目。
+    String laborProduct = firstText(costSourceContext.cmsProduct,productCodeValue);
+    var salaryCodes = CostRunManufacturingSources.selectedCodes(materialCodes,productCodeValue,laborProduct);
+    LaborCostResult laborResult = compressor ? new LaborCostResult()
+        : buildLaborCostResult(laborProduct, salaryCodes, costSourceContext);
+    if (compressor) {
+      laborResult.directRemark = laborResult.indirectRemark = COMPRESSOR_EXEMPT;
+    }
     if (financeWages != null && costSourceContext.costYear != null
-        && laborResult.missingDirectCodes.contains(productCodeValue)) {
-      var wage = financeWages.find(productCodeValue, costSourceContext.costYear);
+        && laborResult.missingDirectCodes.contains(laborProduct)) {
+      var wage = financeWages.find(laborProduct, costSourceContext.costYear);
       if (wage != null) {
         laborResult.financeWage = wage;
         laborResult.directTotal = laborResult.directTotal.add(wage.amountYuan());
-        laborResult.missingDirectCodes.remove(productCodeValue);
+        laborResult.missingDirectCodes.remove(laborProduct);
         laborResult.directRemark = "财务补录：" + wage.note();
         if (!laborResult.missingDirectCodes.isEmpty()) laborResult.directRemark += "；"
             + missingEffectiveRemark(costSourceContext.costYear, "直接人工工资", laborResult.missingDirectCodes);
       }
     }
+    if (technicalData != null && technicalData.salaryRequired()
+        && laborResult.missingDirectCodes.contains(laborProduct)) {
+      applyTechnicalWages(technicalData, laborProduct, laborResult);
+    }
     BigDecimal directTotal = laborResult.directTotal;
     BigDecimal indirectTotal = laborResult.indirectTotal;
 
-    DepartmentFeeResult feeResult =
-        calculateDepartmentFees(productCodeValue, directTotal.add(indirectTotal), costSourceContext);
+    DepartmentFeeResult feeResult = compressor ? DepartmentFeeResult.exempt()
+        : calculateDepartmentFees(productCodeValue, directTotal.add(indirectTotal), costSourceContext);
 
     // 2) 再算辅料
-    List<CostRunCostItemDto> auxItems = technicalData != null && technicalData.auxiliaryRequired()
+    var oemOption = costSourceContext.oemOption;
+    List<CostRunCostItemDto> auxItems = compressor || (oemOption.enabled() && !oemOption.auxiliaryRequired()) ? List.of()
+        : technicalData != null && technicalData.auxiliaryRequired()
         ? buildTechnicalAuxItems(technicalData)
-        : buildAuxItems(materialCodes, costSourceContext);
+        : buildAuxItems(CostRunManufacturingSources.selectedCodes(materialCodes, productCodeValue,
+            technicalData != null && technicalData.auxiliaryProductCode() != null
+                ? technicalData.auxiliaryProductCode() : costSourceContext.cmsProduct), costSourceContext);
     BigDecimal auxTotal = BigDecimal.ZERO;
     for (CostRunCostItemDto auxItem : auxItems) {
       if (auxItem.getAmount() != null) {
@@ -495,8 +509,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       }
     }
 
-    List<CostRunCostItemDto> otherExpenseItems = new ArrayList<>(buildOtherExpenseItems(productCodeValue, costSourceContext));
-    appendTechnicalProductFees(otherExpenseItems, technicalData);
+    List<CostRunCostItemDto> otherExpenseItems = new ArrayList<>();
+    if (!compressor) {
+      otherExpenseItems.addAll(buildOtherExpenseItems(productCodeValue, costSourceContext));
+      appendTechnicalProductFees(otherExpenseItems, technicalData);
+    }
     BigDecimal otherExpenseTotal = BigDecimal.ZERO;
     for (CostRunCostItemDto otherItem : otherExpenseItems) {
       if (otherItem.getAmount() != null) {
@@ -509,12 +526,13 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     //    包装组件已在部品取价阶段按子件汇总价 / 母件底数折算成父件金额；
     //    见机表只需对该包装父件金额乘 1.05。
     PartTotalSplit partSplit = splitPartAmount(oaNoValue, productCodeValue, currentPartItems);
-    BigDecimal partTotal = partSplit.nonPackageTotal();
-    boolean useTechnicalPackage = technicalData != null && technicalData.packageRequired();
-    BigDecimal rawPackageAmount = useTechnicalPackage
+    BigDecimal partTotal = compressor ? partSplit.nonPackageTotal().add(partSplit.packageTotal()) : partSplit.nonPackageTotal();
+    boolean useTechnicalPackage = !compressor && technicalData != null && technicalData.packageRequired();
+    BigDecimal rawPackageAmount = compressor ? BigDecimal.ZERO : useTechnicalPackage
         ? technicalData.packageTotalAmount()
         : partSplit.packageTotal();
-    var packageCalculation = useTechnicalPackage ? null
+    var packageCalculation = compressor ? new PackageBucket(BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ZERO)
+        : useTechnicalPackage ? null
         : packageBucket(oaNoValue, productCodeValue, currentPartItems, costSourceContext);
     BigDecimal packageBucketAmount = useTechnicalPackage
         ? technicalData.packageTotalAmount() : packageCalculation.amount();
@@ -535,10 +553,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
             .add(packageAmount)
             .setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
     // T10：把 5 处 rate 缺失原因带回，组装 buildItem 时塞 remark
-    RateLookup lossLookup = findLossRate(productCodeValue, costSourceContext, technicalData);
+    RateLookup lossLookup = compressor ? new RateLookup(BigDecimal.ZERO, COMPRESSOR_EXEMPT)
+        : findLossRate(productCodeValue, costSourceContext, technicalData);
     BigDecimal lossRate = lossLookup.rate();
     String lossRemark = lossLookup.remark();
-    var oemOption = costSourceContext.oemOption;
     boolean oem = oemOption.enabled();
     RateLookup manufactureLookup = oem ? new RateLookup(BigDecimal.ZERO, null)
         : findManufactureRate(productCodeValue, materialCodes, costSourceContext);
@@ -551,24 +569,13 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         lookupProductCoefficient(productCodeValue, costSourceContext);
     BigDecimal coefficient = coefficientLookup.coefficient();
     String adjustedManufactureRemark = joinRemarks(manufactureRemark, coefficientLookup.remark());
-    ThreeExpenseLookup threeExpLookup = oem && oemOption.rate() != null
-        ? new ThreeExpenseLookup(null, null) : findThreeExpenseRate(costSourceContext);
+    var compressorRate = costSourceContext.compressorRate;
+    ThreeExpenseLookup threeExpLookup = compressorRate == null
+        ? findThreeExpenseRate(costSourceContext) : new ThreeExpenseLookup(null, null);
     ThreeExpenseRate threeExpenseRate = threeExpLookup.rate();
     String threeExpRemark = threeExpLookup.remark();
     BigDecimal mgmtRate = oem ? BigDecimal.ZERO : threeExpenseRate == null ? null : threeExpenseRate.getManagementExpenseRate();
     BigDecimal financeRate = oem ? BigDecimal.ZERO : threeExpenseRate == null ? null : threeExpenseRate.getFinanceExpenseRate();
-    BigDecimal salesRate = threeExpenseRate == null ? null : threeExpenseRate.getSalesExpenseRate();
-    String salesSource = null;
-    Long salesSourceId = null;
-    if (oem && oemOption.rate() != null) {
-      salesRate = oemOption.rate();
-      salesSource = "lp_oem_product_config";
-      salesSourceId = oemOption.configId();
-    } else if (oem) {
-      salesRate = requireOemSalesRate(threeExpenseRate, productCodeValue);
-      salesSource = "lp_three_expense_rate";
-      salesSourceId = threeExpenseRate.getId();
-    }
     // Derived amounts are computed only after all actual input values have been resolved.
     List<CostRunCostItemDto> items = new ArrayList<>();
     items.add(buildItem(MATERIAL, "材料费", null, null, materialTotal));
@@ -579,7 +586,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         laborResult.financeWage == null ? laborResult.sourceId : Long.valueOf(laborResult.financeWage.id())));
     items.add(buildItem(
         INDIRECT_LABOR, "辅助人工工资", null, null, indirectTotal, laborResult.indirectRemark,
-        laborResult.sourceTable, laborResult.sourceId));
+        laborResult.indirectSourceTable, laborResult.indirectSourceId));
     items.add(buildItem(LOSS, "净损失率", null, lossRate, null, lossRemark));
     // T10：MANUFACTURE / MANUFACTURE_COST / ADJUSTED_MANUFACTURE_COST 共享同一份 remark
     items.add(buildItem(
@@ -597,9 +604,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         coefficientLookup.technicalVersionId()));
     items.add(buildItem(
         MGMT_EXP, "管理费用", null, mgmtRate, null, threeExpRemark));
-    items.add(buildItem(
-        SALES_EXP, "销售费用", null, salesRate, null,
-        oem ? OemProductConfigStore.RATE_NOTE : threeExpRemark, salesSource, salesSourceId));
+    items.add(salesExpense(oem, compressorRate, threeExpLookup, productCodeValue));
     items.add(buildItem(
         FIN_EXP, "财务费用", null, financeRate, null, threeExpRemark));
     items.addAll(otherExpenseItems);
@@ -610,7 +615,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         rawPackageAmount,
         null,
         packageAmount,
-        useTechnicalPackage ? technicalSourceRemark(technicalData, "PACKAGE") : null,
+        compressor ? COMPRESSOR_EXEMPT : useTechnicalPackage ? technicalSourceRemark(technicalData, "PACKAGE") : null,
         useTechnicalPackage ? "lp_quote_tech_data_version" : null,
         useTechnicalPackage ? technicalData.sourceVersionId("PACKAGE") : null);
     var packageParameters = new LinkedHashMap<String,String>();
@@ -632,8 +637,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     // T24：见机表原材料汇总（不参与总成本累加；category=BOM_BUCKET 与上面 EXPENSE 行严格隔离）
     //   - 焊料 BUCKET_WELD: Σ(part 子件 cost_element=主要材料-焊料)
     //   - 包装 BUCKET_PACKAGE: Σ(包装组件父件 amount) × 1.05
-    List<CostRunCostItemDto> bucketItems =
-        buildBucketItems(
+    List<CostRunCostItemDto> bucketItems = compressor ? List.of()
+        : buildBucketItems(
             oaNoValue, productCodeValue, currentPartItems, costSourceContext, technicalData);
     items.addAll(bucketItems);
     for (var item : items) {
@@ -960,15 +965,27 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     return items;
   }
 
+  private CostRunCostItemDto salesExpense(boolean oem, OemCompressorRates.Rate compressor,
+      ThreeExpenseLookup expenses, String productCode) {
+    if (compressor != null) {
+      String note = QuoteItemOem.RATE_NOTE + "压缩机专用费率" + (compressor.id() == null ? "（默认）" : "");
+      return buildItem(SALES_EXP, "销售费用", null, compressor.rate(), null, note,
+          OemCompressorRates.SOURCE_TABLE, compressor.id());
+    }
+    var rule = expenses.rate();
+    if (oem) {
+      var rate = QuoteItemOem.requireSalesRate(rule, productCode);
+      return buildItem(SALES_EXP, "销售费用", null, rate, null, QuoteItemOem.RATE_NOTE, "lp_three_expense_rate", rule.getId());
+    }
+    return buildItem(SALES_EXP, "销售费用", null, rule == null ? null : rule.getSalesExpenseRate(), null, expenses.remark());
+  }
+
   private CostSourceContext resolveCostSourceContext(
       String oaNo,
       String productCode,
       CostRunContext context,
       List<CostRunPartItemDto> currentPartItems) {
     var resolved=resolveBaseCostSourceContext(oaNo,productCode,context,currentPartItems);
-    if (oemProducts != null && context != null) {
-      resolved.oemOption = oemProducts.quoteOption(context.getOaFormItemId(), resolved.businessUnitType, productCode);
-    }
     if(context!=null && quoteShapeInputs!=null) {
       resolved.shapeChanges=quoteShapeInputs.cmsExclusions(context);
       context.setCmsShapeExclusions(resolved.shapeChanges);
@@ -986,7 +1003,6 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       var resolved = resolveCostSourceContext(selected.form(), List.of(selected.item()), productCode,
           context, materialOrganizationCode);
       resolved.prepared = context.getPreparedInputs();
-      resolved.requireProductProperty = CostRunContext.SCENE_QUOTE.equals(context.getScene());
       return resolved;
     }
     if (!StringUtils.hasText(oaNo)) {
@@ -1075,7 +1091,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       applicantOffice = trimToNull(form.getApplicantOffice());
       expenseProductCategory = trimToNull(form.getExpenseProductCategory());
     }
-    return new CostSourceContext(
+    var resolved = new CostSourceContext(
         costYear,
         normalizeBusinessUnit(businessUnitType),
         materialOrganizationCode,
@@ -1090,6 +1106,28 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         productModel,
         resolveAuxPricingMonth(context),
         context == null ? null : context.getEffectiveTechnicalData());
+    if (context != null) {
+      if (quoteItemOem != null && context.getOaFormItemId() != null) {
+        resolved.oemOption = quoteItemOem.forItem(context.getOaFormItemId());
+        if (resolved.oemOption.enabled()) {
+          if (formItems == null || formItems.size() != 1) throw new IllegalStateException("无法确认 OEM 费用率对应的报价行");
+          resolved.oemSelection = new CostRunFeeQuery.CompressorOemSelection(context.getOaFormItemId(), resolved.businessUnitType);
+          resolved.compressorRate = context.getPreparedInputs() == null
+              ? quoteItemOem.compressorRate(form, formItems.getFirst(), productCode)
+              : context.getPreparedInputs().fees().one(resolved.oemSelection, OemCompressorRates.Rate.class);
+          resolved.compressorPurchase = CostRunContext.SCENE_QUOTE.equals(context.getScene())
+              && quoteItemOem.usesCompressorPurchase(context.getOaFormItemId(), context.getPricingMonth(), productCode);
+        }
+      }
+      if (context.getPreparedInputs() != null) resolved.cmsProduct = context.getCmsProductCode();
+      else if (!resolved.compressorPurchase && materialOrganizationCode != null
+          && ProductPropertyCoefficients.isModelOnly(productCode,productModel) && cmsProducts != null)
+        resolved.cmsProduct = cmsProducts.inspect(context.getOaFormItemId(),context.getPricingMonth(),
+            materialOrganizationCode, productCode,productModel).requireResolved();
+      resolved.propertyItemId = context.getOaFormItemId();
+      resolved.requireProductProperty = CostRunContext.SCENE_QUOTE.equals(context.getScene());
+    }
+    return resolved;
   }
 
   ThreeExpenseMatchContext buildThreeExpenseMatchContext(OaForm form) {
@@ -1470,6 +1508,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     String remark = "TECH_SUPPLEMENTAL".equals(selected.sourceType())
         ? "公共净损失率缺失，采用已审批补录版本 " + technicalData.sourceVersionId("NET_LOSS")
         : com.sanhua.marketingcost.service.NetLossRateQuery.BOM_SOURCE_AVAILABLE.equals(source.reasonCode())
+            || com.sanhua.marketingcost.service.NetLossRateQuery.MODEL_SOURCE_AVAILABLE.equals(source.reasonCode())
             ? source.message()
             : "AVAILABLE".equals(selected.status()) ? null : selected.message();
     return new RateLookup(selected.rate(), remark);
@@ -2227,34 +2266,33 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     return result;
   }
 
-  private LaborCostResult buildTechnicalLaborCostResult(
-      EffectiveTechnicalDataInput technicalData) {
-    LaborCostResult result = new LaborCostResult();
-    for (EffectiveTechnicalDataInput.SalaryLine line : technicalData.salaryItems()) {
-      String laborType = trimToNull(line.laborType());
-      if (laborType == null) {
-        throw new IllegalStateException("技术工资明细缺少人工类型，versionId=" + technicalData.versionId());
-      }
-      BigDecimal amount = nullToZero(line.amount());
-      if ("DIRECT".equalsIgnoreCase(laborType) || laborType.contains("直接")) {
-        result.directTotal = result.directTotal.add(amount);
-      } else if ("INDIRECT".equalsIgnoreCase(laborType)
-          || laborType.contains("INDIRECT")
-          || laborType.contains("辅助")
-          || laborType.contains("间接")) {
-        result.indirectTotal = result.indirectTotal.add(amount);
+  private void applyTechnicalWages(EffectiveTechnicalDataInput input, String product, LaborCostResult result) {
+    BigDecimal direct = null;
+    BigDecimal indirect = null;
+    for (var line : input.salaryItems()) {
+      String type = trimToNull(line.laborType());
+      if (type == null || line.amount() == null || line.amount().signum() < 0)
+        throw new IllegalStateException("技术工资缺少人工类型或金额异常，versionId=" + input.versionId());
+      if ("DIRECT".equalsIgnoreCase(type) || type.contains("直接")) {
+        direct = nullToZero(direct).add(line.amount());
+      } else if ("INDIRECT".equalsIgnoreCase(type) || type.contains("辅助") || type.contains("间接")) {
+        indirect = nullToZero(indirect).add(line.amount());
       } else {
-        throw new IllegalStateException(
-            "技术工资人工类型不受支持：" + laborType + "，versionId=" + technicalData.versionId());
+        throw new IllegalStateException("技术工资人工类型不受支持：" + type + "，versionId=" + input.versionId());
       }
     }
-    result.directTotal = result.directTotal.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
-    result.indirectTotal = result.indirectTotal.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
-    result.directRemark = technicalSourceRemark(technicalData, "SALARY");
-    result.indirectRemark = technicalSourceRemark(technicalData, "SALARY");
+    if (direct == null) throw new IllegalStateException("技术补录缺少直接人工工资，请核实工资明细");
+    result.directTotal = result.directTotal.add(direct.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP));
+    result.missingDirectCodes.remove(product);
+    result.directRemark = technicalSourceRemark(input, "SALARY");
     result.sourceTable = "lp_quote_tech_data_version";
-    result.sourceId = technicalData.sourceVersionId("SALARY");
-    return result;
+    result.sourceId = input.sourceVersionId("SALARY");
+    if (indirect != null && result.missingIndirectCodes.remove(product)) {
+      result.indirectTotal = result.indirectTotal.add(indirect.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP));
+      result.indirectRemark = result.directRemark;
+      result.indirectSourceTable = result.sourceTable;
+      result.indirectSourceId = result.sourceId;
+    }
   }
 
   private String technicalSourceRemark(
@@ -2703,7 +2741,9 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     if (prepared != null) propertyYear = prepared.propertyYear();
     return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical,
         prepared, costSourceContext == null ? null : trimToNull(costSourceContext.productModel),
-        costSourceContext != null && costSourceContext.requireProductProperty);
+        costSourceContext == null ? null : costSourceContext.propertyItemId,
+        costSourceContext != null && costSourceContext.requireProductProperty,
+        costSourceContext == null ? QuoteItemOem.ORDINARY : costSourceContext.oemOption);
   }
 
   ProductCoefficientLookup lookupProductCoefficient(
@@ -2712,110 +2752,33 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       Integer propertyYear,
       String businessUnitType,
       EffectiveTechnicalDataInput technical) {
-    return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical, null, null, false);
+    return lookupProductCoefficient(productCode, organizationCode, propertyYear, businessUnitType, technical, null, null, null, false, QuoteItemOem.ORDINARY);
   }
 
   private ProductCoefficientLookup lookupProductCoefficient(String productCode, String organizationCode,
       Integer propertyYear, String businessUnitType, EffectiveTechnicalDataInput technical,
-      CostRunPreparedInputs prepared, String model, boolean requireProductProperty) {
-    boolean modelOnly = ProductPropertyCoefficients.isModelOnly(productCode, model);
-    boolean plate = ProductPropertyCoefficients.isPlateOrganization(organizationCode);
-    requireProductProperty |= modelOnly;
-    if (!modelOnly && !StringUtils.hasText(productCode)) {
-      if (plate) return plateCoefficient(propertyYear, null, null, null);
-      if (requireProductProperty) throw new IllegalArgumentException(ProductPropertyCoefficients.MISSING_MESSAGE);
-      return new ProductCoefficientLookup(BigDecimal.ONE, "产品料号为空，产品属性系数回落=1", null);
+      CostRunPreparedInputs prepared, String model, Long itemId, boolean requireProductProperty, QuoteItemOem oem) {
+    String org = ProductPropertyCoefficients.isPlateOrganization(organizationCode) ? MaterialOrganization.PLATE.getCode()
+        : StringUtils.hasText(organizationCode) ? MaterialOrganization.fromCode(organizationCode).getCode() : null;
+    var result = new ProductPropertyResolver(cacheLookup, materialMasterRawMapper, prepared, propertyYear, businessUnitType)
+        .resolve(productCode, model, org, itemId);
+    if (!result.classified() && technical != null && StringUtils.hasText(technical.productProperty())
+        && (ProductPropertyCoefficients.usesSupplementalClassification(null, technical)
+            || ProductPropertyCoefficients.MISSING_MESSAGE.equals(result.problem()))) {
+      return supplementalCoefficient(technical, propertyYear, businessUnitType, prepared);
     }
-    String code = modelOnly ? productCode : productCode.trim();
-    String bareCode = null;
-    String rawAttr = null;
-    if (!modelOnly && StringUtils.hasText(organizationCode)) {
-      String organization = MaterialOrganization.fromCode(organizationCode).getCode();
-      var raw = prepared == null ? null : prepared.fees().one(new CostRunFeeQuery.Material(code, organization), MaterialMasterRaw.class);
-      rawAttr = trimToNull(prepared == null ? materialMasterRawMapper.selectActiveProductAttr(code, organization)
-          : raw == null ? null : raw.getProductAttr());
-      bareCode = prepared == null ? materialMasterRawMapper.selectActiveBareCode(code, organization)
-          : raw == null ? null : raw.getBareCode();
-    }
-
-    String propertyCode = code;
-    ProductProperty property = null;
-    if (!modelOnly) {
-      for (String candidate : ProductPropertyCoefficients.lookupCodes(code, bareCode)) {
-        propertyCode = candidate;
-        property = prepared == null ? cacheLookup.findProductProperty(candidate, propertyYear, businessUnitType)
-            : prepared.fees().one(new CostRunFeeQuery.Property(propertyYear, candidate, businessUnitType), ProductProperty.class);
-        if (property != null) break;
+    result = result.withOemDefault(oem);
+    if (result.problem() != null) {
+      if (requireProductProperty || ProductPropertyCoefficients.isModelOnly(productCode, model)
+          || !ProductPropertyCoefficients.MISSING_MESSAGE.equals(result.problem())) {
+        throw new IllegalArgumentException(result.problem());
       }
+      return coefficientFromProperty(productCode, propertyYear, businessUnitType, null);
     }
-    if (property == null && model != null && StringUtils.hasText(businessUnitType)) {
-      var candidates = prepared == null ? cacheLookup.findProductPropertiesByModel(model, propertyYear, businessUnitType)
-          : prepared.fees().require(new CostRunFeeQuery.PropertyModel(propertyYear, model, businessUnitType), ProductProperty.class);
-      if (!candidates.isEmpty() && (plate || ProductPropertyCoefficients.allPlate(candidates))) {
-        var attributes = candidates.stream().map(ProductProperty::getProductAttr).distinct().toList();
-        return plateCoefficient(propertyYear, "产品属性来源=lp_product_property；属性匹配型号=" + model
-            + "；匹配记录=" + candidates.size(), attributes.size() == 1 ? attributes.getFirst() : null, null);
-      }
-      boolean hasSupplement = ProductPropertyCoefficients.usesSupplementalClassification(null, technical);
-      var match = ProductPropertyCoefficients.byModel(candidates,
-          attribute -> propertyCoefficient(attribute, propertyYear, businessUnitType, prepared));
-      if (match.coefficient() != null && (match.suppliesClassification() || !hasSupplement)) {
-        String attribute = match.attribute() == null ? "型号匹配（系数一致）" : match.attribute();
-        String usage = candidates.size() == 1 && ProductPropertyCoefficients.qualifiesAsStandardByUsage(candidates.getFirst())
-            ? usageRemark(candidates.getFirst()) : "";
-        return new ProductCoefficientLookup(match.coefficient(),
-            "产品属性来源=lp_product_property；规则年度=" + propertyYear
-                + "；属性匹配型号=" + model + "；匹配记录=" + candidates.size() + "；属性=" + attribute + usage, null);
-      }
-      if (match.conflicting() && !hasSupplement) {
-        throw new IllegalArgumentException("型号 " + model + " 对应多条产品属性且系数不一致，"
-            + ProductPropertyCoefficients.MISSING_MESSAGE);
-      }
+    if (result.coefficient() == null) {
+      throw new IllegalArgumentException("产品属性缺少本年度规则：" + result.remark() + "；业务单元=" + businessUnitType);
     }
-    // 板换的属性只用于展示来源，不参与年度上浮，也不要求为系数补录分类。
-    if (plate || ProductPropertyCoefficients.isPlate(property)) {
-      if (property != null) return plateCoefficient(propertyYear,
-          "产品属性来源=lp_product_property；属性匹配料号=" + propertyCode, property.getProductAttr(), null);
-      if (rawAttr != null) return plateCoefficient(propertyYear, "产品属性来源=U9料品档案", rawAttr, null);
-      if (technical != null && StringUtils.hasText(technical.productProperty())) {
-        return plateCoefficient(propertyYear, technicalSourceRemark(technical, "PROFILE"),
-            technical.productProperty(), technical.sourceVersionId("PROFILE"));
-      }
-      return plateCoefficient(propertyYear, null, null, null);
-    }
-    if (ProductPropertyCoefficients.usesSupplementalClassification(property, technical)) {
-      // 本次缺的是标品／非标品；只采用已核实的技术分类，再按年度公共规则计价。
-      property = null;
-      rawAttr = null;
-    }
-    if (property == null && rawAttr != null) {
-      BigDecimal coefficient = propertyCoefficient(rawAttr, propertyYear, businessUnitType, prepared);
-      if (coefficient == null) {
-        throw new IllegalArgumentException("U9 料品档案产品属性缺少本年度规则：料号=" + code
-            + "，属性=" + rawAttr + "，年度=" + propertyYear + "，业务单元=" + businessUnitType);
-      }
-      return new ProductCoefficientLookup(coefficient,
-          "产品属性来源=U9料品档案；属性=" + rawAttr + "；规则年度=" + propertyYear, null);
-    }
-    if (prepared != null && property != null && !ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)) {
-      var coefficient = propertyCoefficient(property.getProductAttr(), property.getPropertyYear(), property.getBusinessUnitType(), prepared);
-      if (coefficient != null) {
-        property.setUpliftRate(coefficient.subtract(BigDecimal.ONE)); property.setCoefficient(coefficient);
-      }
-    }
-    if (property == null && technical != null && StringUtils.hasText(technical.productProperty())) {
-      var coefficient = propertyCoefficient(technical.productProperty(), propertyYear, businessUnitType, prepared);
-      if (coefficient == null) throw new IllegalArgumentException("缺少本年度产品属性规则：" + technical.productProperty());
-      return new ProductCoefficientLookup(coefficient, technicalSourceRemark(technical, "PROFILE")
-          + "；属性=" + technical.productProperty() + "；采用本年度公共属性规则", technical.sourceVersionId("PROFILE"));
-    }
-    if (requireProductProperty && (property == null || property.getCoefficient() == null)
-        && !ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)) {
-      throw new IllegalArgumentException(ProductPropertyCoefficients.MISSING_MESSAGE);
-    }
-    var matched = coefficientFromProperty(code, propertyYear, businessUnitType, property);
-    return new ProductCoefficientLookup(matched.coefficient(),
-        joinRemarks(matched.remark(), "属性匹配料号=" + propertyCode), matched.technicalVersionId());
+    return new ProductCoefficientLookup(result.coefficient(), result.remark(), null);
   }
 
   ProductCoefficientLookup lookupProductCoefficient(
@@ -2841,16 +2804,23 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         + property.getEstimatedAnnualUsageWan().stripTrailingZeros().toPlainString();
   }
 
-  private ProductCoefficientLookup plateCoefficient(Integer year, String source, String attribute, Long technicalVersionId) {
-    return new ProductCoefficientLookup(BigDecimal.ONE, joinRemarks(
-        source, StringUtils.hasText(attribute) ? "属性=" + attribute : null,
-        "规则年度=" + year, "板换产品统一按系数 1.0 核算"), technicalVersionId);
+  private ProductCoefficientLookup supplementalCoefficient(EffectiveTechnicalDataInput technical, Integer year,
+      String unit, CostRunPreparedInputs prepared) {
+    var coefficient = propertyCoefficient(technical.productProperty(), year, unit, prepared);
+    if (coefficient == null) throw new IllegalArgumentException("缺少本年度产品属性规则：" + technical.productProperty());
+    return new ProductCoefficientLookup(coefficient, technicalSourceRemark(technical, "PROFILE")
+        + "；属性=" + technical.productProperty() + "；采用本年度公共属性规则", technical.sourceVersionId("PROFILE"));
+  }
+
+  private ProductCoefficientLookup plateCoefficient(Integer year, String source) {
+    return new ProductCoefficientLookup(BigDecimal.ONE, joinRemarks(source, "属性=标准品",
+        "规则年度=" + year, "板换产品统一按系数 1.0 核算"), null);
   }
 
   private ProductCoefficientLookup coefficientFromProperty(
       String productCode, Integer propertyYear, String businessUnitType, ProductProperty property) {
     if (ProductPropertyCoefficients.isPlate(property)) {
-      return plateCoefficient(propertyYear, "产品属性来源=lp_product_property", property.getProductAttr(), null);
+      return plateCoefficient(propertyYear, "产品属性来源=lp_product_property");
     }
     if (ProductPropertyCoefficients.qualifiesAsStandardByUsage(property)) {
       return new ProductCoefficientLookup(BigDecimal.ONE,
@@ -2895,13 +2865,20 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     private String indirectRemark;
     private String sourceTable;
     private Long sourceId;
+    private String indirectSourceTable;
+    private Long indirectSourceId;
   }
 
   private static class CostSourceContext {
-    private OemProductConfigStore.QuoteOption oemOption = OemProductConfigStore.QuoteOption.ORDINARY;
+    private QuoteItemOem oemOption = QuoteItemOem.ORDINARY;
+    private CostRunFeeQuery.CompressorOemSelection oemSelection;
+    private OemCompressorRates.Rate compressorRate;
+    private boolean compressorPurchase;
     private java.util.Map<String,BigDecimal> shapeChanges=java.util.Map.of();
     private com.sanhua.marketingcost.service.costing.CostRunPreparedInputs prepared;
     private boolean requireProductProperty;
+    private String cmsProduct;
+    private Long propertyItemId;
     private final Integer costYear;
     private final String pricingMonth;
     private final String productModel;
@@ -3023,6 +3000,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   private record DepartmentFeeResult(
       DepartmentSubjectAmount overhaul, DepartmentSubjectAmount tooling,
       DepartmentSubjectAmount water, DepartmentSubjectAmount other) {
+    static DepartmentFeeResult exempt() {
+      var exempt = new DepartmentSubjectAmount(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, COMPRESSOR_EXEMPT);
+      return new DepartmentFeeResult(exempt, exempt, exempt, exempt);
+    }
+
     boolean hasRequiredAmounts() {
       return overhaul.amount() != null && tooling.amount() != null && water.amount() != null;
     }

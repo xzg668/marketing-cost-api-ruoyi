@@ -73,7 +73,8 @@ public class TechnicalDataParticipantVersions {
       throw conflict("此任务当前不允许直接提交补录");
     }
     var draft = draft(product);
-    var required = all.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag())).toList();
+    var required = all.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag()))
+        .filter(module -> !TechnicalAdminSupplement.previouslySubmitted(task, module)).toList();
     if (required.isEmpty() || required.stream().anyMatch(module -> !actor.canEditModule(task, module))) {
       throw conflict("产品模块已分派或已提交，请刷新后查看");
     }

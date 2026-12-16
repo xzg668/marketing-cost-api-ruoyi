@@ -4,11 +4,31 @@ import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.sanhua.marketingcost.annotation.DataScope;
 import com.sanhua.marketingcost.entity.ProductProperty;
+import com.sanhua.marketingcost.dto.CostRunFeeQuery;
+import org.apache.ibatis.annotations.Select;
 import java.util.List;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 
 public interface ProductPropertyMapper extends BaseMapper<ProductProperty> {
+
+  /** 型号配置不分年度。年用量及单位只取本次报价行，不能按型号借用其他报价行的用量。 */
+  @Select("""
+      <script>
+        <foreach collection="queries" item="q" index="slot" separator=" UNION ALL ">
+          SELECT CAST(#{slot} AS SIGNED) AS slot, s.id AS special_id, s.product_attr AS special_attribute,
+                 i.annual_volume, x.field_value AS annual_unit
+            FROM (SELECT 1) anchor
+            LEFT JOIN lp_special_model_property s
+              ON s.business_unit_type=#{q.businessUnitType} AND s.model_key=#{q.model}
+            LEFT JOIN oa_form_item i ON i.id=#{q.itemId}
+            LEFT JOIN lp_oa_form_item_extra_field x
+              ON x.oa_form_item_id=i.id AND x.field_code='ANNUAL_VOLUME_UNIT'
+        </foreach>
+        ORDER BY slot
+      </script>
+      """)
+  List<CostRunFeeQuery.PropertyFacts> selectPropertyFacts(@Param("queries") List<CostRunFeeQuery.PropertyContext> queries);
 
   /** V21：selectList 走数据隔离 */
   @DataScope

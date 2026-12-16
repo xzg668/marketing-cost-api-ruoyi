@@ -41,7 +41,7 @@ class TechnicalBomAdminPreviewIntegrationTest extends TechnicalCompleteBomCostin
     String drawing = code + "-MODEL-MX";
     jdbc.update("UPDATE lp_material_master_raw SET drawing_no=? WHERE material_code=? AND organization_code='COMMERCIAL'",drawing,code);
     var scope=drawingContexts.load(item,"COMMERCIAL","210",month);
-    String input=org.springframework.test.util.ReflectionTestUtils.invokeMethod(verification,"snapshot",scope,quoteItems.selectById(item),drawing);
+    String input=org.springframework.test.util.ReflectionTestUtils.invokeMethod(verification,"snapshot",scope,quoteItems.selectById(item),drawing,null);
     String key=org.springframework.test.util.ReflectionTestUtils.invokeMethod(verification,"scopeKey",scope);
     var task=new com.sanhua.marketingcost.entity.DrawingVerificationTask();task.setSourceSystem("DRAWING_PDF");task.setRequestId(UUID.randomUUID().toString());
     task.setOaNo(code);task.setOaFormItemId(item);task.setBusinessUnitType("COMMERCIAL");task.setMaterialOrgCode("COMMERCIAL");task.setPriceOrgCode("210");task.setAccountingMonth(month);
@@ -130,7 +130,7 @@ class TechnicalBomAdminPreviewIntegrationTest extends TechnicalCompleteBomCostin
   private byte[] invalidUpload() throws Exception {
     try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(upload("4")));
         var out=new java.io.ByteArrayOutputStream()) {
-      book.getSheet(com.sanhua.marketingcost.service.technicaldata.TechnicalBomWorkbook.ENTRY).getRow(1).getCell(9).setCellValue("-4");
+      book.getSheet(com.sanhua.marketingcost.service.technicaldata.TechnicalBomWorkbook.ENTRY).getRow(1).getCell(3).setCellValue("-4");
       book.write(out); return out.toByteArray();
     }
   }
@@ -152,10 +152,17 @@ class TechnicalBomAdminPreviewIntegrationTest extends TechnicalCompleteBomCostin
     assertThat(Files.exists(state)).isFalse();
     if(Boolean.getBoolean("admin.bom.preview.received")) receivedDrawing();
     var before = snapshot(); var beforeFiles=storedFiles();
-    String username="bom_view_"+UUID.randomUUID().toString().substring(0,8), password=UUID.randomUUID().toString();
-    jdbc.update("INSERT INTO sys_user(user_name,nick_name,password,business_unit_type,status,del_flag,create_by,create_time,update_by,update_time) VALUES(?,'BOM预览验收',?,'COMMERCIAL','0','0','TEST',NOW(),'TEST',NOW())",username,new BCryptPasswordEncoder().encode(password));
-    long user=jdbc.queryForObject("SELECT user_id FROM sys_user WHERE user_name=?",Long.class,username);
-    jdbc.update("INSERT INTO sys_user_role(user_id,role_id) VALUES(?,1)",user);
+    // 仅 admin 本人能在只读预览里试填。另一个同角色账号只可查看。
+    String username = Boolean.getBoolean("admin.bom.preview.primary")
+        ? "admin" : "bom_view_" + UUID.randomUUID().toString().substring(0, 8);
+    String password = UUID.randomUUID().toString();
+    jdbc.update("""
+        INSERT INTO sys_user(user_name,nick_name,password,business_unit_type,status,del_flag,create_by,create_time,update_by,update_time)
+        VALUES(?,'BOM预览验收',?,'COMMERCIAL','0','0','TEST',NOW(),'TEST',NOW())
+        ON DUPLICATE KEY UPDATE password=VALUES(password),status='0',del_flag='0'
+        """, username, new BCryptPasswordEncoder().encode(password));
+    long user = jdbc.queryForObject("SELECT user_id FROM sys_user WHERE user_name=?", Long.class, username);
+    jdbc.update("INSERT IGNORE INTO sys_user_role(user_id,role_id) VALUES(?,1)", user);
     var json = new ObjectMapper();
     var uploadFile=Path.of(state+".xlsx");Files.write(uploadFile,upload("4"));
     var invalidFile=Path.of(state+".invalid.xlsx");Files.write(invalidFile,invalidUpload());

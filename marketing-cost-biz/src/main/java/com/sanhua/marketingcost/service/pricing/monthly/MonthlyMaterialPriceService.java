@@ -18,7 +18,13 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
   public record FirstUse(int schemaVersion,Context origin,List<Dependency> dependencies,
       List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
-      boolean specificationOnly) {
+      boolean specificationOnly,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      Long confirmedPackageItemId) {
+    public FirstUse(int schemaVersion,Context origin,List<Dependency> dependencies,
+        List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews, boolean specificationOnly) {
+      this(schemaVersion,origin,dependencies,supplierReviews,specificationOnly,null);
+    }
     public FirstUse(int schemaVersion,Context origin,List<Dependency> dependencies,
         List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews) {
       this(schemaVersion,origin,dependencies,supplierReviews,false);
@@ -381,7 +387,8 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     for(var occupied:rows)if(occupied.family().equals(request.family()))coverage=coverage.flatMap(value->value.subtract(occupied.applicability()));
     if(coverage.isEmpty() || !coverage.get().matches(request) || !coverage.get().equals(proposed.applicability()))
       throw failure(Failure.REPLAN_REQUIRED,"Candidate coverage changed before commit");
-    var first=new FirstUse(2,context,dependencies,reviews(context,Map.of(request,proposed)),request.family().specificationOnly());
+    var first=new FirstUse(2,context,dependencies,reviews(context,Map.of(request,proposed)),
+        request.family().specificationOnly(),request.family().confirmedPackageItemId());
     var row=storage.insertPrice(request.family(),proposed.applicability(),proposed.fact(),householdSourceId(proposed),
         codec.unwrap(codec.encode(first)),context.actor());
     rows.add(row);

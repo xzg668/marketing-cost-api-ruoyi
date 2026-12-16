@@ -97,6 +97,52 @@ class MonthlyProductCostTest {
     assertThat(result.householdSubtotal()).isEqualByComparingTo(baseline.householdSubtotal());
   }
 
+  @ParameterizedTest @ValueSource(strings = {"", "SOURCE-01"})
+  void drawingHouseholdUsesTheBomCodeAndRetainsTheOriginalInquiry(String sourceCode) {
+    var family = new MonthlyPriceFamilyKey(YearMonth.of(2026, 10), "COMMERCIAL", sourceCode,
+        "COIL-01", "只", "CNY", TaxBasis.EXCLUDED, null, sourceCode.isEmpty());
+    var request = new MonthlyPriceRequest(family, "210", NonCuConditions.empty(), BigDecimal.ONE);
+    var selected = selection(1, household("20.9853", ".085"));
+    var baseline = MonthlyProductCost.calculate(new MonthlyAdoptionPlan(Map.of(request, selected),
+        List.of(new Use("root/one", request, d("2"))), Set.of()), zero(List.of()), null, Map.of(1L, d("22.71")));
+    var drawing = request.forDrawing("BOM-01", "COIL-01", "COIL-01");
+    var plan = new MonthlyAdoptionPlan(Map.of(drawing, selected), List.of(
+        new Use("root/B", drawing, d("1.25")), new Use("root/A", drawing, d(".75"))), Set.of());
+    var result = MonthlyProductCost.calculate(plan, zero(List.of()), null, Map.of(1L, d("22.71")));
+
+    assertThat(result.household()).singleElement().satisfies(line -> {
+      assertThat(line.materialCode()).isEqualTo("BOM-01");
+      assertThat(line.paths()).containsExactly("root/A", "root/B");
+      assertThat(line.quantity()).isEqualByComparingTo("2");
+      assertThat(line.amount()).isEqualByComparingTo("51.641245");
+      assertThat(line.effectiveCustomerAmount()).isEqualByComparingTo(baseline.household().getFirst().effectiveCustomerAmount());
+      assertThat(line.monthlyPriceId()).isEqualTo(1);
+    });
+    assertThat(result.adoptedPrices().getFirst().request()).isEqualTo(drawing);
+    assertThat(result.adoptedPrices().getFirst().request().family().materialCode()).isEqualTo(sourceCode);
+    assertThat(result.totalCost()).isEqualByComparingTo(baseline.totalCost());
+    assertThat(result.cuMaterialAdjustment()).isEqualByComparingTo(baseline.cuMaterialAdjustment());
+    assertThat(baseline.household().getFirst().materialCode()).isEqualTo(sourceCode);
+  }
+
+  @Test void sharedHouseholdPriceUsesEachProductsOwnDrawingAndFirstBoundPath() {
+    var source = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.of(2026, 10), "COMMERCIAL",
+        "", "COIL-01", "只", "CNY", TaxBasis.EXCLUDED, null, true), "210", NonCuConditions.empty(), BigDecimal.ONE);
+    var a = source.forDrawing("BOM-A", "COIL-01", "COIL-01");
+    var b = source.forDrawing("BOM-B", "COIL-01", "COIL-01");
+    var selected = selection(1, household("20.9853", ".085"));
+    var first = MonthlyProductCost.resolve(new MonthlyAdoptionPlan(Map.of(a, selected),
+        List.of(new Use("first/only", a, d("2"))), Set.of()), zero(List.of()), null);
+    var second = MonthlyProductCost.resolve(new MonthlyAdoptionPlan(Map.of(a, selected, b, selected),
+        List.of(new Use("second/Y", a, d("1")), new Use("second/X", b, d("1"))), Set.of()), zero(List.of()), null);
+    var numbers = MonthlyProductCost.calculate(first.inputs());
+    assertThat(first.bind(numbers).household().getFirst().materialCode()).isEqualTo("BOM-A");
+    var line = second.bind(numbers).household().getFirst();
+    assertThat(line.materialCode()).isEqualTo("BOM-B");
+    assertThat(line.paths()).containsExactly("second/X", "second/Y");
+    assertThat(line.amount()).isEqualByComparingTo("51.641245");
+  }
+
   @Test void sharedHouseholdNumbersKeepExactCustomerPriceAndEachConsumersOwnPaths() {
     var request=request("H");var selected=selection(1,household("18.9343",".085"));
     var first=new MonthlyAdoptionPlan(Map.of(request,selected),List.of(new Use("root/A",request,d("2.5"))),Set.of());

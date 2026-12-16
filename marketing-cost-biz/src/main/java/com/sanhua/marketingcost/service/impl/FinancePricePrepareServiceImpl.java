@@ -61,6 +61,13 @@ public class FinancePricePrepareServiceImpl implements FinancePricePrepareServic
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public List<PricePrepareItem> preview(List<PricePrepareItem> calculatedItems) {
+    var projection = new MonthlyPreparationFinanceProjection(objectMapper, monthlyCodec);
+    return calculatedItems.stream().map(projection::preview).toList();
+  }
+
+  @Override
   @Transactional(rollbackFor = Exception.class)
   public FinancePricePrepareGenerateResult generateFromOa(String sourcePrepareNo) {
     String normalizedSourceNo = requireText(sourcePrepareNo, "sourcePrepareNo");

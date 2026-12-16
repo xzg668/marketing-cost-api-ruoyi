@@ -233,9 +233,15 @@ public class EffectiveTechnicalDataQueryServiceImpl
     var fees = feeProfile == null ? null : TechnicalDataProductFeeRules.costingInput(contentCodec.productFees(feeProfile.version()));
     var loss = sources.get("NET_LOSS");
     var lossRate = loss == null ? null : TechnicalDataNetLossRules.costingInput(contentCodec.netLoss(loss.version()));
+    // 引用成品只改变辅料取数。报价料号、工资、费率、属性仍按本产品处理。
+    var auxiliaryParent = selection.publicFacts().stream()
+        .filter(fact -> fact.moduleType() == TechnicalDataModuleType.AUXILIARY)
+        .map(TechnicalDataSourceFact::cmsParentCode).filter(Objects::nonNull)
+        .filter(code -> !code.equals(selection.context().productCode())).findFirst().orElse(null);
     // 各模块的提交版本与后处理映射进入输入指纹；取数时间不影响同输入复用。
     String fingerprint = oaCodec.canonicalHash(java.util.Arrays.asList(anchor.getContentFingerprint(), moduleSources,
         materials, auxiliaryLines, salaryLines, fees, lossRate, priceInputs));
+    if (auxiliaryParent != null) fingerprint = oaCodec.canonicalHash(List.of(fingerprint, "AUX_CMS", auxiliaryParent));
     return new EffectiveTechnicalDataInput(anchor.getProductId(), anchor.getId(), anchor.getVersionNo(),
         selection.context().accountingMonth(), EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,
         fingerprint, LocalDateTime.now(), packageAmount != null, auxiliary != null, salary != null,
@@ -243,7 +249,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
         salaryLines.stream().map(EffectiveTechnicalDataInput.SalaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add),
         List.of(), auxiliaryLines, salaryLines, fees, lossRate,
         profile == null ? null : profile.version().getProductProperty(), moduleSources, materials, priceInputs,
-        profile == null ? null : plateMaterialEvidence(profile.version()));
+        profile == null ? null : plateMaterialEvidence(profile.version()), auxiliaryParent);
   }
 
   private EffectiveTechnicalDataInput.PlateMaterialEvidence plateMaterialEvidence(QuoteTechDataVersion version) {

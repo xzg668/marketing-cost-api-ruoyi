@@ -15,6 +15,26 @@ class MakePartQuotedWeightTest {
   final ObjectMapper json = new ObjectMapper();
   final MonthlyPriceDocumentCodec codec = new MonthlyPriceDocumentCodec(json);
 
+  @Test void correctedGramsOverrideOnlyTheExactSelectedMonthlyQuote() throws Exception {
+    var mapper = org.mockito.Mockito.mock(com.sanhua.marketingcost.mapper.PriceLinkedItemMapper.class);
+    var row = new com.sanhua.marketingcost.entity.PriceLinkedItem();
+    row.setId(8332L); row.setMaterialCode("201502458"); row.setOrgCode("210");
+    row.setPricingMonth("2026-11"); row.setSupplierCode("S001324"); row.setNetWeight(new BigDecimal("12.3"));
+    var archives = new ArchivedQuoteWeights(null, mapper);
+    org.mockito.Mockito.when(mapper.correctedWeights("COMMERCIAL", Set.of(8332L))).thenReturn(List.of(row));
+    var source = json.createObjectNode();
+    var selected = source.putObject("selected").put("id",8332).put("materialCode","201502458")
+        .put("pricingMonth","2026-11").put("orgCode","210").put("supplierCode","S001324").put("netWeight","11.3");
+    assertThat(MakePartQuotedWeight.read(price("LINKED", source), codec, archives).grams()).isEqualByComparingTo("12.3");
+    assertThat(MakePartQuotedWeight.read(price("LINKED_LEGACY", source), codec, archives).grams()).isEqualByComparingTo("11.3");
+    for (String field : List.of("supplierCode", "pricingMonth", "orgCode", "id")) {
+      var saved = selected.get(field);
+      selected.put(field, "999");
+      assertThat(MakePartQuotedWeight.read(price("LINKED", source), codec, archives).grams()).isEqualByComparingTo("11.3");
+      selected.set(field, saved);
+    }
+  }
+
   @Test void missingWeightDoesNotReadPriceFormulaOrOtherSupplierCandidates() throws Exception {
     var selected = json.createObjectNode().put("materialCode", "201502458");
     selected.put("sourceInputSnapshotJson", """
@@ -113,13 +133,13 @@ class MakePartQuotedWeightTest {
     var source = json.createObjectNode();
     var selected = source.putObject("selected").put("materialCode", "201502458").put("supplierCode", "A")
         .put("sourceUploadBatchId", 32).put("sourceSheetName", "报价").put("sourceRowNumber", 2);
-    var archives = new ArchivedQuoteWeights(mapper);
+    var archives = new ArchivedQuoteWeights(mapper, org.mockito.Mockito.mock(com.sanhua.marketingcost.mapper.PriceLinkedItemMapper.class));
     assertThat(MakePartQuotedWeight.read(price("LINKED", source), codec, archives).grams()).isEqualByComparingTo("85.3");
     selected.put("supplierCode", "B");
     assertThat(MakePartQuotedWeight.read(price("LINKED", source), codec, archives)).isNull();
     selected.put("supplierCode", "A");
     batch.setFileSha256("invalid");
-    assertThat(MakePartQuotedWeight.read(price("LINKED", source), codec, new ArchivedQuoteWeights(mapper))).isNull();
+    assertThat(MakePartQuotedWeight.read(price("LINKED", source), codec, new ArchivedQuoteWeights(mapper, org.mockito.Mockito.mock(com.sanhua.marketingcost.mapper.PriceLinkedItemMapper.class)))).isNull();
   }
 
   MakePartMaterialPriceResolveResult price(String kind, com.fasterxml.jackson.databind.node.ObjectNode source) throws Exception {

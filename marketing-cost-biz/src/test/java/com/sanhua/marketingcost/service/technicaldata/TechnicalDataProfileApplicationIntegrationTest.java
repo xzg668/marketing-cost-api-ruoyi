@@ -150,15 +150,21 @@ class TechnicalDataProfileApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id=?", Integer.class, product.id())).isOne();
   }
 
-  @Test void onlyAssignedTechnicianMayFillAndAdminCannotReplaceTechnician() {
+  @Test void adminCanSaveAnOpenProfileWithoutChangingItsAssignedTechnician() {
     var product = fixture();
     var stranger = actor(102L, "李工", "technical:data:task:edit");
-    for (var unauthorized : new TechnicalDataActor[]{stranger, ADMIN}) {
+    var quoter = actor(109L, "报价员", "ingest:quote:cost-run:execute");
+    for (var unauthorized : new TechnicalDataActor[]{stranger, quoter}) {
       assertThatThrownBy(() -> profiles.save(product.id(), update(false, null, null, null, 0), unauthorized))
           .isInstanceOfSatisfying(TechnicalDataTaskException.class, error -> assertThat(error.code()).isEqualTo(TechnicalDataTaskErrorCode.FORBIDDEN));
     }
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_data_version WHERE product_id=?", Integer.class, product.id())).isZero();
-    var saved = profiles.save(product.id(), update(false, null, null, null, 0), TECH);
+    var draft = profiles.save(product.id(), update(false, null, null, null, 0), ADMIN);
+    assertThat(jdbc.queryForObject("SELECT updated_by FROM lp_quote_tech_data_version WHERE id=?", Long.class, draft.versionId())).isEqualTo(1);
+    var current = tasks.detail(taskId(product), TECH).products().getFirst();
+    assertThat(current.currentEditVersionId()).isEqualTo(draft.versionId());
+    var saved = profiles.save(product.id(), update(false, null, null, null, current.rowVersion()), TECH);
+    assertThat(saved.versionId()).isEqualTo(draft.versionId());
     assertThat(jdbc.queryForObject("SELECT updated_by FROM lp_quote_tech_data_version WHERE id=?", Long.class, saved.versionId())).isEqualTo(101);
     assertThat(jdbc.queryForObject("SELECT assignee_user_id FROM lp_quote_tech_module WHERE product_id=? AND module_type='PROFILE'", Long.class, product.id())).isEqualTo(101);
   }

@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
+import com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy;
 import java.util.Objects;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -13,11 +14,38 @@ public class TechnicalDataReadPolicy {
   private final JdbcTemplate jdbc;
   private final com.sanhua.marketingcost.mapper.QuoteTechTaskMapper tasks;
 
-  public TechnicalDataReadPolicy(JdbcTemplate jdbc, com.sanhua.marketingcost.mapper.QuoteTechTaskMapper tasks) {
-    this.jdbc = jdbc; this.tasks = tasks;
+  private final OaWorkflowAccessPolicy workflow;
+
+  public TechnicalDataReadPolicy(JdbcTemplate jdbc, com.sanhua.marketingcost.mapper.QuoteTechTaskMapper tasks,
+      OaWorkflowAccessPolicy workflow) {
+    this.jdbc = jdbc; this.tasks = tasks; this.workflow = workflow;
+  }
+
+  /** 已指定财务时仅限本人。首次送审前尚无财务记录，沿用本单当前的分派权限。 */
+  public boolean canAdjustPackage(TechnicalDataActor actor, QuoteTechModule module) {
+    if (actor == null || actor.userId() == null || actor.admin() || !actor.canViewSupplementOverview()
+        || module == null || !"PACKAGE".equals(module.getModuleType()) || !"UPLOAD".equals(module.getEntryMode())
+        || !Integer.valueOf(1).equals(module.getRequiredFlag()) || module.getCurrentVersionId() == null
+        || Integer.valueOf(0).equals(module.getOaEditAllowed()) || module.getAssigneeUserId() == null
+        || !java.util.Set.of("EDITING", "READY").contains(module.getModuleStatus())) return false;
+    var task = task(module.getProductId());
+    if (task == null || !actor.canCoordinateTask(task) || !Integer.valueOf(1).equals(task.getActiveFlag())
+        || !"PUBLISHED".equals(task.getExternalTaskStatus()) || task.getOaFlowId() == null
+        || !java.util.Set.of("PENDING", "IN_PROGRESS", "PARTIALLY_RETURNED").contains(task.getTaskStatus())) return false;
+    var access = workflow.view(task.getOaFormId());
+    if (access == null || !access.canCost()) return false;
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS (SELECT 1 FROM lp_oa_technical_flow f
+          JOIN lp_quote_tech_product p ON p.task_id=? AND p.id=? AND p.active_flag=1
+          JOIN lp_quote_tech_data_version v ON v.product_id=p.id AND v.id=p.current_edit_version_id
+          WHERE f.id=? AND f.oa_form_id=? AND (f.finance_user_id=? OR (f.finance_user_id IS NULL AND ?))
+            AND v.id=? AND v.version_status='DRAFT')
+        """, Boolean.class, task.getId(), module.getProductId(), task.getOaFlowId(), task.getOaFormId(),
+        actor.userId(), access.canArrange(), module.getCurrentVersionId()));
   }
 
   public boolean ownsDraft(QuoteTechModule module, TechnicalDataActor actor) {
+    if (canAdjustPackage(actor, module)) return true;
     if (actor != null && actor.admin()) {
       var task = task(module.getProductId());
       return actor.canEditModule(task, module) || "SALARY".equals(module.getModuleType()) && actor.canAccessTask(task);
@@ -58,7 +86,7 @@ public class TechnicalDataReadPolicy {
       ? module.getCurrentVersionId() != null
         ? module.getCurrentVersionId()
         : product.getCurrentEditVersionId()
-      : canInspectModuleDraft(module, actor) || TechnicalDataAdminDirectSave.isPublished(task(product.getId()))
+      : canInspectModuleDraft(module, actor) || directSubmission(product, module)
           ? module.getCurrentVersionId() : submittedVersion(product.getId(), module.getModuleType(), null);
     if (requested != null && !Objects.equals(requested, selected)) {
       Long submitted = submittedVersion(product.getId(), module.getModuleType(), requested);
@@ -66,6 +94,12 @@ public class TechnicalDataReadPolicy {
       selected = submitted;
     }
     return selected;
+  }
+
+  private boolean directSubmission(QuoteTechProduct product, QuoteTechModule module) {
+    var task = task(product.getId());
+    return TechnicalDataAdminDirectSave.isPublished(task)
+        || TechnicalAdminSupplement.previouslySubmitted(task, module);
   }
 
   private com.sanhua.marketingcost.entity.QuoteTechTask task(Long productId) {

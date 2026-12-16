@@ -10,7 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 class TechnicalDataGapStatusQueryTest {
   private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-  private final TechnicalDataGapStatusQuery query = new TechnicalDataGapStatusQuery(jdbc, new ObjectMapper());
+  private final TechnicalDataGapStatusQuery query = new TechnicalDataGapStatusQuery(jdbc, new ObjectMapper(), mock(TechnicalModuleAcceptance.class));
   private final List<String> types = List.of("PROFILE", "PACKAGE", "AUXILIARY", "SOLDER", "SALARY", "NET_LOSS", "PRICE");
 
   private List<Map<String,Object>> submitted() {
@@ -30,6 +30,19 @@ class TechnicalDataGapStatusQueryTest {
   private TechnicalDataGapStatusQuery.Status current(List<Map<String,Object>> rows) {
     when(jdbc.queryForList(anyString(), eq(10L), eq(20L), eq(20L), eq("2026-10"))).thenReturn(rows);
     return query.forForm(10L,20L,"2026-10").getFirst();
+  }
+
+  @Test void originalAdministratorOnlySeesTheNewlyMissingModuleAsPending() {
+    var rows = submitted();
+    for (var row : rows) {
+      row.put("admin_direct", 1);
+      row.put("task_status", "PENDING");
+      row.put("todo_status", null);
+      row.put("submission_status", null);
+      if ("SOLDER".equals(row.get("module_type"))) row.put("module_status","READY");
+    }
+    assertThat(current(rows).pendingModules()).containsExactly("SOLDER");
+    assertThat(current(rows).pendingAction()).contains("焊料","原管理员").doesNotContain("产品资料");
   }
 
   @Test void successfulSubmissionResolvesSevenModulesAndOnlyItsActualMissingFixedPrices() {

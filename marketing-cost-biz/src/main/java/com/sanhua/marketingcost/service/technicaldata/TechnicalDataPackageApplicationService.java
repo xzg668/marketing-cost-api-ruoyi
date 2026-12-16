@@ -62,7 +62,7 @@ public class TechnicalDataPackageApplicationService {
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
         scope.product().getAccountingMonth(), selected, version == null ? null : version.getVersionNo(), version == null ? null : version.getVersionStatus(),
         scope.product().getRowVersion(), scope.module().getModuleStatus(), currentFormat ? packaging.entryMode() : scope.module().getEntryMode(),
-        !historical && actor.canEditModule(scope.task(), scope.module()), historical, packaging, items, issues);
+        !historical && (actor.canEditModule(scope.task(), scope.module()) || readPolicy.canAdjustPackage(actor, scope.module())), historical, packaging, items, issues);
   }
 
   @Transactional(readOnly = true)
@@ -98,13 +98,15 @@ public class TechnicalDataPackageApplicationService {
         || !request.getUnknownFields().isEmpty() || request.getItems() == null || request.getItems().size() > 500
         || !TechnicalDataPackageRules.ENTRY_MODES.contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("包装请求不完整或包含未知字段");
     var scope = scope(productId, actor, request.getExpectedVersion());
+    boolean adjustment = readPolicy.canAdjustPackage(actor, scope.module());
     if (!Objects.equals(scope.product().getContentSchemaVersion(), 2) || !Objects.equals(scope.product().getActiveFlag(), 1)
-        || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前包装模块未分派给本人或已送审");
+        || !adjustment && !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前包装模块未分派给本人或已送审");
     sharedModules.requireOwnership(productId, "PACKAGE");
-    if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
+    if (!adjustment && reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的包装缺口");
     var prepared=previewInput(scope.task(),scope.product(),request);
     var packaging=prepared.content();var items=prepared.items();var issues=prepared.issues();
+    if (adjustment) requireSameUpload(scope, prepared);
     var evidence=packaging.source();
     // 草稿可缺母件底数或尚未选子件；已填写的行必须真实完整，提交另做完整性校验。
     if (issues.stream().anyMatch(message -> message.startsWith("第 "))) throw invalid(String.join("；", issues));
@@ -216,6 +218,13 @@ public class TechnicalDataPackageApplicationService {
       item.setOriginalUnit(text(input.getUnit(), 32, "新增子件单位", true));
       evidence = new PackageItemEvidence(TechnicalDataPackageRules.MODEL_CODE, model, null, null, null, null, null, null, null, null);
     }
+    if (input.getConfirmedUnitPrice() != null) {
+      if (!upload || input.getSourceNodeId() != null) throw invalid("仅上传包装表可调整单价");
+      var price = input.getConfirmedUnitPrice().stripTrailingZeros();
+      if (price.signum() <= 0 || price.scale() > 8 || price.precision() - price.scale() > 12)
+        throw invalid("包装子件单价须大于 0，最多 12 位整数和 8 位小数");
+      evidence = evidence.withPrice(price.scale() < 0 ? price.setScale(0) : price);
+    }
     item.setStandardQuantity(item.getQuantity()); item.setStandardUnit(item.getOriginalUnit()); item.setConversionFactor(BigDecimal.ONE);
     item.setSourceSnapshotJson(codec.packageEvidenceJson(evidence)); item.setRemark(text(input.getRemark(), 1000, "备注", false));
     return item;
@@ -259,6 +268,24 @@ public class TechnicalDataPackageApplicationService {
       }
     } catch (RuntimeException exception) { issues.add(exception.getMessage() == null ? "包装来源检查失败，请重新查询" : exception.getMessage()); }
     return List.copyOf(issues);
+  }
+
+  private void requireSameUpload(Scope scope, Prepared prepared) {
+    var saved = repository.findPackageItems(scope.module().getCurrentVersionId());
+    if (!"UPLOAD".equals(prepared.content().entryMode()) || !prepared.issues().isEmpty()
+        || saved.size() != prepared.items().size()) throw forbidden("只能调整已上传包装的单价、用量和母件底数");
+    for (int i = 0; i < saved.size(); i++) {
+      var old = saved.get(i);
+      var row = prepared.items().get(i);
+      var original = codec.packageEvidence(old);
+      var next = codec.packageEvidence(row);
+      if (!Objects.equals(old.getComponentMaterialNo(), row.getComponentMaterialNo())
+          || !Objects.equals(old.getComponentName(), row.getComponentName())
+          || !Objects.equals(old.getComponentSpec(), row.getComponentSpec())
+          || !Objects.equals(old.getOriginalUnit(), row.getOriginalUnit())
+          || !Objects.equals(old.getRemark(), row.getRemark()) || original == null || next == null
+          || !original.withPrice(null).equals(next.withPrice(null))) throw forbidden("不能改换包装子件，请由原办理人重新上传");
+    }
   }
 
   private Scope scope(Long productId, TechnicalDataActor actor, Integer expected) {

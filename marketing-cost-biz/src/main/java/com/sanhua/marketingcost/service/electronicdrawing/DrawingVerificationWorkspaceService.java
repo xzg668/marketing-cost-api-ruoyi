@@ -223,6 +223,7 @@ public class DrawingVerificationWorkspaceService {
         task.getDifferenceCount(),
         task.getEditUrl(),
         task.getErrorMessage(),
+        task.getErrorCode(),
         task.getCurrentResultId(),
         task.getConsumedResultId(),
         task.getCreatedAt(),

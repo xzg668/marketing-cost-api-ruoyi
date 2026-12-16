@@ -289,6 +289,52 @@ class PricePrepareReadinessServiceImplTest {
   }
 
   @Test
+  void aPendingBomIsNotAnUnpricedMaterial() {
+    var workspace = new QuoteCostingWorkspace();
+    workspace.setWorkspaceStatus("WAIT_TECH_DATA");
+    workspace.setGapCount(1);
+    when(workspaceService.find(202L, "2026-08")).thenReturn(Optional.of(workspace));
+    when(gapMapper.selectList(any())).thenReturn(List.of());
+    for (String reason : List.of("PRICE_BOM_NOT_READY", "PRICE_ITEMS_NOT_READY")) {
+      workspace.setTechnicalCheckJson("""
+          {"evidence":{},"check":{"modules":[{"moduleType":"PRICE","availability":"UNCONFIRMED",
+             "required":false,"reasonCode":"%s"}]}}
+          """.formatted(reason));
+      var state = service.check("OA-001", 202L, "TOP-SAME", "2026-08");
+      assertThat(state.isBlocking()).isTrue();
+      assertThat(state.getGapCount()).isZero();
+      assertThat(state.getMessage()).contains("BOM").doesNotContain("1 项缺口");
+    }
+    workspace.setTechnicalCheckJson("""
+        {"evidence":{"PRICE":{"gaps":[{"reasonCode":"PRICE_MISSING"}]}},"check":{"modules":[
+        {"moduleType":"PRICE","reasonCode":"PRICE_BOM_NOT_READY","required":false}]}}
+        """);
+    assertThat(service.check("OA-001", 202L, "TOP-SAME", "2026-08").getGapCount()).isOne();
+  }
+
+  @Test
+  void missingSolderKeepsCostBlockedWithoutInventingAMissingPrice() {
+    var workspace = new QuoteCostingWorkspace();
+    workspace.setWorkspaceStatus("WAIT_TECH_DATA");
+    workspace.setLastErrorCode("TECH_DATA_EFFECTIVE_VERSION_MISSING");
+    workspace.setGapCount(1);
+    workspace.setTechnicalCheckJson("{\"evidence\":{\"PRICE\":{\"gaps\":[]}}}");
+    when(workspaceService.find(202L, "2026-08")).thenReturn(Optional.of(workspace));
+    when(gapMapper.selectList(any())).thenReturn(List.of());
+    var state = service.check("OA-001", 202L, "TOP-SAME", "2026-08");
+    assertThat(state.isBlocking()).isTrue();
+    assertThat(state.isAllowContinue()).isFalse();
+    assertThat(state.getGapCount()).isZero();
+    assertThat(state.getMessage()).contains("补录").doesNotContain("1 项缺口");
+
+    var gap = new PricePrepareGap();
+    gap.setMessage("供货比率缺失");
+    gap.setGapMaterialCode("A");
+    when(gapMapper.selectList(any())).thenReturn(List.of(gap));
+    assertThat(service.check("OA-001", 202L, "TOP-SAME", "2026-08").getGapCount()).isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("新候选失败时即使旧价格指针仍在也必须阻断成本核算")
   void workspaceGapBlocksWithoutSwitchingOldPointer() {
     QuoteCostingWorkspace workspace = new QuoteCostingWorkspace();

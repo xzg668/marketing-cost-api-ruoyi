@@ -10,7 +10,17 @@ public record TechnicalDataSourceFact(
     String reasonCode,
     String reason,
     String sourceReference,
-    LocalDateTime checkedAt) {
+    LocalDateTime checkedAt,
+    @com.fasterxml.jackson.annotation.JsonIgnore String cmsParentCode) {
+  public TechnicalDataSourceFact(TechnicalDataModuleType moduleType, TechnicalDataAvailability availability,
+      String reasonCode, String reason, String sourceReference, LocalDateTime checkedAt) {
+    this(moduleType, availability, reasonCode, reason, sourceReference, checkedAt, null);
+  }
+
+  TechnicalDataSourceFact withCmsParent(String code) {
+    return new TechnicalDataSourceFact(moduleType, availability, reasonCode, reason, sourceReference, checkedAt, code);
+  }
+
   public TechnicalDataSourceFact {
     Objects.requireNonNull(moduleType, "moduleType");
     Objects.requireNonNull(availability, "availability");

@@ -56,6 +56,7 @@ class TechnicalDataVersionLifecycleIntegrationTest extends BomMapperTestBase {
       try (Statement statement = connection.createStatement()) {
         statement.execute("SET FOREIGN_KEY_CHECKS=0");
         for (String table : List.of(
+            "lp_quote_bare_package_accepted", "lp_quote_tech_oa_recipient",
             "lp_quote_tech_submission", "lp_quote_tech_package_item",
             "lp_quote_tech_aux_item", "lp_quote_tech_salary_item",
             "lp_quote_tech_shared_module", "lp_quote_tech_price_claim",

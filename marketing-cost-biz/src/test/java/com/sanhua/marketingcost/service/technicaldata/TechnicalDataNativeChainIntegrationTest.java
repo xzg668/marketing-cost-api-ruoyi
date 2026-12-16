@@ -137,7 +137,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     var request = batches.find(fixture.dispatchId(), false).request();
     assertThat(request.path("remark").asText()).endsWith(
         "\n补录地址：<a href=\"http://localhost:5173/collaboration/technical-data/forms/"
-            + fixture.formId() + "\">打开补录</a>");
+            + fixture.formId() + "\">补录链接</a>");
     assertThat(request.path("userid").asText()).isEqualTo("11101516");
     assertThat(request.path("requestId").asText()).isEqualTo("FLOW-" + fixture.formId());
     assertThat(request.at("/otherParams/src").asText()).isEqualTo("submit");
@@ -152,7 +152,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     var request = batches.find(fixture.dispatchId(), false).request();
     assertThat(request.path("remark").asText()).isEqualTo(
         "技术补录：14个产品。\n<a href=\"http://localhost:5173/collaboration/technical-data/forms/"
-            + fixture.formId() + "\">打开补录</a>");
+            + fixture.formId() + "\">补录链接</a>");
     assertThat(request.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo("jsy");
     assertThat(request.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("12211470");
     verify(oa).submit(eq(request));
@@ -200,11 +200,20 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   private Fixture dispatched(int dingProducts, boolean panProduct, boolean extraModule,
       java.util.function.Consumer<QuoteTechProduct> configureProduct) {
+    return dispatched(dingProducts, panProduct ? 1 : 0, false, extraModule, configureProduct);
+  }
+
+  private Fixture byProduct(int dingProducts, int panProducts) {
+    return dispatched(dingProducts, panProducts, true, false, product -> {});
+  }
+
+  private Fixture dispatched(int dingProducts, int panProducts, boolean byProduct, boolean extraModule,
+      java.util.function.Consumer<QuoteTechProduct> configureProduct) {
     long form=IDS.incrementAndGet(); String oaNo="FI-SC-005-CHAIN-"+form;
     jdbc.update("INSERT INTO oa_form(id,oa_no,process_code,business_unit_type,deleted) VALUES(?,?,'FI-SC-005','COMMERCIAL',0)",form,oaNo);
     jdbc.update("INSERT INTO lp_oa_quote_document(source_system,environment,external_document_id,oa_form_id,source_version,reject_to_node_id) VALUES('HZ_KG_OA_TST','TEST',?,?,1,'00034567890123456789')","FLOW-"+form,form);
     List<Long> ids=new ArrayList<>();
-    for (int i=0;i<dingProducts+(panProduct?1:0);i++) {
+    for (int i=0;i<dingProducts+panProducts;i++) {
       long item=IDS.incrementAndGet();
       jdbc.update("INSERT INTO oa_form_item(id,oa_form_id,seq,material_no,product_name,sunl_model,business_unit_type,deleted) VALUES(?,?,?,?,'测试产品','M','COMMERCIAL',0)",item,form,i+1,"P"+item);
       var task=new QuoteTechTask();task.setTaskNo("TD-CHAIN-"+item);task.setOaFormId(form);task.setOaFormItemId(item);task.setOaNo(oaNo);
@@ -222,11 +231,22 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
         module.setRequirementReasonCode(required?"MISSING":"AVAILABLE");module.setRequirementReason("测试来源");module.setSourceAvailability(required?"MISSING":"AVAILABLE");module.setSourceCheckedAt(java.time.LocalDateTime.now());persistence.createModule(module);
       }
     }
-    // 每次 I02 的模块默认人相同。丁的多个产品一起分派；潘随后独立分派同单据另一个产品。
     var tx=new TransactionTemplate(manager);
+    if (byProduct) {
+      String batch = tx.execute(status -> {
+        var tasks = ids.stream().map(taskMapper::selectByIdForUpdate).toList();
+        var owners = tasks.stream().collect(java.util.stream.Collectors.toMap(
+            QuoteTechTask::getOaFormItemId, QuoteTechTask::getAssigneeUserId));
+        return dispatch.prepare(tasks, new TechnicalDataDispatchPlan(null, Map.of(), owners),
+            UUID.randomUUID().toString(), "d".repeat(64), ADMIN);
+      });
+      assertThat(dispatch.deliver(batch).status()).isEqualTo("SUCCESS");
+      return new Fixture(form, ids, batch);
+    }
+    // 旧单每次 I02 的模块默认人相同。丁的多个产品一起分派，潘随后独立分派。
     String batch=tx.execute(status -> dispatch.prepare(ids.subList(0,dingProducts).stream().map(taskMapper::selectByIdForUpdate).toList(),101L,Map.of(),UUID.randomUUID().toString(),"a".repeat(64),ADMIN));
     assertThat(dispatch.deliver(batch).status()).isEqualTo("SUCCESS");
-    if (panProduct) {
+    if (panProducts > 0) {
       String other=tx.execute(status -> dispatch.prepare(List.of(taskMapper.selectByIdForUpdate(ids.getLast())),102L,Map.of(),UUID.randomUUID().toString(),"c".repeat(64),ADMIN));
       assertThat(dispatch.deliver(other).status()).isEqualTo("SUCCESS");
     }
@@ -247,6 +267,23 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   protected TechnicalDataDocumentSubmissionService.Request request(long form,TechnicalDataActor actor) {
     return new TechnicalDataDocumentSubmissionService.Request(UUID.randomUUID().toString(),documents.workbench(form,actor).fingerprint());
+  }
+
+  @Test void anUnconfirmedPlatePointsToProfileAndItsMessageClearsAfterSave() {
+    var f = dispatched(1, false);
+    long task = f.taskIds().getFirst();
+    var product = repository.findProducts(task).getFirst();
+    plateMappings.create("COMMERCIAL", product.getSourceModel(), "水氟316L", 1);
+    var pending = documents.workbench(f.formId(), DING);
+    assertThat(pending.canSubmit()).isFalse();
+    assertThat(pending.progress().pendingInputs().get(task)).singleElement().satisfies(input -> {
+      assertThat(input.moduleType()).isEqualTo("PROFILE");
+      assertThat(input.message()).contains("板片材质");
+    });
+    save(task, DING, "0");
+    var ready = documents.workbench(f.formId(), DING);
+    assertThat(ready.progress().pendingInputs()).isEmpty();
+    assertThat(ready.canSubmit()).isTrue();
   }
 
   @Test void plateMaterialIsRetainedAcrossDocumentSubmissionAndDirectedReturn() {
@@ -321,6 +358,215 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
           String.class, row.get("id"))).isEqualTo(row.get("content_snapshot_json"));
     }
     assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+  }
+
+  @Test void oneDispatchKeepsThreeAndTwoPrivateAndLetsTheFirstOwnerSubmitBeforeTheOtherStarts() {
+    var f = byProduct(3, 2);
+    var a = new TechnicalDataActor(DING.userId(), DING.name(), DING.authorities(), f.formId(), null, false,
+        Set.copyOf(people.assignedTaskIds(f.formId(), DING.userId())));
+    var b = new TechnicalDataActor(PAN.userId(), PAN.name(), PAN.authorities(), f.formId(), null, false,
+        Set.copyOf(people.assignedTaskIds(f.formId(), PAN.userId())));
+    var one = f.taskIds().getFirst();
+    var five = f.taskIds().getLast();
+    var all = f.taskIds();
+    assertThat(documents.workbench(f.formId(), a).tasks()).extracting(t -> t.id()).containsExactlyElementsOf(all.subList(0, 3));
+    assertThat(documents.workbench(f.formId(), b).tasks()).extracting(t -> t.id()).containsExactlyElementsOf(all.subList(3, 5));
+    assertThatThrownBy(() -> views.detail(five, a)).isInstanceOf(TechnicalDataTaskException.class);
+    assertThatThrownBy(() -> views.detail(one, b)).isInstanceOf(TechnicalDataTaskException.class);
+    assertThatThrownBy(() -> save(five, a, "99")).isInstanceOf(TechnicalDataTaskException.class);
+    assertThatThrownBy(() -> save(one, b, "99")).isInstanceOf(TechnicalDataTaskException.class);
+    clearInvocations(oa);
+    for (int i = 0; i < 2; i++) save(all.get(i), a, Integer.toString(10 + i));
+    var partial = documents.workbench(f.formId(), a).progress();
+    assertThat(partial.readyTaskIds()).hasSize(2);
+    assertThat(partial.pendingInputs()).containsOnlyKeys(all.get(2));
+    assertThat(partial.pendingInputs().get(all.get(2))).extracting(input -> input.moduleType())
+        .containsExactly("PROFILE");
+    assertThat(documents.workbench(f.formId(), a).canSubmit()).isFalse();
+    assertThatThrownBy(() -> documents.submit(f.formId(), request(f.formId(), a), a))
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("产品缺少当前草稿或提交版本");
+    verifyNoInteractions(oa);
+    for (long task : all) assertThat(people.current(task).getFirst().latestSubmissionId()).isNull();
+    save(all.get(2), a, "12");
+    var mine = documents.workbench(f.formId(), a);
+    var other = documents.workbench(f.formId(), b);
+    assertThat(mine.progress().totalProducts()).isEqualTo(3);
+    assertThat(mine.progress().readyTaskIds()).containsExactlyElementsOf(all.subList(0, 3));
+    assertThat(mine.canSubmit()).isTrue();
+    assertThat(other.progress().totalProducts()).isEqualTo(2);
+    assertThat(mine.progress().pendingInputs()).isEmpty();
+    assertThat(other.progress().readyTaskIds()).isEmpty();
+    assertThat(other.progress().pendingInputs()).containsOnlyKeys(all.get(3), five);
+    assertThat(other.canSubmit()).isFalse();
+    var first = request(f.formId(), a);
+    var second = request(f.formId(), b);
+    assertThatThrownBy(() -> documents.submit(f.formId(), first, b)).hasMessageContaining("范围已变化");
+    var sent = documents.submit(f.formId(), first, a);
+    assertThat(sent.status()).isEqualTo("SUCCESS");
+    assertThat(documents.submit(f.formId(), first, a).batchId()).isEqualTo(sent.batchId());
+    verify(oa, times(1)).submit(argThat(body -> "12211470".equals(body.path("userid").asText())));
+    assertThat(batches.messageIds(sent.batchId())).hasSize(3);
+    assertThat(documents.submitted(f.formId(), sent.batchId(), a).tasks()).hasSize(3);
+    assertThatThrownBy(() -> documents.submitted(f.formId(), sent.batchId(), b)).hasMessageContaining("无权");
+    assertThat(documents.workbench(f.formId(), a).canSubmit()).isFalse();
+    assertThat(documents.workbench(f.formId(), b).lastSubmission()).isNull();
+    for (long task : all.subList(3, 5)) {
+      assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("OPEN");
+      assertThat(people.current(task).getFirst().latestSubmissionId()).isNull();
+    }
+    save(five, b, "14");
+    assertThat(documents.workbench(f.formId(), b).canSubmit()).isFalse();
+    save(all.get(3), b, "13");
+    assertThat(documents.workbench(f.formId(), b).canSubmit()).isTrue();
+    var sentB = documents.submit(f.formId(), second, b);
+    assertThat(sentB.status()).isEqualTo("SUCCESS");
+    assertThat(batches.messageIds(sentB.batchId())).hasSize(2);
+    verify(oa, times(1)).submit(argThat(body -> "11101516".equals(body.path("userid").asText())));
+    for (long task : all) {
+      var owner = people.current(task).getFirst();
+      var saved = submissionMapper.selectById(owner.latestSubmissionId());
+      assertThat(saved.getAssigneeUserId()).isEqualTo(owner.userId());
+      assertThat(saved.getSubmittedBy()).isEqualTo(owner.userId());
+      assertThat(owner.todoStatus()).isEqualTo("SUBMITTED");
+    }
+    enterCostingNode(f); materialActor(); clearInvocations(oa);
+    assertThat(returns.submit(returnRequest(one, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+    verify(oa).submit(argThat(body -> body.at("/formData/dataDetails/0/dataOptions").size() == 1
+        && body.at("/formData/dataDetails/0/dataOptions/0/optionId").asText().equals("12211470")
+        && body.path("remark").asText().contains("/forms/" + f.formId() + "\">补录链接</a>")));
+    assertThat(documents.workbench(f.formId(), b).lastSubmission().status()).isEqualTo("SUCCESS");
+    assertThat(documents.workbench(f.formId(), b).canSubmit()).isFalse();
+    var returned = documents.workbench(f.formId(), a);
+    assertThat(returned.lastSubmission().status()).isEqualTo("RETURNED");
+    assertThat(returned.progress().totalProducts()).isEqualTo(1);
+    assertThat(returned.progress().readyTaskIds()).isEmpty();
+    assertThat(returned.progress().pendingInputs()).containsOnlyKeys(one);
+    assertThat(returned.progress().pendingInputs().get(one)).singleElement().satisfies(input -> {
+      assertThat(input.moduleType()).isNull();
+      assertThat(input.message()).contains("请调整填写金额");
+    });
+    assertThat(returned.canSubmit()).isFalse();
+    clearInvocations(oa);
+    var beforeSave = request(f.formId(), a);
+    var original = people.current(one);
+    assertThatThrownBy(() -> documents.submit(f.formId(), beforeSave, a))
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("保存");
+    assertThat(people.current(one)).isEqualTo(original);
+    verifyNoInteractions(oa);
+    save(one, a, "21");
+    var saved = documents.workbench(f.formId(), a).progress();
+    assertThat(saved.readyTaskIds()).containsExactly(one);
+    assertThat(saved.pendingInputs()).isEmpty();
+    var stale = new TechnicalDataDocumentSubmissionService.Request(UUID.randomUUID().toString(), first.fingerprint());
+    assertThatThrownBy(() -> documents.submit(f.formId(), stale, a)).hasMessageContaining("范围已变化");
+    var revised = documents.submit(f.formId(), request(f.formId(), a), a);
+    assertThat(revised.status()).isEqualTo("SUCCESS");
+    assertThat(batches.messageIds(revised.batchId())).hasSize(1);
+    for (long task : all.subList(1, 5)) assertThat(people.current(task).getFirst().submissionRound()).isEqualTo(1);
+  }
+
+  private void notifyWithoutEmployees(Fixture f, String eventType, String reason) {
+    var event = JsonNodeFactory.instance.objectNode().put("requestId", "FLOW-" + f.formId())
+        .put("eventType", eventType).put("reason", reason);
+    var peer = new com.sanhua.marketingcost.integration.oa.OaPeer("HZ_KG_OA_TST", "TEST", Set.of("COMMERCIAL"));
+    assertThat(notices.receive(peer, event.toString()).path("code").asText()).isEqualTo("0");
+  }
+
+  @Test void anonymousTechnicalNoticeUsesOneSavedDispatchAndNeverReturnsAllSubmittedPeople() {
+    var f = byProduct(3, 2);
+    notifyWithoutEmployees(f, "TECHNICAL", "通知");
+    for (var id : f.taskIds()) assertThat(people.current(id).getFirst().callbackSequence()).isEqualTo(1);
+    for (var id : f.taskIds().subList(0, 3)) save(id, DING, "2.50");
+    documents.submit(f.formId(), request(f.formId(), DING), DING);
+    notifyWithoutEmployees(f, "TECHNICAL", "通知");
+    for (var id : f.taskIds().subList(3, 5)) save(id, PAN, "3.50");
+    documents.submit(f.formId(), request(f.formId(), PAN), PAN);
+    notifyWithoutEmployees(f, "COSTING", "已到核算员");
+    var before = f.taskIds().stream().map(people::current).toList();
+    notifyWithoutEmployees(f, "TECHNICAL", "通知");
+    assertThatThrownBy(() -> notifyWithoutEmployees(f, "TECHNICAL", "未经本地退回的另一条通知"))
+        .hasMessageContaining("多位技术员");
+    assertThat(f.taskIds().stream().map(people::current).toList()).isEqualTo(before);
+    materialActor();
+    long one = f.taskIds().get(1);
+    assertThat(returns.submit(returnRequest(one, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+    notifyWithoutEmployees(f, "TECHNICAL", "通知");
+    assertThat(people.current(one).getFirst().todoStatus()).isEqualTo("OPEN");
+    for (int i : List.of(0, 2, 3, 4)) assertThat(people.current(f.taskIds().get(i))).isEqualTo(before.get(i));
+    save(one, DING, "4.10");
+    documents.submit(f.formId(), request(f.formId(), DING), DING);
+    notifyWithoutEmployees(f, "COSTING", "已到核算员");
+    var selected = List.of(f.taskIds().get(0), f.taskIds().get(4));
+    var targets = selected.stream().map(t -> returnRequest(t, "PROFILE").targets().getFirst()).toList();
+    doAnswer(call -> {
+      notifyWithoutEmployees(f, "TECHNICAL", "通知");
+      for (long task : selected) assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("RETURN_PENDING");
+      return returnReceipt(f, "SUCCESS");
+    }).when(oa).reject(any());
+    var result = returns.submit(new TechnicalDataReturnService.Request(UUID.randomUUID().toString(), targets), ADMIN);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    notifyWithoutEmployees(f, "TECHNICAL", "通知");
+    for (long id : f.taskIds()) {
+      assertThat(people.current(id).getFirst().todoStatus()).isEqualTo(selected.contains(id) ? "OPEN" : "SUBMITTED");
+    }
+  }
+
+  @Test void missingEmployeesCannotMergeSeparateDispatches() {
+    var f = dispatched(1, true);
+    assertThatThrownBy(() -> notifyWithoutEmployees(f, "TECHNICAL", "范围不明确"))
+        .hasMessageContaining("多位技术员");
+    for (var id : f.taskIds()) assertThat(people.current(id).getFirst().callbackSequence()).isZero();
+  }
+
+  @Test void oneDispatchAllowsConcurrentIndependentSubmissionsAndTwoSeparateRevisions() throws Exception {
+    var f = byProduct(2, 1);
+    var first = f.taskIds().getFirst();
+    var last = f.taskIds().getLast();
+    for (long task : f.taskIds()) save(task, task == last ? PAN : DING, "2.5");
+    var a = request(f.formId(), DING);
+    var b = request(f.formId(), PAN);
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    clearInvocations(oa);
+    doAnswer(call -> {
+      ObjectNode body = call.getArgument(0);
+      if ("11101516".equals(body.path("userid").asText())) {
+        entered.countDown();
+        if (!release.await(12, TimeUnit.SECONDS)) throw new AssertionError("另一位技术员不能独立提交");
+      }
+      return new OaWorkflowResult("test", OaWorkflowResult.Status.SUCCESS, 200, "0", "成功", "FLOW-" + f.formId(), null, 1);
+    }).when(oa).submit(any());
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var click = executor.submit(() -> documents.submit(f.formId(), b, PAN));
+      try {
+        assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(documents.workbench(f.formId(), PAN).canSubmit()).isFalse();
+        assertThat(documents.workbench(f.formId(), DING).lastSubmission()).isNull();
+        assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
+        var second = documents.submit(f.formId(), a, DING);
+        assertThat(second.status()).isEqualTo("SUCCESS");
+        assertThat(batches.messageIds(second.batchId())).hasSize(2);
+      } finally { release.countDown(); }
+      var result = click.get(10, TimeUnit.SECONDS);
+      assertThat(result.status()).isEqualTo("SUCCESS");
+      assertThat(batches.messageIds(result.batchId())).hasSize(1);
+      assertThat(documents.submit(f.formId(), b, PAN).batchId()).isEqualTo(result.batchId());
+    }
+    verify(oa, times(2)).submit(any());
+    success(); enterCostingNode(f); materialActor(); clearInvocations(oa);
+    var targets = List.of(first, last).stream().map(id -> returnRequest(id, "PROFILE").targets().getFirst()).toList();
+    assertThat(returns.submit(new TechnicalDataReturnService.Request(UUID.randomUUID().toString(), targets), ADMIN).status())
+        .isEqualTo("SUCCESS");
+    save(last, PAN, "4");
+    assertThat(documents.workbench(f.formId(), PAN).canSubmit()).isTrue();
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    var revisedB = documents.submit(f.formId(), request(f.formId(), PAN), PAN);
+    assertThat(batches.messageIds(revisedB.batchId())).hasSize(1);
+    save(first, DING, "3");
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
+    var revisedA = documents.submit(f.formId(), request(f.formId(), DING), DING);
+    assertThat(batches.messageIds(revisedA.batchId())).hasSize(1);
+    assertThat(people.current(f.taskIds().get(1)).getFirst().submissionRound()).isEqualTo(1);
   }
 
   @Test void twoProductsUseOneI03AndDraftIsPrivateAndOverwritten() {
@@ -1155,6 +1401,377 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_technical_batch WHERE oa_form_id=? AND operation='I05'",Long.class,f.formId())).isZero();
   }
 
+  @org.springframework.boot.test.mock.mockito.SpyBean TechnicalDataQuoteSourceReader returnSources;
+
+  private long omittedProduct(Fixture f) {
+    long item = IDS.incrementAndGet();
+    jdbc.update("""
+        INSERT INTO oa_form_item(id,oa_form_id,seq,material_no,product_name,sunl_model,business_unit_type,deleted)
+        VALUES(?,?,?,?,'追加产品',?,'COMMERCIAL',0)
+        """, item, f.formId(), item, "P" + item, "PMM-NATIVE-" + item);
+    stubReturnSource(f.formId(), item, true);
+    return item;
+  }
+
+  private void stubReturnSource(long form, long item, boolean gap) {
+    var product = new TechnicalDataProductSource(form, "FI-SC-005-CHAIN-" + form, item, "line-" + item, 1,
+        "P" + item, "追加产品", "PMM-NATIVE-" + item, null, null, false, java.math.BigDecimal.TEN,
+        "只", "大包装", "COMMERCIAL", "210", "COMMERCIAL");
+    var now = java.time.LocalDateTime.now();
+    var facts = TechnicalDataModuleType.orderedCodes().stream().map(code -> new TechnicalDataSourceFact(
+        TechnicalDataModuleType.valueOf(code), gap && "PROFILE".equals(code)
+            ? TechnicalDataAvailability.MISSING : TechnicalDataAvailability.AVAILABLE,
+        "TEST", "测试来源", null, now)).toList();
+    var check = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSourceCheckResponse(
+        item, accountingMonth(), "e".repeat(64), now, new TechnicalDataModuleRequirementEvaluator().evaluate(facts),
+        null, List.of());
+    doReturn(new TechnicalDataQuoteSourceReader.Source(product, facts, check))
+        .when(returnSources).lockAndRead(item, accountingMonth());
+  }
+
+  private TechnicalDataReturnService.Request appendRequest(long task, boolean returnOriginal, long... items) {
+    var owner = people.current(task).getFirst();
+    Map<Long, String> checks = new TreeMap<>();
+    for (long item : items) checks.put(item, "e".repeat(64));
+    return new TechnicalDataReturnService.Request(UUID.randomUUID().toString(),
+        returnOriginal ? returnRequest(task, "PROFILE").targets() : List.of(),
+        new TechnicalDataReturnAdditions.Selection(owner.id(), owner.latestSubmissionId(), checks, "请补漏选产品"));
+  }
+
+  private long taskForProduct(long item) {
+    return jdbc.queryForObject("SELECT id FROM lp_quote_tech_task WHERE oa_form_item_id=? AND active_flag=1",
+        Long.class, item);
+  }
+
+  private void notifyDing(Fixture f) {
+    var event = JsonNodeFactory.instance.objectNode().put("requestId", "FLOW-" + f.formId())
+        .put("eventType", "TECHNICAL").put("reason", "办理技术资料");
+    event.putArray("employeeNos").add("12211470");
+    var peer = new com.sanhua.marketingcost.integration.oa.OaPeer("HZ_KG_OA_TST", "TEST", Set.of("COMMERCIAL"));
+    assertThat(notices.receive(peer, event.toString()).path("code").asText()).isEqualTo("0");
+  }
+
+  @Test void onlyAppendedProductsOpenOnceOnOriginalFormForTheChosenTechnician() {
+    var f = dispatched(2, true);
+    long a = f.taskIds().getFirst(), other = f.taskIds().getLast();
+    save(a, DING, "1"); save(f.taskIds().get(1), DING, "2"); save(other, PAN, "3");
+    documents.submit(f.formId(), request(f.formId(), DING), DING);
+    documents.submit(f.formId(), request(f.formId(), PAN), PAN);
+    enterCostingNode(f);
+    materialActor(); clearInvocations(oa);
+    var original = f.taskIds().stream().map(people::current).toList();
+    long c = omittedProduct(f), d = omittedProduct(f);
+    var req = appendRequest(a, false, c, d);
+    var wrong = new TechnicalDataReturnService.Request(UUID.randomUUID().toString(),
+        returnRequest(other, "PROFILE").targets(), req.addition());
+    assertThatThrownBy(() -> returns.submit(wrong, ADMIN)).hasMessageContaining("同一位原技术员");
+    verifyNoInteractions(oa);
+    var result = returns.submit(req, ADMIN);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    var newTasks = List.of(taskForProduct(c), taskForProduct(d));
+    assertThat(returns.submit(req, ADMIN).batchId()).isEqualTo(result.batchId());
+    var changed = new TechnicalDataReturnService.Request(req.requestKey(), List.of(), appendRequest(a, false, c).addition());
+    assertThatThrownBy(() -> returns.submit(changed, ADMIN)).hasMessageContaining("同一退回编号");
+    verify(oa).submit(argThat(body -> body.at("/otherParams/src").asText().equals("save")
+        && body.at("/formData/dataDetails/0/dataOptions").size() == 1));
+    verify(oa).reject(argThat(body -> body.path("requestId").asText().equals("FLOW-" + f.formId())));
+    verifyNoMoreInteractions(oa);
+    notifyDing(f);
+    assertThat(f.taskIds().stream().map(people::current).toList()).isEqualTo(original);
+    assertThat(documents.workbench(f.formId(), DING).tasks()).extracting(row -> row.id())
+        .containsExactlyInAnyOrder(a, f.taskIds().get(1), newTasks.getFirst(), newTasks.getLast());
+    assertThatThrownBy(() -> save(a, DING, "99")).hasMessageContaining("未分派");
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    assertThatThrownBy(() -> save(newTasks.getFirst(), PAN, "99")).hasMessageContaining("未分派");
+    for (long added : newTasks) save(added, DING, "5.00");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    notifyDing(f);
+    assertThat(f.taskIds().stream().map(people::current).toList()).isEqualTo(original);
+    for (long added : newTasks) assertThat(people.current(added).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+  }
+
+  @Test void unchangedReturnedProductMayAccompanyNewDataWithoutResavingAnyOriginalModule() throws Exception {
+    var f = submittedFixture(2, false);
+    long a = f.taskIds().getFirst(), b = f.taskIds().getLast();
+    var bBefore = people.current(b);
+    var prior = submissionMapper.selectById(people.current(a).getFirst().latestSubmissionId());
+    long c = omittedProduct(f);
+    var result = returns.submit(appendRequest(a, true, c), ADMIN);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    notifyDing(f);
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    save(taskForProduct(c), DING, "4.50");
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    var current = submissionMapper.selectById(people.current(a).getFirst().latestSubmissionId());
+    assertThat(current.getId()).isNotEqualTo(prior.getId());
+    assertThat(current.getPreviousSubmissionId()).isEqualTo(prior.getId());
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    var before = mapper.readTree(prior.getContentSnapshotJson());
+    var after = mapper.readTree(current.getContentSnapshotJson());
+    assertThat(after.at("/supplements/productFees/unitToolingFee").asDouble()).isEqualTo(2.5);
+    ((ObjectNode) after.at("/details/modules/0")).set("moduleStatus", before.at("/details/modules/0/moduleStatus"));
+    assertThat(after).isEqualTo(before);
+    assertThat(submissionMapper.selectById(prior.getId()).getContentSnapshotJson()).isEqualTo(prior.getContentSnapshotJson());
+    assertThat(people.current(b)).isEqualTo(bBefore);
+  }
+
+  private OaWorkflowResult returnReceipt(Fixture f, String status) {
+    return new OaWorkflowResult("return-test", OaWorkflowResult.Status.valueOf(status),
+        200, "SUCCESS".equals(status) ? "0" : "1200504", "隔离退回回执", "FLOW-" + f.formId(), null, 1);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"SUCCESS", "REJECTED", "UNKNOWN"})
+  void earlyTechnicalNoticeCannotOpenOriginalProductsDuringAnAddition(String receipt) {
+    var f = submittedFixture(2, false);
+    long a = f.taskIds().getFirst(), c = omittedProduct(f);
+    var original = f.taskIds().stream().map(people::current).toList();
+    var req = appendRequest(a, false, c);
+    doAnswer(invocation -> {
+      notifyDing(f);
+      notifyDing(f);
+      assertThat(people.current(taskForProduct(c))).isEmpty();
+      assertThat(f.taskIds().stream().map(people::current).toList()).isEqualTo(original);
+      return returnReceipt(f, receipt);
+    }).when(oa).reject(any());
+    var result = returns.submit(req, ADMIN);
+    String status = "REJECTED".equals(receipt) ? "RETURN_FAILED" : receipt;
+    assertThat(result.status()).isEqualTo(status);
+    assertThat(returns.submit(req, ADMIN).status()).isEqualTo(status);
+    assertThat(f.taskIds().stream().map(people::current).toList()).isEqualTo(original);
+    long added = taskForProduct(c);
+    if ("SUCCESS".equals(receipt)) {
+      assertThat(people.current(added).getFirst().todoStatus()).isEqualTo("OPEN");
+      save(added, DING, "8");
+    } else {
+      assertThat(people.current(added)).isEmpty();
+      var pending = returns.candidates(List.of(a), ADMIN).getFirst().lastReturn();
+      assertThat(pending.batchId()).isEqualTo(result.batchId());
+      assertThat(pending.added()).extracting(TechnicalDataReturnAdditions.Added::taskId).containsExactly(added);
+      assertThat(pending.canRetry()).isEqualTo("REJECTED".equals(receipt));
+    }
+    verify(oa).submit(any()); verify(oa).reject(any());
+    assertThat(jdbc.queryForList("""
+        SELECT status FROM lp_oa_integration_message WHERE technical_batch_id=? AND direction='INBOUND'
+        """, String.class, result.batchId())).containsExactly(switch (receipt) {
+          case "SUCCESS" -> "PROCESSED"; case "REJECTED" -> "REJECTED"; default -> "WAITING_HANDLER";
+        });
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void failedAdditionContinuesOnlyOnceAndSupportsChangingReason(boolean revise) {
+    var f = submittedFixture(1, false);
+    long a = f.taskIds().getFirst(), c = omittedProduct(f);
+    var original = people.current(a);
+    doReturn(returnReceipt(f, "REJECTED")).when(oa).reject(any());
+    var failed = returns.submit(appendRequest(a, false, c), ADMIN);
+    assertThat(failed.status()).isEqualTo("RETURN_FAILED");
+    long added = taskForProduct(c);
+    var retry = returns.candidates(List.of(a), ADMIN).getFirst();
+    assertThat(retry.returnReason()).isNull();
+    assertThat(retry.lastReturn().added().getFirst().anchorRecipientId()).isEqualTo(original.getFirst().id());
+    assertThat(people.current(added)).isEmpty();
+    assertThatThrownBy(() -> returns.retryRejection(failed.batchId(), 2,
+        List.of(new TechnicalDataReturnService.Reason(a, "换掉本次产品")), ADMIN)).hasMessageContaining("不能更换产品");
+    success();
+    String reason = revise ? "请补资料，新说明" : "请补漏选产品";
+    var edits = List.of(new TechnicalDataReturnService.Reason(added, reason));
+    var retried = returns.retryRejection(failed.batchId(), 2, edits, ADMIN);
+    assertThat(retried.status()).isEqualTo("SUCCESS");
+    assertThat(returns.retryRejection(failed.batchId(), 2, edits, ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(added).getFirst().returnReason()).isEqualTo(reason);
+    assertThat(people.current(a)).isEqualTo(original);
+    verify(oa, times(revise ? 2 : 1)).submit(any());
+    verify(oa, times(2)).reject(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void failedAdditionCanBeReplacedWithoutLosingOrDuplicatingTheProduct(boolean peopleStep) {
+    var f = submittedFixture(1, false);
+    long a = f.taskIds().getFirst(), c = omittedProduct(f);
+    var original = people.current(a);
+    if (peopleStep) doReturn(returnReceipt(f, "REJECTED")).when(oa).submit(any());
+    else doReturn(returnReceipt(f, "REJECTED")).when(oa).reject(any());
+    var failed = returns.submit(appendRequest(a, false, c), ADMIN);
+    assertThat(failed.status()).isEqualTo(peopleStep ? "REJECTED" : "RETURN_FAILED");
+    long task = taskForProduct(c);
+    assertThat(people.current(task)).isEmpty();
+    if (peopleStep) assertThat(taskMapper.selectById(task).getTaskStatus()).isEqualTo("UNASSIGNED");
+    success();
+    var next = returns.submit(appendRequest(a, false, c), ADMIN);
+    assertThat(next.status()).isEqualTo("SUCCESS");
+    assertThat(next.batchId()).isNotEqualTo(failed.batchId());
+    assertThat(taskForProduct(c)).isEqualTo(task);
+    assertThat(returns.status(failed.batchId(), ADMIN).status()).isEqualTo("REJECTED");
+    assertThat(people.current(task)).hasSize(1);
+    assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("OPEN");
+    assertThat(people.current(a)).isEqualTo(original);
+    verify(oa, times(2)).submit(any()); verify(oa, times(peopleStep ? 1 : 2)).reject(any());
+  }
+
+  @Test void additionsRejectOtherFormsChangedChecksAlreadyAssignedAndInvalidVersionsBeforeSending() {
+    var f = submittedFixture(2, false);
+    long a = f.taskIds().getFirst(), c = omittedProduct(f), d = omittedProduct(f);
+    long bItem = taskMapper.selectById(f.taskIds().getLast()).getOaFormItemId();
+    var req = appendRequest(a, true, c);
+    var old = req.addition();
+    var stale = new TechnicalDataReturnAdditions.Selection(old.recipientId(), old.submissionId() + 1,
+        old.checkFingerprints(), old.reason());
+    assertThatThrownBy(() -> returns.submit(new TechnicalDataReturnService.Request(req.requestKey(), req.targets(), stale),
+        ADMIN)).hasMessageContaining("提交版本");
+    var checks = new TechnicalDataReturnAdditions.Selection(old.recipientId(), old.submissionId(),
+        Map.of(c, "a".repeat(64)), old.reason());
+    assertThatThrownBy(() -> returns.submit(new TechnicalDataReturnService.Request(req.requestKey(), req.targets(), checks),
+        ADMIN)).hasMessageContaining("缺口已变化");
+    stubReturnSource(f.formId() + 1, d, true);
+    assertThatThrownBy(() -> returns.submit(appendRequest(a, true, c, d), ADMIN)).hasMessageContaining("同一张 OA 单");
+    stubReturnSource(f.formId(), d, false);
+    assertThatThrownBy(() -> returns.submit(appendRequest(a, false, d), ADMIN)).hasMessageContaining("没有已确认");
+    stubReturnSource(f.formId(), bItem, true);
+    assertThatThrownBy(() -> returns.submit(appendRequest(a, false, bItem), ADMIN)).hasMessageContaining("尚未分派");
+    assertThat(jdbc.queryForList("SELECT id FROM lp_quote_tech_task WHERE oa_form_item_id IN (?,?)", c, d)).isEmpty();
+    assertThat(people.current(a).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+    verifyNoInteractions(oa);
+  }
+
+  @Test void openingAnyReturnedProductRecoversWholeFailedAdditionAndItsSeparateReasons() {
+    var f = submittedFixture(3, false);
+    long a = f.taskIds().getFirst(), b = f.taskIds().get(1), untouched = f.taskIds().getLast();
+    long c = omittedProduct(f);
+    var append = appendRequest(a, true, c);
+    var second = new TechnicalDataReturnService.Target(b, taskMapper.selectById(b).getTaskVersion(),
+        List.of("PROFILE"), "核实第二个产品");
+    var req = new TechnicalDataReturnService.Request(append.requestKey(),
+        List.of(append.targets().getFirst(), second), append.addition());
+    doReturn(returnReceipt(f, "REJECTED")).when(oa).reject(any());
+    var failed = returns.submit(req, ADMIN);
+    assertThat(failed.status()).isEqualTo("RETURN_FAILED");
+    var rows = returns.candidates(List.of(b), ADMIN);
+    assertThat(rows).extracting(TechnicalDataReturnService.Candidate::taskId).containsExactly(a, b);
+    assertThat(rows).extracting(TechnicalDataReturnService.Candidate::returnReason)
+        .containsExactly("请调整填写金额", "核实第二个产品");
+    assertThat(returns.candidates(List.of(untouched), ADMIN)).hasSize(1);
+    var reasons = new ArrayList<TechnicalDataReturnService.Reason>();
+    for (var row : rows) reasons.add(new TechnicalDataReturnService.Reason(row.taskId(), row.returnReason()));
+    var added = rows.getFirst().lastReturn().added().getFirst();
+    assertThat(added.reason()).isEqualTo("请补漏选产品");
+    reasons.add(new TechnicalDataReturnService.Reason(added.taskId(), added.reason()));
+    success();
+    assertThat(returns.retryRejection(failed.batchId(), failed.attempt(), reasons, ADMIN).status()).isEqualTo("SUCCESS");
+    verify(oa).submit(any()); verify(oa, times(2)).reject(any());
+    assertThat(people.current(untouched).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+  }
+
+  @Test void restartingWithADifferentOmittedProductReleasesPreviousAndKeepsEditedOriginal() throws Exception {
+    var f = submittedFixture(2, false);
+    long a = f.taskIds().getFirst(), b = f.taskIds().getLast(), c = omittedProduct(f), d = omittedProduct(f);
+    var original = people.current(b);
+    var previous = submissionMapper.selectById(people.current(a).getFirst().latestSubmissionId());
+    doReturn(returnReceipt(f, "REJECTED")).when(oa).reject(any());
+    assertThat(returns.submit(appendRequest(a, true, c), ADMIN).status()).isEqualTo("RETURN_FAILED");
+    success();
+    assertThat(returns.submit(appendRequest(a, true, d), ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(taskForProduct(c))).isEmpty();
+    assertThat(taskMapper.selectById(taskForProduct(c)).getTaskStatus()).isEqualTo("UNASSIGNED");
+    save(taskForProduct(d), DING, "4.5");
+    save(a, DING, "3.08");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    var current = submissionMapper.selectById(people.current(a).getFirst().latestSubmissionId());
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    assertThat(mapper.readTree(current.getContentSnapshotJson()).at("/supplements/productFees/unitToolingFee").asDouble())
+        .isEqualTo(3.08);
+    assertThat(current.getPreviousSubmissionId()).isEqualTo(previous.getId());
+    assertThat(people.current(b)).isEqualTo(original);
+  }
+
+  @Test void subsequentOrdinaryReturnUsesItsOwnReceiptEvenIfTheTechnicalNotificationIsIdentical() {
+    var f = submittedFixture(1, false);
+    long a = f.taskIds().getFirst(), c = omittedProduct(f);
+    var original = people.current(a);
+    assertThat(returns.submit(appendRequest(a, false, c), ADMIN).status()).isEqualTo("SUCCESS");
+    notifyDing(f);
+    long task = taskForProduct(c);
+    save(task, DING, "5.00");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    var peer = new com.sanhua.marketingcost.integration.oa.OaPeer("HZ_KG_OA_TST", "TEST", Set.of("COMMERCIAL"));
+    var costing = JsonNodeFactory.instance.objectNode().put("requestId", "FLOW-" + f.formId()).put("eventType", "COSTING");
+    notices.receive(peer, costing.toString());
+    notifyDing(f); // 上一轮迟到的重发仍应去重
+    String query = "SELECT state FROM lp_oa_workflow_state WHERE workflow_request_id=?";
+    assertThat(jdbc.queryForObject(query, String.class, "FLOW-" + f.formId())).isEqualTo("COSTING");
+    assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+    materialActor();
+    doAnswer(invocation -> {
+      notifyDing(f);
+      assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("RETURN_PENDING");
+      assertThat(jdbc.queryForObject(query, String.class, "FLOW-" + f.formId())).isEqualTo("COSTING");
+      return returnReceipt(f, "SUCCESS");
+    }).when(oa).reject(any());
+    var result = returns.submit(returnRequest(task, "PROFILE"), ADMIN);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    assertThat(jdbc.queryForObject(query, String.class, "FLOW-" + f.formId())).isEqualTo("TECHNICAL");
+    assertThat(people.current(a)).isEqualTo(original);
+    assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("OPEN");
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    save(task, DING, "5.50");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+  }
+
+  @Test void aSeparateExplicitReturnUsesTheActualOaDecisionAndDoesNotReopenOtherTasks() {
+    var f = submittedFixture(2, false);
+    var first = f.taskIds().getFirst();
+    var second = f.taskIds().getLast();
+    var firstRequest = returnRequest(first, "PROFILE");
+    var separate = returnRequest(second, "PROFILE");
+    var saved = people.current(second);
+    var accepted = returns.submit(firstRequest, ADMIN);
+    assertThat(accepted.status()).isEqualTo("SUCCESS");
+    assertThat(returns.submit(firstRequest, ADMIN).batchId()).isEqualTo(accepted.batchId());
+    doReturn(new OaWorkflowResult("test", OaWorkflowResult.Status.REJECTED, 200, "120036",
+        "流程已被申请退回，请重新打开获取最新数据", null, null, 1)).when(oa).reject(any());
+    var failed = returns.submit(separate, ADMIN);
+    assertThat(failed.status()).isEqualTo("RETURN_FAILED");
+    assertThat(failed.oaResult().errorCode()).isEqualTo("120036");
+    assertThat(returns.submit(separate, ADMIN).batchId()).isEqualTo(failed.batchId());
+    assertThat(people.current(second).getFirst().latestSubmissionId()).isEqualTo(saved.getFirst().latestSubmissionId());
+    assertThat(people.current(second).getFirst().todoStatus()).isEqualTo("RETURN_PENDING");
+    assertThat(people.current(first).getFirst().todoStatus()).isEqualTo("OPEN");
+    verify(oa, times(2)).reject(any());
+    save(first, DING, "6.20");
+    var workbench = documents.workbench(f.formId(), DING);
+    assertThat(workbench.canSubmit()).isFalse();
+    assertThat(workbench.progress().readyTaskIds()).containsExactly(first);
+    assertThatThrownBy(() -> documents.submit(f.formId(), request(f.formId(), DING), DING))
+        .hasMessageContaining("待确认");
+    assertThat(people.current(first).getFirst().todoStatus()).isEqualTo("OPEN");
+    assertThat(people.current(second).getFirst().latestSubmissionId()).isEqualTo(saved.getFirst().latestSubmissionId());
+  }
+
+  @Test void anotherReturnAfterTheNewCostingNotificationIsIndependentOfThePreviousRound() {
+    var f = submittedFixture(2, false);
+    var first = f.taskIds().getFirst();
+    var second = f.taskIds().getLast();
+    var saved = people.current(second);
+    assertThat(returns.submit(returnRequest(first, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+    notifyDing(f);
+    save(first, DING, "7.50");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(second)).isEqualTo(saved);
+    verify(oa).reject(any());
+    var peer = new com.sanhua.marketingcost.integration.oa.OaPeer("HZ_KG_OA_TST", "TEST", Set.of("COMMERCIAL"));
+    var costing = JsonNodeFactory.instance.objectNode().put("requestId", "FLOW-" + f.formId()).put("eventType", "COSTING");
+    notices.receive(peer, costing.toString());
+    assertThat(returns.submit(returnRequest(second, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+    // 同一条核算通知重发，不代表再回到核算员一次。
+    notices.receive(peer, costing.toString());
+    assertThat(people.current(first).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+    assertThat(people.current(second).getFirst().todoStatus()).isEqualTo("OPEN");
+    verify(oa, times(2)).reject(any());
+  }
+
   @Test void threeProductsAndTwoTechniciansAreReturnedByExactlyTwoCalls() {
     var f=dispatched(2,true);
     save(f.taskIds().get(0),DING,"1"); save(f.taskIds().get(1),DING,"2"); save(f.taskIds().get(2),PAN,"3");
@@ -1176,6 +1793,45 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.workbench(f.formId(),DING).tasks()).hasSize(2);
     assertThat(documents.workbench(f.formId(),PAN).tasks()).hasSize(1);
     assertThatThrownBy(()->save(f.taskIds().getLast(),DING,"99")).hasMessageContaining("未分派");
+  }
+
+  @Test void reopeningOneOfThreeReturnedProductsRecoversBothOwnersAndRetriesOnlyOneRejection() {
+    var f = byProduct(3, 2);
+    for (int i = 0; i < 5; i++) save(f.taskIds().get(i), i < 3 ? DING : PAN, "2.50");
+    documents.submit(f.formId(), request(f.formId(), DING), DING);
+    documents.submit(f.formId(), request(f.formId(), PAN), PAN);
+    enterCostingNode(f);
+    materialActor();
+    clearInvocations(oa);
+    var selected = List.of(f.taskIds().get(1), f.taskIds().get(2), f.taskIds().get(4));
+    var otherA = people.current(f.taskIds().getFirst());
+    var otherB = people.current(f.taskIds().get(3));
+    var targets = selected.stream().map(t -> new TechnicalDataReturnService.Target(t,
+        taskMapper.selectById(t).getTaskVersion(), List.of("PROFILE"), "核实单价" + t)).toList();
+    doReturn(new OaWorkflowResult("test", OaWorkflowResult.Status.REJECTED, 200, "1200308",
+        "退回节点不在可选范围内", null, null, 1)).when(oa).reject(any());
+    var failed = returns.submit(new TechnicalDataReturnService.Request(UUID.randomUUID().toString(), targets), ADMIN);
+    assertThat(failed.status()).isEqualTo("RETURN_FAILED");
+    assertThat(views.detail(selected.getFirst(), DING).taskStatus()).isEqualTo("RETURN_PENDING");
+    assertThat(views.detail(selected.getLast(), PAN).taskStatus()).isEqualTo("RETURN_PENDING");
+    assertThat(documents.workbench(f.formId(), DING).tasks().stream()
+        .filter(t -> "RETURN_PENDING".equals(t.taskStatus())).map(t -> t.id())).containsExactlyInAnyOrderElementsOf(selected.subList(0, 2));
+    var reopened = returns.candidates(List.of(selected.getLast()), ADMIN);
+    assertThat(reopened).extracting(TechnicalDataReturnService.Candidate::taskId)
+        .containsExactlyInAnyOrderElementsOf(selected);
+    assertThat(reopened).allSatisfy(row -> {
+      assertThat(row.lastReturn().batchId()).isEqualTo(failed.batchId());
+      assertThat(row.returnReason()).isEqualTo("核实单价" + row.taskId());
+    });
+    success();
+    var reasons = reopened.stream().map(row -> new TechnicalDataReturnService.Reason(row.taskId(), row.returnReason())).toList();
+    var retried = returns.retryRejection(failed.batchId(), failed.attempt(), reasons, ADMIN);
+    assertThat(retried.status()).isEqualTo("SUCCESS");
+    verify(oa).submit(argThat(body -> body.at("/formData/dataDetails/0/dataOptions").size() == 2));
+    verify(oa, times(2)).reject(any());
+    for (var taskId : selected) assertThat(people.current(taskId).getFirst().todoStatus()).isEqualTo("OPEN");
+    assertThat(people.current(f.taskIds().getFirst())).isEqualTo(otherA);
+    assertThat(people.current(f.taskIds().get(3))).isEqualTo(otherB);
   }
 
   @Test void failedSecondStepKeepsReadonlyAndRetryOnlySendsRejectionWithOriginalNode() {

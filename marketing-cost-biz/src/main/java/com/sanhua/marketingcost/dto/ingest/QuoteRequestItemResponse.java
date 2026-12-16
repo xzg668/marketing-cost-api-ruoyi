@@ -8,11 +8,13 @@ import lombok.Data;
 @Data
 public class QuoteRequestItemResponse {
   private Long id;
+  private boolean oemCompressor;
   private Integer seq;
   private String externalLineId;
   private String productName;
   private String materialNo;
   private boolean oem;
+  private boolean oemAuxiliaryRequired;
   private String sunlModel;
   private String customerCode;
   private String customerDrawing;

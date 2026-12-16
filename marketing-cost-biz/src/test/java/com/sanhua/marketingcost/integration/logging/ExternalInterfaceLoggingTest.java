@@ -40,6 +40,7 @@ class ExternalInterfaceLoggingTest {
   @AfterEach void stop() { logger.detachAppender(events); events.stop(); MDC.clear(); }
 
   @Test void retainsBusinessJsonAndRedactsNestedCredentialsAndEchoes() throws Exception {
+    var before = java.time.Instant.now();
     MDC.put("traceId", "trace-123");
     MDC.put("oaCallId", "oa-456");
     try (var call = ExternalInterfaceLog.start("OA", "OUTBOUND", "POST",
@@ -54,6 +55,9 @@ class ExternalInterfaceLoggingTest {
            "data":{"accessToken":"RESPONSE_SECRET"},"field":"price"}
           """);
     }
+    var started = java.time.OffsetDateTime.parse(last().path("startedAt").asText());
+    assertThat(started.getOffset()).isEqualTo(java.time.ZoneOffset.ofHours(8));
+    assertThat(started.toInstant()).isBetween(before, java.time.Instant.now());
     String text = messages();
     assertThat(text).contains("REQ-001", "报价-001", "FIELD_INVALID", "price", "trace-123", "oa-456", "JOB_NUM")
         .doesNotContain("QUERY_SECRET", "BODY_SECRET", "HEADER_SECRET", "PAIR_SECRET", "RESPONSE_SECRET", "SESSION_SECRET");

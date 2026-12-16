@@ -4,10 +4,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Collection;
 import java.util.TreeSet;
+import org.springframework.web.util.HtmlUtils;
 
 /** I02 与 I05 共用的 OA 人员表单协议；业务说明由各自场景生成。 */
 public final class OaTechnicalPeopleRequest {
   private OaTechnicalPeopleRequest() {}
+
+  public static String workbenchLink(String url) {
+    return "<a href=\"" + HtmlUtils.htmlEscape(url, "UTF-8") + "\">补录链接</a>";
+  }
 
   public static ObjectNode build(
       ObjectMapper json,

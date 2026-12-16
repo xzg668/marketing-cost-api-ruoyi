@@ -1,10 +1,11 @@
 package com.sanhua.marketingcost.integration.logging;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -60,7 +61,7 @@ public final class ExternalInterfaceLog {
       String path = uri.getPath() == null ? "" : uri.getPath();
       authentication = path.contains("/oauth") || path.contains("/auth/oa/");
       event.put("event", "EXTERNAL_INTERFACE");
-      event.put("startedAt", Instant.now().toString());
+      event.put("startedAt", CostPricingPeriodUtils.businessTimestamp(Instant.now()));
       event.put("callId", UUID.randomUUID().toString());
       event.put("traceId", MDC.get("traceId"));
       event.put("oaCallId", MDC.get("oaCallId"));

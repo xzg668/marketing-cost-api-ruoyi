@@ -2,18 +2,23 @@ package com.sanhua.marketingcost.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.sanhua.marketingcost.dto.SupplierSupplyRatioPageResponse;
 import com.sanhua.marketingcost.dto.SupplierSupplyRatioChangePage;
-import com.sanhua.marketingcost.mapper.SupplierSupplyRatioHistoryMapper;
-import com.sanhua.marketingcost.service.supplier.SupplierSupplyRatioScope;
+import com.sanhua.marketingcost.dto.SupplierSupplyRatioPageResponse;
 import com.sanhua.marketingcost.entity.SupplierSupplyRatio;
+import com.sanhua.marketingcost.mapper.SupplierSupplyRatioHistoryMapper;
 import com.sanhua.marketingcost.mapper.SupplierSupplyRatioMapper;
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.SupplierSupplyRatioService;
+import com.sanhua.marketingcost.service.supplier.SupplierSupplyRatioScope;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 @Service
 public class SupplierSupplyRatioServiceImpl implements SupplierSupplyRatioService {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
 
   private static final int DEFAULT_PAGE = 1;
   private static final int DEFAULT_SIZE = 20;
@@ -61,7 +66,16 @@ public class SupplierSupplyRatioServiceImpl implements SupplierSupplyRatioServic
         .orderByDesc("id");
     Page<SupplierSupplyRatio> result =
         mapper.selectPage(new Page<>(pageNo(page), pageSize(pageSize)), query);
-    return new SupplierSupplyRatioPageResponse(result.getTotal(), result.getRecords());
+    return new SupplierSupplyRatioPageResponse(
+        result.getTotal(), result.getRecords().stream().map(this::forDisplay).toList());
+  }
+
+  private SupplierSupplyRatio forDisplay(SupplierSupplyRatio row) {
+    if (!"EXCEL".equals(row.getSourceType()) || businessTimes.utcBefore() == null) return row;
+    var display = new SupplierSupplyRatio();
+    BeanUtils.copyProperties(row, display);
+    display.setImportedAt(businessTimes.fromOldJvm(row.getImportedAt()));
+    return display;
   }
 
   @Override

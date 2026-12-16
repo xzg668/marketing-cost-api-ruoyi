@@ -697,7 +697,8 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     }
     List<MakePartPriceCalcRow> rows = new ArrayList<>();
     for (MaterialScrapRef scrap : scraps) {
-      MakePartMaterialPriceResolveResult scrapPrice = savedEvidence != null && savedEvidence.manualScrap()
+      boolean declaredScrap = savedEvidence != null && technical.usesDeclaredScrapPrice();
+      MakePartMaterialPriceResolveResult scrapPrice = declaredScrap
           ? priceResolveService.calculateDrawingUnitPrice(scrap.getScrapCode(), "KG",
               com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.getScrapCode()),
               period, priceAsOfTime, parent.getOaNo(), businessUnitType, parentScenario, MakePartMaterialPriceResolveService.Purpose.SCRAP)
@@ -732,7 +733,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
       }
       if (technical != null
           && !ScrapPriceCalculationEvidence.isScrap(row.getScrapInputSnapshotJson())) {
-        var converted = pricePerKg(row.getScrapUnitPrice(), row.getScrapInputSnapshotJson(), savedEvidence != null && savedEvidence.manualScrap() ? "KG" : scrap.getScrapUnit());
+        var converted = pricePerKg(row.getScrapUnitPrice(), row.getScrapInputSnapshotJson(), declaredScrap ? "KG" : scrap.getScrapUnit());
         row.setScrapUnitPrice(converted.price());
         row.setScrapInputSnapshotJson(converted.evidence());
       }

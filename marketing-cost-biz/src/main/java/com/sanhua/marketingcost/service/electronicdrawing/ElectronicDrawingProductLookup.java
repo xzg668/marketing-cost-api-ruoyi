@@ -117,6 +117,16 @@ public class ElectronicDrawingProductLookup {
     return List.copyOf(byDrawing.values());
   }
 
+  /** 仅供已收到明确无图回执的任务使用，不把备选型号开放为首查图号。 */
+  String modelAfterMissing(ElectronicDrawingWorkContext context, String primary, OaFormItem item) {
+    if (!properties.isUseMaterialMaster()) return null;
+    String model = verificationDrawingNo(item.getSunlModel());
+    if (model == null || same(primary, model)) return null;
+    return drawingOptions(context).stream()
+        .anyMatch(option -> same(primary, option.drawingNo()) && "MATERIAL_MASTER".equals(option.source()))
+        ? model : null;
+  }
+
   public String requireDrawing(ElectronicDrawingWorkContext context, String requestedDrawing) {
     List<Option> candidates = drawingOptions(context);
     String requested = verificationDrawingNo(requestedDrawing);

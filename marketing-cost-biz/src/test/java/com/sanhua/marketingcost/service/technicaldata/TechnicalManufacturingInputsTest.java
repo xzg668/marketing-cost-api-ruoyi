@@ -91,6 +91,27 @@ class TechnicalManufacturingInputsTest {
     when(details.selectList(any())).thenReturn(rows);
   }
 
+  @Test void persistedRawUsesIndependentDecimalRoundingWithoutChangingTheConfirmedWeight() {
+    var gross = new BigDecimal("0.03907862526");
+    var material = new RawMaterial("RAW:7", "7", 31L, "MAKE", "RAW", "DRAW-R",
+        new BigDecimal(".02739"), gross, "kg", null, gross, null, null);
+    var content = new Manufacturing(List.of(material), null);
+    raw.setNodeSourceType("TECH_RAW");
+    raw.setQtyPerParent(new BigDecimal(".03907863"));
+    raw.setQtyPerTop(new BigDecimal(".07815725"));
+    assertThatThrownBy(() -> service.byParentPath(content, 84L, rows)).hasMessageContaining("单件用量");
+    raw.setId(6L);
+    var inputs = service.byParentPath(content, 84L, rows);
+    assertThat(inputs.get("/PRODUCT/ED:7/").material().grossWeightKg()).isEqualByComparingTo(gross);
+    raw.setQtyPerTop(new BigDecimal(".07815726"));
+    assertThatThrownBy(() -> service.byParentPath(content, 84L, rows)).hasMessageContaining("总用量");
+    raw.setQtyPerParent(new BigDecimal(".03907862"));
+    assertThatThrownBy(() -> service.byParentPath(content, 84L, rows)).hasMessageContaining("单件用量");
+    raw.setQtyPerParent(new BigDecimal(".03907863"));
+    raw.setNodeSourceType("U9");
+    assertThatThrownBy(() -> service.byParentPath(content, 84L, rows)).hasMessageContaining("单件用量");
+  }
+
   @Test void planLoadsPathsOncePerProductAndReadsSubmittedChangesInTheNextPlan() {
     var parent = new com.sanhua.marketingcost.entity.BomCostingRow();
     parent.setOaFormItemId(99L);
@@ -133,6 +154,23 @@ class TechnicalManufacturingInputsTest {
     var input = result.get("/PRODUCT/ED:7/");
     assertThat(input.versionId()).isEqualTo(84L);
     assertThat(input.material().quantityPerParent()).isEqualByComparingTo(".015");
+  }
+
+  @Test
+  void onlyAnExplicitlyDeferredBranchCanWaitForSiblingRawMaterialsInAPreview() {
+    var visible = sources.preparationSources(99L, "2026-10", Set.of("DRAWING_BOM", "MANUFACTURING"));
+    var other = detail("MAKE", "PRODUCT", "/PRODUCT/ED:8/", 1, "2", "2", "只");
+    other.setSourceElectronicNodeId(8L);
+    assertThat(service.previewInputs(99L, "2026-10", visible, List.of(other), Set.of(7L))).isEmpty();
+    assertThatThrownBy(() -> service.byParentPath(99L, "2026-10", visible, List.of(other)))
+        .hasMessageContaining("唯一图库节点");
+    other.setSourceElectronicNodeId(7L);
+    other.setMaterialCode("CHANGED");
+    assertThatThrownBy(() -> service.previewInputs(99L, "2026-10", visible, List.of(other), Set.of(7L)))
+        .hasMessageContaining("唯一图库节点");
+    assertThatThrownBy(() -> service.previewInputs(99L, "2026-10", visible, List.of(rows.getFirst()), Set.of(7L)))
+        .hasMessageContaining("唯一原材料节点");
+    assertThat(service.byParentPath(99L, "2026-10", visible, rows)).containsOnlyKeys("/PRODUCT/ED:7/");
   }
 
   @Test

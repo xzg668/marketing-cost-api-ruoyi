@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.dto.MakePartMaterialPriceResolveResult;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.*;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.mapper.ElectronicDrawingSourceNodeMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService;
 import com.sanhua.marketingcost.service.PricePrepareService;
@@ -28,8 +29,9 @@ class TechnicalDataPriceRequirementsTest {
   private final TechnicalDataVersionContentCodec content = mock(TechnicalDataVersionContentCodec.class);
   private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
   private final TechnicalDataPriceOwnership ownership = mock(TechnicalDataPriceOwnership.class);
+  private final ElectronicDrawingSourceNodeMapper drawingNodes = mock(ElectronicDrawingSourceNodeMapper.class);
   private final TechnicalDataPriceRequirements service = new TechnicalDataPriceRequirements(preparation, prices, materials,
-      repository, tasks, content, new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), jdbc, ownership);
+      repository, tasks, content, new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), jdbc, ownership, drawingNodes);
   private final QuoteTechTask task = new QuoteTechTask();
   private final QuoteTechProduct product = new QuoteTechProduct();
   private final QuoteTechDataVersion draft = new QuoteTechDataVersion();
@@ -44,6 +46,69 @@ class TechnicalDataPriceRequirementsTest {
     });
     when(prices.calculateMaterialUnitPrice(anyString(),eq("2026-09"),any(),any(),eq("OA"),eq("COMMERCIAL"),any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
         .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
+  }
+
+  @Test void deletedPurchaseDoesNotReturnFromManufacturingOrAnOlderPriceCheck() {
+    product.setOaFormItemId(1187L);
+    var price = module("PRICE");
+    price.setSourceReference("""
+        {"kind":"CURRENT_BOM_PRICE_DEMANDS","items":[
+          {"materialNo":"DRAW-P:TF34H-815001","roles":["DRAWING_PURCHASE"]},
+          {"materialNo":"DRAW-P:BALL","roles":["DRAWING_PURCHASE"]}]}
+        """.strip());
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING"), price));
+    var saved = new Manufacturing(List.of(), new ManufacturingEvidence(1187L, "2026-09", 189L, "abc", null), List.of(
+        new DrawingSupply(5309L, "TF34H-815001", "阀体毛坯", "PURCHASE", "件", "TF34H-815001", false),
+        new DrawingSupply(5294L, "BALL", "钢球", "PURCHASE", "件", "BALL", false)));
+    when(content.manufacturing(draft)).thenReturn(saved);
+    when(drawingNodes.removedPurchaseNodes(1187L, "OA", "2026-09", "210", 189L)).thenReturn(Set.of(5309L));
+    when(prices.calculateDrawingUnitPrice(anyString(),anyString(),nullable(String.class),anyString(),any(),any(),any(),any(),any()))
+        .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
+    for (var checked : List.of(service.checkModuleReferences(task, product),
+        service.checkManufacturingReferences(task, product), service.checkComposedBom(task, product),
+        service.checkAfterBomFailure(task, product, "重量待核对"))) {
+      assertThat(checked.items()).extracting(TechnicalDataPriceRequirement::materialNo).containsExactly("DRAW-P:BALL");
+    }
+    assertThat(saved.supplies()).hasSize(2);
+    verify(prices, never()).calculateDrawingUnitPrice(eq("DRAW-P:TF34H-815001"),any(),any(),any(),any(),any(),any(),any(),any());
+  }
+
+  @Test void aSecondOccurrenceKeepsItsOwnUnitAndCatalogDemand() {
+    product.setOaFormItemId(1187L);
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING")));
+    when(drawingNodes.removedPurchaseNodes(1187L, "OA", "2026-09", "210", 189L)).thenReturn(Set.of(1L, 3L, 5L));
+    when(content.manufacturing(draft)).thenReturn(new Manufacturing(List.of(),
+        new ManufacturingEvidence(1187L, "2026-09", 189L, "abc", null), List.of(
+            new DrawingSupply(1L, "M", "弹簧", "PURCHASE", "包", "M", false),
+            new DrawingSupply(2L, "M", "弹簧", "PURCHASE", "件", "M", false),
+            new DrawingSupply(3L, "D", "垫片", "PURCHASE", "件", "U9-1", true),
+            new DrawingSupply(4L, "D", "垫片", "PURCHASE", "件", "U9-1", true),
+            new DrawingSupply(5L, "X", "毛坯", "PURCHASE", "件", "U9-2", true))));
+    when(prices.calculateDrawingUnitPrice(anyString(),anyString(),nullable(String.class),anyString(),any(),any(),any(),any(),any()))
+        .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
+    var checked = service.checkModuleReferences(task, product);
+    assertThat(checked.issues()).isEmpty();
+    assertThat(checked.items()).extracting(TechnicalDataPriceRequirement::materialNo)
+        .containsExactlyInAnyOrder("U9-1", "DRAW-P:M");
+    verify(prices).calculateDrawingUnitPrice(eq("DRAW-P:M"),eq("件"),any(),any(),any(),any(),any(),any(),any());
+  }
+
+  @Test void removingTheDrawingOccurrenceKeepsOtherRolesAndDoesNotChangeAnotherMonth() {
+    product.setOaFormItemId(1187L);
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING"), module("SOLDER")));
+    when(drawingNodes.removedPurchaseNodes(1187L, "OA", "2026-09", "210", 189L)).thenReturn(Set.of(5309L));
+    when(content.solder(draft)).thenReturn(solder("R"));
+    when(content.manufacturing(draft)).thenReturn(new Manufacturing(List.of(),
+        new ManufacturingEvidence(1187L, "2026-09", 189L, "abc", null), List.of(
+            new DrawingSupply(5309L, "D", "焊环", "PURCHASE", "只", "R", true))));
+    assertThat(service.checkModuleReferences(task, product).items()).singleElement()
+        .satisfies(row -> assertThat(row.roles()).containsExactly("SOLDER"));
+    product.setAccountingMonth("2026-10");
+    when(prices.calculateMaterialUnitPrice(eq("R"),eq("2026-10"),any(),any(),eq("OA"),eq("COMMERCIAL"),any(),
+        any(MakePartMaterialPriceResolveService.Purpose.class)))
+        .thenReturn(MakePartMaterialPriceResolveResult.miss("R","MISSING_PRICE","缺价",null));
+    assertThat(service.checkModuleReferences(task, product).items()).singleElement()
+        .satisfies(row -> assertThat(row.roles()).containsExactlyInAnyOrder("SOLDER", "DRAWING_PURCHASE"));
   }
 
   @Test void olderEmptyManufacturingDraftHasNoDrawingPriceDemands() throws Exception {
@@ -348,6 +413,75 @@ class TechnicalDataPriceRequirementsTest {
     else assertThat(rows).isEmpty();
     assertThat(service.checkModuleReferences(task, product).items()).isEmpty();
     verify(preparation, never()).generate(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"PENDING", "WAIT_IMPORT"})
+  void submittedPackagingWithPendingSupplierChoiceDoesNotReopenTechnicalEntry(String reviewStatus) {
+    product.setOaFormItemId(42L);
+    var packaging = module("PACKAGE");
+    packaging.setModuleStatus("SUBMITTED");
+    when(tasks.findModules(2L)).thenReturn(List.of(packaging));
+    var lines = List.of("LOWER", "UPPER", "MISSING").stream().map(code -> {
+      var line = new QuoteTechPackageItem();
+      line.setComponentMaterialNo(code);
+      return line;
+    }).toList();
+    when(repository.findPackageItems(3L)).thenReturn(lines);
+    when(prices.calculateMaterialUnitPrice(anyString(), any(), any(), any(), any(), any(), any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.PACKAGE))).thenAnswer(call -> {
+          String code = call.getArgument(0);
+          if ("MISSING".equals(code)) return MakePartMaterialPriceResolveResult.miss(code, "MISSING_PRICE", "缺价", null);
+          var scenario = call.getArgument(6, com.sanhua.marketingcost.service.PricePrepareScenarioContext.class);
+          var scope = new com.sanhua.marketingcost.service.pricing.SupplierPriceScope(
+              "COMMERCIAL", "OA", 42L, "2026-09", java.time.LocalDate.of(2026, 9, 1), "210", code, "SRM_PURCHASE");
+          scenario.supplierReviews().add(new com.sanhua.marketingcost.service.pricing.SupplierPriceReview(
+              code, "fingerprint", scope, List.of(), reviewStatus, null, null, "待选供"));
+          var result = MakePartMaterialPriceResolveResult.miss(code, "ERROR", "待选供", null);
+          result.setFailureReason("WAITING");
+          return result;
+        });
+    var result = service.checkModuleReferences(task, product);
+    assertThat(result.issues()).isEmpty();
+    assertThat(result.items()).filteredOn(TechnicalDataPriceRequirement::requiresEntry)
+        .extracting(TechnicalDataPriceRequirement::materialNo).containsExactly("MISSING");
+    assertThat(result.items()).filteredOn(row -> !row.requiresEntry()).hasSize(2)
+        .allMatch(row -> "WAIT_FINANCE_RATIO".equals(row.status()) && row.unitPrice() == null);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "COMMERCIAL,OA,43,2026-09,210,LOWER,PENDING",
+      "COMMERCIAL,OA,42,2026-09,220,LOWER,PENDING",
+      "COMMERCIAL,OA,42,2026-09,210,UPPER,PENDING",
+      "COMMERCIAL,OA,42,2026-08,210,LOWER,PENDING",
+      "COMMERCIAL,OTHER,42,2026-09,210,LOWER,PENDING",
+      "HOUSEHOLD,OA,42,2026-09,210,LOWER,PENDING",
+      "COMMERCIAL,OA,42,2026-09,210,LOWER,CONFIRMED"
+  })
+  void unrelatedOrCompletedSupplierChoiceCannotHideAnUnexplainedWait(
+      String unit, String order, long item, String month, String org, String code, String reviewStatus) {
+    product.setOaFormItemId(42L);
+    var packaging = module("PACKAGE");
+    packaging.setModuleStatus("SUBMITTED");
+    when(tasks.findModules(2L)).thenReturn(List.of(packaging));
+    var line = new QuoteTechPackageItem();
+    line.setComponentMaterialNo("LOWER");
+    when(repository.findPackageItems(3L)).thenReturn(List.of(line));
+    when(prices.calculateMaterialUnitPrice(eq("LOWER"), any(), any(), any(), any(), any(), any(),
+        eq(MakePartMaterialPriceResolveService.Purpose.PACKAGE))).thenAnswer(call -> {
+          var scenario = call.getArgument(6, com.sanhua.marketingcost.service.PricePrepareScenarioContext.class);
+          var scope = new com.sanhua.marketingcost.service.pricing.SupplierPriceScope(
+              unit, order, item, month, java.time.YearMonth.parse(month).atDay(1), org, code, "SRM_PURCHASE");
+          scenario.supplierReviews().add(new com.sanhua.marketingcost.service.pricing.SupplierPriceReview(
+              code, "fingerprint", scope, List.of(), reviewStatus, null, null, "待选供"));
+          var result = MakePartMaterialPriceResolveResult.miss("LOWER", "ERROR", "未知等待", null);
+          result.setFailureReason("WAITING");
+          return result;
+        });
+    var result = service.checkModuleReferences(task, product);
+    assertThat(result.issues()).containsExactly("LOWER：未知等待");
+    assertThat(result.items()).extracting(TechnicalDataPriceRequirement::status).containsExactly("ERROR");
   }
 
   @Test void packagePriceCheckPreservesQuoteItemAndPriceOrganizationAcrossBusinessUnits() {

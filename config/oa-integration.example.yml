@@ -28,12 +28,7 @@ integration:
     reject-base-url: ${OA_WORKFLOW_REJECT_BASE_URL:http://172.16.113.57:20600}
     read-timeout-ms: ${OA_WORKFLOW_READ_TIMEOUT_MS:30000}
     debug-enabled: ${OA_WORKFLOW_DEBUG_ENABLED:false}
-    # I02/I05技术员字段；006/020沿用环境变量配置，留空时拒绝分派/退回。
-    technical-people-data-keys:
-      "[FI-SC-005]": "${OA_I02_SC005_TECHNICIAN_FIELD:jsy}"
-      "[FI-SC-006]": "${OA_I02_SC006_TECHNICIAN_FIELD:}"
-      "[FI-SC-020]": "${OA_I02_SC020_TECHNICIAN_FIELD:}"
-      "[FI-SR-005]": "${OA_I02_SR005_TECHNICIAN_FIELD:FI-SR-005}"
+    # FI-SC-005、FI-SC-006、FI-SC-020、FI-SR-005 的 I02 分派和 I05 保存技术员固定传 dataKey=jsy。
     # I07：商用按流程、家用按业务类型选择明细表；NEW同时适用于新品和衍生品。
     final-cost-sub-form-ids:
       "[FI-SC-005]": "${OA_I07_SC005_SUBFORM_ID:1315730937451335132}"

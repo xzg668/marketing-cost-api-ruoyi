@@ -5,7 +5,9 @@ import com.sanhua.marketingcost.dto.CostRunFeeQuery;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.ProductProperty;
 import com.sanhua.marketingcost.entity.ThreeExpenseRate;
+import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.CostBusinessRuleProvider;
+import com.sanhua.marketingcost.service.CostRunCacheLookupService;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
 import com.sanhua.marketingcost.service.NetLossRateQuery;
@@ -45,12 +47,17 @@ public final class CostRunPublicInputPreparation {
   private final EffectiveTechnicalDataQueryService technical;
   private final NetLossRateQuery netLoss;
   private final QuotePricingPeriod periods;
+  private final MaterialMasterRawMapper materials;
+  private final CostRunCacheLookupService propertiesLookup;
 
   public CostRunPublicInputPreparation(CostRunCostItemServiceImpl costing, CostRunFeeSources fees,
       CostRunManufacturingSources manufacturing, EffectiveTechnicalDataQueryService technical,
-      NetLossRateQuery netLoss, QuotePricingPeriod periods) {
+      NetLossRateQuery netLoss, QuotePricingPeriod periods, MaterialMasterRawMapper materials,
+      CostRunCacheLookupService propertiesLookup) {
     this.costing = costing; this.fees = fees; this.manufacturing = manufacturing;
     this.technical = technical; this.netLoss = netLoss; this.periods = periods;
+    this.materials = materials;
+    this.propertiesLookup = propertiesLookup;
   }
 
   /** Keeps each consumer's selected source active only while its own approval is read. */
@@ -100,7 +107,8 @@ public final class CostRunPublicInputPreparation {
       manufacture.addAll(costing.manufactureRequests(product, request.materialCodes(), scope, materialFacts));
       other.add(new CostRunFeeQuery.OtherExpense(product));
       var master = materialFacts.one(new CostRunFeeQuery.Material(product, scope.organization()), MaterialMasterRaw.class);
-      propertyCodes.add(ProductPropertyCoefficients.isModelOnly(product, scope.model()) ? List.of()
+      propertyCodes.add(ProductPropertyCoefficients.isPlateOrganization(scope.organization())
+          || ProductPropertyCoefficients.isModelOnly(product, scope.model()) ? List.of()
           : ProductPropertyCoefficients.lookupCodes(product, master == null ? null : master.getBareCode()).stream()
               .map(code -> new CostRunFeeQuery.Property(propertyYear, code, scope.unit())).toList());
       String ruleMonth = StringUtils.hasText(scope.accountingMonth())
@@ -111,7 +119,11 @@ public final class CostRunPublicInputPreparation {
           CostBusinessRuleProvider.PACKAGE_COMPONENT_COEFFICIENT)) rules.add(new CostRunFeeQuery.Rule(rule, ruleMonth, scope.unit()));
       var approved = context.getEffectiveTechnicalData();
       wages.add(new CostRunManufacturingSources.Demand(scope.year(), scope.unit(), context.getPricingMonth(),
-          request.materialCodes(), approved == null || !approved.salaryRequired(), approved == null || !approved.auxiliaryRequired()));
+          CostRunManufacturingSources.selectedCodes(request.materialCodes(),product,context.getCmsProductCode()),
+          true, approved == null || !approved.auxiliaryRequired(),
+          CostRunManufacturingSources.selectedCodes(request.materialCodes(), product,
+              approved != null && approved.auxiliaryProductCode() != null
+                  ? approved.auxiliaryProductCode() : context.getCmsProductCode())));
       losses.add(new NetLossRateQuery.Lookup(product, scope.model(), scope.organization(), scope.year(), scope.unit()));
     }
     load(facts, departments, fees::readDepartment);
@@ -129,11 +141,42 @@ public final class CostRunPublicInputPreparation {
       var scope = dimensions.get(i);
       var selected = propertyCodes.get(i).stream().filter(query -> !facts.get(query).isEmpty()).findFirst();
       properties.add(selected.orElse(null));
-      if (selected.isEmpty() && StringUtils.hasText(scope.model()) && StringUtils.hasText(scope.unit())) {
+      if (selected.isEmpty() && !ProductPropertyCoefficients.isPlateOrganization(scope.organization())
+          && StringUtils.hasText(scope.model()) && StringUtils.hasText(scope.unit())) {
         propertyModels.add(new CostRunFeeQuery.PropertyModel(propertyYear, scope.model().trim(), scope.unit()));
       }
     }
     load(facts, List.copyOf(propertyModels), fees::readPropertyModel);
+    var propertyContexts = new LinkedHashSet<CostRunFeeQuery.PropertyContext>();
+    for (int i = 0; i < stable.size(); i++) {
+      var scope = dimensions.get(i);
+      if (!ProductPropertyCoefficients.isPlateOrganization(scope.organization())) {
+        propertyContexts.add(new CostRunFeeQuery.PropertyContext(stable.get(i).context().getOaFormItemId(),
+            scope.unit(), scope.model()));
+      }
+    }
+    var scopes = List.copyOf(propertyContexts);
+    for (var row : propertiesLookup.readPropertyFacts(scopes)) {
+      // 批次位置不属于某个产品的核算输入。
+      facts.put(scopes.get(row.slot()), List.of(new CostRunFeeQuery.PropertyFacts(0, row.specialId(),
+          row.specialAttribute(), row.annualVolume(), row.annualUnit())));
+    }
+    var modelLookups = new LinkedHashSet<CostRunFeeQuery.U9PropertyModel>();
+    for (int i = 0; i < stable.size(); i++) {
+      var scope = dimensions.get(i);
+      if (ProductPropertyCoefficients.isPlateOrganization(scope.organization())
+          || !StringUtils.hasText(scope.model())) continue;
+      var raw = propertyCodes.get(i).isEmpty() ? null : materialFacts.one(
+          new CostRunFeeQuery.Material(stable.get(i).context().getProductCode().trim(), scope.organization()), MaterialMasterRaw.class);
+      if (raw == null || ProductPropertyCoefficients.u9Classification(raw.getProductAttr()) == null) {
+        modelLookups.add(new CostRunFeeQuery.U9PropertyModel(scope.model(), scope.organization()));
+      }
+    }
+    if (!modelLookups.isEmpty()) {
+      var rows = materials.selectModelAttributes(List.copyOf(modelLookups)).stream().collect(java.util.stream.Collectors.groupingBy(
+          row -> new CostRunFeeQuery.U9PropertyModel(row.model(), row.organizationCode())));
+      modelLookups.forEach(query -> facts.put(query, rows.getOrDefault(query, List.of())));
+    }
     load(facts, rules, fees::readRule);
     var partial = new CostRunPreparedInputs.Catalog(facts);
     var propertyRules = new ArrayList<CostRunFeeQuery.PropertyRule>();
@@ -148,21 +191,17 @@ public final class CostRunPublicInputPreparation {
     for (int i = 0; i < stable.size(); i++) {
       var context = stable.get(i).context(); var scope = dimensions.get(i);
       var propertyQuery = properties.get(i);
-      var raw = propertyCodes.get(i).isEmpty() ? null : partial.one(
-          new CostRunFeeQuery.Material(context.getProductCode().trim(), scope.organization()), MaterialMasterRaw.class);
+      if (ProductPropertyCoefficients.isPlateOrganization(scope.organization())) continue;
+      for (String attr : List.of("标准品", "非标品")) {
+        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, attr, scope.unit()));
+      }
       var property = propertyQuery == null ? null : partial.one(propertyQuery, ProductProperty.class);
-      if (ProductPropertyCoefficients.isPlateOrganization(scope.organization()) || ProductPropertyCoefficients.isPlate(property)) continue;
-      var technical = context.getEffectiveTechnicalData();
-      if (ProductPropertyCoefficients.usesSupplementalClassification(property, technical)) {
-        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, technical.productProperty(), scope.unit()));
-      } else if (property != null && StringUtils.hasText(property.getProductAttr()) && property.getPropertyYear() != null
-          && StringUtils.hasText(property.getBusinessUnitType())) {
-        propertyRules.add(new CostRunFeeQuery.PropertyRule(property.getPropertyYear(), property.getProductAttr(), property.getBusinessUnitType()));
-      } else if (property == null && raw != null && StringUtils.hasText(raw.getProductAttr())) {
-        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, raw.getProductAttr().trim(), scope.unit()));
-      } else if (property == null && context.getEffectiveTechnicalData() != null
-          && StringUtils.hasText(context.getEffectiveTechnicalData().productProperty())) {
-        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, context.getEffectiveTechnicalData().productProperty(), scope.unit()));
+      if (property != null && StringUtils.hasText(property.getProductAttr())) {
+        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, property.getProductAttr(), scope.unit()));
+      }
+      var approved = context.getEffectiveTechnicalData();
+      if (approved != null && StringUtils.hasText(approved.productProperty())) {
+        propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, approved.productProperty(), scope.unit()));
       }
     }
     load(facts, propertyRules, fees::readPropertyRule);
@@ -182,6 +221,11 @@ public final class CostRunPublicInputPreparation {
       List<CostRunCostItemServiceImpl.InputDimensions> dimensions) {
     var selections = new LinkedHashMap<CostRunFeeQuery.ThreeExpenseSelection,CostRunCostItemServiceImpl.ThreeExpenseMatchContext>();
     for (var dimension : dimensions) {
+      if (dimension.oemSelection() != null) {
+        var rate = dimension.compressorRate();
+        facts.put(dimension.oemSelection(), rate == null ? List.of() : List.of(rate));
+        if (rate != null) continue;
+      }
       var match = dimension.threeExpense();
       if (match != null && !StringUtils.hasText(match.missingReason))
         selections.putIfAbsent(match.selection(dimension.unit()),match);

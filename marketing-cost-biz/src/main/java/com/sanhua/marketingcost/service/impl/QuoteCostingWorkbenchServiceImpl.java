@@ -70,6 +70,8 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
   @org.springframework.beans.factory.annotation.Autowired
   private QuoteModelBomProducts modelProducts;
   @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem;
+  @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy workflowAccess;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.QuoteMonthCloseLocks monthLocks;
@@ -347,6 +349,14 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       pending.setLastErrorMessage("完整BOM尚未提交生效，请完成技术补录后核算");
       workspace=pending;
     }
+    // 退回修订尚待重新发布。这里仅读取工作台，不能拿上一版结算行预览本轮价格。
+    if (!generated && workspace != null && TAB_DONE.equals(quoteBomStatus(rows, workspace))
+        && bomCostingRowMapper.hasPendingDrawingRevision(item.getId(), periodMonth)) {
+      var revised = new QuoteCostingWorkspace();
+      org.springframework.beans.BeanUtils.copyProperties(workspace, revised);
+      revised.setWorkspaceStatus(TAB_STALE);
+      workspace = revised;
+    }
     QuotePriceTypeRecognitionSummaryResponse latestPriceTypeRecognition =
         automaticPriceTypeSummary(form, item, productCode, periodMonth, rows, workspace);
     QuotePricePrepareSummaryResponse latestPricePrepare =
@@ -361,12 +371,21 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     QuoteCostingWorkbenchResponse response = new QuoteCostingWorkbenchResponse();
     response.setHeader(toHeader(form, periodMonth));
     response.setItem(toItem(item));
+    response.getItem().setOemCompressor(oem != null && oem.directPurchase(form, item, oem.forItem(item.getId())));
     response.setBomStatus(toBomStatus(item, status, periodMonth));
     response.setPeriodMonth(periodMonth);
     response.setWorkflowStatus(workflowStatus);
     response.setSnapshotGenerated(generated);
     response.setBuildBatchId(firstText(buildBatchId, latestBuildBatchId(rows)));
     response.setCostingWorkspace(toWorkspaceResponse(workspace));
+    if (response.getItem().isOemCompressor()) {
+      QuoteCostingWorkspaceResponse.projectCompressor(response.getBomStatus(), response.getCostingWorkspace());
+      if (workspace != null && "WAIT_BOM".equals(workspace.getWorkspaceStatus())) {
+        workflowStatus.setOverallStatus(TAB_STALE);
+        workflowStatus.setQuoteBomStatus(TAB_STALE);
+        workflowStatus.setCurrentBlockedStep("PRICE_PREPARE");
+      }
+    }
     response.setLatestPriceTypeRecognition(latestPriceTypeRecognition);
     response.setLatestPricePrepare(latestPricePrepare);
     response.setLatestCostRun(latestCostRun);
@@ -385,7 +404,8 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     try {
       if (captured.equals(inputRevisions.currentRevision(form, item, month))) return;
     } catch (EffectiveTechnicalDataException missing) {
-      if (!List.of("TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED").contains(missing.errorCode()))
+      if (!List.of("TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED",
+          "TECH_DATA_APPROVAL_REQUIRED").contains(missing.errorCode()))
         throw missing;
       var view = response.getCostingWorkspace();
       view.setWorkspaceStatus("WAIT_TECH_DATA");

@@ -308,6 +308,51 @@ class MonthlyMaterialPriceServiceIntegrationTest {
   }
 
   @Test
+  void manualVoidRereadsTheSourceAndKeepsTheSavedDependencyGraphReadable() {
+    String key = UUID.randomUUID().toString();
+    var child = request("void-child-" + key, "210");
+    var parent = request("void-parent-" + key, "210");
+    var root = request("void-root-" + key, "210");
+    var neighbor = request("void-neighbor-" + key, "210");
+    var prior = module.adopt(context(), new MonthlyAdoptionPlan(
+        Map.of(child, new Selection(null, shared(), normal("5")),
+            parent, new Selection(null, shared(), derived("15", child)),
+            root, new Selection(null, shared(), derived("45", parent))),
+        List.of(new Use("root", root, BigDecimal.ONE)), Set.of())).plan().selections();
+    var other = module.adopt(context(), plan(neighbor, new Selection(null, shared(), normal("6"))))
+        .plan().selections().get(neighbor);
+    var childId = prior.get(child).monthlyPriceId();
+    var retirement = new VoidedSourceMonthlyPrices(
+        new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc), codec);
+    var transaction = new org.springframework.transaction.support.TransactionTemplate(
+        new DataSourceTransactionManager(jdbc.getDataSource()));
+
+    assertThatThrownBy(() -> transaction.execute(status -> retirement.voidAdoptedPrice("HOUSEHOLD", childId)))
+        .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    assertThat(module.lookup(List.of(root)).values()).isEqualTo(prior);
+    int retired = transaction.execute(status -> retirement.voidAdoptedPrice("COMMERCIAL", childId));
+    assertThat(retired).isEqualTo(3);
+    var requests = List.of(child, parent, root);
+    assertThat(module.lookup(requests).missing()).containsExactlyInAnyOrderElementsOf(requests);
+    assertThat(module.lookup(List.of(neighbor)).values()).containsEntry(neighbor, other);
+    assertThat(module.readByIds("COMMERCIAL", prior.values().stream().map(Selection::monthlyPriceId).toList())
+        .values()).containsExactlyInAnyOrderElementsOf(prior.values());
+
+    var candidate = module.resolveCandidates(context(), Set.of(child)).values().get(child).selection();
+    var replacement = module.adopt(context(), plan(child, candidate)).plan().selections().get(child);
+    assertThat(replacement.monthlyPriceId()).isNotEqualTo(childId);
+    assertThat(replacement.fact().price()).isEqualByComparingTo("10");
+    int repeated = transaction.execute(status -> retirement.voidAdoptedPrice("COMMERCIAL", childId));
+    assertThat(repeated).isZero();
+    assertThat(module.lookup(List.of(child)).values()).containsEntry(child, replacement);
+  }
+
+  private static PriceFact derived(String price, MonthlyPriceRequest dependency) {
+    return PriceFact.normal(new BigDecimal(price),
+        SourceEvidence.ofJson("{\"sourceKind\":\"LINKED_LEGACY\"}"), Set.of(dependency));
+  }
+
+  @Test
   void invalidOrphanPlanRollsBackEveryFactAndEmptyPlanWritesNothing() {
     var request = request("MPP05-" + UUID.randomUUID(), "210");
     long prices = count("lp_material_monthly_price");

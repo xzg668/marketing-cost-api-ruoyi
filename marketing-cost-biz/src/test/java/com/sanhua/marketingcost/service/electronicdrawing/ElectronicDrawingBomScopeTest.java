@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.electronicdrawing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -23,6 +24,73 @@ class ElectronicDrawingBomScopeTest {
   private final ElectronicDrawingWorkContext context = new ElectronicDrawingWorkContext(11L, 2, 21L, 31L,
       10L, 11L, "TASK", "OA", "TOP", null, null, null, null, null, "FULL_BOM", "2026-10",
       "210", "COMMERCIAL", "COMMERCIAL", "210", true, true, "EDITING", "MATERIALS_MATCHED", null, null, null);
+
+  @Test void valveAssemblyInSavedDrawingMustNotPutTheProductUnderItself() {
+    var assembly = node(1, "TOP", null);
+    assembly.setSourceName("阀体总成");
+    assembly.setMatchStatus(ElectronicDrawingSourceNode.MATCH_AUTO);
+    var reducer = node(2, "REDUCER", null);
+    var gear = node(3, "GEAR", "2");
+    gear.setQty(new BigDecimal("4"));
+    var product = material("TOP", "制造件");
+    var part = material("REDUCER", "制造件");
+    var input = material("GEAR", "采购件");
+    for (var row : List.of(product, part, input)) row.setUnit("只");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(product, part, input));
+    when(u9.query(any())).thenAnswer(call -> SubBomResult.failure(
+        Status.NOT_FOUND, call.getArgument(0, SubBomQuery.class).parentMaterialCode(), "无 U9 下级"));
+    var day = LocalDate.of(2026, 10, 1);
+    var plan = scope.inspect(context, List.of(assembly, reducer, gear), day);
+    var root = new ElectronicDrawingHybridBomAssembler.MaterialSnapshot(
+        "TOP", "电子膨胀阀", null, null, "DRAW-1", "制造件", null, null, null, "只");
+    var command = new ElectronicDrawingHybridBomAssembler.AssembleCommand(
+        "OA", 11L, root, "2026-10", "210", "COMMERCIAL", "COMMERCIAL", "主制造", day, plan.nodes(), List.of());
+    var assembler = new ElectronicDrawingHybridBomAssembler(u9,
+        mock(com.sanhua.marketingcost.service.PackageComponentIdentifyService.class));
+    assertThat(assembler.preview(command).issues()).isEmpty();
+    var built = assembler.assemble(command);
+    assertThat(built.nodes()).extracting(n -> n.materialCode()).containsExactly("TOP", "REDUCER", "GEAR");
+    assertThat(built.nodes().getLast().qtyPerTop()).isEqualByComparingTo("4");
+    assertThat(plan.pendingIds()).isEmpty();
+    assertThat(plan.nodes()).extracting(n -> n.sourceNodeId()).containsExactly(2L, 3L);
+    assertThat(plan.branches().get(1L).state()).isEqualTo(ElectronicDrawingBomScope.State.EXCLUDED);
+    assertThat(assembly.getResolvedMaterialCode()).isEqualTo("TOP");
+    verify(materials).selectByLatestBatchAndCodes(argThat(codes -> !codes.contains("TOP")), isNull(), eq("COMMERCIAL"));
+    verify(u9, never()).query(argThat(q -> "TOP".equals(q.parentMaterialCode())));
+  }
+
+  @Test void excludesOnlyExactDrawingNamesBeforeResolvingAmbiguousOrNestedRows() {
+    var assembly = node(1, null, null);
+    assembly.setSourceName("　阀体\\n总 成 ");
+    assembly.setMatchStatus(ElectronicDrawingSourceNode.MATCH_AMBIGUOUS);
+    var nested = node(3, "OTHER", "2");
+    nested.setSourceName("阀体总成");
+    var parent = node(2, null, null);
+    parent.setSourceName("转子总成");
+    var part = node(4, "P", "2");
+    part.setSourceName("阀体部件");
+    var blank = node(5, "P", null);
+    blank.setSourceName("阀体总成毛坯");
+    var raw = material("P", "采购件");
+    raw.setMaterialName("阀体总成");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(raw));
+    var plan = scope.inspect(context, List.of(node(6, null, "1"), assembly, nested, parent, part, blank),
+        LocalDate.of(2026, 12, 1));
+    assertThat(plan.pendingIds()).isEmpty();
+    assertThat(plan.nodes()).extracting(n -> n.sourceNodeId()).containsExactly(2L, 4L, 5L);
+    assertThat(plan.nodes().get(1).parentSourceSequence()).isEqualTo("2");
+    for (long id : List.of(1L, 3L, 6L))
+      assertThat(plan.branches().get(id).state()).isEqualTo(ElectronicDrawingBomScope.State.EXCLUDED);
+    verifyNoInteractions(u9);
+  }
+
+  @Test void doesNotAcceptAnEmptyBomAfterExclusion() {
+    var assembly = node(1, "TOP", null);
+    assembly.setSourceName("阀体总成");
+    assertThatThrownBy(() -> scope.inspect(context, List.of(assembly), LocalDate.of(2026, 12, 1)))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("没有可核算的明细");
+    verifyNoInteractions(materials, u9);
+  }
 
   @Test void restoresMissingWeightFromLatestU9IssueOncePerCodeAndKeepsExplicitInputs() {
     var usage = mock(ElectronicDrawingU9UsageMapper.class);

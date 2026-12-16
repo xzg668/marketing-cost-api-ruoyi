@@ -65,7 +65,10 @@ public class TechnicalDataPriceApplicationService {
     var issues = !historical && check != null ? issues(check, rowIssues) : List.<String>of();
     var owners = sharedSnapshot != null ? sharedSnapshot.owners() : check == null ? List.<TechnicalDataPriceOwner>of() : check.items().stream()
         .filter(row -> row.requiresEntry() || Set.of("SHARED", "ASSIGNED").contains(row.status()))
-        .map(row -> { var owner=ownership.find(row.claimKey(scope.task().getBusinessUnitType()));return owner==null || row.requiresEntry() && !Objects.equals(owner.productId(),productId)?null:owner.forItem(row); }).filter(Objects::nonNull)
+        .map(row -> {
+          var owner = ownership.forRequirement(productId, row, scope.task().getBusinessUnitType());
+          return owner == null ? null : owner.forItem(row);
+        }).filter(Objects::nonNull)
         .filter(owner -> Objects.equals(owner.businessUnit(), scope.task().getBusinessUnitType())
             && Objects.equals(owner.organizationCode(), scope.task().getApplicableOrgCode())).toList();
     return new TechnicalDataPriceResponse(scope.task().getId(), productId, scope.product().getRowVersion(), selected,
@@ -97,7 +100,7 @@ public class TechnicalDataPriceApplicationService {
     if (current!=null && !Objects.equals(request.getRequirementsFingerprint(),current.fingerprint()))
       throw conflict("价格需求或来源已变化，请重新检查；本次输入仍保留");
     var check = current==null?requirements.check(scope.task(), scope.product()):current;
-    if (!check.items().isEmpty() && check.items().stream().allMatch(r -> "REVISION".equals(r.status()))
+    if (!check.items().isEmpty() && check.items().stream().allMatch(r -> !r.fixedOnly() && "REVISION".equals(r.status()))
         && reuse.save(scope.product(),scope.module(),request,actor.userId())) {
       var saved=codec.prices(repository.findVersion(scope.product().getCurrentEditVersionId()).orElseThrow());
       for (var item:saved.items()) if (ownership.personal(productId,item,scope.task().getBusinessUnitType())==null)
@@ -242,6 +245,10 @@ public class TechnicalDataPriceApplicationService {
       var demand = byKey.get(input.getItemKey());
       if (demand == null) throw conflict("该价格行已不属于当前缺价需求，请重新检查");
       String mode = input.getEntryMode();
+      if (demand.fixedOnly() && (!"FIXED".equals(mode) || input.getFormula() != null || input.getParameters() != null
+          || input.getReferenceId() != null || input.getReferenceFingerprint() != null)) {
+        throw invalid("OEM 压缩机只能补录固定不含税单价");
+      }
       if (!Set.of("FIXED", "REFERENCE", "MANUAL").contains(Objects.toString(mode, ""))) throw invalid("请选择一种补价方式");
       String formula = null;
       TechnicalDataPriceReference reference = null;
@@ -264,6 +271,13 @@ public class TechnicalDataPriceApplicationService {
           demand.specification()==null?null:demand.name()));
     }
     return new Prices(items);
+  }
+
+  List<String> validateInput(PriceItem item, boolean fixedOnly) {
+    if (fixedOnly && item != null && !"FIXED".equals(item.entryMode())) {
+      return List.of("OEM 压缩机只能补录固定不含税单价");
+    }
+    return validateInput(item);
   }
 
   List<String> validateInput(PriceItem item) {
@@ -295,7 +309,7 @@ public class TechnicalDataPriceApplicationService {
     if (content != null && content.items() != null) content.items().forEach(row -> entries.put(row.itemKey(), row));
     Map<String, List<String>> result = new LinkedHashMap<>();
     for (var demand : check.items()) if (demand.requiresEntry()) {
-      var problems = validateInput(entries.get(demand.itemKey()));
+      var problems = validateInput(entries.get(demand.itemKey()), demand.fixedOnly());
       if (!problems.isEmpty()) result.put(demand.itemKey(), problems);
     }
     return result;

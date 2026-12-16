@@ -78,7 +78,7 @@ public final class MonthlyQuotationPrices {
         || !Objects.equals(context.annualUsage(), expected.annualUsage()))
       throw new IllegalArgumentException("批量取价资料不属于当前客户、产品、月份或取价条件");
     if (!new HashSet<>(items).equals(new HashSet<>(input.demand().items()))) return null;
-    if (items.stream().anyMatch(item -> item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE)
+    if (items.stream().anyMatch(item -> item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE || ApprovedPackagePrices.eligible(item))
         || MonthlyDrawingPurchasePrices.hasPurchases(items)) return null;
     if (!input.batch().problems().isEmpty()
         || input.batch().candidates().values().stream().anyMatch(value -> value.selection().monthlyPriceId() == null))
@@ -93,6 +93,8 @@ public final class MonthlyQuotationPrices {
   }
 
   private final MonthlyMaterialPrices prices;
+  @org.springframework.beans.factory.annotation.Autowired
+  private ApprovedPackagePrices packagePrices;
   private final HouseholdMonthlyPriceSource household;
   private final BomSpecificationPriceIdentity specifications;
   @org.springframework.beans.factory.annotation.Autowired
@@ -142,21 +144,42 @@ public final class MonthlyQuotationPrices {
           items -> readOrdinaryBatch(List.of(new Demand(demand.context(), List.copyOf(items))), true).getFirst()))
           .toList();
     }
-    if (specifications == null) return direct;
     var result = new ArrayList<Batch>(stable.size());
     for (int i = 0; i < stable.size(); i++) {
       var context = stable.get(i).context();
       var batch = direct.get(i);
-      if (batch.problems().isEmpty()) {
-        result.add(batch);
-      } else {
+      if (specifications != null && !batch.problems().isEmpty()) {
         var scopes = materialShapes == null ? Map.<Item, String>of()
             : materialShapes.priceScopes(context, batch.problems().keySet());
-        result.add(ElectronicDrawingPriceFallback.resolve(context, batch, specifications, scopes,
-            probes -> readOrdinaryBatch(List.of(new Demand(context, List.copyOf(probes))), true).getFirst()));
+        batch = ElectronicDrawingPriceFallback.resolve(context, batch, specifications, scopes,
+            probes -> readOrdinaryBatch(List.of(new Demand(context, List.copyOf(probes))), true).getFirst());
       }
+      result.add(withPackagePrices(stable.get(i), batch));
     }
     return List.copyOf(result);
+  }
+
+  private Batch withPackagePrices(Demand demand, Batch batch) {
+    if (packagePrices == null || demand.items().stream().noneMatch(ApprovedPackagePrices::eligible)) return batch;
+    var approved = packagePrices.select(demand.context(), demand.items(), batch.problems());
+    if (approved.isEmpty()) return batch;
+    var scoped = new LinkedHashMap<Item, MonthlyPriceRequest>();
+    approved.forEach((item, line) -> scoped.put(item, packagePrices.request(demand.context(), item, line)));
+    var saved = prices.lookup(Set.copyOf(scoped.values()));
+    var values = new LinkedHashMap<>(batch.values());
+    var issues = new LinkedHashMap<>(batch.problems());
+    var candidates = new LinkedHashMap<>(batch.candidates());
+    scoped.forEach((item, request) -> {
+      var existing = saved.values().get(request);
+      var candidate = existing == null ? packagePrices.candidate(approved.get(item)) : new Candidate(existing, null);
+      values.put(item, new Bound(request, candidate));
+      candidates.put(request, candidate);
+      issues.remove(item);
+    });
+    // Discard superseded candidates. A 10 yuan ordinary price may still be needed by another BOM line.
+    var used = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
+    values.values().forEach(bound -> includeDependencies(bound.request(), candidates, used));
+    return new Batch(values, issues, used);
   }
 
   private List<Batch> readOrdinaryBatch(List<Demand> stable, boolean resolveMissing) {

@@ -125,5 +125,31 @@ class MonthlyMaterialPriceMenuIntegrationTest {
     assertThat(jdbc.queryForList("SELECT * FROM sys_menu ORDER BY menu_id")).isEqualTo(menus);
     assertThat(jdbc.queryForList("SELECT * FROM sys_role_menu ORDER BY role_id,menu_id"))
         .isEqualTo(grants);
+
+    new ResourceDatabasePopulator(
+            new ClassPathResource("db/V424__monthly_material_price_void_permission.sql"))
+        .execute(dataSource);
+    var voidRoles =
+        "SELECT r.role_key FROM sys_role r JOIN sys_role_menu rm ON rm.role_id=r.role_id"
+            + " JOIN sys_menu m ON m.menu_id=rm.menu_id WHERE m.perms='price:monthly-material:void'";
+    assertThat(jdbc.queryForList(voidRoles, String.class))
+        .containsExactlyInAnyOrder("admin", "bu_director");
+
+    jdbc.update(
+        "INSERT INTO sys_role(role_id,role_name,role_key,role_sort,status,del_flag)"
+            + " VALUES(14,'停用报价员','bu_staff',14,'1','0'),(15,'已删除报价员','bu_staff',15,'0','2')");
+    var staffGrant =
+        new ResourceDatabasePopulator(
+            new ClassPathResource("db/V425__monthly_material_price_void_staff.sql"));
+    var menusBeforeGrant = jdbc.queryForList("SELECT * FROM sys_menu ORDER BY menu_id");
+    var grantsBeforeGrant = jdbc.queryForList("SELECT * FROM sys_role_menu");
+    staffGrant.execute(dataSource);
+    staffGrant.execute(dataSource);
+    assertThat(jdbc.queryForList(voidRoles, String.class))
+        .containsExactlyInAnyOrder("admin", "bu_director", "bu_staff");
+    assertThat(jdbc.queryForList("SELECT * FROM sys_menu ORDER BY menu_id")).isEqualTo(menusBeforeGrant);
+    assertThat(jdbc.queryForList("SELECT * FROM sys_role_menu"))
+        .containsAll(grantsBeforeGrant)
+        .hasSize(grantsBeforeGrant.size() + 1);
   }
 }

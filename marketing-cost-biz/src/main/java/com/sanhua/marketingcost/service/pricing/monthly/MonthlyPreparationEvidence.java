@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sanhua.marketingcost.entity.PricePrepareItem;
+import com.sanhua.marketingcost.service.MakePartProcessTypePolicy;
+import java.util.Set;
 
 /** Preserves existing calculator evidence while carrying its exact monthly price inputs. */
 public final class MonthlyPreparationEvidence {
@@ -76,14 +78,50 @@ public final class MonthlyPreparationEvidence {
 
   /** Null is reserved for explicit old-history evidence, never invented from current sources. */
   public MonthlyPreparationInputs read(PricePrepareItem row) {
+    return read(row, null);
+  }
+
+  /** 只收集实际参与毛坯或委外投料重量计算的联动原稿行，普通采购不依赖当前净重。 */
+  MonthlyPreparationInputs read(PricePrepareItem row, Set<Long> weightRules) {
     if (row.getInputSnapshotJson() == null || row.getInputSnapshotJson().isBlank()) return null;
-    if (MonthlyPreparationPrice.KIND.equals(row.getResultRefType()))
-      return codec.decode(row.getInputSnapshotJson(), MonthlyPreparationPrice.class).monthlyInputs();
+    if (MonthlyPreparationPrice.KIND.equals(row.getResultRefType())) {
+      var price = codec.decode(row.getInputSnapshotJson(), MonthlyPreparationPrice.class);
+      var shape = price.materialShapeEvidence();
+      if (weightRules != null && shape != null && "OUTSOURCE_SCRAP_V1".equals(shape.get("kind"))) {
+        var quote = json.valueToTree(shape.get("weightQuote"));
+        collectRule(quote.at("/selection/fact/evidence/json").asText(""), weightRules);
+      }
+      return price.monthlyInputs();
+    }
     try {
-      var inputs = json.readTree(row.getInputSnapshotJson()).get("monthlyInputs");
+      var snapshot = json.readTree(row.getInputSnapshotJson());
+      var inputs = snapshot.get("monthlyInputs");
       if (inputs == null) return null;
       if (!inputs.isTextual()) throw new IllegalArgumentException("聚合准备月价依据必须完整保存为文本信封");
-      return codec.decode(inputs.textValue(), MonthlyPreparationInputs.class);
+      var captured = codec.decode(inputs.textValue(), MonthlyPreparationInputs.class);
+      if (weightRules != null && "MAKE_PART_V1".equals(snapshot.path("calculatorVersion").asText())) {
+        var rows = snapshot.path("rows");
+        var selections = captured.plan().selections();
+        for (int i = 0; i < rows.size(); i++) {
+          if (!MakePartProcessTypePolicy.PROCESS_TYPE_BLANK.equals(rows.path(i).path("itemProcessType").asText())) continue;
+          String path = captured.rootPath() + "/make-" + i + "/raw";
+          for (var use : captured.uses()) {
+            if (path.equals(MonthlyBomPricingScope.pathKey(use.path()))) {
+              var selection = selections.get(use.request());
+              collectRule(selection.fact().evidence().json(), weightRules);
+            }
+          }
+        }
+      }
+      return captured;
     } catch (java.io.IOException failure) { throw new IllegalArgumentException("准备计算底稿损坏", failure); }
+  }
+
+  private void collectRule(String evidence, Set<Long> ids) {
+    if (evidence.isBlank()) return;
+    var fact = codec.decode(codec.wrap(evidence), com.fasterxml.jackson.databind.JsonNode.class);
+    if (!"LINKED".equals(fact.path("sourceKind").asText())) return;
+    long id = fact.at("/source/selected/id").asLong(fact.at("/source/selectedRule/id").asLong());
+    if (id > 0) ids.add(id);
   }
 }

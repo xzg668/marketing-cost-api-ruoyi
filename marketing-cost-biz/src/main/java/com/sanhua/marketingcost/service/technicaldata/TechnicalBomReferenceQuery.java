@@ -26,9 +26,11 @@ public class TechnicalBomReferenceQuery {
   private final MaterialMasterRawMapper materials;
   private final BomRawHierarchyMapper hierarchy;
   private final BomU9SourceMapper u9;
+  private final TechnicalBomSubtree subtrees;
   private final OaMessageCodec json;
   public TechnicalBomReferenceQuery(FormalBomReadService formal, MaterialMasterRawMapper materials,
-      BomRawHierarchyMapper hierarchy, BomU9SourceMapper u9, OaMessageCodec json) {
+      BomRawHierarchyMapper hierarchy, BomU9SourceMapper u9, OaMessageCodec json, TechnicalBomSubtree subtrees) {
+    this.subtrees = subtrees;
     this.formal = formal; this.materials = materials; this.hierarchy = hierarchy; this.u9 = u9; this.json = json;
   }
   public record Candidate(String code, String name, String model, String specification) {}
@@ -55,11 +57,17 @@ public class TechnicalBomReferenceQuery {
         row.getMaterialModel(),row.getMaterialSpec())).distinct().limit(50).toList();
   }
   public Result read(QuoteBomReadContext context, String code) {
+    return read(context, code, false);
+  }
+
+  private Result read(QuoteBomReadContext context, String code, boolean replacement) {
     code = text(code);
     if (code == null) throw new IllegalArgumentException("请选择明确的成品料号");
     var master = uniqueMaterial(code, context.materialOrganizationCode());
     var result = formal.readReference(code, context.accountingMonth(), "主制造", context.bomEffectiveDate(), context.organization());
     if (result == null) throw new IllegalStateException("成品BOM读取未返回结论");
+    if (replacement && !result.found() && "未在 lp_bom_raw_hierarchy 找到正式 BOM".equals(result.gapMessage()))
+      return null;
     if (!result.found()) throw new IllegalArgumentException("该成品没有可参考的适用BOM：" + Objects.toString(result.gapMessage(), "请核实月份、组织和用途"));
     var lines = result.lines();
     if (lines == null || lines.size() < 2 || lines.size() > TechnicalBomRows.MAX_ROWS + 1) throw new IllegalArgumentException("成品BOM为空或超过5000条子件");
@@ -90,6 +98,7 @@ public class TechnicalBomReferenceQuery {
     Map<String, TechnicalBomContent.ReferenceLine> evidence = new LinkedHashMap<>();
     append(root, "", children, output, evidence, context, 0);
     if (output.size() != lines.size() - 1) throw new IllegalArgumentException("参考BOM存在不连通节点");
+    output = expandLeaves(context, output, evidence);
     var product = new TechnicalBomRows.Product(code, master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec());
     String fingerprint = json.dataFingerprint(List.of(context.organization(), context.bomEffectiveDate(), lines, output, evidence));
     var source = new TechnicalBomContent.Reference(code, master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec(),
@@ -144,10 +153,58 @@ public class TechnicalBomReferenceQuery {
         master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec(), previous.quantity(),
         master.getUnit(), shape, master.getGlobalSeg4Material(), net, net == null ? "" : "g");
     if ("采购件".equals(shape)) return new Replacement(row, List.of(), Map.of());
-    var branch = read(context, master.getMaterialCode());
+    var branch = read(context, master.getMaterialCode(), true);
+    if (branch == null) {
+      var lines = new LinkedHashMap<String,TechnicalBomContent.ReferenceLine>();
+      var children = extraChildren(context, row, "", lines);
+      return new Replacement(row, children, lines);
+    }
     return new Replacement(row, branch.rows(), branch.sourceLines());
   }
-  private static String attribute(String shape) {
+  /** 参考成品有完整下级时原样保留，只有叶子制造件再查本组织的当前子 BOM。 */
+  private ArrayList<TechnicalBomRows.Row> expandLeaves(QuoteBomReadContext context,
+      List<TechnicalBomRows.Row> rows, Map<String,TechnicalBomContent.ReferenceLine> evidence) {
+    var parents = new java.util.HashSet<String>();
+    for (var row : rows) parents.add(TechnicalBomRows.parent(row.hierarchy()));
+    var expanded = new ArrayList<TechnicalBomRows.Row>();
+    for (var row : rows) {
+      expanded.add(row);
+      if (parents.contains(row.hierarchy()) || row.quantity().signum() == 0
+          || !TechnicalBomSubtree.needsMaterial(row.attribute(), null)) continue;
+      var line = evidence.get(row.hierarchy());
+      var org = Objects.equals(line.priceOrgCode(), context.priceOrgCode()) ? context
+          : new QuoteBomReadContext(context.oaFormId(),context.oaFormItemId(),context.oaNo(),context.accountingMonth(),
+              context.businessUnitType(),context.productCode(),context.productName(),context.productSpec(),context.productModel(),
+              line.priceOrgCode(),line.materialOrgCode(),context.bomEffectiveDate(),context.scanAt());
+      expanded.addAll(extraChildren(org, row, row.hierarchy(), evidence));
+      if (expanded.size() > TechnicalBomRows.MAX_ROWS) throw new IllegalArgumentException("参考 BOM 展开后超过 5000 个节点");
+    }
+    return expanded;
+  }
+
+  private List<TechnicalBomRows.Row> extraChildren(QuoteBomReadContext context, TechnicalBomRows.Row row, String prefix,
+      Map<String, TechnicalBomContent.ReferenceLine> evidence) {
+    var source = subtrees.lookup(context, row.materialCode());
+    if (source == null) throw new IllegalArgumentException(row.name() + " 未能核实 U9 下级，请重新检查");
+    var catalog = subtrees.catalog(context, source.nodes().stream().map(node -> node.materialCode()).distinct().toList());
+    var parent = new TechnicalBomContent.Node(row, row.materialCode(), null, null, null, row.unit(),
+        row.quantity(), row.quantity(), null);
+    var result = new ArrayList<TechnicalBomRows.Row>();
+    for (var node : subtrees.children(context, parent, source, catalog)) {
+      var input = node.input();
+      String suffix = input.hierarchy().substring(row.hierarchy().length() + 1);
+      String path = prefix.isEmpty() ? suffix : prefix + "." + suffix;
+      result.add(new TechnicalBomRows.Row(row.lineNo(),path,input.materialCode(),input.name(),input.model(),
+          input.specification(),input.quantity(),input.unit(),input.attribute(),input.material(),input.netWeight(),input.netWeightUnit()));
+      var line = node.reference();
+      evidence.put(path, new TechnicalBomContent.ReferenceLine(line.hierarchyId(), line.u9RowId(), line.sourcePath(),
+          line.bomVersion(),line.sourceChildQuantity(),line.parentBaseQuantity(),line.originalQuantityPerParent(),
+          context.priceOrgCode(),context.materialOrganizationCode()));
+    }
+    return result;
+  }
+
+  static String attribute(String shape) {
     return switch (Objects.toString(shape, "")) {
       case "委外件", "委外", "委外加工", "OUTSOURCE" -> "委外加工件";
       case "制造", "自制件", "MANUFACTURE" -> "制造件";
@@ -156,7 +213,7 @@ public class TechnicalBomReferenceQuery {
       default -> shape;
     };
   }
-  private static BigDecimal netWeight(MaterialMasterRaw master) {
+  static BigDecimal netWeight(MaterialMasterRaw master) {
     String value = text(master.getGlobalSeg3TheoreticalNetWeight());
     if (value == null) return null;
     try { return new BigDecimal(value); }

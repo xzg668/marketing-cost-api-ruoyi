@@ -183,6 +183,27 @@ class QuotePriceTypeRecognitionServiceImplTest {
   }
 
   @Test
+  void supplementalPackageUsesTheSamePurposeAsCostingAndShowsItsApprovedSource() {
+    mockScope();
+    var box = row(301L, "BOX");
+    box.setSupplementalPackaging(true);
+    var material = row(302L, "OTHER");
+    when(bomCostingRowMapper.selectQuoteCostingSnapshot("OA-001", 10L, "FIN-001", "2026-06"))
+        .thenReturn(List.of(box, material));
+    when(itemClassifier.classify(any())).thenReturn(List.of(normalPlan(box), normalPlan(material)));
+    priceKinds.put("BOX", "TECH_PACKAGE");
+    priceKinds.put("OTHER", "PURCHASE_FIXED");
+
+    var result = service.getRecognition("OA-001", 10L, null).getRows();
+    verify(session).read(org.mockito.ArgumentMatchers.argThat(inputs ->
+        inputs.stream().anyMatch(i -> "BOX".equals(i.materialCode()) && i.purpose() == QuotationPriceSession.Purpose.PACKAGE)
+        && inputs.stream().anyMatch(i -> "OTHER".equals(i.materialCode()) && i.purpose() == QuotationPriceSession.Purpose.MATERIAL)));
+    assertThat(result.getFirst().getPriceType()).isEqualTo("固定价");
+    assertThat(result.getFirst().getPriceTypeSource()).isEqualTo("TECHNICAL_SUPPLEMENT");
+    assertThat(result.getLast().getPriceTypeSource()).isEqualTo("MONTHLY_PRICE");
+  }
+
+  @Test
   void normalRowsShowConfiguredAndMissingType() {
     mockScope();
     BomCostingRow ok = row(301L, "MAT-OK");

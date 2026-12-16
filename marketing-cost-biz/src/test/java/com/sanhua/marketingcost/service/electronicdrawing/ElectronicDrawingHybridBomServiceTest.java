@@ -266,6 +266,27 @@ class ElectronicDrawingHybridBomServiceTest {
     verifyNoInteractions(assembler,detailMapper);
   }
 
+  @Test void alreadyPublishedTreeCanOnlyBePreviewedWithMatchingIdentityAndFingerprint() {
+    var published = new ElectronicDrawingWorkContext(101L, 4, 301L, 501L, 100L, 201L, "QCPT-101",
+        "OA-101", "TOP", null, "产品", null, null, null, "FULL_BOM", "2026-08",
+        "210", "COMMERCIAL", "COMMERCIAL", "210", true, true, "COMPLETED",
+        ElectronicDrawingWorkflowStage.COMPOSED, null, null, FINGERPRINT);
+    version.setVersionStatus("APPROVED");
+    version.setCompositionFingerprint(FINGERPRINT);
+    when(versionMapper.selectById(501L)).thenReturn(version);
+    when(sourceNodeRepository.findByVersionId(501L)).thenReturn(List.of(source));
+    when(materialMapper.selectByLatestBatchAndCodes(anyCollection(),eq(null),eq("COMMERCIAL")))
+        .thenReturn(List.of(material("P","采购件")));
+    when(assembler.preview(any())).thenReturn(new ElectronicDrawingHybridBomAssembler.Preview(hybrid,List.of()));
+    assertThat(service.preview(published, List.of()).details()).hasSameSizeAs(hybrid.nodes());
+    version.setOaFormItemId(999L);
+    assertThatThrownBy(() -> service.preview(published, List.of())).isInstanceOf(ElectronicDrawingHybridBomException.class);
+    version.setOaFormItemId(201L);
+    version.setCompositionFingerprint("changed");
+    assertThatThrownBy(() -> service.preview(published, List.of())).isInstanceOf(ElectronicDrawingHybridBomException.class);
+    verifyNoInteractions(detailMapper, contextPort);
+  }
+
   @Test void partialPreviewRetainsKnownDetailsAndTheUnconfirmedFinanceBranch() {
     var waiting=source(ElectronicDrawingSourceNode.MATCH_UNMATCHED,null);
     waiting.setId(702L);waiting.setSourceSequence("2");waiting.setSourceRowNo(3);

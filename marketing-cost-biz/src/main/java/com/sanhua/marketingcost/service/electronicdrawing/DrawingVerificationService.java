@@ -31,6 +31,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** 持久任务去重和短事务；网络调用在两个事务之间，接收明细与 BOM 消费分别推进。 */
 @Service
 public class DrawingVerificationService {
+  private static final String PLM_NOT_FOUND = "PLM_NOT_FOUND";
+
+  public static boolean confirmedMissing(DrawingVerificationTask task) {
+    return task != null && "FAILED".equals(task.getTaskState())
+        && PLM_NOT_FOUND.equals(task.getErrorCode()) && task.getCurrentResultId() == null;
+  }
+
   public static final String SOURCE_SYSTEM = "DRAWING_PDF";
   private static final Logger log = LoggerFactory.getLogger(DrawingVerificationService.class);
   private final ElectronicDrawingWorkflowContextPort contexts;
@@ -90,7 +97,10 @@ public class DrawingVerificationService {
         transaction.execute(status -> prepare(scope, requestedDrawing, expectedTaskId));
     if (prepared == null) return Optional.empty();
     if (!prepared.created()) return Optional.of(store.readableTask(prepared.task()));
-    DrawingVerificationTask task = prepared.task();
+    return Optional.of(request(scope, prepared.task()));
+  }
+
+  private DrawingVerificationTask request(ElectronicDrawingWorkContext scope, DrawingVerificationTask task) {
     DrawingVerificationPayload payload;
     try {
       payload =
@@ -103,11 +113,15 @@ public class DrawingVerificationService {
                   task.getOaFormItemId(),
                   task.getAccountingMonth()));
     } catch (DrawingVerificationException failure) {
+      if (failure.drawingNotFound(json)) {
+        var next = Objects.requireNonNull(transaction.execute(status -> missing(scope, task)));
+        return next.created() ? request(scope, next.task()) : next.task();
+      }
       transaction.executeWithoutResult(
           status ->
               tasks.failRequest(
                   task.getId(), failure.getCode().name(), failure.getMessage(), now()));
-      return Optional.of(tasks.selectById(task.getId()));
+      return tasks.selectById(task.getId());
     }
     // 保存失败向调用者报告；REQUESTING 留在库中，恢复时只读现状，不重发可能已经成功的 POST。
     DrawingVerificationTask saved;
@@ -131,7 +145,29 @@ public class DrawingVerificationService {
         saved.getExternalTaskId(),
         saved.getCurrentResultId(),
         saved.getTaskState());
-    return Optional.of(saved);
+    return saved;
+  }
+
+  // 在短事务内登记本次证据并占用唯一的后继任务。调用图库时不持有行锁。
+  private Prepared missing(ElectronicDrawingWorkContext expected, DrawingVerificationTask request) {
+    items.selectForCostingWrite(request.getOaFormItemId());
+    var task = tasks.selectForUpdate(request.getId());
+    if (task.getActiveScopeKey() == null || !"REQUESTING".equals(task.getTaskState()))
+      return new Prepared(task, false);
+    if (!inputsStillMatch(expected, task)) {
+      supersede(task);
+      return new Prepared(tasks.selectById(task.getId()), false);
+    }
+    var item = items.selectById(task.getOaFormItemId());
+    String model = primary(task) == null ? drawings.modelAfterMissing(expected, task.getDrawingNo(), item) : null;
+    String message = model == null ? "未找到对应图纸，请在技术补录中上传 BOM 或参考成品 BOM。"
+        : "档案图号未找到图纸，继续按报价型号查找。";
+    if (tasks.failRequest(task.getId(), PLM_NOT_FOUND, message, now()) != 1)
+      throw new OptimisticLockingFailureException("取图任务已变化，请刷新后继续");
+    var saved = tasks.selectById(task.getId());
+    if (model == null) return new Prepared(saved, false);
+    supersede(saved);
+    return create(expected, model, snapshot(expected, item, model, task.getDrawingNo()), task.getActiveScopeKey());
   }
 
   /** 页面读取只读持久状态；不核验、不改状态、不触发超时重试。 */
@@ -159,7 +195,8 @@ public class DrawingVerificationService {
           || !Objects.equals(source.getElectronicDrawingNo(), task.getDrawingNo())
           || !Objects.equals(source.getMaterialOrgCode(), scope.materialOrgCode())
           || !Objects.equals(source.getPeriodMonth(), scope.accountingMonth())
-          || !Objects.equals(task.getInputSnapshotJson(), snapshot(scope, item, task.getDrawingNo()))
+          // 已导入的版本按当时的图号和原报价行复核。料品档案暂缺不能导致重复取图。
+          || !Objects.equals(task.getInputSnapshotJson(), snapshot(scope, item, task.getDrawingNo(), primary(task)))
           || hasU9Bom(scope, item)) return Optional.empty();
       return Optional.of(task);
     });
@@ -171,18 +208,31 @@ public class DrawingVerificationService {
     var scope = reload(expected);
     var item = items.selectById(scope.oaFormItemId());
     if (hasU9Bom(scope, item)) return null;
-    String drawing = drawings.requireDrawing(scope, requestedDrawing);
-    String snapshot = snapshot(scope, item, drawing);
     String key = scopeKey(scope);
     DrawingVerificationTask existing = tasks.findActive(key);
     if (expectedTaskId != null && existing == null)
       throw new IllegalArgumentException("当前取图任务已变化，请刷新后重新获取");
     if (expectedTaskId != null && !Objects.equals(expectedTaskId, existing.getId()))
       return new Prepared(existing, false);
+    // 备选成功、待确认、请求中或失败都要复用同一任务。只有显式重新获取才从档案开始。
+    if (existing != null && primary(existing) != null && inputsStillMatch(scope, existing)) {
+      String requested = ElectronicDrawingProductLookup.verificationDrawingNo(requestedDrawing);
+      if (requested == null || existing.getDrawingNo().equalsIgnoreCase(requested)
+          || primary(existing).equalsIgnoreCase(requested)) {
+        if (expectedTaskId == null) return new Prepared(existing, false);
+        requestedDrawing = primary(existing);
+      }
+    }
+    String drawing = drawings.requireDrawing(scope, requestedDrawing);
+    String snapshot = snapshot(scope, item, drawing, null);
     if (existing != null
         && snapshot.equals(existing.getInputSnapshotJson())
         && expectedTaskId == null) return new Prepared(existing, false);
     if (existing != null) supersede(existing);
+    return create(scope, drawing, snapshot, key);
+  }
+
+  private Prepared create(ElectronicDrawingWorkContext scope, String drawing, String snapshot, String key) {
     var task = new DrawingVerificationTask();
     task.setSourceSystem(SOURCE_SYSTEM);
     task.setRequestId(UUID.randomUUID().toString());
@@ -231,9 +281,12 @@ public class DrawingVerificationService {
   boolean inputsStillMatch(ElectronicDrawingWorkContext expected, DrawingVerificationTask task) {
     try {
       var scope = reload(expected);
-      String drawing = drawings.requireDrawing(scope, task.getDrawingNo());
-      return task.getInputSnapshotJson()
-          .equals(snapshot(scope, items.selectById(scope.oaFormItemId()), drawing));
+      var item = items.selectById(scope.oaFormItemId());
+      String primary = primary(task);
+      String drawing = primary == null ? drawings.requireDrawing(scope, task.getDrawingNo())
+          : drawings.modelAfterMissing(scope, primary, item);
+      return drawing != null && drawing.equals(task.getDrawingNo())
+          && task.getInputSnapshotJson().equals(snapshot(scope, item, drawing, primary));
     } catch (IllegalArgumentException | ElectronicDrawingSourceImportException changed) {
       return false;
     }
@@ -301,7 +354,16 @@ public class DrawingVerificationService {
             .toString());
   }
 
-  private String snapshot(ElectronicDrawingWorkContext scope, OaFormItem item, String drawing) {
+  private String primary(DrawingVerificationTask task) {
+    if (task.getInputSnapshotJson() == null) return null;
+    try {
+      return json.readTree(task.getInputSnapshotJson()).path("primaryDrawingNo").textValue();
+    } catch (JsonProcessingException invalid) {
+      throw new IllegalArgumentException("原取图依据无法读取，请重新获取图纸", invalid);
+    }
+  }
+
+  private String snapshot(ElectronicDrawingWorkContext scope, OaFormItem item, String drawing, String primary) {
     try {
       return json.writeValueAsString(
           new Input(
@@ -316,7 +378,7 @@ public class DrawingVerificationService {
               item.getSpec(),
               item.getCustomerDrawing(),
               item.getProductName(),
-              drawing));
+              drawing, primary));
     } catch (JsonProcessingException impossible) {
       throw new IllegalStateException("无法保存电子图库输入快照", impossible);
     }
@@ -340,5 +402,7 @@ public class DrawingVerificationService {
       String specification,
       String suppliedDrawingNo,
       String productName,
-      String drawingNo) {}
+      String drawingNo,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String primaryDrawingNo) {}
 }

@@ -24,7 +24,17 @@ final class MonthlyPreparationFinanceProjection {
 
   /** The caller assigns the new preparation identity and audit fields. The source is never mutated. */
   PricePrepareItem project(PricePrepareItem source) {
-    Objects.requireNonNull(source, "财务投影缺少已保存的OA准备");
+    return project(Objects.requireNonNull(source, "财务投影缺少已保存的OA准备"), false);
+  }
+
+  /** 只接受刚计算的内存行。候选月价尚无库内 ID，仍须与本次实际用量、路径和价格依据一致。 */
+  PricePrepareItem preview(PricePrepareItem source) {
+    if (source == null || source.getId() != null)
+      throw new IllegalArgumentException("财务试算只接受本次尚未保存的候选明细");
+    return project(source, true);
+  }
+
+  private PricePrepareItem project(PricePrepareItem source, boolean preview) {
     var result = new PricePrepareItem(); org.springframework.beans.BeanUtils.copyProperties(source, result);
     if (source.getQuantity() != null && source.getQuantity().signum() == 0
         && source.getAmount() != null && source.getAmount().signum() == 0) return result;
@@ -36,12 +46,15 @@ final class MonthlyPreparationFinanceProjection {
     BigDecimal customerUnitPrice = source.getUnitPrice();
     if (MonthlyPreparationPrice.KIND.equals(source.getResultRefType())) {
       var captured = codec.decode(source.getInputSnapshotJson(), MonthlyPreparationPrice.class);
-      if (!Objects.equals(source.getMonthlyPriceId(), captured.selection().monthlyPriceId())
-          || !Objects.equals(source.getMonthlyPricingType(), captured.selection().fact().type().name())
-          || captured.path() == null || !MonthlyBomPricingScope.pathKey(captured.path()).equals(inputs.rootPath()))
+      // 两个关联列由正式采用事务回填。试算取本次计算底稿，不能借用历史采用 ID。
+      boolean transientRow = preview && source.getMonthlyPriceId() == null && source.getMonthlyPricingType() == null;
+      boolean referenceMatches = Objects.equals(source.getMonthlyPriceId(), captured.selection().monthlyPriceId())
+          && Objects.equals(source.getMonthlyPricingType(), captured.selection().fact().type().name());
+      if ((!transientRow && !referenceMatches) || captured.path() == null
+          || !MonthlyBomPricingScope.pathKey(captured.path()).equals(inputs.rootPath()))
         throw new IllegalArgumentException("保存OA的月价引用或路径与底稿不一致");
       amount(source.getQuantity(), captured.quantity(), "保存OA实际用量");
-      unitPrice = base(source, inputs, captured, source.getMaterialCode(), source.getUnitPrice(),
+      unitPrice = base(preview, source, inputs, captured, source.getMaterialCode(), source.getUnitPrice(),
           source.getQuantity(), false);
       // Amounts were calculated before DECIMAL(20,8) rounded the saved unit price.
       // Validate against the original captured price, preserving the calculation's precision.
@@ -52,11 +65,11 @@ final class MonthlyPreparationFinanceProjection {
       if (rows == null) throw new IllegalArgumentException("财务投影缺少保存的制造计算行");
       for (var row : rows) {
         BigDecimal raw = com.sanhua.marketingcost.service.MakePartConsumption.rawQuantity(row);
-        row.setRawUnitPrice(base(source, inputs, codec.decode(row.getRawInputSnapshotJson(), MonthlyPreparationPrice.class),
+        row.setRawUnitPrice(base(preview, source, inputs, codec.decode(row.getRawInputSnapshotJson(), MonthlyPreparationPrice.class),
             row.getChildMaterialNo(), row.getRawUnitPrice(), raw.multiply(source.getQuantity()), true));
         if (!Boolean.TRUE.equals(row.getNoScrapConfirmed())) {
           BigDecimal scrap = com.sanhua.marketingcost.service.MakePartConsumption.scrapQuantityKg(row);
-          row.setScrapUnitPrice(base(source, inputs, codec.decode(row.getScrapInputSnapshotJson(), MonthlyPreparationPrice.class),
+          row.setScrapUnitPrice(base(preview, source, inputs, codec.decode(row.getScrapInputSnapshotJson(), MonthlyPreparationPrice.class),
               row.getScrapCode(), row.getScrapUnitPrice(), scrap.multiply(source.getQuantity()), true));
         }
         row.setPriceScenarioType(QuotePriceScenarioType.FINANCE_QUOTE_BASE.name());
@@ -86,7 +99,7 @@ final class MonthlyPreparationFinanceProjection {
         if (quantity.signum() == 0) continue;
         if (!MonthlyPreparationPrice.KIND.equals(component.path("priceSource").asText()))
           throw new IllegalArgumentException("保存包装子件未接入月价");
-        var p0 = base(source, inputs, codec.decode(component.path("inputs").toString(), MonthlyPreparationPrice.class),
+        var p0 = base(preview, source, inputs, codec.decode(component.path("inputs").toString(), MonthlyPreparationPrice.class),
             component.path("materialCode").asText(), number(component, "unitPrice"), quantity, true);
         var componentAmount = pack.componentAmount(component, p0);
         ((ObjectNode) component).put("unitPrice", p0); ((ObjectNode) component).put("amount", componentAmount);
@@ -104,7 +117,7 @@ final class MonthlyPreparationFinanceProjection {
     return result;
   }
 
-  private BigDecimal base(PricePrepareItem source, MonthlyPreparationInputs inputs, MonthlyPreparationPrice value,
+  private BigDecimal base(boolean preview, PricePrepareItem source, MonthlyPreparationInputs inputs, MonthlyPreparationPrice value,
       String code, BigDecimal p1, BigDecimal physicalQuantity, boolean ordinary) {
     var request = value.request(); var selected = value.selection();
     if (!request.matchesBomMaterialCode(code)
@@ -118,9 +131,10 @@ final class MonthlyPreparationFinanceProjection {
       throw new IllegalArgumentException("保存基础价格身份或P0与月价事实不一致");
     amount(p1, value.customerPrice().multiply(value.unitPriceMultiplier()), "保存基础P1");
     if (physicalQuantity.signum() != 0) {
-      if (selected.monthlyPriceId() == null || selected.monthlyPriceId() <= 0
-          || !selected.equals(inputs.plan().selections().get(request)))
-        throw new IllegalArgumentException("保存基础价格不是本次已采用月价");
+      var id = selected.monthlyPriceId();
+      boolean validId = id == null ? preview : id > 0;
+      if (!validId || !selected.equals(inputs.plan().selections().get(request)))
+        throw new IllegalArgumentException(preview ? "财务试算与本次取价依据不一致" : "保存基础价格不是本次已采用月价");
     }
     return value.financialPrice().multiply(value.unitPriceMultiplier());
   }

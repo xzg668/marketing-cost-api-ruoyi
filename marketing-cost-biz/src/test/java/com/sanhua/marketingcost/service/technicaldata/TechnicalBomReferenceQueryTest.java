@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -27,8 +28,10 @@ class TechnicalBomReferenceQueryTest {
   private final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
   private final BomRawHierarchyMapper hierarchy = mock(BomRawHierarchyMapper.class);
   private final BomU9SourceMapper u9 = mock(BomU9SourceMapper.class);
+  private final ElectronicDrawingU9SubBomPort port = query -> ElectronicDrawingU9SubBomPort.SubBomResult.failure(
+      ElectronicDrawingU9SubBomPort.Status.NOT_FOUND, query.parentMaterialCode(),"已确认无下级");
   private final TechnicalBomReferenceQuery service = new TechnicalBomReferenceQuery(formal, materials, hierarchy, u9,
-      new OaMessageCodec(new ObjectMapper().findAndRegisterModules()));
+      new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), new TechnicalBomSubtree(port, materials));
   private final QuoteBomReadContext context = new QuoteBomReadContext(1L, 2L, "OA-NEW", "2026-11", "COMMERCIAL", "NEW",
       "当前新品", "", "NEW-MODEL", "210", "COMMERCIAL", LocalDate.of(2026,11,1), LocalDateTime.of(2026,11,16,12,0));
   private QuoteBomSourceLineDto line(long id, int level, String parent, String code, String path, String quantity, Long u9Id) {
@@ -45,6 +48,23 @@ class TechnicalBomReferenceQueryTest {
     when(formal.readReference(eq("TOP"), eq("2026-11"), eq("主制造"), eq(context.bomEffectiveDate()), eq(context.organization())))
         .thenReturn(new FormalBomReadResult("TOP", "2026-11", "主制造", true, lines, null));
   }
+  @Test void onlyAnExplicitlyAbsentReplacementCanAskTheTechnicianForMaterials() {
+    var make = new MaterialMasterRaw();
+    make.setMaterialCode("NEW-MAKE");
+    make.setShapeAttr("制造件");
+    make.setMaterialName("替换阀体");
+    make.setUnit("只");
+    when(materials.selectByLatestBatchAndCodes(List.of("NEW-MAKE"), null, "COMMERCIAL")).thenReturn(List.of(make));
+    var prior = new TechnicalBomRows.Row(2,"1","OLD","原阀体","","",new BigDecimal("2"),"只","采购件","",null,"");
+    when(formal.readReference(eq("NEW-MAKE"), any(), any(), any(), any()))
+        .thenReturn(new FormalBomReadResult("NEW-MAKE","2026-11","主制造",false,List.of(),"未在 lp_bom_raw_hierarchy 找到正式 BOM"))
+        .thenReturn(new FormalBomReadResult("NEW-MAKE","2026-11","主制造",false,List.of(),"跨组织制造 BOM 展开失败"));
+    var result = service.replacement(context,prior,"NEW-MAKE");
+    assertThat(result.row().materialCode()).isEqualTo("NEW-MAKE");
+    assertThat(result.children()).isEmpty();
+    assertThatThrownBy(() -> service.replacement(context,prior,"NEW-MAKE")).hasMessageContaining("跨组织");
+  }
+
   @Test void completeBranchIdentityAndBaseEvidenceArePreservedWithoutOverwritingTarget() {
     var root = line(1, 0, "TOP", "TOP", "/TOP/", "1", null);
     var parent = line(2, 1, "TOP", "MAKE", "/TOP/MAKE@1/", "3", null);

@@ -75,32 +75,21 @@ class OaTechnicalDispatchRequestBuilderTest {
         product("2", "B", assignment("001", "乙", "SALARY"))), "0009")).hasMessageContaining("姓名不一致");
   }
 
-  @Test void unconfirmedProcessKeyCannotFallBackToJsy() {
-    var request = new OaTechnicalDispatchRequest("123", "FI-SC-006", null,
+  @Test void unknownProcessCannotFallBackToJsy() {
+    var request = new OaTechnicalDispatchRequest("123", "FI-SC-999", null,
         command(product("1", "A", assignment("001", "甲", "SALARY"))).products());
-    assertThatThrownBy(() -> builder.build(request, "0009")).hasMessageContaining("FI-SC-006").hasMessageContaining("请先确认OA字段");
+    assertThatThrownBy(() -> builder.build(request, "0009"))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("FI-SC-999");
   }
 
-  @ParameterizedTest @ValueSource(strings = {"FI-SC-006", "FI-SC-020", "FI-SR-005"})
-  void configuredProcessUsesItsOwnPeopleFieldWithoutChangingTheScope(String process) {
-    String field = "SIM_" + process.replace('-', '_') + "_JSY";
-    properties.getTechnicalPeopleDataKeys().put(process, field);
+  @ParameterizedTest @ValueSource(strings = {"FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005"})
+  void dispatchUsesJsyWithoutConfigurationAndPreservesAssigneeAndScope(String process) {
     var request = new OaTechnicalDispatchRequest("123", process, null,
-        command(product("1", "A", assignment("001", "甲", "NET_LOSS"))).products());
+        command(product("1", "A", assignment("001", "甲", "AUXILIARY", "SALARY"))).products());
     var body = builder.build(request, "0009");
-    assertThat(body.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo(field);
+    assertThat(body.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo("jsy");
     assertThat(body.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("001");
-    assertThat(body.path("remark").asText()).isEqualTo("技术补录：产品A：甲（001）补净损失率。");
-  }
-
-  @Test void blankConfiguredFieldDoesNotInheritAnotherProcessAndControlCharactersAreRejected() {
-    properties.getTechnicalPeopleDataKeys().put("FI-SC-006", " ");
-    assertThatThrownBy(() -> properties.requireTechnicalPeopleDataKey("FI-SC-006"))
-        .hasMessageContaining("请先确认OA字段");
-    properties.getTechnicalPeopleDataKeys().put("FI-SC-020", "jsy\nother");
-    assertThatThrownBy(() -> properties.requireTechnicalPeopleDataKey("FI-SC-020"))
-        .hasMessageContaining("格式不正确");
-    assertThat(properties.requireTechnicalPeopleDataKey("FI-SC-005")).isEqualTo("jsy");
+    assertThat(body.path("remark").asText()).isEqualTo("技术补录：产品A：甲（001）补辅料、工资。");
   }
 
   @ParameterizedTest @ValueSource(strings = {"", " ", "001\n002", "12&34", "中文"})

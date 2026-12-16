@@ -100,6 +100,8 @@ public class TechnicalDataCostingSources {
   private final QuoteTechnicalDataRepository repository;
   private final TechnicalDataVersionContentCodec content;
   private final TechnicalDataDependencies dependencies;
+  @org.springframework.beans.factory.annotation.Autowired
+  private TechnicalModuleAcceptance acceptance;
   private final TechnicalDataOaWorkflowRepository workflow;
   private final OaMessageCodec json;
   private final QuoteTechModuleMapper modules;
@@ -236,7 +238,8 @@ public class TechnicalDataCostingSources {
         try {
           selected.put(type, requireSource(context, owner, null, true));
         } catch (EffectiveTechnicalDataException pending) {
-          if (!Set.of("TECH_DATA_TASK_NOT_SUBMITTED", "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED").contains(pending.errorCode())) throw pending;
+          if (!Set.of("TECH_DATA_TASK_NOT_SUBMITTED", "TECH_DATA_APPROVAL_REQUIRED",
+              "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED").contains(pending.errorCode())) throw pending;
           var prior = acceptedPackages == null ? null : acceptedPackages.previous(context, owner, repository);
           if (prior != null) selected.put(type, prior);
         }
@@ -252,14 +255,18 @@ public class TechnicalDataCostingSources {
           || !Objects.equals(owner.businessUnit(), context.businessUnitType())) {
         throw error(context, type, "TECH_DATA_SOURCE_SCOPE_MISMATCH", "补录材料组织与本次报价不一致");
       }
-      // 已汇总时使用与正式成本完全相同的行身份；审批前保留本模块个人版本身份。
-      Long versionId = product.getEffectiveVersionId() != null ? product.getEffectiveVersionId() : owner.versionId();
+      // 追加板块时原生效版仍在。新板块仅参与本人的预览，原生效版中并无这份材料。
+      var task = repository.findTask(owner.taskId()).orElseThrow();
+      boolean changed = !TechnicalDataSubmissionState.submitted(owner.moduleStatus());
+      if (!preview && changed && TechnicalAdminSupplement.open(task)) continue;
+      boolean previewChange = preview && changed;
+      Long versionId = previewChange || product.getEffectiveVersionId() == null
+          ? owner.versionId() : product.getEffectiveVersionId();
       if (versionId == null) continue;
       var version = repository.findVersion(versionId).orElseThrow();
       if (!Objects.equals(version.getProductId(), product.getId())) {
         throw error(context, type, "TECH_DATA_EFFECTIVE_VERSION_INVALID", "补录材料版本不属于本产品");
       }
-      var task = repository.findTask(owner.taskId()).orElseThrow();
       selected.put(type, new Source(type, task, product, version, owner.versionId()));
     }
     return Map.copyOf(selected);
@@ -289,6 +296,18 @@ public class TechnicalDataCostingSources {
         form.getBusinessUnitType(), QuoteProductIdentityUtils.resolveCostingCode(item),
         item.getProductName(), item.getSpec(), item.getSunlModel(), organization.priceOrgCode(),
         organization.materialOrganizationCode(), now.toLocalDate(), now);
+  }
+
+  /** 包装手填价仅在原审批流程完成后生效，本单同样不能提前取草稿价。 */
+  public Source approvedPackagePrice(TechnicalDataSharedModuleRepository.Owner owner) {
+    if (!"PACKAGE".equals(owner.moduleType())) throw new IllegalArgumentException("非包装来源");
+    var context = context(owner.quoteItemId(), owner.accountingMonth());
+    var source = requireSource(context, owner, null, true);
+    if (!TechnicalDataAdminDirectSave.isPublished(source.task())
+        && (acceptance == null || !acceptance.accepted(source.task(), owner.moduleId(), owner.versionId()))) {
+      throw error(context, "PACKAGE", "TECH_DATA_APPROVAL_REQUIRED", "包装资料尚未审批通过");
+    }
+    return source;
   }
 
   public Source requireSource(QuoteBomReadContext context, TechnicalDataSharedModuleRepository.Owner owner) {
@@ -366,6 +385,12 @@ public class TechnicalDataCostingSources {
     var module = moduleVersions.stream().filter(row -> type.equals(row.getModuleType())).findFirst().orElseThrow();
     if (!Objects.equals(module.getCurrentVersionId(), owner.versionId())) {
       throw error(context, type, "TECH_DATA_SOURCE_CHANGED", "原补录模块版本已变化，请重新检查");
+    }
+    // 本轮 OA 受理不等于领导审批。批量已捕获的来源不在解析时回查现场。
+    boolean needsApproval = version.getTechnicalBomJson() != null || "SALARY".equals(type);
+    if (needsApproval && captured == null && acceptance != null && !TechnicalDataAdminDirectSave.isPublished(task)
+        && !acceptance.accepted(task, module.getId(), owner.versionId())) {
+      throw error(context, type, "TECH_DATA_APPROVAL_REQUIRED", "技术资料待领导审批，审批通过后可核算");
     }
     var submitted = captured==null?repository.findVersion(owner.versionId()).orElseThrow():captured.version(owner.versionId());
     if(captured!=null) {

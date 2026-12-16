@@ -126,9 +126,9 @@ public class ElectronicDrawingSourceImportService {
           node.setUpdatedAt(now);
         });
     nodes.insertAll(version.getId(), sourceNodes);
-    bomReuse.copyApprovedBom(reuse, version, context, now);
+    boolean copied = bomReuse.copyApprovedBom(reuse, version, context, now);
     var attached = contexts.attachSourceVersion(context, version.getId(), now);
-    if (reuse != null && reuse.reuseCompleteTree()) {
+    if (copied) {
       contexts.completePublication(attached, version.getCompositionFingerprint(), now);
     }
     complete(task, resultId);

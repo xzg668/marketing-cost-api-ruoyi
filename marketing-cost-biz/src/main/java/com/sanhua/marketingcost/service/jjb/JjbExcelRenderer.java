@@ -194,7 +194,7 @@ public class JjbExcelRenderer {
       numeric(row, 8, v.rawUnitPrice(), MONEY); numeric(row, 9, v.scrapUnitPrice(), MONEY);
       string(row, 10, v.material()); string(row, 11, v.shape());
       string(row, 12, "HOUSEHOLD".equals(v.kind()) && v.priceSource() == null ? "询价（家用部件）" : v.priceSource());
-      String oemNote = com.sanhua.marketingcost.service.costing.OemProductConfigStore.RATE_NOTE;
+      String oemNote = com.sanhua.marketingcost.service.costing.QuoteItemOem.RATE_NOTE;
       boolean oem = v.rate() != null && "SALES_EXP".equals(v.code()) && text(v.remark()).contains(oemNote);
       var fee = v.processingFee();
       if (fee != null) {

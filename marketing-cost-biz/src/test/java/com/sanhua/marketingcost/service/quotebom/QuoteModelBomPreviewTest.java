@@ -15,7 +15,9 @@ import org.springframework.jdbc.core.RowMapper;
 class QuoteModelBomPreviewTest {
   private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
   private final LiveU9BomGateway live = mock(LiveU9BomGateway.class);
-  private final QuoteModelBomProducts products = new QuoteModelBomProducts(jdbc, live);
+  private final com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem =
+      mock(com.sanhua.marketingcost.service.costing.QuoteItemOemStore.class);
+  private final QuoteModelBomProducts products = new QuoteModelBomProducts(jdbc, live, oem);
   private final OaForm form = new OaForm();
   private final OaFormItem item = new OaFormItem();
   private static final String MONTH = "2026-12";
@@ -30,6 +32,13 @@ class QuoteModelBomPreviewTest {
     doReturn(List.of(new QuoteModelBomProducts.Candidate("P", "压力变送器", null, null, "SENSOR")))
         .when(jdbc).query(contains("lp_material_master_raw"), any(RowMapper.class),
             eq("COMMERCIAL"), eq("SENSOR"), eq("SENSOR"));
+  }
+
+  @Test void compressorModelBypassesEvenExistingBomChoices() {
+    when(oem.directPurchase(eq(form), eq(item), any())).thenReturn(true);
+    assertThat(products.inspect(form, item, MONTH)).isNull();
+    assertThat(products.resolve(form, item, MONTH)).isSameAs(item);
+    verifyNoInteractions(jdbc, live);
   }
 
   @Test void checksMissingOnceAndSeesNewBomOnTheNextPreview() {

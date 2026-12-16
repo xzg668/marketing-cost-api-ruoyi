@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.electronicdrawing;
 
+import static com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.matchesRawQuantity;
+
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope;
@@ -83,6 +85,9 @@ public class ElectronicDrawingReusedManufacturing {
     }
     var oldRows = rows(previous.getId());
     var result = new ArrayList<Reused>();
+    boolean local = Objects.equals(context.oaFormItemId(), previous.getOaFormItemId())
+        && Objects.equals(context.accountingMonth(), previous.getPeriodMonth());
+    var openDrafts = new LinkedHashMap<Long, Boolean>();
     for (var node : nodes.findByVersionId(current.getId())) {
       Long originalId = node.getCorrectedFromSourceNodeId();
       var seen = new java.util.HashSet<Long>();
@@ -117,11 +122,22 @@ public class ElectronicDrawingReusedManufacturing {
             technicalId, previous.getOaFormItemId(), previous.getPeriodMonth());
         if (approved != null && !Objects.equals(approved.getProductId(), version.getProductId()))
           throw new IllegalArgumentException("制造件提交版本与原准备资料归属不一致");
+        // 本单退回后，原树路径仍指向正在编辑的草稿。由当前补录提供用料，不能把旧值作为已审批来源。
+        if (approved == null && local && openDrafts.computeIfAbsent(technicalId, id ->
+            technicalVersions.isOpenManufacturingDraft(id, context.oaFormItemId(), context.accountingMonth()))) continue;
         version = approved;
       }
       if (version == null || !TechnicalDataSubmissionState.submitted(version.getVersionStatus()))
         throw new IllegalArgumentException("原制造件补录没有有效提交版本");
       var manufacturing = content.manufacturing(version);
+      // 重新提交后，当前图库已经有自己的用料。本分支不再从上一次图库反查同一份草稿。
+      if (submittedCopy && local && manufacturing != null && manufacturing.evidence() != null
+          && Objects.equals(manufacturing.evidence().oaFormItemId(), context.oaFormItemId())
+          && Objects.equals(manufacturing.evidence().accountingMonth(), context.accountingMonth())
+          && Objects.equals(manufacturing.evidence().drawingSourceVersionId(), current.getId())
+          && manufacturing.items().stream().anyMatch(input ->
+              Objects.equals(input.sourceVersionId(), current.getId())
+                  && Objects.equals(input.parentSourceNodeId(), node.getId().toString()))) continue;
       if (submittedCopy && (manufacturing == null || manufacturing.evidence() == null
           || chain.stream().skip(1).noneMatch(source ->
               Objects.equals(manufacturing.evidence().drawingSourceVersionId(), source.getId())
@@ -135,7 +151,7 @@ public class ElectronicDrawingReusedManufacturing {
               && parent.getMaterialCode().equals(row.parentMaterialNo())
               && child.getMaterialCode().equals(row.rawMaterialNo())
               && Objects.equals(child.getUnit(), row.unit())
-              && child.getQtyPerParent().compareTo(row.quantityPerParent()) == 0).toList();
+              && matchesRawQuantity(child, child.getQtyPerParent(), row.quantityPerParent())).toList();
       if (matching.size() != 1) throw new IllegalArgumentException("已确认 BOM 与原制造件补录内容不一致");
       result.add(new Reused(node.getId(), version.getId(), matcher.group(2), matching.getFirst()));
     }
@@ -162,12 +178,11 @@ public class ElectronicDrawingReusedManufacturing {
           && row.getPath().startsWith(parent.getPath())).toList();
       if (children.size() != 1 || !Objects.equals(children.getFirst().getMaterialCode(), input.input().rawMaterialNo())
           || !Objects.equals(children.getFirst().getUnit(), input.input().unit())
-          || children.getFirst().getQtyPerParent() == null
-          || children.getFirst().getQtyPerParent().compareTo(input.input().quantityPerParent()) != 0)
+          || !matchesRawQuantity(children.getFirst(), children.getFirst().getQtyPerParent(), input.input().quantityPerParent()))
         continue; // 本次已经采用其他关系时，原补录不再参与本次计算。
       var raw = children.getFirst();
-      if (parent.getQtyPerTop() == null || raw.getQtyPerTop() == null
-          || raw.getQtyPerTop().compareTo(parent.getQtyPerTop().multiply(raw.getQtyPerParent())) != 0)
+      if (parent.getQtyPerTop() == null
+          || !matchesRawQuantity(raw, raw.getQtyPerTop(), parent.getQtyPerTop().multiply(input.input().quantityPerParent())))
         throw new IllegalArgumentException("制造件原料总用量与父件数量不一致，请重新检查 BOM");
       result.put(parent.getPath(), new TechnicalManufacturingInputs.Input(input.technicalVersionId(), parent.getPath(), input.input()));
     }

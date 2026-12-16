@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 /** Resolves identity and original module permissions without creating a task or reading draft contents. */
 @Component
 public class TechnicalDataPreviewContext {
+  private final TechnicalDataReadPolicy packageAccess;
   public record Context(TechnicalBomContextQuery.Target target, Identity identity,
       Set<TechnicalDataModuleType> editable, List<ModuleRevision> modules) {}
   public record ModuleRevision(String type, Integer revision, Long versionId, String status) {}
@@ -21,7 +22,8 @@ public class TechnicalDataPreviewContext {
   private final TechnicalDataTaskRepository tasks;
 
   public TechnicalDataPreviewContext(TechnicalBomContextQuery contexts, QuoteTechnicalDataRepository products,
-      TechnicalDataTaskRepository tasks) {
+      TechnicalDataTaskRepository tasks, TechnicalDataReadPolicy packageAccess) {
+    this.packageAccess = packageAccess;
     this.contexts=contexts; this.products=products; this.tasks=tasks;
   }
 
@@ -43,7 +45,8 @@ public class TechnicalDataPreviewContext {
       modules = tasks.findModules(product.getId());
       if (!actor.canReadTask(task, modules)) throw forbidden();
       target = contexts.read(task, product);
-      editable = modules.stream().filter(module -> actor.canPreviewModule(task, module))
+      editable = modules.stream().filter(module -> actor.canPreviewModule(task, module)
+          || packageAccess.canAdjustPackage(actor, module))
           .map(module -> TechnicalDataModuleType.valueOf(module.getModuleType())).collect(Collectors.toUnmodifiableSet());
     }
     var context = target.context();

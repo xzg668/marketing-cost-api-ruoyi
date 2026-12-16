@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 查询人员办理及资料确认状态；退回由整单 I05 业务服务负责。 */
 @Service
 public class TechnicalDataWorkflowService {
+  private final TechnicalDataReadPolicy packageAccess;
   public record Status(List<Person> participants, boolean financeReady, boolean financeConfirmed,
       boolean canFinanceReview, String submissionFingerprint, List<String> editableModules,
       List<String> assignedModules, boolean canAdminister, boolean canViewSupplementOverview,
@@ -36,7 +37,8 @@ public class TechnicalDataWorkflowService {
   public TechnicalDataWorkflowService(QuoteTechTaskMapper tasks, QuoteTechModuleMapper modules,
       QuoteTechSubmissionMapper submissions, TechnicalDataOaRecipientRepository recipients,
       TechnicalDataOaWorkflowRepository workflow, OaMessageCodec codec,
-      TechnicalDataDependencies dependencies, OaWorkflowAccessPolicy access) {
+      TechnicalDataDependencies dependencies, OaWorkflowAccessPolicy access, TechnicalDataReadPolicy packageAccess) {
+    this.packageAccess = packageAccess;
     this.tasks=tasks; this.modules=modules; this.submissions=submissions; this.recipients=recipients;
     this.workflow=workflow; this.codec=codec; this.dependencies=dependencies; this.access=access;
   }
@@ -64,7 +66,8 @@ public class TechnicalDataWorkflowService {
     boolean ready = flow != null && flow.financeReady();
     return new Status(people, ready, ready && Objects.equals(basis, flow.confirmedFingerprint()),
         canFinance(actor, flow), basis, modules.selectByTaskId(taskId).stream()
-            .filter(module -> actor.canEditModule(task, module)).map(module -> module.getModuleType()).toList(),
+            .filter(module -> actor.canEditModule(task, module)
+                || packageAccess.canAdjustPackage(actor, module)).map(module -> module.getModuleType()).toList(),
         actor.assignedModules(task, modules.selectByTaskId(taskId)), actor.admin(), overview,
         dependencies.submittedIssues(modules.selectByTaskId(taskId)), actor.canSubmitAssignedDirect(task));
   }

@@ -12,13 +12,15 @@ import com.sanhua.marketingcost.dto.PriceLinkedItemDto;
 import com.sanhua.marketingcost.dto.PriceLinkedItemImportRequest;
 import com.sanhua.marketingcost.dto.PriceLinkedItemUpdateRequest;
 import com.sanhua.marketingcost.dto.PriceLinkedType2ImportPreviewResponse;
+import com.sanhua.marketingcost.service.LinkedNetWeights;
 import com.sanhua.marketingcost.service.PriceLinkedImportDispatchService;
 import com.sanhua.marketingcost.service.PriceLinkedItemService;
 import java.io.IOException;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import com.sanhua.marketingcost.aspect.OperationLogDiffContext;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -77,6 +79,17 @@ public class PriceLinkedItemController {
             Boolean.TRUE.equals(includeHistory),
             page == null ? 1 : page,
             pageSize == null ? 20 : pageSize, model));
+  }
+
+  @Autowired private LinkedNetWeights linkedNetWeights;
+
+  @PatchMapping("/items/{id}/net-weight")
+  @PreAuthorize("@ss.hasPermi('price:linked-item:edit')")
+  @OperationLog(module = "联动报价净重", operationType = OperationType.UPDATE, targetIdParam = "id", recordDiff = true)
+  public CommonResult<Void> correctNetWeight(@PathVariable long id, @RequestBody LinkedNetWeights.Change change) {
+    var audit = linkedNetWeights.correct(id, change, SecurityContextHolder.getContext().getAuthentication().getName());
+    OperationLogDiffContext.record(audit.before(), audit.after());
+    return CommonResult.success(null);
   }
 
   /** 修改联动价格明细 */
@@ -226,7 +239,7 @@ public class PriceLinkedItemController {
 
   @PostMapping("/items/rows/{id}/void")
   @PreAuthorize("@ss.hasPermi('price:linked-item:import')")
-  @OperationLog(module = "联动价格", operationType = OperationType.UPDATE)
+  @OperationLog(module = "联动价格失效", operationType = OperationType.UPDATE, targetIdParam = "id")
   public CommonResult<Void> voidRow(@PathVariable long id,@RequestParam String businessUnitType) {
     originalLinkedImports.voidRow(id,businessUnitType);
     return CommonResult.success(null);
@@ -252,7 +265,7 @@ public class PriceLinkedItemController {
   }
 
   @PreAuthorize("@ss.hasPermi('price:linked-item:import')")
-  @OperationLog(module = "联动价格原稿作废", operationType = OperationType.UPDATE)
+  @OperationLog(module = "联动价格原稿作废", operationType = OperationType.UPDATE, targetIdParam = "id")
   @PostMapping("/items/imported-files/{id}/void")
   public CommonResult<Boolean> voidOriginal(
       @PathVariable long id, @RequestParam String pricingMonth, @RequestParam String businessUnitType,
@@ -279,9 +292,4 @@ public class PriceLinkedItemController {
   public CommonResult<Boolean> delete(@PathVariable Long id) {
     return CommonResult.success(priceLinkedItemService.delete(id));
   }
-
-  private String currentUsername(Authentication authentication) {
-    return authentication == null ? "system" : authentication.getName();
-  }
-
 }

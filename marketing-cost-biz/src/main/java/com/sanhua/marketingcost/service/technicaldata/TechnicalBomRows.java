@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -7,19 +9,30 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** The 15-column input contract. Node identity is the textual hierarchy, never a material code. */
+/** Node identity is the textual hierarchy, never a material code. */
 public final class TechnicalBomRows {
   private TechnicalBomRows() {}
   public static final int MAX_ROWS = 5000;
   public static final int MAX_DEPTH = 64;
-  public static final List<String> HEADERS = List.of("产品料号", "产品名称", "产品型号", "产品规格",
-      "层级编号", "子件料号", "子件名称", "子件型号", "子件规格", "子件用量", "子件单位",
-      "子件属性", "子件材质", "子件单件净重", "子件净重单位");
+  public static final List<String> HEADERS = List.of(
+      "序号", "图号", "名称", "数量", "材料", "重要性", "风险", "单重（g）", "备注");
+  /** 原表按件数填写，Row.quantity 保留图上数量，Node.quantityPerParent 存实际用量。 */
+  public record Drawing(String code, @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal count,
+      String importance, String risk, String note,
+      @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal unitUsage) {}
   public record Product(String code, String name, String model, String specification) {}
   public record Row(int lineNo, String hierarchy, String materialCode, String name, String model,
-      String specification, @com.fasterxml.jackson.annotation.JsonFormat(shape=com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING) BigDecimal quantity,
+      String specification, @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal quantity,
       String unit, String attribute, String material,
-      @com.fasterxml.jackson.annotation.JsonFormat(shape=com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING) BigDecimal netWeight, String netWeightUnit) {}
+      @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal netWeight, String netWeightUnit,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Drawing drawing) {
+    public Row(int lineNo, String hierarchy, String materialCode, String name, String model,
+        String specification, BigDecimal quantity, String unit, String attribute, String material,
+        BigDecimal netWeight, String netWeightUnit) {
+      this(lineNo, hierarchy, materialCode, name, model, specification, quantity, unit, attribute,
+          material, netWeight, netWeightUnit, null);
+    }
+  }
   public record Issue(Integer lineNo, String field, String message) {}
   public record Input(Product product, List<Row> rows, List<Issue> issues) {
     public Input { rows = List.copyOf(rows); issues = List.copyOf(issues); }
@@ -40,15 +53,8 @@ public final class TechnicalBomRows {
       issues.add(new Issue(null, "BOM填写", "BOM子件不能超过 " + MAX_ROWS + " 行"));
       return List.copyOf(issues);
     }
-    Map<String, Row> byHierarchy = new LinkedHashMap<>();
+    issues.addAll(hierarchyIssues(rows));
     for (var row : rows) {
-      String hierarchy = row.hierarchy();
-      if (hierarchy == null || hierarchy.length() > 512 || !hierarchy.matches("[1-9][0-9]*(\\.[1-9][0-9]*)*")
-          || hierarchy.split("\\.").length > MAX_DEPTH) {
-        issues.add(new Issue(row.lineNo(), "层级编号", "层级须为文本正整数编号，如1、1.1、1.10，最多 " + MAX_DEPTH + " 层"));
-      } else if (byHierarchy.putIfAbsent(hierarchy, row) != null) {
-        issues.add(new Issue(row.lineNo(), "层级编号", "层级编号重复：" + hierarchy));
-      }
       if (blank(row.materialCode()) && blank(row.model()) && blank(row.specification()))
         issues.add(new Issue(row.lineNo(), "子件料号", "请提供子件料号，或提供型号／规格供现有物料规则核实"));
       if (row.quantity() == null || row.quantity().signum() < 0 || !reference && row.quantity().signum() == 0)
@@ -65,6 +71,21 @@ public final class TechnicalBomRows {
         issues.add(new Issue(row.lineNo(), "子件净重单位", "已填写净重，请注明g或kg等明确重量单位"));
       if (row.netWeight() == null && !blank(row.netWeightUnit()))
         issues.add(new Issue(row.lineNo(), "子件单件净重", "已填写净重单位，请同时填写单件净重；缺失不等于零"));
+    }
+    return List.copyOf(issues);
+  }
+
+  static List<Issue> hierarchyIssues(List<Row> rows) {
+    var issues = new ArrayList<Issue>();
+    Map<String, Row> byHierarchy = new LinkedHashMap<>();
+    for (var row : rows) {
+      String hierarchy = row.hierarchy();
+      if (hierarchy == null || hierarchy.length() > 512 || !hierarchy.matches("[1-9][0-9]*(\\.[1-9][0-9]*)*")
+          || hierarchy.split("\\.").length > MAX_DEPTH) {
+        issues.add(new Issue(row.lineNo(), "层级编号", "层级须为文本正整数编号，如1、1.1、1.10，最多 " + MAX_DEPTH + " 层"));
+      } else if (byHierarchy.putIfAbsent(hierarchy, row) != null) {
+        issues.add(new Issue(row.lineNo(), "层级编号", "层级编号重复：" + hierarchy));
+      }
     }
     for (var row : byHierarchy.values()) {
       String parent = parent(row.hierarchy());

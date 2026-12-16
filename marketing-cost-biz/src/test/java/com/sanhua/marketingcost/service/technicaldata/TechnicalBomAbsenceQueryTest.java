@@ -38,14 +38,16 @@ class TechnicalBomAbsenceQueryTest {
     when(u9.readLive(context)).thenReturn(CurrentU9BomResult.notFound("已核实不存在"));
     when(contexts.load(2L,"COMMERCIAL","210","2026-11")).thenReturn(drawing(null));
     assertThat(query.read(context).allowsEntry()).isTrue();
+    assertThat(query.read(context).evidence()).contains("NO_MATCHED_DRAWING");
     for(String state:java.util.List.of(ElectronicDrawingWorkflowStage.QUERYING,ElectronicDrawingWorkflowStage.FAILED,ElectronicDrawingWorkflowStage.MAPPING_PENDING)) {
       when(contexts.load(2L,"COMMERCIAL","210","2026-11")).thenReturn(drawing(state));
       assertThat(query.read(context).state()).isEqualTo("UNCONFIRMED");
     }
     when(contexts.load(2L,"COMMERCIAL","210","2026-11")).thenReturn(drawing(ElectronicDrawingWorkflowStage.NOT_FOUND));
     assertThat(query.read(context).allowsEntry()).isTrue();
+    assertThat(query.read(context).evidence()).contains("DRAWING_NOT_FOUND");
   }
-  @Test void receivedUnknownGroupWithFailedImportIsNotAbsenceAndNeverTriggersAnotherDrawingRequest() {
+  @Test void receivedUnknownGroupWithFailedImportIsNotAbsenceAndNeverTriggersAnotherDrawingRequest() throws Exception {
     when(u9.readLive(context)).thenReturn(CurrentU9BomResult.notFound("已核实不存在"));
     var scope=drawing(ElectronicDrawingWorkflowStage.VALIDATION_FAILED);
     when(contexts.load(2L,"COMMERCIAL","210","2026-11")).thenReturn(scope);
@@ -67,6 +69,17 @@ class TechnicalBomAbsenceQueryTest {
     assertThat(state.allowsEntry()).isFalse();
     verify(verification,never()).start(any(),any());verify(verification,never()).restart(any(),any(),any());
     verifyNoInteractions(products);
+    task.setTaskState("FAILED");
+    task.setErrorCode("NO_DETAILS");
+    assertThat(query.read(context).allowsEntry()).isFalse();
+    var original = (com.fasterxml.jackson.databind.node.ObjectNode) new com.fasterxml.jackson.databind.ObjectMapper()
+        .readTree(result.getRawSummaryJson());
+    original.putObject("data");
+    original.putArray("plm_data");
+    result.setRawSummaryJson(original.toString());
+    assertThat(query.read(context).allowsEntry()).isFalse();
+    task.setErrorCode("HTTP_ERROR");
+    assertThat(query.read(context).allowsEntry()).isFalse();
   }
   private ElectronicDrawingWorkContext drawing(String stage) {
     return new ElectronicDrawingWorkContext(null,0,1L,null,1L,2L,null,"OA","NEW",null,

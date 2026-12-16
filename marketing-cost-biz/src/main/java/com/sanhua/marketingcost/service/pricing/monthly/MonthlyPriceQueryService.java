@@ -37,7 +37,8 @@ public class MonthlyPriceQueryService {
   public Detail detail(String bu, long id) {
     var row = own(bu, id);
     return new Detail(
-        entry(row), safe(codec.decode(row.getFirstUseJson(), JsonNode.class)), safe(evidence(row)));
+        entry(row), safe(codec.decode(row.getFirstUseJson(), JsonNode.class)), safe(evidence(row)),
+        Boolean.TRUE.equals(row.getDisabled()));
   }
 
   public Page<Reference> references(String bu, long id, int page, int size) {

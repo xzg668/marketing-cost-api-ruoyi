@@ -61,7 +61,31 @@ class TechnicalDataSourceCheckServiceTest {
     workspace = new QuoteCostingWorkspace(); workspace.setCurrentBomBuildBatchId("BOM-1");
     when(u9.read(any())).thenReturn(CurrentU9BomResult.available("U9", "V1", "BOM-1", 2));
     when(salary.read(anyString(), anyInt(), anyString())).thenReturn(List.of());
+    var wire = new BomRawHierarchy();
+    wire.setPriceOrgCode("210"); wire.setLevel(1); wire.setMaterialCode("wire");
+    wire.setMaterialCategory1("181811432"); wire.setFrozenPricingUnit("g"); wire.setQtyPerTop(BigDecimal.ONE);
+    when(monthly.readU9(context,"BOM-1",null)).thenReturn(List.of(wire));
     when(prices.calculate(any())).thenReturn(priceResult(List.of(), "READY"));
+  }
+
+  @Test void oemDefaultsOnlyAnAbsentProfileAndNeverOverridesARealAttributeOrConflict() {
+    var selection = mock(com.sanhua.marketingcost.service.costing.QuoteItemOemStore.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(publicSources, "quoteItemOem", selection);
+    var selected = java.util.Set.of(TechnicalDataModuleType.PROFILE);
+    var option = new com.sanhua.marketingcost.service.costing.QuoteItemOem(true, true);
+    when(selection.forItem(context.oaFormItemId())).thenReturn(option);
+    var fallback = publicSources.checkDataSources(context, selected).getFirst();
+    assertThat(fallback.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    assertThat(fallback.reason()).contains("OEM", "标准品");
+    when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("102", null);
+    assertThat(publicSources.checkDataSources(context, selected).getFirst().reason()).contains("U9", "非标品");
+    var standard = new com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute("MODEL", "211", "101");
+    var nonstandard = new com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute("MODEL", "211", "102");
+    when(masters.selectModelAttributes(anyList())).thenReturn(List.of(standard, nonstandard), List.of());
+    assertThat(publicSources.checkDataSources(context, selected).getFirst().reason()).contains("不一致");
+    when(selection.forItem(context.oaFormItemId())).thenReturn(com.sanhua.marketingcost.service.costing.QuoteItemOem.ORDINARY);
+    assertThat(publicSources.checkDataSources(context, selected).getFirst().availability())
+        .isEqualTo(TechnicalDataAvailability.MISSING);
   }
 
   @Test void plateDoesNotRequireAClassificationToDetermineItsCoefficient() {
@@ -107,8 +131,10 @@ class TechnicalDataSourceCheckServiceTest {
       var facts = publicSources.checkDataSources(context, selection);
       var required = new TechnicalDataModuleRequirementEvaluator().evaluate(facts).stream()
           .filter(TechnicalDataModuleRequirement::required).map(TechnicalDataModuleRequirement::moduleType).toList();
-      if ("标准品".equals(attr) || "非标品".equals(attr)) assertThat(required).containsExactly("SOLDER");
-      else assertThat(required).containsExactlyInAnyOrder("PROFILE","SOLDER");
+      assertThat(facts).filteredOn(f -> f.moduleType() == TechnicalDataModuleType.SOLDER)
+          .singleElement().extracting(TechnicalDataSourceFact::availability).isEqualTo(TechnicalDataAvailability.ERROR);
+      if ("标准品".equals(attr) || "非标品".equals(attr)) assertThat(required).isEmpty();
+      else assertThat(required).containsExactly("PROFILE");
     }
     raw.setQtyPerTop(BigDecimal.ONE); weld.setQtyPerTop(BigDecimal.ONE);
     when(auxiliary.selectEffectiveAuxCostItems(2026, List.of("PRODUCT"), "COMMERCIAL", "2026-09")).thenReturn(List.of());
@@ -226,6 +252,7 @@ class TechnicalDataSourceCheckServiceTest {
   }
 
   @Test void readOnlyPendingAndCostInputChecksUseTheU9Preview() {
+    when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("101");
     when(u9.read(any())).thenThrow(new IllegalStateException("U9 snapshot locking in a read-only transaction"));
     when(u9.preview(context)).thenReturn(CurrentU9BomResult.available("U9", "V1", "BOM-1", 2));
     var selected = java.util.Set.of(TechnicalDataModuleType.PROFILE);
@@ -272,6 +299,18 @@ class TechnicalDataSourceCheckServiceTest {
     assertThat(productMaterials.profile(context).reason()).contains("按型号 MODEL 匹配");
     nonstandard.setEstimatedAnnualUsageWan(new BigDecimal("9.99"));
     assertThat(productMaterials.profile(context).reason()).contains("系数不一致");
+  }
+
+  @Test void u9SuppliesMissingProfileByCodeOrExactModelAndConflictingModelsNeedReview() {
+    when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("102", null);
+    assertThat(productMaterials.profile(context).reason()).contains("U9", "非标品", "PRODUCT");
+    var standard = new com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute("MODEL", "211", "101");
+    var nonstandard = new com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute("MODEL", "211", "102");
+    when(masters.selectModelAttributes(anyList())).thenReturn(List.of(standard), List.of(standard, nonstandard));
+    assertThat(productMaterials.profile(context).reason()).contains("U9", "标准品", "MODEL");
+    var conflict = productMaterials.profile(context);
+    assertThat(conflict.availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+    assertThat(conflict.reason()).contains("U9", "不一致");
   }
 
   @Test void productProfileStopsAtTheFirstMaintainedCodeEvenWhenOtherCandidatesDisagree() {
@@ -445,13 +484,35 @@ class TechnicalDataSourceCheckServiceTest {
         true, true, "NEED_TECH", stage, null, null, fingerprint);
   }
 
-  @Test void singleEffectiveWageIncludingZeroIsUsable() {
-    for (String type : List.of("SALARY_DIRECT","SALARY_INDIRECT")) {
-      when(salary.read(anyString(),anyInt(),anyString())).thenReturn(List.of(wage(1,type,"0")));
-      assertThat(fact(TechnicalDataModuleType.SALARY).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
-    }
-    verify(salary, times(2)).read("PRODUCT",2026,"COMMERCIAL");
+  @Test void directWageEvenZeroIsRequiredAndIndirectAloneDoesNotCompleteSalary() {
+    var direct = wage(1,"SALARY_DIRECT","0");
+    var indirect = wage(2,"SALARY_INDIRECT","3");
+    when(salary.read("PRODUCT",2026,"COMMERCIAL"))
+        .thenReturn(List.of(), List.of(indirect), List.of(direct), List.of(direct,indirect));
+    assertThat(fact(TechnicalDataModuleType.SALARY).availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+    var missing = fact(TechnicalDataModuleType.SALARY);
+    assertThat(missing.availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+    assertThat(missing.reason()).contains("直接人工");
+    assertThat(missing.sourceReference()).contains("SALARY_INDIRECT");
+    assertThat(fact(TechnicalDataModuleType.SALARY).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    assertThat(fact(TechnicalDataModuleType.SALARY).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
   }
+
+  @Test void ordinarySolderUsesAllDescendantsAndDistinguishesMissingClassFromBadUsage() {
+    var child = new BomRawHierarchy();
+    child.setPriceOrgCode("210"); child.setMaterialCode("W"); child.setLevel(3); child.setMaterialCategory1("181811435");
+    child.setMaterialName("焊丝"); child.setQtyPerTop(BigDecimal.ONE); child.setFrozenPricingUnit("g");
+    when(monthly.readU9(context,"BOM-1",null)).thenReturn(List.of(child));
+    assertThat(fact(TechnicalDataModuleType.SOLDER).availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+    child.setMaterialCategory1("181811432"); child.setMaterialName("线材");
+    assertThat(fact(TechnicalDataModuleType.SOLDER).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    child.setQtyPerTop(null);
+    assertThat(fact(TechnicalDataModuleType.SOLDER).availability()).isEqualTo(TechnicalDataAvailability.ERROR);
+    child.setQtyPerTop(BigDecimal.ONE);
+    when(monthly.readU9(context,"BOM-1",null)).thenReturn(List.of(child,child));
+    assertThat(fact(TechnicalDataModuleType.SOLDER).availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+  }
+
 
   @Test void salaryReadFailureCannotCreateTechnicalSalarySupplement() {
     when(salary.read(anyString(),anyInt(),anyString())).thenThrow(new IllegalStateException("source unavailable"));
@@ -463,20 +524,34 @@ class TechnicalDataSourceCheckServiceTest {
         });
   }
 
+  @Test void completeBomWithoutAnyPropertyStillPromptsForClassification() {
+    var missing = service.check(context, workspace).facts();
+    assertThat(missing).filteredOn(row -> row.moduleType() == TechnicalDataModuleType.PROFILE)
+        .singleElement().satisfies(row -> {
+          assertThat(row.availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+          assertThat(row.reason()).contains("请补录产品属性对照表");
+        });
+    when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("102");
+    assertThat(service.check(context, workspace).facts()).filteredOn(row -> row.moduleType() == TechnicalDataModuleType.PROFILE)
+        .singleElement().extracting(TechnicalDataSourceFact::availability).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+  }
+
   @Test void ordinaryU9NeedsAuxiliaryAndSalaryWhenBothEffectiveSourcesAreMissing() {
+    when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("101");
     var facts = service.check(context, workspace).facts();
     assertThat(facts).filteredOn(row -> row.availability() == TechnicalDataAvailability.MISSING)
         .extracting(TechnicalDataSourceFact::moduleType)
         .containsExactlyInAnyOrder(TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SALARY);
     assertThat(facts).filteredOn(row -> row.moduleType() == TechnicalDataModuleType.SOLDER)
-        .singleElement().extracting(TechnicalDataSourceFact::reasonCode).isEqualTo("U9_ORIGINAL_AVAILABLE");
-    assertThat(TechnicalDataProductMaterialCheck.separateMaterials(facts)).isFalse();
+        .singleElement().extracting(TechnicalDataSourceFact::reasonCode).isEqualTo("BOM_SOLDER_AVAILABLE");
+    assertThat(TechnicalDataProductMaterialCheck.separateMaterials(facts)).isTrue();
     when(salary.read(anyString(), anyInt(), anyString())).thenReturn(List.of(wage(1,"SALARY_DIRECT","1")));
     assertThat(service.check(context, workspace).facts()).filteredOn(row -> row.availability() == TechnicalDataAvailability.MISSING)
         .extracting(TechnicalDataSourceFact::moduleType).containsExactly(TechnicalDataModuleType.AUXILIARY);
   }
 
   @Test void effectiveZeroAuxiliaryLeavesOnlySalaryGapForOrdinaryU9() {
+    when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("101");
     var cost = new com.sanhua.marketingcost.dto.AuxCostItemDto();
     cost.setAuxSubjectCode("0201");
     cost.setAuxSubjectName("工艺辅料");

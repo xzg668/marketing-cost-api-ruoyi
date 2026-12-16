@@ -183,12 +183,17 @@ public class ElectronicDrawingBomCorrectionService {
         if (sequence.length() > 128) throw invalid(COMMAND_INVALID, "节点层级过长，请联系管理员核实");
         replacement.setSourceSequence(sequence);
         replacement.setSourceName(material.getMaterialName());
-        replacement.setMaterial(material.getMaterialSpec());
+        // 同一零件只校正数量时，保留图纸原文。档案规格可能就是零件自己的图号。
+        boolean samePart = request.lines().size() == 1
+            && material.getMaterialCode().trim().equals(row.getResolvedMaterialCode());
+        if (!samePart) {
+          replacement.setMaterial(material.getMaterialSpec());
+          replacement.setReferenceWeight(null);
+          replacement.setReferenceWeightUnit(null);
+        }
         replacement.setQty(line.quantity());
         replacement.setQuantityUnit(material.getUnit().trim());
         replacement.setCorrectedFromSourceNodeId(source.getId());
-        replacement.setReferenceWeight(null);
-        replacement.setReferenceWeightUnit(null);
         replacement.setMatchStatus(ElectronicDrawingSourceNode.MATCH_MANUAL);
         replacement.setResolvedMaterialCode(material.getMaterialCode().trim());
         replacement.setResolvedBy("USER:" + actor.userId() + ":" + actor.userName());

@@ -26,6 +26,8 @@ class TechnicalDataSalaryPdfStoreTest {
     byte[] pdf = pdf(1);
     var saved = store.save(1L, "1004000123", pdf, null, 1L);
     assertThat(saved.fileName()).isEqualTo("1004000123工时_20261124100304.pdf");
+    assertThat(saved.uploadedAt()).isEqualTo("2026-11-24T10:03:04+08:00");
+    assertThat(Instant.parse(saved.uploadedAt())).isEqualTo(CLOCK.instant());
     assertThat(root.resolve(saved.fileName())).hasBinaryContent(pdf);
     assertThat(root.resolve("1")).doesNotExist();
     var reopened = new TechnicalDataSalaryPdfStore(root.toString(), new ObjectMapper());

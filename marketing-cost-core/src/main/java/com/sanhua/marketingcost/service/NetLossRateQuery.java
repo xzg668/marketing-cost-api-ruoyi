@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 /** 核算与补录共用的公共取率：档案缺裸品时从正式 BOM 识别，再按裸品、报价料号查率。 */
 @Service
 public class NetLossRateQuery {
+  public static final String MODEL_SOURCE_AVAILABLE = "NET_LOSS_MODEL_SOURCE_AVAILABLE";
   public static final String BOM_SOURCE_AVAILABLE = "NET_LOSS_BOM_SOURCE_AVAILABLE";
   private static final String MISSING_RATE_MESSAGE = "未取到净损失率，无法计算成本。请补齐净损失率后重新核算。";
 
@@ -76,7 +77,11 @@ public class NetLossRateQuery {
     if (matches.isEmpty() && !blank(model)) {
       matches = materials.selectNetLossProducts("MODEL", model.trim(), true, organization, 2);
     }
-    if (matches.size() != 1) return missingProduct(matches.isEmpty(), code, organization, year, businessUnit);
+    if (matches.size() != 1) {
+      var request = new Lookup(code, model, organization, year, businessUnit);
+      return completeByModel(List.of(request),
+          List.of(missingProduct(matches.isEmpty(), code, organization, year, businessUnit))).getFirst();
+    }
     return resolveProducts(List.of(new Lookup(code, model, organization, year, businessUnit)), matches).getFirst();
   }
 
@@ -153,7 +158,7 @@ public class NetLossRateQuery {
           ? resolve(found.getFirst(), q, bareMatches.get(i), selectedRates.get(i), matchedBareRates.contains(i))
           : missingProduct(found.isEmpty(), q.code(), q.organization(), q.year(), q.businessUnit()));
     }
-    return List.copyOf(result);
+    return completeByModel(stable, result);
   }
 
   private static void readRates(CostRunFeeSources sources, List<Integer> positions,
@@ -198,7 +203,61 @@ public class NetLossRateQuery {
       if (rate == null && canUseQuoteCode(q.code(), bare.code())) rate = findRate(q.code(), q.year(), q.businessUnit());
       result.add(resolve(product, q, bare, rate, matchedBareRate));
     }
+    return completeByModel(requests, result);
+  }
+
+  // 先保留原料号的命中和异常。单品、整单和补录参考按相同的范围精确补查。
+  private List<Source> completeByModel(List<Lookup> requests, List<Source> original) {
+    record Scope(int year, String unit) {}
+    var groups = new HashMap<Scope, Map<String, List<Integer>>>();
+    for (int i = 0; i < original.size(); i++) {
+      var source = original.get(i);
+      if (!"MISSING".equals(source.status())) continue;
+      var q = requests.get(i);
+      String model = blank(q.model()) ? source.model() : q.model();
+      if (blank(model)) continue;
+      groups.computeIfAbsent(new Scope(q.year(), q.businessUnit()), k -> new HashMap<>())
+          .computeIfAbsent(modelKey(model), k -> new ArrayList<>()).add(i);
+    }
+    var result = new ArrayList<>(original);
+    groups.forEach((scope, positions) -> {
+      var rows = rates.selectList(Wrappers.lambdaQuery(QualityLossRate.class)
+          .eq(QualityLossRate::getRateYear, scope.year())
+          .eq(QualityLossRate::getBusinessUnitType, scope.unit())
+          .in(QualityLossRate::getProductModel, positions.keySet())
+          .orderByAsc(QualityLossRate::getId));
+      var byModel = rows.stream().filter(r -> !blank(r.getProductModel()))
+          .collect(Collectors.groupingBy(r -> modelKey(r.getProductModel())));
+      positions.forEach((key, indices) -> {
+        var candidates = byModel.get(key);
+        if (candidates == null) return;
+        for (int index : indices) {
+          var source = original.get(index);
+          String model = requests.get(index).model();
+          result.set(index, modelSource(source, blank(model) ? source.model() : model.trim(), candidates));
+        }
+      });
+    });
     return List.copyOf(result);
+  }
+
+  private static String modelKey(String model) {
+    return model.trim().toUpperCase(java.util.Locale.ROOT);
+  }
+
+  private static Source modelSource(Source original, String model, List<QualityLossRate> candidates) {
+    var first = candidates.getFirst();
+    boolean invalid = candidates.stream().anyMatch(r -> !validPublicRate(r.getLossRate()));
+    boolean conflict = !invalid && candidates.stream().anyMatch(r -> first.getLossRate().compareTo(r.getLossRate()) != 0);
+    boolean accepted = !invalid && !conflict;
+    return new Source(accepted ? "AVAILABLE" : "ERROR",
+        invalid ? "NET_LOSS_RATE_INVALID" : conflict ? "NET_LOSS_MODEL_CONFLICT" : MODEL_SOURCE_AVAILABLE,
+        invalid ? "型号 " + model + " 的公共净损失率无效，请核实配置"
+            : conflict ? "同型号 " + model + " 的净损失率不一致，请核实配置"
+            : "按型号 " + model + " 匹配净损失率，来源料号 " + first.getBareProductCode(),
+        original.materialId(), original.materialNo(), original.name(), model, original.bareMaterialNo(),
+        original.organizationCode(), original.year(), original.businessUnitType(),
+        accepted ? first.getId() : null, accepted ? first.getLossRate() : null);
   }
 
   private QualityLossRate findRate(String code, int year, String businessUnit) {

@@ -40,6 +40,35 @@ final class OrdinaryCostingTestSources {
     ordinaryExpenseSources(product, formId, date);
   }
 
+  /** 专门测试撤销最后一个价格缺口时，先提供按现行规则必需的辅料与焊料依据。 */
+  void existingAuxiliaryAndSolder(String product, YearMonth month) {
+    jdbc.update("""
+        INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+            source_table,source_row_ids,amount_yuan,business_unit_type)
+        VALUES(?,'AUX_SUBJECT',?,?,'0201','工具费','controlled','[]',0,'COMMERCIAL')
+        """, month.getYear(), product, month.toString());
+    String code = product + "-SOLDER";
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,
+            active_flag,main_category_code,main_category_name,shape_attr,cost_element)
+        VALUES(?,'银焊料','kg','COMMERCIAL',?,1,'18181001','焊料','采购件','主要材料-焊料')
+        """, code, product);
+    var row = new com.sanhua.marketingcost.entity.BomRawHierarchy();
+    row.setTopProductCode(product); row.setParentCode(product); row.setMaterialCode(code); row.setMaterialName("银焊料");
+    row.setPath("/" + product + "/" + code + "/"); row.setLevel(1); row.setSortSeq(4);
+    row.setQtyPerParent(new BigDecimal("0.001")); row.setQtyPerTop(row.getQtyPerParent());
+    row.setShapeAttr("采购件"); row.setBomPurpose("主制造"); row.setBomVersion("MPP12");
+    row.setEffectiveFrom(month.atDay(1)); row.setEffectiveTo(LocalDate.of(2099,1,1)); row.setBomStatus("已核准");
+    row.setIsLeaf(1); row.setU9IsCostFlag(1); row.setSourceType("U9"); row.setSourceImportBatchId(product);
+    row.setBuildBatchId(product); row.setBuiltAt(month.atDay(1).atTime(12,0)); row.setPriceOrgCode(priceOrg);
+    row.setBusinessUnitType(unit); rawHierarchy.insert(row);
+    jdbc.update("""
+        INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,
+            supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at)
+        VALUES('210',?,'银焊料','kg',1,0,'SOLDER-S1',?,'2099-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())
+        """, code, month.atDay(1));
+  }
+
   private void zeroPackaging(String product, LocalDateTime date) {
     // The public BOM explicitly supplies a packaging relation with zero consumption.
     // It confirms the structure without adopting unused packaging material prices.

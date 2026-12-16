@@ -11,6 +11,12 @@ public class TechnicalBomSaveRequest {
   private String entryMode, referenceCode, referenceFingerprint, fileSha256;
   private Map<String, BigDecimal> quantities;
   private Map<String, String> replacements;
+  private Map<String, TechnicalBomSelection> selections;
+  private Map<String, TechnicalDataManufacturingSaveRequest.Item> materials;
+  public Map<String, TechnicalDataManufacturingSaveRequest.Item> getMaterials() { return materials; }
+  public void setMaterials(Map<String, TechnicalDataManufacturingSaveRequest.Item> value) { materials = value; }
+  public Map<String, TechnicalBomSelection> getSelections() { return selections; }
+  public void setSelections(Map<String, TechnicalBomSelection> value) { selections = value; }
   private final Map<String,Object> unknownFields = new LinkedHashMap<>();
   public Integer getExpectedVersion() { return expectedVersion; }
   public void setExpectedVersion(Integer value) { expectedVersion = value; }

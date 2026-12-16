@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingBomCorrectionRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataDrawingRecheckRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingSaveRequest;
@@ -66,6 +67,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Autowired private com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository oaRecipients;
 
   @Autowired private TechnicalDataManufacturingSourceQuery manufacturingSourceQuery;
+  @Autowired private com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingBomCorrectionService corrections;
 
   private <T> T httpBoundary(java.util.function.Supplier<T> call) {
     boolean active = org.springframework.test.context.transaction.TestTransaction.isActive();
@@ -347,7 +349,104 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(service.read(productId,null,WANG).scrapMappingGaps()).isEmpty();
   }
 
-  @Test void materialOnlySelectsCurrentDrawingCandidatesAndNeverCreatesAnExactMapping() {
+  @Test void confirmingTheSamePartPreservesItsOriginalDrawingMaterialAndWeight() {
+    confirmC();
+    var code = "20386" + itemId;
+    material(code, key + "-DB", "制造件", "只");
+    jdbc.update("UPDATE lp_material_master_raw SET material_spec=drawing_no WHERE material_code=?", code);
+    var id = jdbc.queryForObject("SELECT id FROM lp_electronic_drawing_source_node WHERE supplement_version_id=? AND source_sequence='2'",
+        Long.class, sourceId);
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET match_status='MANUALLY_SELECTED',resolved_material_code=? WHERE id=?", code, id);
+    jdbc.update("INSERT INTO sys_user(user_name,nick_name,password,create_time,update_time) VALUES(?,?,'test',NOW(),NOW())", key, key);
+    var login = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(key, null,
+        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("*:*:*")));
+    login.setDetails(java.util.Map.of("businessUnitType", "COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(login);
+    var context = contexts.load(itemId, "COMMERCIAL", "210", "2026-09");
+    var request = new ElectronicDrawingBomCorrectionRequest(context.revision(), sourceId, id, "核实数量",
+        List.of(new ElectronicDrawingBomCorrectionRequest.Line(code, BigDecimal.ONE, "只")));
+    corrections.save(itemId, request, "2026-09");
+    var revised = contexts.load(itemId, "COMMERCIAL", "210", "2026-09");
+    assertThat(revised.sourceVersionId()).isNotEqualTo(sourceId);
+    assertThat(sourceNodes.findByVersionId(revised.sourceVersionId()))
+        .filteredOn(row -> id.equals(row.getCorrectedFromSourceNodeId())).singleElement().satisfies(row -> {
+          assertThat(row.getResolvedMaterialCode()).isEqualTo(code);
+          assertThat(row.getMaterial()).isEqualTo("铜");
+          assertThat(row.getQty()).isEqualByComparingTo("1");
+          assertThat(row.getReferenceWeight()).isEqualByComparingTo("10");
+          assertThat(row.getReferenceWeightUnit()).isEqualTo("g");
+        });
+  }
+
+  @Test void reopenedLegacyDrawingAsRawStaysPendingAndCannotBeSubmittedUntilCorrected() {
+    confirmC();
+    var input = request(service.read(productId, null, WANG), true);
+    var saved = saveAndCheck(productId, input, WANG);
+    completePrice(WANG);
+    jdbc.update("""
+        UPDATE lp_quote_tech_data_version SET manufacturing_json=JSON_SET(manufacturing_json,
+          '$.items[0].evidence.materialBasis','SPEC', '$.items[0].rawMaterialNo',?)
+        WHERE id=? AND version_status='DRAFT'
+        """, key + "-DB", saved.versionId());
+    sqlSession.clearCache();
+    var old = service.read(productId, null, WANG);
+    assertThat(old.editable()).isTrue();
+    assertThat(old.bomComposed()).isFalse();
+    assertThat(old.issues()).singleElement().asString().contains(key + "-DB", "原材料料号");
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).anySatisfy(issue -> {
+      assertThat(issue.code()).isEqualTo("MANUFACTURING_INPUT_INVALID");
+      assertThat(issue.message()).contains(key + "-B", key + "-DB", "原材料料号");
+    });
+    var corrected = saveAndCheck(productId, request(old, true), WANG);
+    assertThat(corrected.issues()).isEmpty();
+    assertThat(corrected.bomComposed()).isTrue();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+  }
+
+  @Test void manufacturingCannotUseItsOwnDrawingAsRawEvenWhenThatDrawingHasScrap() {
+    confirmC();
+    String drawing = key + "-DB", parent = key + "-B", scrap = key + "-CHIPS";
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET material=drawing_code WHERE supplement_version_id=? AND source_sequence='2'", sourceId);
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=drawing_no, material_spec=drawing_no WHERE material_code=? AND organization_code='COMMERCIAL'", parent);
+    jdbc.update("""
+        INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,material_spec,
+          scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at)
+        VALUES ('2026-09','FINANCE',?,?,?,'kg',1,'COMMERCIAL',NOW(),NOW())
+        """, parent, drawing, scrap);
+    sqlSession.clearCache();
+    var state = service.read(productId, null, WANG);
+    var original = repository.findProduct(productId).orElseThrow().getCurrentEditVersionId();
+    var node = state.source().nodes().stream().filter(row -> "2".equals(row.sourceSequence())).findFirst().orElseThrow();
+    var input = request(state, true);
+    var raw = input.getItems().stream().filter(i -> node.sourceNodeId().equals(i.getParentSourceNodeId())).findFirst().orElseThrow();
+    raw.setRawMaterialNo(drawing);
+    raw.setMaterialBasis("SPEC");
+    raw.setRawUnit("g");
+    raw.setProcessType("原材料加工");
+    raw.setGrossWeightKg(new BigDecimal("0.03907862526"));
+    raw.setScrapMaterialNo(scrap);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, input, WANG)))
+        .hasMessageContaining(parent).hasMessageContaining(drawing).hasMessageContaining("原材料料号");
+    raw.setMaterialBasis(null);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, input, WANG)))
+        .hasMessageContaining(parent).hasMessageContaining("原材料料号");
+    raw.setRawMaterialNo(parent);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, input, WANG)))
+        .hasMessageContaining(parent).hasMessageContaining("原材料料号");
+    assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isEqualTo(original);
+    assertThat(service.read(productId, null, WANG).saved()).isNull();
+
+    raw.setRawMaterialNo(key + "-RAW");
+    raw.setScrapMaterialNo(null);
+    raw.setRawUnit(null);
+    raw.setGrossWeightKg(new BigDecimal("0.039"));
+    var saved = saveAndCheck(productId, input, WANG);
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.saved().items()).hasSize(2).allSatisfy(row ->
+        assertThat(row.rawMaterialNo()).isEqualTo(key + "-RAW"));
+  }
+
+  @Test void drawingMaterialIsNotAnInputEvenWhenSimilarMaterialHasScrap() {
     confirmC();
     var before = service.read(productId, null, WANG);
     var node = request(before,true).getItems().getFirst().getParentSourceNodeId();
@@ -361,21 +460,24 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     raw.setScrapMaterialNo(scrap);
     var gap = new TechnicalDataManufacturingApplicationService.ScrapGapRequest(state.expectedVersion(),
         state.source().sourceVersionId(),state.source().fingerprint(),node,spec,"SPEC",List.of(), "NOTIFY", null);
-    assertThat(httpBoundary(() -> service.reportScrapGap(productId,gap,WANG)).missing()).isTrue();
-    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("缺少回收废料映射");
     jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,'SUS301 0.50',?,'kg',1,'COMMERCIAL',NOW(),NOW())",key+"-OTHER",scrap);
+    assertThatThrownBy(() -> httpBoundary(() -> service.reportScrapGap(productId,gap,WANG))).hasMessageContaining("原材料料号");
     assertThat(httpBoundary(() -> service.quoteScrapGaps(itemId,"2026-09",ADMIN))).isEmpty();
-    raw.setScrapMaterialNo(key+"-FORGED");
-    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("对应的一项废料");
-    raw.setRawMaterialNo("OTHER"); raw.setScrapMaterialNo(scrap);
-    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("图库材质");
-    raw.setRawMaterialNo(spec);
-    var saved=httpBoundary(() -> service.save(productId,input,WANG));
-    assertThat(saved.saved().items()).anySatisfy(item -> {
-      assertThat(item.rawMaterialNo()).isEqualTo(spec);
-      assertThat(item.evidence().materialBasis()).isEqualTo("SPEC");
-      assertThat(item.evidence().scrapMappings().getFirst().materialNo()).isEqualTo(scrap);
-    });
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("原材料料号");
+    raw.setMaterialBasis(null);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("原材料料号");
+  }
+
+  @Test void preciseKilogramConsumptionCanBePricedAndSubmittedAfterTheBomHasBeenPersisted() {
+    confirmC();
+    var input = request(service.read(productId, null, WANG), true);
+    var gross = new BigDecimal("0.03907862526");
+    input.getItems().getFirst().setGrossWeightKg(gross);
+    var saved = saveAndCheck(productId, input, WANG);
+    assertThat(saved.saved().items()).anySatisfy(row -> assertThat(row.quantityPerParent()).isEqualByComparingTo(gross));
+    assertThat(priceEntry.get(productId, null, WANG).requirements().issues()).isEmpty();
+    completePrice(WANG);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
   }
 
   // Before CMS mapping was mandatory, editable drafts could contain an unresolved scrap relationship.

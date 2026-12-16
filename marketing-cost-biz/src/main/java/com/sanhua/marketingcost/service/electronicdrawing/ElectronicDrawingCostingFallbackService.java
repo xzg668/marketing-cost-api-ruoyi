@@ -85,6 +85,8 @@ public class ElectronicDrawingCostingFallbackService {
           return new AttemptResult(
               true, result.costingCanContinue(), result.stage(), result.message());
         }
+        if (DrawingVerificationService.confirmedMissing(saved))
+          return new AttemptResult(true, false, ElectronicDrawingWorkflowStage.NOT_FOUND, saved.getErrorMessage());
         String stage =
             switch (saved.getTaskState()) {
               case "WAIT_REVIEW" -> ElectronicDrawingWorkflowStage.WAIT_REVIEW;

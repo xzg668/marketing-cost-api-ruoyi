@@ -1,5 +1,8 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.QuoteDataOrganization;
 import com.sanhua.marketingcost.dto.quotebom.FormalBomReadResult;
@@ -44,6 +47,9 @@ import org.springframework.util.StringUtils;
 
 @Service
 public class QuoteProductBomPreparationServiceImpl implements QuoteProductBomPreparationService {
+  @org.springframework.beans.factory.annotation.Autowired
+  private OemCompressorPricing compressors;
+
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs quoteShapeInputs;
 
@@ -121,20 +127,27 @@ public class QuoteProductBomPreparationServiceImpl implements QuoteProductBomPre
     String productCode = bomContext.productCode();
     String periodMonth = bomContext.costPeriodMonth();
     QuoteDataOrganization organization = bomContext.organization();
-    if(quoteShapeInputs!=null) quoteShapeInputs.discoverSelected(context.item().getBusinessUnitType(),periodMonth,itemId);
+    var scan = scanContext(context, bomContext, resolveQuoteDate(quoteDate));
+    var snapshot = compressors == null ? null
+        : compressors.snapshot(scan, bomContext.customerKey(), bomContext.packageMethod(), true);
+    if (snapshot == null && quoteShapeInputs != null) {
+      quoteShapeInputs.discoverSelected(context.item().getBusinessUnitType(), periodMonth, itemId);
+    }
     boolean formal = QuoteProductIdentityUtils.hasFormalMaterialNo(context.item())
         || !Objects.equals(productCode, QuoteProductIdentityUtils.resolveCostingCode(context.item()));
-    boolean noOriginalBom = formal
-        && originalBomMissing(context, bomContext, resolveQuoteDate(quoteDate));
-    if (noOriginalBom || !formal) {
-      var snapshot = completeBom.snapshot(itemId, periodMonth, context.form().getBusinessUnitType(),
-          organization.priceOrgCode(), bomContext.customerKey(), bomContext.packageMethod());
+    boolean noOriginalBom = snapshot == null && formal && originalBomMissing(scan);
+    if (snapshot != null || noOriginalBom || !formal) {
+      if (snapshot == null) {
+        snapshot = completeBom.snapshot(itemId, periodMonth, context.form().getBusinessUnitType(),
+            organization.priceOrgCode(), bomContext.customerKey(), bomContext.packageMethod());
+      }
       if (snapshot != null) {
         var technicalType = fullSupplementType(context.item(), productCode);
         boolean submitted = "SUCCESS".equals(snapshot.getSyncStatus());
         String message = submitted ? null : "完整BOM已保存，须按原流程提交确认后才能核算";
         var status = upsertStatus(context, productCode, periodMonth, technicalType, null, message);
         status.setBomSource(snapshot.getBomSource());
+        if (QuoteItemOem.COMPRESSOR.equals(snapshot.getBomSource())) status.setSyncRecordId(snapshot.getId());
         if (submitted) status.setBomStatus(QuoteBomStatusCode.REUSED_CURRENT_MONTH.getCode());
         quoteBomStatusMapper.updateById(status);
         var record = upsertPreparationRecord(context, status, technicalType, periodMonth,
@@ -527,14 +540,18 @@ public class QuoteProductBomPreparationServiceImpl implements QuoteProductBomPre
     return productTypeResolveService.resolve(productCode, organization);
   }
 
-  private boolean originalBomMissing(QuoteContext context, QuoteBomContext bom, LocalDate effectiveDate) {
+  private QuoteBomReadContext scanContext(QuoteContext context, QuoteBomContext bom, LocalDate effectiveDate) {
     var item = context.item();
     var form = context.form();
-    var result = originalBom.read(new QuoteBomReadContext(form.getId(), item.getId(), form.getOaNo(),
+    return new QuoteBomReadContext(form.getId(), item.getId(), form.getOaNo(),
         bom.costPeriodMonth(), firstText(item.getBusinessUnitType(), form.getBusinessUnitType()),
         bom.productCode(), item.getProductName(), item.getSpec(), item.getSunlModel(),
         bom.organization().priceOrgCode(), bom.organization().materialOrganizationCode(), effectiveDate,
-        LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE)));
+        LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE));
+  }
+
+  private boolean originalBomMissing(QuoteBomReadContext context) {
+    var result = originalBom.read(context);
     if (result != null && result.status() == CurrentU9BomResult.Status.NOT_FOUND) return true;
     if (result != null && result.status() == CurrentU9BomResult.Status.AVAILABLE) return false;
     throw new QuoteIngestException(firstText(result == null ? null : result.message(),
@@ -731,7 +748,7 @@ public class QuoteProductBomPreparationServiceImpl implements QuoteProductBomPre
                 organization.materialOrganizationCode())
             .eq(QuoteBomPreparationRecord::getActiveFlag, ACTIVE)
             .and(scope -> scope.isNull(QuoteBomPreparationRecord::getReuseType)
-                .or().notIn(QuoteBomPreparationRecord::getReuseType, "TECH_REFERENCE", "TECH_UPLOAD"))
+                .or().notIn(QuoteBomPreparationRecord::getReuseType, "TECH_REFERENCE", "TECH_UPLOAD", QuoteItemOem.COMPRESSOR))
             .in(
                 QuoteBomPreparationRecord::getPreparationStatus,
                 List.of(PREPARATION_READY, "CONFIRMED"))

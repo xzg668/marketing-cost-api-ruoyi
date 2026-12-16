@@ -20,7 +20,28 @@ public class TechnicalBomController {
   private final TechnicalBomApplicationService service;
   private final TechnicalDataActorProvider actors;
   private final TechnicalDataBomPriceCheck prices;
-  public TechnicalBomController(TechnicalBomApplicationService service,TechnicalDataActorProvider actors, TechnicalDataBomPriceCheck prices) { this.service=service; this.actors=actors; this.prices=prices; }
+  private final TechnicalBomNodeOptions options;
+
+  public TechnicalBomController(TechnicalBomApplicationService service, TechnicalDataActorProvider actors,
+      TechnicalDataBomPriceCheck prices, TechnicalBomNodeOptions options) {
+    this.service = service;
+    this.actors = actors;
+    this.prices = prices;
+    this.options = options;
+  }
+
+  @GetMapping("/candidates") @PreAuthorize(EDIT)
+  public CommonResult<List<TechnicalBomReferenceQuery.Candidate>> candidates(@PathVariable Long productId,
+      @RequestParam String hierarchy, @RequestParam Integer expectedVersion) {
+    return execute(() -> options.candidates(productId, hierarchy, expectedVersion, actors.current()));
+  }
+
+  @GetMapping("/material-scrap-options") @PreAuthorize(EDIT)
+  public CommonResult<List<TechnicalDrawingScrapCandidates.Candidate>> scraps(@PathVariable Long productId,
+      @RequestParam String hierarchy, @RequestParam Integer expectedVersion) {
+    return execute(() -> options.scrap(productId, hierarchy, expectedVersion, actors.current()));
+  }
+
   @GetMapping @PreAuthorize(READ)
   public CommonResult<TechnicalBomApplicationService.Response> read(@PathVariable Long productId,@RequestParam(required=false) Long versionId) {
     return execute(()->service.read(productId,versionId,actors.current()));
@@ -44,7 +65,7 @@ public class TechnicalBomController {
     return execute(()->service.checkReference(productId,request,actors.current()));
   }
   @GetMapping("/template") @PreAuthorize(READ)
-  public ResponseEntity<?> template(@PathVariable Long productId,@RequestParam String exampleCode) {
+  public ResponseEntity<?> template(@PathVariable Long productId,@RequestParam(required=false) String exampleCode) {
     return download(()->service.template(productId,exampleCode,actors.current()));
   }
   @PostMapping(value="/upload-preview",consumes=MediaType.MULTIPART_FORM_DATA_VALUE) @PreAuthorize(EDIT)

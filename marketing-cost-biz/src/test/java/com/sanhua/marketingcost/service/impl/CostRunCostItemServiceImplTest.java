@@ -40,6 +40,8 @@ import com.sanhua.marketingcost.mapper.MaterialMasterMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.CmsCostEffectiveSourceEnsureService;
 import com.sanhua.marketingcost.service.CostRunCacheLookupService;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.OtherExpenseRateMapper;
@@ -368,7 +370,23 @@ class CostRunCostItemServiceImplTest {
     assertThat(findItem(ignoredPublicFee, "TOTAL").getAmount()).isEqualByComparingTo(findItem(withFees, "TOTAL").getAmount());
     assertThat(findItem(withFees, "OTHER_EXP_TECH_DEPRECIATION").getAmount()).isEqualByComparingTo("1.234567");
     assertThat(withoutFees).noneMatch(row -> row.getCostCode().startsWith("OTHER_EXP_TECH_"));
-    verifyNoInteractions(effectiveMapper, auxMapper);
+    verifyNoInteractions(auxMapper);
+
+    var indirect = effective("SALARY_INDIRECT", formItem.getMaterialNo(), "0302", "2");
+    when(effectiveMapper.selectList(any())).thenReturn(List.of(indirect));
+    var mixed = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(),
+        Set.of(formItem.getMaterialNo()), context, null, false, ignored -> {});
+    assertThat(findItem(mixed,"DIRECT_LABOR").getAmount()).isEqualByComparingTo("18.90");
+    assertThat(findItem(mixed,"INDIRECT_LABOR").getAmount()).isEqualByComparingTo("2");
+    assertThat(findItem(mixed,"INDIRECT_LABOR").getSourceTable()).isNull();
+    assertThat(findItem(mixed,"INDIRECT_LABOR").getComposition()).isNotNull();
+
+    var direct = effective("SALARY_DIRECT", formItem.getMaterialNo(), "0301", "0");
+    when(effectiveMapper.selectList(any())).thenReturn(List.of(direct, indirect));
+    var current = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(),
+        Set.of(formItem.getMaterialNo()), context, null, false, ignored -> {});
+    assertThat(findItem(current,"DIRECT_LABOR").getAmount()).isZero();
+    assertThat(findItem(current,"INDIRECT_LABOR").getAmount()).isEqualByComparingTo("2");
   }
 
   @Test
@@ -713,19 +731,20 @@ class CostRunCostItemServiceImplTest {
   @Test
   @DisplayName("Q10 三项费用：按报价单核算维度和维度映射命中费率")
   void threeExpenseRateUsesQuoteAccountingContext() {
-    verifyThreeExpenseRates(false, new BigDecimal("0.120000"), null);
+    verifyThreeExpenseRates(false, new BigDecimal("0.120000"));
+    verifyThreeExpenseRates(false, null);
   }
 
   @Test
-  void oemQuoteUsesDedicatedRateThenFallbackAndZeroesOtherRates() {
-    verifyThreeExpenseRates(true, new BigDecimal("0.120000"), null);
-    verifyThreeExpenseRates(true, new BigDecimal("0.120000"), new BigDecimal(".09"));
-    verifyThreeExpenseRates(true, null, BigDecimal.ZERO);
-    assertThatThrownBy(() -> verifyThreeExpenseRates(true, null, null))
-        .hasMessageContaining("缺少OEM费率");
+  void oemQuoteUsesOnlyMatchedOemColumnIncludingZeroAndZeroesOtherRates() {
+    verifyThreeExpenseRates(true, new BigDecimal("0.120000"));
+    verifyThreeExpenseRates(true, BigDecimal.ZERO);
+    assertThatThrownBy(() -> verifyThreeExpenseRates(true, null))
+        .isInstanceOf(QuoteItemOem.MissingRate.class)
+        .hasMessageContaining("三项费用率表补齐").hasMessageNotContaining("OEM产品配置表");
   }
 
-  private void verifyThreeExpenseRates(boolean oem, BigDecimal oemRate, BigDecimal override) {
+  private void verifyThreeExpenseRates(boolean oem, BigDecimal oemRate) {
     OaFormMapper formMapper = mock(OaFormMapper.class);
     OaFormItemMapper formItemMapper = mock(OaFormItemMapper.class);
     CmsCostSourceEffectiveMapper effectiveMapper = mock(CmsCostSourceEffectiveMapper.class);
@@ -765,6 +784,7 @@ class CostRunCostItemServiceImplTest {
     rate.setManagementExpenseRate(new BigDecimal("0.080000"));
     rate.setFinanceExpenseRate(new BigDecimal("0.020000"));
     rate.setSalesExpenseRate(new BigDecimal("0.200000"));
+    rate.setId(73L);
     rate.setOemExpenseRate(oemRate);
     when(threeExpenseRateMapper.selectList(any(Wrapper.class))).thenReturn(List.of(rate));
 
@@ -773,10 +793,9 @@ class CostRunCostItemServiceImplTest {
             formMapper, formItemMapper, effectiveMapper, auxMapper, partMapper,
             masterMapper, rawMapper, bomMapper, mock(QualityLossRateMapper.class), lookup,
             threeExpenseRateMapper);
-    var oemProducts = mock(com.sanhua.marketingcost.service.costing.OemProductConfigStore.class);
-    when(oemProducts.quoteOption(1L, "COMMERCIAL", "P-Q10"))
-        .thenReturn(new com.sanhua.marketingcost.service.costing.OemProductConfigStore.QuoteOption(oem, 10L, override));
-    org.springframework.test.util.ReflectionTestUtils.setField(svc, "oemProducts", oemProducts);
+    var selections = mock(QuoteItemOemStore.class);
+    when(selections.forItem(1L)).thenReturn(new QuoteItemOem(oem, false));
+    org.springframework.test.util.ReflectionTestUtils.setField(svc, "quoteItemOem", selections);
     List<CostRunCostItemDto> items =
         svc.listByMaterialCodes(
             "OA-Q10",
@@ -789,13 +808,15 @@ class CostRunCostItemServiceImplTest {
 
     assertThat(findItem(items, "MGMT_EXP").getRate()).isEqualByComparingTo(oem ? "0" : "0.080000");
     var sales = findItem(items, "SALES_EXP");
-    assertThat(sales.getRate()).isEqualByComparingTo(oem ? (override == null ? oemRate : override) : new BigDecimal("0.200000"));
+    assertThat(sales.getRate()).isEqualByComparingTo(oem ? oemRate : new BigDecimal("0.200000"));
+    assertThat(sales.getSourceTable()).isEqualTo(oem ? "lp_three_expense_rate" : null);
+    assertThat(sales.getSourceId()).isEqualTo(oem ? 73L : null);
     assertThat(sales.getRemark()).isEqualTo(oem ? "（OEM）" : null);
     assertThat(findItem(items, "FIN_EXP").getRate()).isEqualByComparingTo(oem ? "0" : "0.020000");
     if (oem) assertThat(findItem(items, "MANUFACTURE").getRate()).isEqualByComparingTo("0");
     assertThat(findItem(items, "MGMT_EXP").getRemark()).isNull();
     assertThat(findItem(items, "FIN_EXP").getRemark()).isNull();
-    verify(threeExpenseRateMapper, org.mockito.Mockito.times(override == null ? 1 : 0)).selectList(any(Wrapper.class));
+    verify(threeExpenseRateMapper).selectList(any(Wrapper.class));
   }
 
   @Test
@@ -1279,7 +1300,7 @@ class CostRunCostItemServiceImplTest {
   void approvedStandardClassificationSuppliesMissingClassificationUntilPublicTableHasOne() {
     var lookup = mock(CostRunCacheLookupService.class);
     var raw = mock(MaterialMasterRawMapper.class);
-    when(raw.selectActiveProductAttr("P", "COMMERCIAL")).thenReturn("标准品");
+    when(raw.selectActiveProductAttr("P", "COMMERCIAL")).thenReturn("OEM");
     var property = new ProductProperty(); property.setProductAttr("OEM"); property.setCoefficient(BigDecimal.ONE);
     when(lookup.findProductProperty("P", 2026, "COMMERCIAL")).thenReturn(property);
     when(lookup.findProductPropertyCoefficient("非标品", 2026, "COMMERCIAL")).thenReturn(new BigDecimal("1.05"));
@@ -1297,8 +1318,8 @@ class CostRunCostItemServiceImplTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.CsvSource({"PLATE,商用事业部,非标品", "COMMERCIAL,板换事业部,定制品", "PLATE,板换事业部,OEM"})
-  void plateUsesOneWithoutChangingItsClassification(String org, String division, String attr) {
+  @org.junit.jupiter.params.provider.CsvSource({"PLATE,商用事业部,非标品", "220,商用事业部,非标品", "COMMERCIAL,板换事业部,定制品", "PLATE,板换事业部,OEM"})
+  void plateCostsAsStandardWithoutChangingTheImportedRow(String org, String division, String attr) {
     var lookup = mock(CostRunCacheLookupService.class);
     var raw = mock(MaterialMasterRawMapper.class);
     when(raw.selectActiveBareCode("P", org)).thenReturn("BODY");
@@ -1310,7 +1331,9 @@ class CostRunCostItemServiceImplTest {
     when(lookup.findProductProperty("BODY", 2026, "COMMERCIAL")).thenReturn(property);
     var result = buildWithLookupAndRawMapper(lookup, raw).lookupProductCoefficient("P", org, 2026, "COMMERCIAL", null);
     assertThat(result.coefficient()).isEqualByComparingTo("1");
-    assertThat(result.remark()).contains("属性=" + attr, "板换", "属性匹配料号=BODY");
+    assertThat(result.remark()).contains("属性=标准品", "板换");
+    if ("COMMERCIAL".equals(org)) assertThat(result.remark()).contains("属性匹配料号=BODY");
+    else verifyNoInteractions(lookup, raw);
     assertThat(property.getProductAttr()).isEqualTo(attr);
   }
 
@@ -1320,12 +1343,12 @@ class CostRunCostItemServiceImplTest {
     when(raw.selectActiveProductAttr("P-RAW", "PLATE")).thenReturn(" 非标品 ");
     var result = buildWithLookupAndRawMapper(lookup, raw).lookupProductCoefficient("P-RAW", "PLATE", 2027, "COMMERCIAL", null);
     assertThat(result.coefficient()).isEqualByComparingTo("1.0");
-    assertThat(result.remark()).contains("U9料品档案", "属性=非标品", "板换");
+    assertThat(result.remark()).contains("属性=标准品", "板换").doesNotContain("非标品");
   }
 
   @Test
-  @DisplayName("产品属性表无匹配记录时保留U9属性后备，并按当前业务年度取属性规则")
-  void rawProductAttributeRemainsFallbackWhenPropertyTableHasNoRow() {
+  @DisplayName("U9中文属性兼容原有档案，并按当前业务年度取属性规则")
+  void rawProductAttributeSupportsLegacyChineseValues() {
     CostRunCacheLookupService lookup = mock(CostRunCacheLookupService.class);
     MaterialMasterRawMapper rawMapper = mock(MaterialMasterRawMapper.class);
     when(rawMapper.selectActiveProductAttr("P-RAW", "COMMERCIAL")).thenReturn(" 非标品 ");
@@ -1365,7 +1388,7 @@ class CostRunCostItemServiceImplTest {
   void finishedProductUsesBareCodeForAnnualProperty(String attribute, String coefficient) {
     var lookup = mock(CostRunCacheLookupService.class);
     var rawMapper = mock(MaterialMasterRawMapper.class);
-    when(rawMapper.selectActiveProductAttr("1006900000885", "COMMERCIAL")).thenReturn("非标品");
+    when(rawMapper.selectActiveProductAttr("1006900000885", "COMMERCIAL")).thenReturn("");
     when(rawMapper.selectActiveBareCode("1006900000885", "COMMERCIAL")).thenReturn(" 101500549 ");
     var property = new ProductProperty(); property.setProductCode("101500549");
     property.setProductAttr(attribute); property.setPropertyYear(2026);
@@ -1377,6 +1400,56 @@ class CostRunCostItemServiceImplTest {
     assertThat(result.remark()).contains("属性=" + attribute, "属性匹配料号=101500549");
     verify(lookup).findProductProperty("101500549", 2026, "COMMERCIAL");
     verify(lookup, never()).findProductProperty("1006900000885", 2026, "COMMERCIAL");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "101,非标品,2,标准品,1", "102,标准品,2,非标品,1.05",
+      "102,非标品,9.999999,非标品,1.05", "102,非标品,10,标准品,1", "102,标准品,11,标准品,1"})
+  void u9ClassifiesFirstAndOnlyNonStandardUsesImportedDemand(String u9, String imported, BigDecimal demand,
+      String expected, String coefficient) {
+    var lookup = mock(CostRunCacheLookupService.class);
+    var raw = mock(MaterialMasterRawMapper.class);
+    when(raw.selectActiveProductAttr("P", "COMMERCIAL")).thenReturn(u9);
+    when(raw.selectActiveBareCode("P", "COMMERCIAL")).thenReturn("BARE");
+    var row = new ProductProperty();
+    row.setProductAttr(imported);
+    row.setEstimatedAnnualUsageWan(demand);
+    row.setCoefficient(new BigDecimal("标准品".equals(imported) ? "1" : "1.05"));
+    when(lookup.findProductProperty("BARE", 2026, "COMMERCIAL")).thenReturn(row);
+    when(lookup.findProductPropertyCoefficient("标准品", 2026, "COMMERCIAL")).thenReturn(BigDecimal.ONE);
+    when(lookup.findProductPropertyCoefficient("非标品", 2026, "COMMERCIAL")).thenReturn(new BigDecimal("1.05"));
+    var result = buildWithLookupAndRawMapper(lookup, raw).lookupProductCoefficient("P", "COMMERCIAL", 2026, "COMMERCIAL", null);
+    assertThat(result.coefficient()).isEqualByComparingTo(coefficient);
+    assertThat(result.remark()).contains("U9料品档案", "属性=" + expected, "档案值=" + u9);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"101,标准品,1", "102,非标品,1.05", "102,非标品,1.12"})
+  void u9CodeUsesTheAnnualRuleForTheClassifiedAttribute(String code, String attribute, String expected) {
+    var lookup = mock(CostRunCacheLookupService.class);
+    var raw = mock(MaterialMasterRawMapper.class);
+    when(raw.selectActiveProductAttr("FINISHED", "COMMERCIAL")).thenReturn(" " + code + " ");
+    when(lookup.findProductPropertyCoefficient(attribute, 2026, "COMMERCIAL")).thenReturn(new BigDecimal(expected));
+    var result = buildWithLookupAndRawMapper(lookup, raw)
+        .lookupProductCoefficient("FINISHED", "COMMERCIAL", 2026, "COMMERCIAL", null);
+    assertThat(result.coefficient()).isEqualByComparingTo(expected);
+    assertThat(result.remark()).contains("U9料品档案", "属性=" + attribute, "属性匹配料号=FINISHED", code);
+  }
+
+  @Test
+  void currentU9ClassificationAppliesAcrossYearsWithEachYearsOwnRule() {
+    var lookup = mock(CostRunCacheLookupService.class);
+    var raw = mock(MaterialMasterRawMapper.class);
+    when(raw.selectActiveProductAttr("P", "COMMERCIAL")).thenReturn("102");
+    when(lookup.findProductPropertyCoefficient("非标品", 2026, "COMMERCIAL")).thenReturn(new BigDecimal("1.05"));
+    when(lookup.findProductPropertyCoefficient("非标品", 2027, "COMMERCIAL")).thenReturn(new BigDecimal("1.08"));
+    var service = buildWithLookupAndRawMapper(lookup, raw);
+    var before = service.lookupProductCoefficient("P", "COMMERCIAL", 2026, "COMMERCIAL", null);
+    var after = service.lookupProductCoefficient("P", "COMMERCIAL", 2027, "COMMERCIAL", null);
+    assertThat(before.coefficient()).isEqualByComparingTo("1.05");
+    assertThat(after.coefficient()).isEqualByComparingTo("1.08");
+    assertThat(after.remark()).contains("规则年度=2027", "属性=非标品", "档案值=102");
   }
 
   @Test
@@ -2117,6 +2190,9 @@ class CostRunCostItemServiceImplTest {
       CostRunCacheLookupService lookup,
       ThreeExpenseRateMapper threeExpenseRateMapper,
       DepartmentFundRateMapper departmentFundRateMapper) {
+    // 费用专项场景显式提供标准品，避免用过去的缺资料默认值掩盖报价缺项。
+    when(rawMapper.selectActiveProductAttr(anyString(), anyString())).thenReturn("101");
+    when(lookup.findProductPropertyCoefficient(eq("标准品"), any(), any())).thenReturn(BigDecimal.ONE);
     org.mockito.Mockito.doCallRealMethod().when(effectiveMapper).selectSalarySources(
         org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyString(),
         org.mockito.ArgumentMatchers.anyCollection());

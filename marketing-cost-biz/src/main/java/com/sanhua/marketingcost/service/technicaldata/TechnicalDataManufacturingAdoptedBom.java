@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
@@ -27,9 +29,50 @@ public class TechnicalDataManufacturingAdoptedBom {
     this.details = details;
   }
 
+  /** 仅当前办理人的编辑视图使用。每次查询独立收集已确认树中属于本草稿的原料位置。 */
+  static final class Draft {
+    private final Long id;
+    private final Manufacturing saved;
+    final Map<String, Long> positions = new HashMap<>();
+
+    Draft(Long id, Manufacturing saved) {
+      this.id = id;
+      this.saved = saved;
+    }
+
+    boolean reopen(ElectronicDrawingSourceNode source, QuoteBomSupplementDetail parent,
+        List<QuoteBomSupplementDetail> children) {
+      if (children.size() != 1 || !"E_DRAWING".equals(parent.getNodeSourceType())
+          || !Objects.equals(source.getId(), parent.getSourceElectronicNodeId())
+          || Nature.parse(parent.getShapeAttr()) != Nature.MANUFACTURE) return false;
+      var child = children.getFirst();
+      var prefix = parent.getPath() + "TECH:" + id + ":";
+      if (!"TECH_RAW".equals(child.getNodeSourceType()) || !child.getPath().startsWith(prefix)) return false;
+      String key = child.getPath().substring(prefix.length(), child.getPath().length() - 1);
+      var matches = saved.items().stream().filter(raw -> key.equals(raw.itemKey())).toList();
+      if (matches.size() != 1) throw new IllegalStateException("已确认用料与当前草稿无法逐行对应，请核实制造件来源");
+      RawMaterial raw = matches.getFirst();
+      if (!key.equals("RAW:" + raw.parentSourceNodeId())
+          || !Objects.equals(raw.sourceVersionId(), saved.evidence().drawingSourceVersionId())
+          || !Objects.equals(child.getSourceElectronicNodeId(), source.getId())
+          || !Objects.equals(raw.parentMaterialNo(), parent.getMaterialCode())
+          || !Objects.equals(raw.rawMaterialNo(), child.getMaterialCode())
+          || !Objects.equals(raw.unit(), child.getUnit())
+          || !TechnicalManufacturingInputs.matchesRawQuantity(child, child.getQtyPerParent(), raw.quantityPerParent())
+          || positions.putIfAbsent(raw.parentSourceNodeId(), source.getId()) != null)
+        throw new IllegalStateException("已确认用料与当前草稿的节点、料号、单位或用量不一致，请核实制造件来源");
+      return true;
+    }
+  }
+
   /** 未确认的来源仍走实时检查；已确认但损坏的树必须明确报错，不能假装没有缺口。 */
   public List<Node> read(ElectronicDrawingWorkContext context, QuoteBomSupplementVersion version,
       List<ElectronicDrawingSourceNode> sources) {
+    return read(context, version, sources, null);
+  }
+
+  List<Node> read(ElectronicDrawingWorkContext context, QuoteBomSupplementVersion version,
+      List<ElectronicDrawingSourceNode> sources, Draft draft) {
     if (!"APPROVED".equals(version.getVersionStatus())
         || !StringUtils.hasText(version.getCompositionFingerprint())) return null;
     if (!Objects.equals(version.getQuoteProductCode(), context.quoteProductCode()))
@@ -64,6 +107,12 @@ public class TechnicalDataManufacturingAdoptedBom {
           : descendants.isEmpty() && "E_DRAWING".equals(row.getNodeSourceType()) ? State.MISSING_RAW : State.ERROR;
       String message = missing.isEmpty() ? "沿用本单已确认 BOM 的下级关系，无需补录"
           : "已确认 BOM 中制造件缺少下级关系：" + String.join("、", missing);
+      if (draft != null && state == State.U9_READY
+          && draft.reopen(source, row, children.getOrDefault(row.getPath(), List.of()))) {
+        state = State.MISSING_RAW;
+        message = "本次补录的原材料可修改，保存后按新用料检查";
+        descendants = List.of();
+      }
       var existing = descendants.stream().map(child -> new U9Node(child.getPath(),
           Objects.equals(parentPath(child.getPath()), row.getPath()) ? null : parentPath(child.getPath()),
           child.getSourceRawHierarchyId(), child.getSourceU9BomId(), child.getMaterialCode(),

@@ -74,6 +74,16 @@ class CostRunWorkerApplicationTest {
   }
 
   @Test
+  void workerRegistersTechnicalBomPreparationAndApprovalChecks() {
+    assertThat(QuotePreparationWorkerConfiguration.class.getAnnotation(Import.class).value())
+        .contains(
+            com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalBomSubtree.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalBomUploadResolver.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalBomManufacturing.class);
+  }
+
+  @Test
   void workerPreparationRegistersSalaryServiceAndItsPdfStore() {
     Import imports = QuotePreparationWorkerConfiguration.class.getAnnotation(Import.class);
 

@@ -41,13 +41,15 @@ public class QuoteItemGapMaterialsController {
   @Transactional(readOnly = true)
   public CommonResult<QuotePricePrepareWorkbenchResponse> read(@PathVariable String oaNo,
       @PathVariable Long itemId, @RequestParam String periodMonth,
-      @RequestParam(defaultValue = "false") boolean refreshCandidates) {
+      @RequestParam(defaultValue = "false") boolean refreshCandidates,
+      @RequestParam(defaultValue = "false") boolean includeFinanceComparison) {
     var form = forms.selectOne(Wrappers.<OaForm>lambdaQuery().eq(OaForm::getOaNo, oaNo));
     if (form == null || !QuoteVisibilityContext.canAccessForm(form.getId()) || !BusinessUnitContext.isAdmin()
         && !Objects.equals(form.getBusinessUnitType(), BusinessUnitContext.getCurrentBusinessUnitType()))
       throw new IllegalArgumentException("报价单不存在或不属于当前可见范围");
     var request = new QuotePricePrepareGenerateRequest();
     request.setPeriodMonth(periodMonth);
+    request.setIncludeFinanceComparison(includeFinanceComparison);
     request.setRefreshCandidates(refreshCandidates);
     var result = prices.checkPriceSources(oaNo, itemId, request);
     var gaps = result.getGaps().getRecords();

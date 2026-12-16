@@ -39,6 +39,96 @@ class ElectronicDrawingPurchaseDuplicatesTest {
     return result;
   }
 
+  private static EffectiveBomBuildResult review(List<BomRawHierarchy> rows, String... removed) {
+    var choices = rows.stream().map(row -> shape(row.getMaterialCode(), QuoteMaterialShape.fromU9(row.getShapeAttr())))
+        .toArray(EffectiveBomShapeDecision[]::new);
+    var base = request(rows, choices);
+    var result = builder().build(new EffectiveBomBuildRequest(rows, base.alternativeGroups(),
+        base.selectedMaterialCodeByGroupKey(), base.shapeDecisionByMaterialCode(), base.maxDepth(), true, Set.of(removed)));
+    assertThat(result.blockIssues()).isEmpty();
+    return result;
+  }
+
+  @ParameterizedTest @ValueSource(strings = {"阀体(半成品)", "阀体（半成品）"})
+  void quoterCanRemoveTheDirectBlankButKeepTheValveInputWhenIdentifiersDiffer(String nestedName) {
+    var rows = tree("205000002");
+    var direct = rows.get(1);
+    direct.setMaterialCode("DRAW-P:TF34H-815001");
+    direct.setMaterialName("阀体毛坯");
+    direct.setMaterialSpec("整件采购价 · TF34H-815001");
+    var nested = rows.getLast();
+    nested.setMaterialName(nestedName);
+    nested.setMaterialSpec("YTF34H-815001");
+
+    var initial = review(rows);
+    assertThat(initial.drawingPurchaseReviewPaths()).containsExactly(direct.getPath());
+    assertThat(initial.nodes()).hasSize(5);
+    assertThat(initial.exclusions()).isEmpty();
+    var updated = review(rows, direct.getPath());
+    assertThat(updated.drawingPurchaseReviewPaths()).isEmpty();
+    assertThat(updated.nodes()).extracting(EffectiveBomNodeDraft::sourceNodePath)
+        .contains(nested.getPath()).doesNotContain(direct.getPath());
+    assertThat(build(rows).nodes()).as("未经报价员选择不能按名称自动排除").hasSize(5);
+  }
+
+  @ParameterizedTest @ValueSource(strings = {"密封圈", "阀体（半成品）"})
+  void sameNameWithDifferentCodesOnlyOffersTheDirectRowForManualReview(String name) {
+    var rows = tree("LOWER");
+    rows.get(1).setMaterialCode("UPPER");
+    rows.get(1).setMaterialName(" " + name + " ");
+    rows.getLast().setMaterialName(name);
+    assertThat(review(rows).drawingPurchaseReviewPaths()).containsExactly(rows.get(1).getPath());
+    assertThat(build(rows).exclusions()).isEmpty();
+    rows.get(2).setQtyPerParent(new java.math.BigDecimal("2"));
+    assertThat(review(rows).drawingPurchaseReviewPaths()).isEmpty();
+    rows.get(2).setQtyPerParent(java.math.BigDecimal.ONE);
+    rows.getLast().setPriceOrgCode("220");
+    assertThat(review(rows).drawingPurchaseReviewPaths()).isEmpty();
+  }
+
+  @Test void exactCodeGetsTheOnlyNestedUseBeforeAnEarlierSameNameRow() {
+    var rows = tree("LOWER");
+    rows.get(1).setMaterialCode("OTHER");
+    var exact = row(43, "LOWER", "P", 1, "/P/ED:exact/", "1", "采购件", "E_DRAWING");
+    exact.setMaterialName("名称已变更");
+    rows.add(exact);
+    assertThat(review(rows).drawingPurchaseReviewPaths()).containsExactly(exact.getPath());
+    assertThat(review(rows, exact.getPath()).drawingPurchaseReviewPaths()).isEmpty();
+    exact.setMaterialCode("ANOTHER");
+    exact.setMaterialName(rows.get(1).getMaterialName());
+    var chosen = review(rows).drawingPurchaseReviewPaths();
+    assertThat(chosen).hasSize(1);
+    assertThat(review(rows, chosen.iterator().next()).drawingPurchaseReviewPaths()).isEmpty();
+  }
+
+  @ParameterizedTest @ValueSource(strings = {"", " ", "-", "/", "—"})
+  void placeholdersAreNotAName(String name) {
+    var rows = tree("A");
+    rows.get(1).setMaterialCode("B");
+    rows.get(1).setMaterialName(name);
+    rows.getLast().setMaterialName(name);
+    assertThat(review(rows).drawingPurchaseReviewPaths()).isEmpty();
+  }
+
+  @ParameterizedTest @ValueSource(strings = {"阀体", "阀体毛坯二型", "阀座(半成品)"})
+  void similarNamesDoNotMatch(String name) {
+    var rows = tree("A");
+    rows.get(1).setMaterialCode("B");
+    rows.get(1).setMaterialName("阀体毛坯");
+    rows.getLast().setMaterialName(name);
+    assertThat(review(rows).drawingPurchaseReviewPaths()).isEmpty();
+  }
+
+  @Test void aNameMatchMustBeInsideAnActiveManufacturingBranch() {
+    var rows = tree("A");
+    rows.get(1).setMaterialCode("B");
+    rows.get(2).setShapeAttr("采购件");
+    assertThat(review(rows).drawingPurchaseReviewPaths()).isEmpty();
+    rows.get(2).setShapeAttr("制造件");
+    rows.get(1).setShapeAttr("委外加工件");
+    assertThat(review(rows).drawingPurchaseReviewPaths()).isEmpty();
+  }
+
   @ParameterizedTest @ValueSource(strings={"202052303","O-RING-001"})
   void onlyNestedOccurrenceIsChargedRegardlessOfMaterialNameOrOrder(String code) {
     var rows=tree(code);

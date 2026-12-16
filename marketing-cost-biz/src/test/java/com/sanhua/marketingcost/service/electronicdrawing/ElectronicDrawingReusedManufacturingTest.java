@@ -92,6 +92,22 @@ class ElectronicDrawingReusedManufacturingTest {
     assertThatThrownBy(() -> service.read(context)).hasMessageContaining("补录内容不一致");
   }
 
+  @Test void confirmedWeightSurvivesStorageAndReuseAtAnotherQuantity() {
+    var gross = new BigDecimal("0.03907862526");
+    var precise = new RawMaterial("RAW:7", "7", 10L, "MAKE", "RAW", "DRAW-R",
+        new BigDecimal(".02739"), gross, "kg", null, gross, null, input.evidence());
+    when(codec.manufacturing(any())).thenReturn(new Manufacturing(List.of(precise), null));
+    raw.setId(7L);
+    raw.setQtyPerParent(new BigDecimal(".03907863"));
+    raw.setQtyPerTop(new BigDecimal(".07815725"));
+    var parent = detail("/P/ED:17/", 1, "MAKE", "E_DRAWING", "3", "3", 17L);
+    var child = detail("/P/ED:17/TECH:83:RAW:7/", 2, "RAW", "TECH_RAW", ".03907863", ".11723588", 17L);
+    child.setId(8L);
+    when(details.selectList(any())).thenReturn(
+        List.of(detail("/P/ED:7/", 1, "MAKE", "E_DRAWING", "2", "2", 7L), raw), List.of(parent, child));
+    assertThat(service.costingInputs(2L, "2026-11").get("/P/ED:17/").material()).isSameAs(precise);
+  }
+
   @Test void currentTreeUsesItsOwnPathForTheRetainedSupplement() {
     var parent = detail("/P/ED:17/", 1, "MAKE", "E_DRAWING", "3", "3", 17L);
     var nextRaw = detail("/P/ED:17/TECH:83:RAW:7/", 2, "RAW", "TECH_RAW", ".015", ".045", 17L);
@@ -99,6 +115,17 @@ class ElectronicDrawingReusedManufacturingTest {
     var result = service.costingInputs(2L, "2026-11");
     assertThat(result).containsOnlyKeys("/P/ED:17/");
     assertThat(result.get("/P/ED:17/").material()).isSameAs(input);
+  }
+
+  @Test void onlyTheCurrentLocalOpenDraftLeavesTheOldBranchForEditingWithoutInheritingItsQuantity() {
+    var draft = new QuoteTechDataVersion(); draft.setId(83L); draft.setProductId(9L); draft.setVersionStatus("DRAFT");
+    when(technical.selectById(83L)).thenReturn(draft);
+    assertThatThrownBy(() -> service.read(context)).hasMessageContaining("有效提交版本");
+    when(technical.isOpenManufacturingDraft(83L, 2L, "2026-11")).thenReturn(true);
+    assertThat(service.read(context)).isEmpty();
+    assertThat(service.costingInputs(2L, "2026-11")).isEmpty();
+    versions.selectById(10L).setOaFormItemId(72L);
+    assertThatThrownBy(() -> service.read(context)).hasMessageContaining("有效提交版本");
   }
 
   @Test void approvedCopyOfReferencedDraftIsUsedForTheIdenticalApprovedBomMaterial() {

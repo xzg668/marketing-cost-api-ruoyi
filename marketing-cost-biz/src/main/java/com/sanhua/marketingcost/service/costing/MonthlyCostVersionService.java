@@ -216,7 +216,9 @@ public class MonthlyCostVersionService {
       var resolved = MonthlyProductCost.resolve(plan, ordinary, technical,
           pairedPrices.values().stream().collect(java.util.stream.Collectors.toMap(
               MonthlyPriceScenarios.Pair::monthlyPriceId, MonthlyPriceScenarios.Pair::customerPrice)));
-      var calculated = resolved.bind(shared == null ? MonthlyProductCost.calculate(resolved.inputs()) : shared);
+      // 取价来源与计价部品分别保存。使用上面已校验月价、组织和用量的本单备价行。
+      var calculated = resolved.bind(shared == null ? MonthlyProductCost.calculate(resolved.inputs()) : shared,
+          use -> bound.get(MonthlyBomPricingScope.pathKey(use.path())).getMaterialCode());
       var snapshot = new Snapshot(MonthlyProductCost.SNAPSHOT_VERSION, unit, versionId, version.getCostRunNo(),
           version.getOaNo(), Objects.requireNonNull(version.getOaFormItemId()), version.getProductCode(),
           version.getPricingMonth(), calculated, pairedPrices.values().stream()

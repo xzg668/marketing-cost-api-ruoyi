@@ -5,6 +5,9 @@ import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
+import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
+import com.sanhua.marketingcost.dto.CostRunFeeQuery;
+import com.sanhua.marketingcost.service.CostRunCacheLookupService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.service.CostInputRevisionService;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
@@ -212,12 +215,14 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
   private final QuotationMonthlyPriceInputs monthlyInputs;
   @Autowired(required=false)
   private com.sanhua.marketingcost.service.QuotationMaterialShapeInputs materialShapes;
-  @Autowired(required=false)
-  private com.sanhua.marketingcost.service.costing.OemProductConfigStore oemProducts;
+  @Autowired
+  private QuoteItemOemStore quoteItemOem;
   @Autowired(required=false)
   private NetLossRateQuery netLossRates;
   @Autowired
   private MaterialMasterRawMapper propertyMaterials;
+  @Autowired
+  private CostRunCacheLookupService propertyLookup;
 
   @Autowired
   public CostInputRevisionServiceImpl(
@@ -305,7 +310,11 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       OaFormItem item,
       String effectiveTechnicalFingerprint,
       String pricingMonth) {
-    item = com.sanhua.marketingcost.service.quotebom.AdoptedModelProduct.forRevision(jdbcTemplate, form, item, pricingMonth);
+    var oem = quoteItemOem == null ? null : quoteItemOem.forItem(item.getId());
+    boolean direct = oem != null && quoteItemOem.directPurchase(form, item, oem);
+    if (!direct) {
+      item = com.sanhua.marketingcost.service.quotebom.AdoptedModelProduct.forRevision(jdbcTemplate, form, item, pricingMonth);
+    }
     StringBuilder canonical = new StringBuilder(1024);
     append(
         canonical,
@@ -325,16 +334,28 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
     appendPropertyRevisions(canonical, form, item);
-    appendBomNetLossRevision(canonical, form, item, pricingMonth);
+    if (!direct) appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
     append(canonical, "sources", sourceRevision);
     String productCode = com.sanhua.marketingcost.util.QuoteProductIdentityUtils.resolveCostingCode(item);
-    if (pricingMonth != null && productCode != null) {
+    if (!direct && pricingMonth != null && productCode != null) {
       int year = java.time.YearMonth.parse(pricingMonth).getYear();
       String unit = org.springframework.util.StringUtils.hasText(item.getBusinessUnitType())
           ? item.getBusinessUnitType() : form.getBusinessUnitType();
-      var correction = financeWages == null ? null : financeWages.latestCorrection(productCode, year, unit);
+      // 选择工资成品不替换整行，避免把参考成品的其他费率带入本单。
+      String wageCode = productCode;
+      if (ProductPropertyCoefficients.isModelOnly(productCode, item.getSunlModel())) {
+        var org = MaterialOrganization.quoteDataForQuoteProduct(form.getProcessCode(),form.getOaNo(),
+            item.getBusinessUnitType(),item.getProductName(),item.getSunlModel(),null);
+        var cms = new com.sanhua.marketingcost.service.costing.CmsProductLookup(jdbcTemplate)
+            .inspect(item.getId(), pricingMonth, org.materialOrganizationCode(), productCode, item.getSunlModel());
+        if (cms.selected() != null) {
+          wageCode = cms.selected();
+          append(canonical, "cmsProduct", wageCode);
+        }
+      }
+      var correction = financeWages == null ? null : financeWages.latestCorrection(wageCode, year, unit);
       if (correction != null && correction.active()) {
         append(canonical, "financeDirectWageOverride", List.of(correction.id(), correction.revision()));
       } else {
@@ -342,19 +363,22 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
             SELECT w.id,w.revision FROM lp_finance_direct_wage w WHERE w.product_code=? AND w.cost_year=?
             AND NOT EXISTS (SELECT 1 FROM cms_cost_source_effective e WHERE e.parent_code=w.product_code
               AND e.cost_year=w.cost_year AND e.source_type='SALARY_DIRECT' AND e.business_unit_type=?)
-            """, productCode, year, unit);
+            """, wageCode, year, unit);
         if (!manual.isEmpty()) append(canonical, "financeDirectWage", manual);
       }
     }
-    if (oemProducts != null) {
-      String unit = item.getBusinessUnitType() == null || item.getBusinessUnitType().isBlank()
-          ? form.getBusinessUnitType() : item.getBusinessUnitType();
-      var oem = oemProducts.quoteOption(item.getId(), unit, productCode);
-      if (oem.enabled()) {
-        append(canonical, "quoteItemOem", true);
-        append(canonical, "oemOverrideRate", oem.rate());
-        if (oem.rate() != null) append(canonical, "oemOverrideId", oem.configId());
+    if (oem != null && oem.enabled()) {
+      // 专用费率只影响已选 OEM 的压缩机，不将旧料号表加入全局校验。
+      var compressor = quoteItemOem.compressorRate(form, item, productCode);
+      if (compressor == null) {
+        append(canonical, "oemSalesRatePolicy", "THREE_EXPENSE_ONLY_V1");
+      } else {
+        append(canonical, "oemSalesRatePolicy", "COMPRESSOR_DIRECT_V2");
+        append(canonical, "compressorRateId", compressor.id());
+        append(canonical, "compressorRateRevision", compressor.revision());
+        append(canonical, "compressorRate", compressor.rate().toPlainString());
       }
+      if (!direct) append(canonical, "oemAuxiliaryRequired", oem.auxiliaryRequired());
     }
     if (!jdbcTemplate.queryForList(PROCESS_FEE_SHAPE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "processingFeeShapePolicy", "ACTUAL_OUTSOURCE_ONLY_V1");
@@ -464,12 +488,16 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       return;
     }
     boolean plate = ProductPropertyCoefficients.isPlateOrganization(org);
-    if (propertyMaterials != null && StringUtils.hasText(unit) && (product != null || model != null)) {
+    if (!plate && propertyMaterials != null && StringUtils.hasText(unit) && (product != null || model != null)) {
       if (!plate && product != null && !StringUtils.hasText(item.getProductName())) {
         var names = propertyMaterials.selectActiveNamesForQuoteOrganization(product).stream()
             .filter(StringUtils::hasText).map(String::trim).distinct().toList();
         plate = names.size() == 1 && MaterialOrganization.isPlateProduct(names.getFirst(), model, product);
         if (plate) org = MaterialOrganization.PLATE.getCode();
+      }
+      if (plate) {
+        append(canonical, "plateProductPropertyPolicy", "PLATE_STANDARD_ONE_V2");
+        return;
       }
       String first = product == null ? null : ProductPropertyCoefficients.lookupCodes(
           product, propertyMaterials.selectActiveBareCode(product, org)).getFirst();
@@ -478,15 +506,40 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       if (product != null && !matches.isEmpty() && ((Number) valueIgnoreCase(matches.getFirst(), "priority")).intValue() > 0) {
         append(canonical, "productPropertyFallback", List.of("BARE_FINISHED_MODEL_V1", year, first));
       }
-      plate |= matches.stream().anyMatch(row -> ProductPropertyCoefficients.isPlate(
+      plate = !matches.isEmpty() && matches.stream().allMatch(row -> ProductPropertyCoefficients.isPlate(
           (String) valueIgnoreCase(row, "business_division"), (String) valueIgnoreCase(row, "product_name"),
           (String) valueIgnoreCase(row, "product_model"), (String) valueIgnoreCase(row, "product_code")));
+      if (!plate) {
+        var scope = new CostRunFeeQuery.PropertyContext(item.getId(), unit, model);
+        var rows = propertyLookup == null ? List.<CostRunFeeQuery.PropertyFacts>of()
+            : propertyLookup.readPropertyFacts(List.of(scope));
+        var facts = rows.isEmpty() ? null : rows.getFirst();
+        if (facts != null && facts.specialAttribute() != null) {
+          append(canonical, "specialModelProperty", List.of(year, facts.specialId(), facts.specialAttribute()));
+          return;
+        }
+        var query = new CostRunFeeQuery.U9PropertyModel(model, org);
+        String attr = product == null ? null : propertyMaterials.selectActiveProductAttr(product, org);
+        var current = ProductPropertyCoefficients.matchU9(attr, model,
+            () -> propertyMaterials.selectModelAttributes(List.of(query)));
+        if (current.attribute() != null || current.conflicting()) {
+          append(canonical, "currentU9Property", List.of(year, org, current.byModel(),
+              current.conflicting() ? "CONFLICT" : current.rawValue()));
+        } else if (matches.isEmpty()) {
+          append(canonical, "missingProductProperty", "CHECK_SUPPLEMENT_V1");
+        }
+        if (facts != null && facts.annualVolume() != null && !"标准品".equals(current.attribute())) {
+          append(canonical, "quotePropertyUsage", List.of(year, facts.annualVolume(),
+              java.util.Objects.toString(facts.annualUnit(), "")));
+        }
+      }
     }
-    if (plate) append(canonical, "plateProductPropertyPolicy", "PLATE_FIXED_ONE_V1");
+    if (plate) append(canonical, "plateProductPropertyPolicy", "PLATE_STANDARD_ONE_V2");
   }
 
   private void appendBomNetLossRevision(StringBuilder canonical, OaForm form, OaFormItem item, String month) {
-    if (netLossRates == null || !StringUtils.hasText(item.getMaterialNo()) || !StringUtils.hasText(month)) return;
+    if (netLossRates == null || !StringUtils.hasText(month)
+        || (!StringUtils.hasText(item.getMaterialNo()) && !StringUtils.hasText(item.getSunlModel()))) return;
     String unit = StringUtils.hasText(item.getBusinessUnitType()) ? item.getBusinessUnitType() : form.getBusinessUnitType();
     if (!StringUtils.hasText(unit)) return;
     String organization;
@@ -497,8 +550,10 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       // The costing entry point owns the quote organization validation.
       return;
     }
-    var source = netLossRates.lookup(item.getMaterialNo(), null, organization, YearMonth.parse(month.trim()).getYear(), unit);
-    if (NetLossRateQuery.BOM_SOURCE_AVAILABLE.equals(source.reasonCode())) {
+    var source = netLossRates.lookup(item.getMaterialNo(), item.getSunlModel(), organization, YearMonth.parse(month.trim()).getYear(), unit);
+    if (NetLossRateQuery.MODEL_SOURCE_AVAILABLE.equals(source.reasonCode())) {
+      append(canonical, "netLossModel", List.of(source.model(), source.configurationId(), source.rate()));
+    } else if (NetLossRateQuery.BOM_SOURCE_AVAILABLE.equals(source.reasonCode())) {
       append(canonical, "netLossBomBare", List.of(source.bareMaterialNo(), source.configurationId(), source.rate()));
     }
   }

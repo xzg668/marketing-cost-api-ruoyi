@@ -273,7 +273,17 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
   }
 
+  @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @Test void adminCannotFillAnUnpublishedAssignment() {
+    assertThat(service.get(productId,null,ADMIN).editable()).isFalse();
+  }
+
+  private void publishAssignment() {
+    jdbc.update("UPDATE lp_quote_tech_task SET task_status='IN_PROGRESS', oa_assignment_version=1, external_task_status='PUBLISHED' WHERE id=?",taskId);
+  }
+
   @Test void adminUploadsAndSavesAssignedSalaryAndTechnicianCanReadIt() throws Exception {
+    publishAssignment();
     assertThat(service.get(productId, null, ADMIN).editable()).isTrue();
     var original = TechnicalDataSalaryUploadParserTest.original();
     var upload = service.preview(productId, "工时.xlsx", original, ADMIN);
@@ -288,6 +298,7 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
   }
 
   @Test void pdfIsSavedIndependentlyWithProductNameAndNeverCompletesOrPricesSalary() throws Exception {
+    publishAssignment();
     byte[] pdf = TechnicalDataSalaryPdfStoreTest.pdf(1);
     assertThat(service.pdf(productId, ADMIN)).isNull();
     assertThatThrownBy(() -> service.savePdf(productId, 0, null, pdf, LI)).hasMessageContaining("不可编辑");

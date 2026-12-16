@@ -41,7 +41,7 @@ public class ElectronicDrawingHybridBomService {
   /** Explicit temporary inputs; no version update, stage transition or draft detail replacement. */
   public Preview preview(ElectronicDrawingWorkContext context,
       List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> currentManufacturing) {
-    var version=validateVersion(context);
+    var version=validateVersion(context, true);
     var sources=sourceNodeRepository.findByVersionId(version.getId());
     sources = ElectronicDrawingMaterialMatcher.project(sources,
         matcher.changedAutomaticMatches(context.materialOrgCode(), sources));
@@ -188,6 +188,10 @@ public class ElectronicDrawingHybridBomService {
   }
 
   private QuoteBomSupplementVersion validateVersion(ElectronicDrawingWorkContext context) {
+    return validateVersion(context, false);
+  }
+
+  private QuoteBomSupplementVersion validateVersion(ElectronicDrawingWorkContext context, boolean preview) {
     if (context == null
         || context.workflowId() == null
         || !context.active()
@@ -208,7 +212,11 @@ public class ElectronicDrawingHybridBomService {
             && same(version.getPeriodMonth(), context.accountingMonth())
             && same(version.getMaterialOrgCode(), context.materialOrgCode())
             && ElectronicDrawingSourceKind.isDrawing(version.getBomSource())
-            && VERSION_DRAFT.equals(version.getVersionStatus())
+            && (VERSION_DRAFT.equals(version.getVersionStatus())
+                || preview && context.published() && "APPROVED".equals(version.getVersionStatus())
+                    && Objects.equals(context.oaFormItemId(), version.getOaFormItemId())
+                    && Objects.equals(context.oaNo(), version.getOaNo())
+                    && Objects.equals(context.compositionFingerprint(), version.getCompositionFingerprint()))
             && Objects.equals(version.getActiveFlag(), 1)
             && text(version.getOaNo()) != null
             && version.getOaFormItemId() != null;

@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.costing;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -15,12 +16,15 @@ public class QuoteCostingSubmissionService {
   private final com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePublication acceptedPrices;
+  private final TechnicalModuleAcceptance approval;
   private final JdbcTemplate jdbc;
   private final TechnicalDataOaWorkflowRepository workflows;
   private final OaMessageCodec codec;
 
   public QuoteCostingSubmissionService(JdbcTemplate jdbc, TechnicalDataOaWorkflowRepository workflows,
-      OaMessageCodec codec, com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval) {
+      OaMessageCodec codec, com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval,
+      TechnicalModuleAcceptance approval) {
+    this.approval = approval;
     this.jdbc = jdbc;
     this.workflows = workflows;
     this.codec = codec;
@@ -71,6 +75,9 @@ public class QuoteCostingSubmissionService {
   public void requireSubmitted(long formId, Long itemId) {
     if (hasPendingSubmissions(formId, itemId)) {
       throw new IllegalArgumentException("本单技术资料尚未全部成功提交，或已退回待修改，暂不能核算或提交成本");
+    }
+    if (!approval.awaitingApproval(formId, itemId).isEmpty()) {
+      throw new IllegalArgumentException("技术资料待领导审批，审批通过后可核算");
     }
   }
 

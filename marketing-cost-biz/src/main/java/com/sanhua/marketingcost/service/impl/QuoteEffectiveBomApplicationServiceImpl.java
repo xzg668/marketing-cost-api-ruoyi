@@ -1,5 +1,11 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource;
+import com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing;
+import com.sanhua.marketingcost.service.costing.ProductCostingContextResolver;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.enums.QuoteMaterialShape;
+import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingActorProvider;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
@@ -84,6 +90,8 @@ import org.springframework.util.StringUtils;
 @Service
 public class QuoteEffectiveBomApplicationServiceImpl
     implements QuoteEffectiveBomApplicationService {
+  @org.springframework.beans.factory.annotation.Autowired
+  private OemCompressorPricing compressors;
   private final QuotePricingPeriod pricingPeriods;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs quoteShapeInputs;
@@ -231,7 +239,9 @@ public class QuoteEffectiveBomApplicationServiceImpl
   public QuoteEffectiveBomResponse readPreparedBom(String oaNo, Long itemId) {
     var preparation = activePreparation(itemId);
     var context = resolveContext(oaNo, itemId, preparation);
-    var snapshot = findMonthlyU9(context);
+    var snapshot = compressors != null && compressors.candidate(readContext(context))
+        ? compressors.snapshot(readContext(context), context.customerKey(), context.packageMethod(), false)
+        : findMonthlyU9(context);
     if (snapshot != null && "NOT_FOUND".equals(snapshot.getSyncStatus()) && preparation != null) {
       snapshot = completeBom.existingSnapshot(itemId, context.costPeriodMonth(), context.businessUnit(),
           context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
@@ -273,6 +283,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
     if (!selections.issues().isEmpty()) throw failure("BOM_SCOPE_BLOCKED", selections.issues().getFirst().message());
     var selected = alternativeBranchPruner.prune(new BomAlternativePruneRequest(raw.rows(), groups.groups(), selections.selectedMaterialByGroup())).nodes();
     var materials = selected.stream().filter(r -> StringUtils.hasText(r.getMaterialCode()))
+        .filter(r -> !QuoteItemOem.COMPRESSOR.equals(r.getSourceType()))
         .filter(r -> !isShapeLessStructureRoot(context, r.getMaterialCode(), List.of(r)))
         .map(r -> new com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope.Material(
             firstText(r.getPriceOrgCode(), context.organization().priceOrgCode()), r.getMaterialCode(),
@@ -434,6 +445,9 @@ public class QuoteEffectiveBomApplicationServiceImpl
               warnings));
     }
 
+    if (QuoteItemOem.COMPRESSOR.equals(snapshot.getBomSource())) {
+      warnings.add("OEM 压缩机按一件整机取价。");
+    }
     warnings.addAll(rawSnapshot.warnings());
     if (!rawSnapshot.blockIssues().isEmpty()) {
       return blockedEvaluation(
@@ -672,12 +686,39 @@ public class QuoteEffectiveBomApplicationServiceImpl
         businessUnit.trim());
   }
 
+  private QuoteBomReadContext readContext(QueryContext context) {
+    var item = oaFormItemMapper.selectById(context.oaFormItemId());
+    var now = java.time.LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
+    return new QuoteBomReadContext(item.getOaFormId(), item.getId(), context.oaNo(), context.costPeriodMonth(),
+        context.businessUnit(), context.topProductCode(), item.getProductName(), item.getSpec(), item.getSunlModel(),
+        context.organization().priceOrgCode(), context.organization().materialOrganizationCode(), now.toLocalDate(), now);
+  }
+
   private QuoteEffectiveBomResponse readDraft(QueryContext context) {
     try {
       var snapshot=findOrPrepareMonthlySnapshot(context, false);
-      if(snapshot==null && completeBom.hasPendingBom(context.oaFormItemId(),context.costPeriodMonth())) {
+      var pending = snapshot == null && (compressors == null || !compressors.candidate(readContext(context)))
+          ? completeBom.pending(context.oaFormItemId(), context.costPeriodMonth()) : null;
+      if (pending!=null) {
+        boolean submitted=pending==TechnicalBomPreparationSource.Pending.APPROVAL;
         return blockedResponse(context,null,List.of(new QuoteEffectiveBomIssueResponse(
-            "TECHNICAL_BOM_NOT_SUBMITTED",context.topProductCode(),null,"完整BOM尚未提交生效，请完成技术补录后核算")),baseWarnings(context));
+            submitted ? "TECHNICAL_BOM_WAIT_APPROVAL" : "TECHNICAL_BOM_NOT_SUBMITTED",context.topProductCode(),null,
+            submitted ? "技术已提交 BOM，待领导审批通过后核算" : "技术正在补录 BOM，提交并审批通过后可核算")),baseWarnings(context));
+      }
+      if (snapshot == null && compressors != null) {
+        var input = readContext(context);
+        if (compressors.candidate(input)) {
+          String reason = "请点击“核算本产品”按料号或型号获取 OEM 压缩机整机价格。";
+          String code = "OEM_COMPRESSOR_CHECK_REQUIRED";
+          try {
+            ProductCostingContextResolver.requireOaCostingInputs(oaFormMapper.selectById(input.oaFormId()));
+          } catch (QuoteIngestException missing) {
+            code = "OA_COSTING_INPUT_REQUIRED";
+            reason = missing.getMessage();
+          }
+          return blockedResponse(context, null, List.of(new QuoteEffectiveBomIssueResponse(
+              code, null, null, reason)), baseWarnings(context));
+        }
       }
       return draftResponse(context,snapshot);
     } catch (QuoteEffectiveBomQueryException failure) {
@@ -737,6 +778,9 @@ public class QuoteEffectiveBomApplicationServiceImpl
   }
 
   private QuoteBomMonthlySnapshot findOrPrepareMonthlySnapshot(QueryContext context, boolean persistDrawingDraft) {
+    if (compressors != null && compressors.candidate(readContext(context))) {
+      return compressors.snapshot(readContext(context), context.customerKey(), context.packageMethod(), persistDrawingDraft);
+    }
     QuoteBomMonthlySnapshot snapshot = findMonthlySnapshot(context);
     if (snapshot != null && "U9".equals(snapshot.getBomSource())
         && !monthlyDetails.load(snapshot.getId()).isEmpty()) return snapshot;
@@ -757,10 +801,13 @@ public class QuoteEffectiveBomApplicationServiceImpl
       QuoteBomMonthlySnapshot current = monthlySnapshotMapper.selectById(checked.getSyncRecordId());
       if (current != null
           && "SUCCESS".equals(current.getSyncStatus())
-          && Objects.equals(current.getActiveFlag(), ACTIVE)
+          && (Objects.equals(current.getActiveFlag(), ACTIVE)
+              || QuoteItemOem.COMPRESSOR.equals(current.getBomSource())
+              && Objects.equals(current.getSourceOaFormItemId(), context.oaFormItemId()))
           && Objects.equals(current.getProductCode(), context.topProductCode())
           && Objects.equals(current.getCostPeriodMonth(), context.costPeriodMonth())
           && Objects.equals(current.getPriceOrgCode(), context.organization().priceOrgCode())) {
+        if (QuoteItemOem.COMPRESSOR.equals(current.getBomSource())) return current;
         if (!"U9".equals(current.getBomSource())) snapshot = current;
         else if (!monthlyDetails.load(current.getId()).isEmpty()) return current;
       }
@@ -770,6 +817,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
       var technical = completeBom.snapshot(context.oaFormItemId(), context.costPeriodMonth(), context.businessUnit(),
           context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
       if (technical != null) return technical;
+      if (snapshot != null && TechnicalBomPreparationSource.isTechnical(snapshot.getBomSource())) return null;
     }
     if (snapshot != null && !"U9".equals(snapshot.getBomSource())) {
       var blocked = drawingPreparation.currentBlockReason(context.oaFormItemId(), context.costPeriodMonth(),
@@ -911,6 +959,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
   }
 
   private List<BomRawHierarchy> currentRawRows(QueryContext context, List<BomRawHierarchy> rows) {
+    if (rows.size() == 1 && QuoteItemOem.COMPRESSOR.equals(rows.getFirst().getSourceType())) return rows;
     boolean drawing = rows.stream().anyMatch(row -> "E_DRAWING".equals(row.getSourceType())
         || com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.purchaseNumber(
             row.getMaterialCode(), row.getMaterialSpec()) != null);
@@ -1014,6 +1063,10 @@ public class QuoteEffectiveBomApplicationServiceImpl
     List<MaterialQuoteShapeRequest> requests = new ArrayList<>();
     for (Map.Entry<String, List<BomRawHierarchy>> entry : rowsByMaterial.entrySet()) {
       String materialCode = entry.getKey();
+      if (QuoteItemOem.COMPRESSOR.equals(entry.getValue().getFirst().getSourceType())) {
+        decisions.put(materialCode, EffectiveBomShapeDecision.u9(materialCode, "采购件", QuoteMaterialShape.PURCHASE));
+        continue;
+      }
       if (isShapeLessStructureRoot(context, materialCode, entry.getValue())) {
         decisions.put(materialCode, EffectiveBomShapeDecision.structureRoot(materialCode));
         continue;

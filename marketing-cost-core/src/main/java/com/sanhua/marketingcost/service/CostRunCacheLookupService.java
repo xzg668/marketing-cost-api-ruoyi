@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.entity.DepartmentFundRate;
 import com.sanhua.marketingcost.entity.ManufactureRate;
 import com.sanhua.marketingcost.entity.OtherExpenseRate;
 import com.sanhua.marketingcost.entity.ProductProperty;
+import com.sanhua.marketingcost.dto.CostRunFeeQuery;
 import com.sanhua.marketingcost.entity.ThreeExpenseDimensionMapping;
 import com.sanhua.marketingcost.entity.ThreeExpenseRate;
 import java.math.BigDecimal;
@@ -53,6 +54,8 @@ public interface CostRunCacheLookupService {
 
   /** 查询同一年度、业务单元内该型号的全部属性记录。 */
   List<ProductProperty> findProductPropertiesByModel(String productModel, int propertyYear, String businessUnitType);
+
+  List<CostRunFeeQuery.PropertyFacts> readPropertyFacts(List<CostRunFeeQuery.PropertyContext> queries);
 
   /** 已批准属性也使用同年度公共属性规则，不在补录中另定系数。 */
   BigDecimal findProductPropertyCoefficient(String productAttr, Integer propertyYear, String businessUnitType);

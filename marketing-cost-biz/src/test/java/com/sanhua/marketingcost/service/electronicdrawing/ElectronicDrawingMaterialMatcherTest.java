@@ -21,6 +21,17 @@ class ElectronicDrawingMaterialMatcherTest {
       new ElectronicDrawingMaterialMatcher(mapper, rules);
 
   @Test
+  void exactItemInDrawingColumnUsesCurrentOrganizationEvenWithBlankDrawing() {
+    var code = "9990000055118";
+    when(mapper.selectByLatestBatchAndCodes(anyCollection(), org.mockito.ArgumentMatchers.isNull(), eq("COMMERCIAL")))
+        .thenReturn(List.of(material(code, null, "M5", "螺母", "采购件")));
+    var result = matcher.match("COMMERCIAL", List.of(node("1", code), node("2", "9990000055198")));
+    assertThat(result.getFirst().selectedMaterialCode()).isEqualTo(code);
+    assertThat(result.getFirst().options().getFirst().matchedBy()).isEqualTo("MATERIAL_CODE");
+    assertThat(result.get(1).status()).isEqualTo(ElectronicDrawingMaterialMatcher.Status.UNMATCHED);
+  }
+
+  @Test
   void prefersConfiguredSuffixAndLooksUpOnlyFullDrawingNumbers() {
     when(rules.enabledSuffixes("COMMERCIAL")).thenReturn(List.of("(商用专用)", "-YZ5"));
     when(mapper.selectByDrawingNumbers(anyCollection(), eq("COMMERCIAL")))

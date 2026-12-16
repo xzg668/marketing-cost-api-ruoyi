@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.service.costing.CmsProductLookup;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
@@ -9,6 +10,8 @@ import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
 import com.sanhua.marketingcost.service.CostRunCacheLookupService;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
+import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
@@ -26,6 +29,8 @@ import org.springframework.util.StringUtils;
 public class TechnicalDataProductMaterialCheck {
   static final String PROPERTY_AVAILABLE = "PRODUCT_PROPERTY_AVAILABLE";
   static final String PROPERTY_MISSING = "PRODUCT_PROPERTY_MISSING";
+  @org.springframework.beans.factory.annotation.Autowired
+  private CmsProductLookup cms;
   private final CostRunCacheLookupService properties;
   private final MaterialMasterRawMapper materials;
   private final AuxCostItemMapper auxiliaryCosts;
@@ -42,70 +47,84 @@ public class TechnicalDataProductMaterialCheck {
   }
 
   TechnicalDataSourceFact profile(QuoteBomReadContext context) {
+    return profile(context, true);
+  }
+
+  TechnicalDataSourceFact profile(QuoteBomReadContext context, boolean needsClassification) {
+    return profile(context, needsClassification, QuoteItemOem.ORDINARY);
+  }
+
+  TechnicalDataSourceFact profile(QuoteBomReadContext context, boolean needsClassification, QuoteItemOem oem) {
     var type = TechnicalDataModuleType.PROFILE;
-    if (ProductPropertyCoefficients.isPlateOrganization(context.materialOrganizationCode())) return plateProfile(context);
     try {
       int year = Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
-      String code = context.productCode();
       String model = context.productModel();
-      if (StringUtils.hasText(code) && !ProductPropertyCoefficients.isModelOnly(code, model)) {
-        String bare = materials.selectActiveBareCode(code.trim(), context.materialOrganizationCode());
-        for (String candidate : ProductPropertyCoefficients.lookupCodes(code, bare)) {
-          var property = properties.findProductProperty(candidate, year, context.businessUnitType());
-          if (property == null) continue;
-          if (ProductPropertyCoefficients.isPlate(property)) return plateProfile(context);
-          if (!ProductPropertyCoefficients.isStandardClassification(property.getProductAttr())) {
-            return missingProperty(context, year, candidate, "");
-          }
-          return fact(context, type, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE,
-              "产品属性对照表已维护" + property.getProductAttr(), "PRODUCT_PROPERTY:" + property.getId() + ":" + property.getProductAttr());
-        }
+      var result = new ProductPropertyResolver(properties, materials, null, year, context.businessUnitType())
+          .resolve(context.productCode(), model, context.materialOrganizationCode(), context.oaFormItemId())
+          .withOemDefault(oem);
+      if (result.problem() != null || (needsClassification && !result.classified())) {
+        return fact(context, type, TechnicalDataAvailability.MISSING, PROPERTY_MISSING,
+            result.problem() == null ? ProductPropertyCoefficients.MISSING_MESSAGE : result.problem(),
+            context.businessUnitType() + ":" + year + ":" + (model == null ? context.productCode() : model));
       }
-      if (StringUtils.hasText(model)) {
-        model = model.trim();
-        var candidates = properties.findProductPropertiesByModel(model, year, context.businessUnitType());
-        if (ProductPropertyCoefficients.allPlate(candidates)) return plateProfile(context);
-        var match = ProductPropertyCoefficients.byModel(candidates,
-            attribute -> properties.findProductPropertyCoefficient(attribute, year, context.businessUnitType()));
-        if (match.suppliesClassification()) {
-          var source = candidates.stream().map(row -> String.valueOf(row.getId())).collect(Collectors.joining(","));
-          return fact(context, type, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE,
-              "产品属性对照表按型号 " + model + " 匹配，系数 " + match.coefficient().stripTrailingZeros().toPlainString(),
-              "PRODUCT_PROPERTY_MODEL:" + model + ":" + source);
-        }
-        if (match.conflicting()) {
-          return missingProperty(context, year, model, "型号 " + model + " 对应多条产品属性且系数不一致，");
-        }
-      }
-      return missingProperty(context, year, model == null ? code : model, "");
+      String source = result.reference();
+      String reason;
+      if (source.startsWith("OEM_DEFAULT:")) reason = "未查到产品属性，OEM 按标准品核算，系数 1.0";
+      else if (source.startsWith("PRODUCT_PROPERTY:PLATE:")) reason = "板换产品统一按标准品核算，系数 1.0";
+      else if (source.startsWith("U9:")) reason = "U9 料品档案按" + (source.contains(":型号=")
+          ? "型号 " + model : "料号 " + context.productCode()) + " 匹配，按" + result.attribute() + "核算";
+      else if (source.startsWith("SPECIAL_MODEL:")) reason = "财务特殊型号 " + model + " 指定为" + result.attribute();
+      else if (source.startsWith("PRODUCT_PROPERTY_MODEL:")) reason = "产品属性对照表按型号 " + model.trim()
+          + " 匹配，按" + result.attribute() + "核算";
+      else reason = "产品属性对照表已维护，按" + result.attribute() + "核算";
+      return fact(context, type, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE, reason, source);
     } catch (RuntimeException error) {
-      return error(context, type, "产品属性对照表查询失败，请重查");
+      return error(context, type, "产品属性查询失败，请重查");
     }
   }
 
-  private TechnicalDataSourceFact plateProfile(QuoteBomReadContext context) {
-    return fact(context, TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.AVAILABLE, PROPERTY_AVAILABLE,
-        "板换产品统一按系数 1.0 核算", "PRODUCT_PROPERTY:PLATE:1");
+  CmsProductLookup.Match cmsProduct(QuoteBomReadContext context) {
+    if (!ProductPropertyCoefficients.isModelOnly(context.productCode(),context.productModel()))
+      return new CmsProductLookup.Match(context.productModel(), context.materialOrganizationCode(), List.of(), context.productCode(),false);
+    return cms.inspect(context.oaFormItemId(),context.accountingMonth(),context.materialOrganizationCode(),
+        context.productCode(),context.productModel());
   }
 
-  private TechnicalDataSourceFact missingProperty(QuoteBomReadContext context, int year, String identity, String reason) {
-    return fact(context, TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.MISSING, PROPERTY_MISSING,
-        reason + ProductPropertyCoefficients.MISSING_MESSAGE, context.businessUnitType() + ":" + year + ":" + identity);
+  static TechnicalDataSourceFact awaitingCms(QuoteBomReadContext context, TechnicalDataModuleType type) {
+    return new TechnicalDataSourceFact(type, TechnicalDataAvailability.UNCONFIRMED, "CMS_PRODUCT_SELECTION",
+        "型号 " + context.productModel() + " 对应多个成品，请选择工资和辅料使用的料号", null, context.scanAt());
   }
 
   TechnicalDataSourceFact auxiliary(QuoteBomReadContext context) {
+    return auxiliary(context, null);
+  }
+
+  /** 只有本品没有有效科目才允许使用参考品。零金额是有效输入，异常数据不降级。 */
+  TechnicalDataSourceFact auxiliary(QuoteBomReadContext context, TechnicalBomContent bom) {
     var type = TechnicalDataModuleType.AUXILIARY;
     try {
-      var rows = auxiliaryCosts.selectEffectiveAuxCostItems(YearMonth.parse(context.accountingMonth()).getYear(),
-          List.of(context.productCode()), context.businessUnitType(), context.accountingMonth());
+      var match = cmsProduct(context);
+      if (match.awaitingChoice()) return awaitingCms(context, type);
+      var code = match.selected();
+      int year = YearMonth.parse(context.accountingMonth()).getYear();
+      var rows = code == null ? List.<com.sanhua.marketingcost.dto.AuxCostItemDto>of()
+          : auxiliaryCosts.selectEffectiveAuxCostItems(year, List.of(code), context.businessUnitType(), context.accountingMonth());
+      String fallback = bom == null || bom.reference() == null ? null : bom.reference().productCode();
+      boolean reference = rows.isEmpty() && StringUtils.hasText(fallback) && !fallback.equals(code);
+      if (reference) {
+        code = fallback;
+        rows = auxiliaryCosts.selectEffectiveAuxCostItems(year, List.of(code), context.businessUnitType(), context.accountingMonth());
+      }
       if (!rows.isEmpty()) {
         if (rows.stream().anyMatch(row -> !StringUtils.hasText(row.getAuxSubjectCode())
             || !StringUtils.hasText(row.getAuxSubjectName()) || row.getUnitPrice() == null || row.getUnitPrice().signum() < 0))
           return error(context, type, "CMS 辅料的科目或金额不完整，请核实来源");
         return fact(context, type, TechnicalDataAvailability.AVAILABLE, "CMS_AUXILIARY_AVAILABLE",
-            "已有本报价料号的 CMS 非包装辅料费用", "CMS_AUX:" + context.productCode() + ":" + context.accountingMonth());
+            reference ? "沿用参考成品 " + code + " 的 CMS 非包装辅料" : "已有本报价料号的 CMS 非包装辅料费用",
+            "CMS_AUX:" + code + ":" + context.accountingMonth()).withCmsParent(code);
       }
-      return missing(context, type, "本报价料号没有有效的 CMS 非包装辅料费用，请补录辅料");
+      return missing(context, type, reference ? "本产品和参考成品均无生效的 CMS 非包装辅料，请补录辅料"
+          : "本报价料号没有有效的 CMS 非包装辅料费用，请补录辅料");
     } catch (RuntimeException error) {
       return error(context, type, "CMS 辅料查询失败，请重查");
     }
@@ -152,7 +171,8 @@ public class TechnicalDataProductMaterialCheck {
 
   TechnicalDataSourceFact completeSolder(QuoteBomReadContext context, TechnicalBomContent bom, String reference) {
     var lines = bom.nodes().stream().map(row -> new Line(row.resolvedMaterialCode(), row.categoryCode(),
-        row.quantityPerTop(), row.purchasingUnit(), context.materialOrganizationCode())).toList();
+        row.quantityPerTop(), row.purchasingUnit(), row.reference() == null || row.reference().materialOrgCode() == null
+            ? context.materialOrganizationCode() : row.reference().materialOrgCode())).toList();
     return checkSolderLines(context, lines, reference);
   }
 
@@ -179,14 +199,14 @@ public class TechnicalDataProductMaterialCheck {
         try {
           TechnicalDataSolderRules.toKg(row.quantity(), unit);
         } catch (IllegalArgumentException invalid) {
-          return missing(context, type, "焊料 " + row.code() + " 缺少可用于核算的单件用量或重量单位，请补录完整焊料明细");
+          return error(context, type, "已识别焊料 " + row.code() + "，请核对这行的单件用量和重量单位");
         }
         found = true;
       }
     }
     return found ? fact(context, type, TechnicalDataAvailability.AVAILABLE, "BOM_SOLDER_AVAILABLE",
         "本次 BOM 已提供焊料和单件用量", reference)
-        : missing(context, type, "本次 BOM 没有可用于核算的焊料明细，请到技术补录工作台补录焊料");
+        : missing(context, type, "本次 BOM 没有焊料，请确认是否使用焊料");
   }
 
   private TechnicalDataSourceFact missing(QuoteBomReadContext context, TechnicalDataModuleType type, String message) {

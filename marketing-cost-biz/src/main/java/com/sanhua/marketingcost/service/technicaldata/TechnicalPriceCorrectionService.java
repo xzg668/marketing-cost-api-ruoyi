@@ -181,7 +181,7 @@ public class TechnicalPriceCorrectionService {
     if (!Objects.equals(version.getProductId(), scope.product().getId())
         || !TechnicalDataSubmissionState.submitted(version.getVersionStatus()))
       throw new IllegalArgumentException("图库计价依据与本产品生效版本不一致");
-    return TechnicalDataDrawingPriceInputs.from(codec.manufacturing(version));
+    return TechnicalDataDrawingPriceInputs.fromVersion(codec, version);
   }
 
   private Scope scope(String oaNo, Long itemId, String month, Long versionId, boolean lock) {

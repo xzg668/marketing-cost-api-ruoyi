@@ -16,7 +16,7 @@ import com.sanhua.marketingcost.entity.CmsCostSourceEffective;
 import com.sanhua.marketingcost.entity.CmsCostSourceEffectiveLog;
 import com.sanhua.marketingcost.mapper.CmsCostSourceEffectiveLogMapper;
 import com.sanhua.marketingcost.mapper.CmsCostSourceEffectiveMapper;
-import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
+import com.sanhua.marketingcost.db.OriginalPricingIntegrationTestBase;
 import com.sanhua.marketingcost.service.CmsAuxSubjectSourceEffectiveService;
 import com.sanhua.marketingcost.service.CmsCostImportService;
 import com.sanhua.marketingcost.service.CmsSalaryCostSourceEffectiveService;
@@ -42,7 +42,8 @@ import org.testcontainers.utility.MountableFile;
 
 @Tag("integration")
 @DisplayName("T17 CMS 成本来源端到端回归")
-class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
+@org.springframework.test.context.TestPropertySource(properties = "monthly.reprice.go-live-months.COMMERCIAL=2026-05")
+class CmsCostT17EndToEndIntegrationTest extends OriginalPricingIntegrationTestBase {
   private static final String PRODUCT_CODE = "1079900000536";
   private static final String BUSINESS_UNIT_TYPE = "COMMERCIAL";
   private static final String IMPORTED_BY_PREFIX = "t17-e2e-";
@@ -57,6 +58,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
       runScriptViaMysqlCli("/db/V64__cms_cost_source_schema.sql", "V64_T17");
       runScriptViaMysqlCli("/db/V66__cms_subject_setting_source.sql", "V66_T17");
       // 旧 CMS 测试基线需要跟上当前实体，保持下游核算回归可执行。
+      ensureTestColumn("cms_plan_cost_raw", "period", "VARCHAR(255) NULL");
       ensureTestColumn("oa_form", "board_tender", "TINYINT(1) NULL");
       ensureTestColumn("lp_product_property", "source_type", "VARCHAR(32) NULL");
       ensureTestColumn("lp_product_property", "source_batch_no", "VARCHAR(128) NULL");
@@ -75,6 +77,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
   private final String currentOaNo = "OA-T17-CURRENT-" + suffix;
   private final String unrelatedImportedBy = IMPORTED_BY_PREFIX + "other-" + suffix;
 
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired private CmsCostImportService importService;
   @Autowired private CmsSalaryCostSourceEffectiveService salaryEffectiveService;
   @Autowired private CmsAuxSubjectSourceEffectiveService auxEffectiveService;
@@ -95,7 +98,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
   @Test
   @DisplayName("标准解析行夹具：导入原始池、生成公共生效来源，并用公共来源进入核算辅料项")
   void importsFixtureAndGeneratesEffectiveSourcesForGoldenProduct() throws Exception {
-    CmsCostImportResponse response = importService.importParsedRows(goldenRequest(importedBy));
+    CmsCostImportResponse response = importWithSourcePeriods(goldenRequest(importedBy));
 
     assertThat(response.getStatus()).isEqualTo("IMPORTED");
     assertThat(response.getPlanRowCount()).isPositive();
@@ -154,7 +157,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
     String a = "T17_A_" + suffix;
     String b = "T17_B_" + suffix;
     String c = "T17_C_" + suffix;
-    importService.importParsedRows(refreshRequest(a, b, c));
+    importWithSourcePeriods(refreshRequest(a, b, c));
     salaryEffectiveService.generateDefaultSources(2026, refreshImportedBy, BUSINESS_UNIT_TYPE);
 
     assertThat(effective(a, "SALARY_DIRECT", "0301").getPeriod()).isEqualTo("2026-01");
@@ -187,7 +190,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
   @Test
   @DisplayName("未审批工时/辅料：工资和辅料均不生成公共生效来源，并写 BLOCKED 日志")
   void blocksUnapprovedLaborAndAuxSubjectsFromEffectiveSources() {
-    importService.importParsedRows(blockedRequest());
+    importWithSourcePeriods(blockedRequest());
 
     salaryEffectiveService.generateDefaultSources(2026, blockedImportedBy, BUSINESS_UNIT_TYPE);
     auxEffectiveService.generateDefaultSources(2026, blockedImportedBy, BUSINESS_UNIT_TYPE);
@@ -207,7 +210,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
   @Test
   @DisplayName("当前报价料号无公共生效来源：正式核算不读取其他料号的 CMS 数据")
   void costCalculationDoesNotFallbackToAnotherMaterial() throws Exception {
-    importService.importParsedRows(referenceRequest());
+    importWithSourcePeriods(referenceRequest());
     salaryEffectiveService.generateDefaultSources(2026, unrelatedImportedBy, BUSINESS_UNIT_TYPE);
     auxEffectiveService.generateDefaultSources(2026, unrelatedImportedBy, BUSINESS_UNIT_TYPE);
     seedCurrentQuoteOaRows();
@@ -229,6 +232,17 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
     assertThat(direct.getRemark()).contains("CMS 公共生效直接人工工资");
     assertThat(indirect.getRemark()).contains("CMS 公共生效辅助员工工资");
     assertThat(items).noneMatch(costItem -> "AUX_0201".equals(costItem.getCostCode()));
+  }
+
+  /** 隔离库的旧 Excel 样例没有 ETL 的来源月。本组测试明确给同一批计划行填上对应月份。 */
+  private CmsCostImportResponse importWithSourcePeriods(CmsCostImportRequest request) {
+    var result = importService.importParsedRows(request);
+    int count = jdbc.update("""
+        UPDATE cms_plan_cost_raw SET period=effective_period
+        WHERE import_batch_id=? AND period IS NULL
+        """, result.getImportBatchId());
+    assertThat(count).isEqualTo(request.getPlanRows().size());
+    return result;
   }
 
   private CmsCostImportRequest goldenRequest(String user) {
@@ -439,6 +453,10 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
   }
 
   private void seedCurrentQuoteOaRows() throws Exception {
+    jdbc.update("""
+        INSERT INTO lp_product_property(business_unit_type,property_year,product_code,product_attr,business_division)
+        VALUES('COMMERCIAL',2026,?,'标准品','测试')
+        """, currentQuoteCode);
     try (Connection conn = openConnection();
         Statement stmt = conn.createStatement()) {
       stmt.executeUpdate(
@@ -453,6 +471,7 @@ class CmsCostT17EndToEndIntegrationTest extends BomMapperTestBase {
   }
 
   private void cleanT17Rows() throws Exception {
+    jdbc.update("DELETE FROM lp_product_property WHERE product_code=? AND business_unit_type='COMMERCIAL'", currentQuoteCode);
     try (Connection conn = openConnection();
         Statement stmt = conn.createStatement()) {
       stmt.executeUpdate(

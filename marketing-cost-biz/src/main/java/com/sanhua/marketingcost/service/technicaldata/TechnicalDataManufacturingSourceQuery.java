@@ -1,5 +1,8 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.ManufacturingEvidence;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceKind;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingMaterialMatcher;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe;
@@ -94,7 +97,35 @@ public class TechnicalDataManufacturingSourceQuery {
     this.matcher = matcher;
   }
 
+  record Edit(Assessment source, Manufacturing saved) {}
+
+  Edit forEdit(ElectronicDrawingWorkContext context, Long draftId, Manufacturing saved) {
+    var evidence = saved == null ? null : saved.evidence();
+    if (draftId == null || evidence == null || saved.items().isEmpty()
+        || !Objects.equals(context.oaFormItemId(), evidence.oaFormItemId())
+        || !Objects.equals(context.accountingMonth(), evidence.accountingMonth()))
+      return new Edit(inspect(context), saved);
+    var draft = new TechnicalDataManufacturingAdoptedBom.Draft(draftId, saved);
+    var source = inspect(context, draft);
+    if (draft.positions.isEmpty() || source.unavailableReason() != null) return new Edit(source, saved);
+    if (draft.positions.size() != saved.items().size())
+      return new Edit(assessment(context, List.of(), "原料位置未能全部对应，请核对图库修订后再修改"), saved);
+    // 图库再核实可生成新节点号。按已采用的 TECH_RAW 路径对应原始行，禁止按料号猜位置。
+    var items = saved.items().stream().map(row -> {
+      Long id = draft.positions.get(row.parentSourceNodeId());
+      return new RawMaterial("RAW:" + id, id.toString(), source.sourceVersionId(), row.parentMaterialNo(),
+          row.rawMaterialNo(), row.rawMaterialDrawingNo(), row.netWeightKg(), row.quantityPerParent(),
+          row.unit(), row.sourceReference(), row.grossWeightKg(), row.netLengthMm(), row.evidence());
+    }).toList();
+    return new Edit(source, new Manufacturing(items, new ManufacturingEvidence(context.oaFormItemId(),
+        context.accountingMonth(), source.sourceVersionId(), source.fingerprint(), evidence.checkedAt()), saved.supplies()));
+  }
+
   public Assessment inspect(ElectronicDrawingWorkContext context) {
+    return inspect(context, null);
+  }
+
+  private Assessment inspect(ElectronicDrawingWorkContext context, TechnicalDataManufacturingAdoptedBom.Draft draft) {
     if (context.sourceVersionId() == null) return assessment(context, List.of(), "请先取得本产品的电子图库明细");
     var version = versions.selectById(context.sourceVersionId());
     if (version == null || !Objects.equals(version.getOaFormItemId(), context.oaFormItemId())
@@ -110,7 +141,7 @@ public class TechnicalDataManufacturingSourceQuery {
     var rows = sources.findByVersionId(context.sourceVersionId());
     if (rows.isEmpty()) return assessment(context, List.of(), "当前图库来源版本没有明细，请重新检查");
     try {
-      var adopted = adoptedBom.read(context, version, rows);
+      var adopted = adoptedBom.read(context, version, rows, draft);
       if (adopted != null) return assessment(context, withRecipes(context, adopted, rows), null);
       if (!context.published() && "DRAFT".equals(version.getVersionStatus())) {
         rows = ElectronicDrawingMaterialMatcher.project(

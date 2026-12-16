@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.BusinessTimeHistory;
 import com.sanhua.marketingcost.service.pricing.PriceModelSearch;
 
 import com.sanhua.marketingcost.dto.LinkedImportedFileDto;
@@ -106,6 +107,9 @@ import org.springframework.util.StringUtils;
 
 @Service
 public class PriceLinkedItemServiceImpl implements PriceLinkedItemService {
+  @Autowired(required = false)
+  private BusinessTimeHistory businessTimes = BusinessTimeHistory.NONE;
+
   private static final Logger log = LoggerFactory.getLogger(PriceLinkedItemServiceImpl.class);
 
   /** "订单类型" 列常量；任一忽略大小写后匹配 "固定" 则走 fixed 分支，其余走 linked。 */
@@ -433,7 +437,7 @@ public class PriceLinkedItemServiceImpl implements PriceLinkedItemService {
     return new PageResult<>(result.getRecords().stream().map(batch ->
         new LinkedImportedFileDto(
             batch.getId(), batch.getFileName(), batch.getPriceOrgCode(), batch.getLinkedRowCount(),
-            batch.getUploadedBy(), batch.getPublishedAt(), batch.getStatus(),
+            batch.getUploadedBy(), businessTimes.fromOldJvm(batch.getPublishedAt()), batch.getStatus(),
             OriginalLinkedImportService.canVoid(batch))).toList(), result.getTotal());
   }
 

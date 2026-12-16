@@ -86,6 +86,22 @@ public class TechnicalDataQuoteSourceReader {
   /** 待办列表只复核原缺项；混合价格异常保留完整检查和原指纹规则。 */
   @Transactional(readOnly = true, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public TechnicalDataSourceCheckResponse preview(Long itemId, String month) {
+    var context = previewContext(itemId, month);
+    var workspace = context.workspace();
+    var saved = store.read(workspace);
+    if (!Objects.equals(saved.oaFormItemId(), itemId) || !Objects.equals(saved.accountingMonth(), month)) {
+      throw error(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "补录检查与当前产品、月份不一致");
+    }
+    boolean mixedPrice = saved.modules().stream().anyMatch(row -> "PRICE".equals(row.moduleType())
+        && "PRICE_BASIS_UNCONFIRMED".equals(row.reasonCode()));
+    var selected = saved.modules().stream().filter(row -> (row.required() || TechnicalDataSalarySupplement.indirectOnly(row)
+        || legacyMaterialExemption(row)) && !"DRAWING_BOM".equals(row.moduleType())
+        || TechnicalDataSharedModuleQuery.legacyReference(row.reasonCode()))
+        .map(row -> TechnicalDataModuleType.valueOf(row.moduleType())).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    return inspect(context.form(), context.item(), month, workspace, mixedPrice ? null : selected, true).source().check();
+  }
+
+  private ReadContext previewContext(Long itemId, String month) {
     var item = itemMapper.selectById(itemId);
     var form = item == null ? null : formMapper.selectById(item.getOaFormId());
     if (form == null || (!BusinessUnitContext.isAdmin() && !Objects.equals(
@@ -97,17 +113,33 @@ public class TechnicalDataQuoteSourceReader {
         || !Objects.equals(workspace.getBusinessUnitType(), form.getBusinessUnitType())) {
       throw error(TechnicalDataTaskErrorCode.INVALID_REQUEST, "未找到本产品、本月份的核算检查");
     }
-    var saved = store.read(workspace);
-    if (!Objects.equals(saved.oaFormItemId(), itemId) || !Objects.equals(saved.accountingMonth(), month)) {
-      throw error(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "补录检查与当前产品、月份不一致");
+    return new ReadContext(form, item, workspace);
+  }
+
+  /** 旧提交仍在时，只看新增的空板块。全量检查会提前走正式取价，此时原任务尚处于待补录状态。 */
+  @Transactional(readOnly = true, propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  public boolean additionsAvailable(TechnicalDataGapStatusQuery.Status status) {
+    var context = previewContext(status.oaFormItemId(), status.accountingMonth());
+    return !resolvedAdditions(context, status).isEmpty();
+  }
+
+  @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+  public void refreshAdditions(TechnicalDataGapStatusQuery.Status status) {
+    var locked = lockContext(status.oaFormItemId(), status.accountingMonth());
+    var current = resolvedAdditions(new ReadContext(locked.form(), locked.item(), locked.workspace()), status);
+    if (!current.isEmpty()) {
+      taskRefresh.reconcile(status.oaFormItemId(), status.accountingMonth(), locked.product().applicableOrgCode(), current);
     }
-    boolean mixedPrice = saved.modules().stream().anyMatch(row -> "PRICE".equals(row.moduleType())
-        && "PRICE_BASIS_UNCONFIRMED".equals(row.reasonCode()));
-    var selected = saved.modules().stream().filter(row -> (row.required() || TechnicalDataSalarySupplement.indirectOnly(row)
-        || legacyMaterialExemption(row)) && !"DRAWING_BOM".equals(row.moduleType())
-        || TechnicalDataSharedModuleQuery.legacyReference(row.reasonCode()))
-        .map(row -> TechnicalDataModuleType.valueOf(row.moduleType())).collect(java.util.stream.Collectors.toUnmodifiableSet());
-    return inspect(form, item, month, workspace, mixedPrice ? null : selected, true).source().check();
+  }
+
+  private List<TechnicalDataModuleRequirement> resolvedAdditions(ReadContext context, TechnicalDataGapStatusQuery.Status status) {
+    var selected = status.pendingModules().stream().map(TechnicalDataModuleType::valueOf)
+        .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    var current = inspect(context.form(), context.item(), status.accountingMonth(), context.workspace(), selected, true)
+        .source().check().modules().stream()
+        .filter(row -> status.pendingModules().contains(row.moduleType()) && !row.required()
+            && row.availability() == TechnicalDataAvailability.AVAILABLE).toList();
+    return current.size() == selected.size() ? current : List.of();
   }
 
   private boolean legacyMaterialExemption(TechnicalDataModuleRequirement row) {
@@ -247,6 +279,7 @@ public class TechnicalDataQuoteSourceReader {
 
   public record Source(TechnicalDataProductSource product, List<TechnicalDataSourceFact> facts, TechnicalDataSourceCheckResponse check) {}
   private record Inspection(Source source, Map<String, Object> evidence) {}
+  private record ReadContext(OaForm form, OaFormItem item, QuoteCostingWorkspace workspace) {}
   private record LockedContext(OaForm form, OaFormItem item, QuoteCostingWorkspace workspace,
       String month, TechnicalDataProductSource product) {}
 }

@@ -22,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class TechnicalDataBomPreviewService {
   private final TechnicalDataPreviewContext contexts;
   private final CurrentU9BomGateway u9;
+  @org.springframework.beans.factory.annotation.Autowired
+  private OemCompressorPricing compressors;
   private final MonthlyBomSnapshotDetailService monthly;
   private final TechnicalBomAbsenceQuery absence;
   private final TechnicalBomApplicationService references;
@@ -91,9 +93,15 @@ public class TechnicalDataBomPreviewService {
     List<BomRawHierarchy> rows;
     String source;
     TechnicalBomContent complete=null;
+    Set<Long> deferredRawParents = Set.of();
     List<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail> drawingDetails=List.of();
     var currentMake=current.manufacturing()!=null && current.manufacturing().issues().isEmpty()?current.manufacturing():null;
     var changedMaterials=request.inputs()==null?Set.<TechnicalDataModuleType>of():request.inputs().supplied();
+    var purchase = compressors == null ? null : compressors.resolve(c);
+    if (purchase != null) {
+      return new Result(scope.identity(), State.AVAILABLE, com.sanhua.marketingcost.service.costing.QuoteItemOem.COMPRESSOR,
+          purchase.fingerprint(), null, List.of(), List.of(), List.of(), null);
+    }
     var original=u9.preview(c);
     if (original==null || original.status()!=CurrentU9BomResult.Status.AVAILABLE
         && original.status()!=CurrentU9BomResult.Status.NOT_FOUND)
@@ -124,13 +132,19 @@ public class TechnicalDataBomPreviewService {
       complete=bom;
       rows=TechnicalBomPreparationSource.rows(bom,0L,"TB:PREVIEW",c.scanAt());
     } else {
-      var savedBom=saved.read(c);
+      var savedBom=saved.forInspection(c);
       if (savedBom!=null) {
         Long visible=reads.version(savedBom.product(),savedBom.module(),actor,null);
         if (!Objects.equals(visible,savedBom.version().getId()))
           return result(scope,State.WAITING,"TECHNICAL",null,List.of(),confirmed,List.of(new Issue(null,"PRIVATE_DRAFT","原办理人资料尚未提交，不能读取其私有草稿")));
         source=savedBom.bom().entryMode();confirmed.addAll(savedBom.bom().nodes());
         complete=savedBom.bom();
+        if (!complete.ready()) {
+          for (var node : complete.nodes()) if (node.pending() != null)
+            issues.add(new Issue(node.input().hierarchy(),node.pending().kind(),
+                node.input().hierarchy() + " " + node.input().name() + "，" + node.pending().message()));
+          return result(scope, State.WAITING, source, null, List.of(), confirmed, issues);
+        }
         rows=TechnicalBomPreparationSource.rows(savedBom.bom(),savedBom.version().getId(),"TB:PREVIEW",c.scanAt());
       } else {
         source="GALLERY";
@@ -139,7 +153,7 @@ public class TechnicalDataBomPreviewService {
     }
     var selected=costingSources.previewPreparationSources(c.oaFormItemId(),c.accountingMonth(),
         complete==null?Set.of("PACKAGE","SOLDER","MANUFACTURING","DRAWING_BOM"):Set.of("PACKAGE","SOLDER"));
-    boolean separate = TechnicalDataProductMaterialCheck.separateMaterials(selected.publicFacts());
+    boolean separate = selected.publicFacts().stream().noneMatch(f -> "OEM_SOLDER_EXCLUDED".equals(f.reasonCode()));
     var completeSolder = separate && complete != null ? productMaterials.completeSolder(c, complete, "CURRENT_BOM") : null;
     boolean hasComplete = complete != null;
     selected.issues().stream().filter(issue -> !"SOLDER".equals(issue.moduleType()) || !hasComplete
@@ -150,8 +164,13 @@ public class TechnicalDataBomPreviewService {
     selected.sources().forEach((type,value)-> {
       if(changedMaterials.contains(TechnicalDataModuleType.valueOf(type))) return;
       var module=tasks.findModules(value.product().getId()).stream().filter(m->type.equals(m.getModuleType())).findFirst().orElse(null);
-      if(module!=null && Objects.equals(reads.version(value.product(),module,actor,null),value.version().getId())) visible.put(type,value);
-      else issues.add(new Issue(type,"PRIVATE_DRAFT","原办理人资料尚未提交，不能读取其私有草稿"));
+      // 汇总生效版可合并不同次提交。访问权限按本板块归属的提交版本核对。
+      if (module != null && value.moduleVersionId() != null
+          && Objects.equals(reads.version(value.product(), module, actor, null), value.moduleVersionId())) {
+        visible.put(type, value);
+      } else {
+        issues.add(new Issue(type, "PRIVATE_DRAFT", "原办理人资料尚未提交，不能读取其私有草稿"));
+      }
     });
     if ("GALLERY".equals(source)) {
       var savedMake=visible.get("MANUFACTURING");
@@ -162,6 +181,7 @@ public class TechnicalDataBomPreviewService {
               currentMake==null?null:manufacturingNodes.preview(currentMake.context(),currentMake.content(),0L));
       rows=drawing.rows();
       drawingDetails=drawing.details();
+      deferredRawParents = drawing.deferredRawParents();
       drawing.issues().forEach(issue->issues.add(new Issue(issue.sourceSequence(),issue.code(),issue.message())));
     }
     if (rows.isEmpty()) {
@@ -178,7 +198,7 @@ public class TechnicalDataBomPreviewService {
     if(complete==null && !"U9".equals(source)) applicable.add(TechnicalDataModuleType.MANUFACTURING);
     var solderFact = !separate ? null : completeSolder != null ? completeSolder
         : productMaterials.solderFromRows(c, rows, packageFact.sourceReference());
-    if(solderFact == null ? complete==null && !"U9".equals(source) : solderFact.availability()==TechnicalDataAvailability.MISSING)
+    if(solderFact != null && solderFact.availability()==TechnicalDataAvailability.MISSING)
       applicable.add(TechnicalDataModuleType.SOLDER);
     else currentMaterials.removeIf(line -> "SOLDER".equals(line.moduleType()));
     current.modules().stream().filter(module->applicable.contains(module.type()) && module.state()!=State.INPUT_COMPLETE)
@@ -197,9 +217,9 @@ public class TechnicalDataBomPreviewService {
     Map<String,TechnicalManufacturingInputs.Input> manufacture;
     if (complete!=null) manufacture=new LinkedHashMap<>(completeInputs.read(complete,0L));
     else if (!drawingDetails.isEmpty() && visible.containsKey("MANUFACTURING"))
-      manufacture=new LinkedHashMap<>(manufacturing.byParentPath(c.oaFormItemId(),c.accountingMonth(),visible,drawingDetails));
+      manufacture=new LinkedHashMap<>(manufacturing.previewInputs(c.oaFormItemId(),c.accountingMonth(),visible,drawingDetails,deferredRawParents));
     else manufacture=new LinkedHashMap<>(manufacturing.byParentPath(c.oaFormItemId(),c.accountingMonth(),visible));
-    if(currentMake!=null && !drawingDetails.isEmpty()) manufacture.putAll(manufacturing.byParentPath(currentMake.content(),0L,drawingDetails));
+    if(currentMake!=null && !drawingDetails.isEmpty()) manufacture.putAll(manufacturing.previewInputs(currentMake.content(),0L,drawingDetails,deferredRawParents));
     // Temporary identities stay in this request. Database identities are retained for real source evidence.
     long temporary=-1;
     for(var row:rows) if(row.getId()==null) row.setId(temporary--);
@@ -209,8 +229,12 @@ public class TechnicalDataBomPreviewService {
     try {
       var priced=settlement.previewInput(c,built,manufacture);
       priced.inputIssues().forEach(warning->issues.add(new Issue(null,"SETTLEMENT_NOT_READY",warning)));
+      var materialFacts = new ArrayList<TechnicalDataSourceFact>();
+      materialFacts.add(packageFact);
+      if (solderFact != null) materialFacts.add(solderFact);
+      if (complete != null && separate) materialFacts.add(productMaterials.auxiliary(c, complete));
       return result(scope,issues.isEmpty()?State.AVAILABLE:State.WAITING,source,built.response(),priced.rows(),confirmed,issues,
-          new TechnicalBomCalculationInput(c,built,priced,manufacture,complete,solderFact == null ? List.of(packageFact) : List.of(packageFact,solderFact)));
+          new TechnicalBomCalculationInput(c,built,priced,manufacture,complete,List.copyOf(materialFacts)));
     } catch (IllegalArgumentException|IllegalStateException error) {
       issues.add(new Issue(null,"SETTLEMENT_NOT_READY",Objects.toString(error.getMessage(),"结算条件尚未齐全")));
       return result(scope,State.WAITING,source,built.response(),List.of(),confirmed,issues);

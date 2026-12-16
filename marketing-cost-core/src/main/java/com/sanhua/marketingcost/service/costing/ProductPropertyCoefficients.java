@@ -3,12 +3,14 @@ package com.sanhua.marketingcost.service.costing;
 import com.sanhua.marketingcost.entity.ProductProperty;
 import com.sanhua.marketingcost.entity.ProductPropertyRule;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
+import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** Annual product-property coefficients used by master data and costing. */
 public final class ProductPropertyCoefficients {
@@ -58,6 +60,38 @@ public final class ProductPropertyCoefficients {
     return "标准品".equals(attribute) || "非标品".equals(attribute);
   }
 
+  /** U9 存的是类别代码，年度上浮规则用中文类别名。兼容已同步的中文值。 */
+  public static String u9Classification(String value) {
+    if (value == null) return null;
+    return switch (value.trim()) {
+      case "101", "标准品" -> "标准品";
+      case "102", "非标准品", "非标品" -> "非标品";
+      default -> null;
+    };
+  }
+
+  public record U9Match(String attribute, String rawValue, boolean byModel, boolean conflicting) {
+    public String conflictMessage(String model) {
+      return "U9 料品档案中型号 " + model + " 的产品属性不一致，请核实标准品或非标品分类";
+    }
+  }
+
+  /** 料号的有效分类优先，型号不能覆盖它。 */
+  public static U9Match matchU9(String codeAttribute, String model, Supplier<List<ModelAttribute>> readModel) {
+    String attribute = u9Classification(codeAttribute);
+    if (attribute != null) return new U9Match(attribute, codeAttribute.trim(), false, false);
+    if (model == null || model.isBlank()) return new U9Match(null, null, false, false);
+    var values = new LinkedHashSet<String>();
+    for (var row : readModel.get()) {
+      String candidate = u9Classification(row.productAttr());
+      if (candidate == null) continue;
+      if (attribute != null && !attribute.equals(candidate)) return new U9Match(null, null, true, true);
+      attribute = candidate;
+      values.add(row.productAttr().trim());
+    }
+    return new U9Match(attribute, String.join("/", values), true, false);
+  }
+
   /** 纯型号核算的临时身份不能当成真实料号查询。 */
   public static boolean isModelOnly(String costingCode, String productModel) {
     return productModel != null && !productModel.isBlank()
@@ -73,19 +107,25 @@ public final class ProductPropertyCoefficients {
 
   /** 型号重复时只采用一致的有效系数，类别不一致时保留共同系数和型号来源。 */
   public static ModelMatch byModel(List<ProductProperty> candidates, Function<String, BigDecimal> annualCoefficient) {
+    return byModel(candidates, annualCoefficient, false);
+  }
+
+  public static ModelMatch byModel(List<ProductProperty> candidates, Function<String, BigDecimal> annualCoefficient,
+      boolean highQuoteUsage) {
     if (candidates.isEmpty()) return new ModelMatch(null, null, false);
     BigDecimal common = null;
     var ruleCoefficients = new HashMap<String, BigDecimal>();
     var attributes = new LinkedHashSet<String>();
     for (var candidate : candidates) {
       boolean plate = isPlate(candidate);
-      boolean standardByUsage = !plate && qualifiesAsStandardByUsage(candidate);
+      boolean standardByUsage = !plate && "非标品".equals(candidate.getProductAttr())
+          && (highQuoteUsage || reachesUsageThreshold(candidate));
       var coefficient = plate || standardByUsage ? BigDecimal.ONE
           : ruleCoefficients.computeIfAbsent(candidate.getProductAttr(), annualCoefficient);
       if (coefficient == null) return new ModelMatch(null, null, false);
       if (common != null && common.compareTo(coefficient) != 0) return new ModelMatch(null, null, true);
       common = coefficient;
-      attributes.add(standardByUsage ? "标准品" : candidate.getProductAttr());
+      attributes.add(plate || standardByUsage ? "标准品" : candidate.getProductAttr());
     }
     return new ModelMatch(common, attributes.size() == 1 ? attributes.getFirst() : null, false);
   }
@@ -99,7 +139,11 @@ public final class ProductPropertyCoefficients {
 
   public static boolean qualifiesAsStandardByUsage(ProductProperty property) {
     return property != null && "非标品".equals(property.getProductAttr())
-        && property.getEstimatedAnnualUsageWan() != null
+        && reachesUsageThreshold(property);
+  }
+
+  public static boolean reachesUsageThreshold(ProductProperty property) {
+    return property != null && property.getEstimatedAnnualUsageWan() != null
         && property.getEstimatedAnnualUsageWan().compareTo(STANDARD_USAGE_THRESHOLD_WAN) >= 0;
   }
 

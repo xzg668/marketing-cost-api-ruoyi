@@ -52,9 +52,10 @@ public class TechnicalDataRequirementRefreshService {
     if (!unassigned(task) && task.getOaAssignmentVersion() != null && task.getOaAssignmentVersion() > 0
         && !"PUBLISHED".equals(task.getExternalTaskStatus())) return "原任务的待办变更尚待 OA 确认，保留当前资料";
     var current = modules.selectByTaskId(task.getId());
-    if (Set.of("SUBMITTED", "APPROVED", "PENDING").contains(task.getTaskStatus())) {
+    if (Set.of("SUBMITTED", "APPROVED", "PENDING").contains(task.getTaskStatus()) || TechnicalAdminSupplement.open(task)) {
       int additional = registerAdditionalRequirements(task, current, requirements);
       if (additional > 0) {
+        if (TechnicalAdminSupplement.open(task)) return "原资料已保留，请原管理员补齐新增项后提交";
         var currentPeople = recipients.current(task.getId());
         if (currentPeople.size() == 1) return "OPEN".equals(currentPeople.getFirst().todoStatus())
             ? "发现新增资料缺口，请原技术员在原表单补齐" : "发现新增资料缺口，请退回原技术员在原表单补齐";
@@ -136,7 +137,8 @@ public class TechnicalDataRequirementRefreshService {
   }
 
   public void refresh(QuoteTechTask task, List<TechnicalDataModuleRequirement> requirements) {
-    if (!unassigned(task) && task.getOaAssignmentVersion() != null && task.getOaAssignmentVersion() > 0) {
+    if (TechnicalAdminSupplement.open(task)
+        || !unassigned(task) && task.getOaAssignmentVersion() != null && task.getOaAssignmentVersion() > 0) {
       registerAdditionalRequirements(task, modules.selectByTaskId(task.getId()), requirements);
       return;
     }
@@ -166,8 +168,9 @@ public class TechnicalDataRequirementRefreshService {
   /** 后置缺口只登记从未分派、从未填写的板块；已提交待办须经退回成功才能编辑。 */
   private int registerAdditionalRequirements(QuoteTechTask task, List<QuoteTechModule> current,
       List<TechnicalDataModuleRequirement> requirements) {
-    if (!Set.of("SUBMITTED", "APPROVED", "PENDING").contains(task.getTaskStatus())
-        || !"PUBLISHED".equals(task.getExternalTaskStatus())) return 0;
+    boolean direct = TechnicalAdminSupplement.mayRegister(task, jdbc);
+    if (!direct && (!Set.of("SUBMITTED", "APPROVED", "PENDING").contains(task.getTaskStatus())
+        || !"PUBLISHED".equals(task.getExternalTaskStatus()))) return 0;
     var updates = new java.util.LinkedHashMap<QuoteTechModule, TechnicalDataModuleRequirement>();
     for (var module : current) {
       if (module.getAssigneeUserId() != null || module.getCurrentVersionId() != null
@@ -180,7 +183,7 @@ public class TechnicalDataRequirementRefreshService {
       updates.put(module, next);
     }
     int additions = (int) updates.values().stream().filter(TechnicalDataModuleRequirement::required).count();
-    if (additions > 0) {
+    if (additions > 0 && !TechnicalAdminSupplement.open(task)) {
       // 同一事务中先登记任务的新待办轮次，再更新未填报板块；已送审内容的数据库保护仍保留。
       jdbc.update("""
         UPDATE lp_quote_tech_task SET task_status='PENDING',task_version=task_version+1,updated_at=NOW(3)
@@ -194,11 +197,23 @@ public class TechnicalDataRequirementRefreshService {
       var next = update.getValue();
       if (modules.refreshRequirement(module.getId(), module.getRowVersion(), next,
           next.required() ? "PENDING" : "NOT_REQUIRED") != 1) throw conflict("新增缺口已变化，请刷新后再分派");
-      jdbc.update("UPDATE lp_quote_tech_module SET oa_edit_allowed=0 WHERE id=?", module.getId());
+      jdbc.update("UPDATE lp_quote_tech_module SET oa_edit_allowed=? WHERE id=?", direct ? 1 : 0, module.getId());
     }
     // 未分派的新增缺口消失后，按真实办理人待办恢复任务汇总；不能让已提交资料永久停在 PENDING。
-    if (additions == 0 && !updates.isEmpty() && "PENDING".equals(task.getTaskStatus())) {
-      recipients.refreshTask(task.getId());
+    if (additions == 0 && !updates.isEmpty() && (direct || "PENDING".equals(task.getTaskStatus()))) {
+      if (direct) {
+        boolean complete = modules.selectByTaskId(task.getId()).stream()
+            .filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag()))
+            .allMatch(module -> TechnicalAdminSupplement.previouslySubmitted(task, module));
+        if (complete) {
+          jdbc.update("""
+              UPDATE lp_quote_tech_task SET task_status='SUBMITTED',task_version=task_version+1,updated_at=NOW(3)
+              WHERE id=? AND task_status IN ('PENDING','IN_PROGRESS') AND active_flag=1
+              """, task.getId());
+          task.setTaskStatus("SUBMITTED");
+          task.setTaskVersion(task.getTaskVersion() + 1);
+        }
+      } else recipients.refreshTask(task.getId());
     }
     return additions;
   }

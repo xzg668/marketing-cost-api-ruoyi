@@ -202,14 +202,18 @@ public class ElectronicDrawingBomReuse {
   }
 
   /** 相同图库沿用完整 BOM，包括技术补录和财务修正，不从原始图库重新组一棵缺料的树。 */
-  public void copyApprovedBom(Plan plan, QuoteBomSupplementVersion target,
+  public boolean copyApprovedBom(Plan plan, QuoteBomSupplementVersion target,
       ElectronicDrawingWorkContext context, LocalDateTime now) {
-    if (plan == null || !plan.reuseCompleteTree()) return;
+    if (plan == null || !plan.reuseCompleteTree()) return false;
     var oldRows = details.selectList(Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
         .eq(QuoteBomSupplementDetail::getSupplementVersionId, plan.previous().getId())
         .orderByAsc(QuoteBomSupplementDetail::getLineNo));
     if (oldRows.isEmpty() || plan.previous().getCompositionFingerprint() == null)
       throw new IllegalStateException("已审核 BOM 完整明细或组树依据缺失，不能复用");
+    // 老版本可能把阀体总成带入了成本。保留已确认的来源行，按当前规则重新组树。
+    var excludedIds = plan.savedRows().stream().filter(ElectronicDrawingBomScope::isValveBodyAssembly)
+        .map(ElectronicDrawingSourceNode::getId).filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+    if (oldRows.stream().anyMatch(row -> excludedIds.contains(row.getSourceElectronicNodeId()))) return false;
     var identities = new LinkedHashMap<Long, Long>();
     for (var copy : nodes.findByVersionId(target.getId()))
       if (copy.getId() == null || copy.getCorrectedFromSourceNodeId() == null
@@ -259,6 +263,7 @@ public class ElectronicDrawingBomReuse {
     publisher.publish(new ApprovedElectronicBomRawSnapshotPublisher.PublicationContext(
         target.getId(), context.quoteProductCode(), context.temporaryProductKey(), context.priceOrgCode(),
         context.businessUnitType(), context.accountingMonth()));
+    return true;
   }
 
   private Map<String, BigDecimal> quantityFactors(Plan plan, List<QuoteBomSupplementDetail> rows) {

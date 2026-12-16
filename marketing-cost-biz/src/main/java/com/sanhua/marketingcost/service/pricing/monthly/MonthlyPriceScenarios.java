@@ -186,7 +186,7 @@ public final class MonthlyPriceScenarios {
         if (fact.householdRate() == null || fact.householdRate().compareTo(new BigDecimal(source.householdRate())) != 0)
           throw new IllegalArgumentException("Adopted household H differs from source evidence");
       }
-      case "PURCHASE_FIXED", "TECH_FIXED" -> {
+      case "PURCHASE_FIXED", "TECH_FIXED", "TECH_PACKAGE" -> {
         financial = new BigDecimal(root.path("source").path("selected").path("fixedPrice").asText()); customer = financial;
       }
       case "ODS_ORDER", "ODS_TIER" -> {

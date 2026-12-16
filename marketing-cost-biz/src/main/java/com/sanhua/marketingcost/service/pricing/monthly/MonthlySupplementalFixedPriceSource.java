@@ -175,7 +175,7 @@ public final class MonthlySupplementalFixedPriceSource {
         if (packagePrice) masterRows = List.of();
         if (drawingScrap || !packagePrice && !request.family().specificationOnly() && masterRows.isEmpty()) {
           var effective = capturedProducts.get(owner.productId()).versions().get(owner.effectiveVersionId());
-          boolean declared = TechnicalDataDrawingPriceInputs.from(content.manufacturing(effective)).stream()
+          boolean declared = TechnicalDataDrawingPriceInputs.fromVersion(content, effective).stream()
               .anyMatch(input -> input.matches(code, request.family().unit())
                   && input.unit().equals(declaration.unit()) && Objects.equals(input.specification(), request.family().specification())
                   && (!drawingScrap || input.purpose() == QuotationPriceSession.Purpose.SCRAP));

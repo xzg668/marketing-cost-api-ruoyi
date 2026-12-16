@@ -92,7 +92,7 @@ public final class MonthlyPriceQuery {
       String createdBy,
       LocalDateTime createdAt) {}
 
-  public record Detail(Entry price, JsonNode firstUse, JsonNode savedEvidence) {}
+  public record Detail(Entry price, JsonNode firstUse, JsonNode savedEvidence, boolean disabled) {}
 
   public record Reference(
       long versionId,

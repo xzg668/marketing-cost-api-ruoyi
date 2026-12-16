@@ -55,17 +55,15 @@ class OaTechnicalReturnClientTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"FI-SC-006", "FI-SC-020"})
-  void returningUsesTheSameConfiguredPeopleFieldAsDispatch(String process) {
+  @ValueSource(strings = {"FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005"})
+  void returningSavesTechniciansWithJsyWithoutConfiguration(String process) {
     var original = request(List.of(new OaTechnicalReturnClient.Target(
         "P1", List.of("NET_LOSS"), "001234", "张三", "调整净损失率")));
     var command = new OaTechnicalReturnClient.Request(original.requestId(), process,
         original.operatorEmployeeNo(), original.targets(), original.workbenchUrl());
-    assertThatThrownBy(() -> client.preview(command)).hasMessageContaining("请先确认OA字段");
-    properties.getTechnicalPeopleDataKeys().put(process, "SIM_" + process.replace('-', '_') + "_JSY");
     var body = client.preview(command);
     assertThat(body.at("/formData/dataDetails/0/dataKey").asText())
-        .isEqualTo(properties.requireTechnicalPeopleDataKey(process));
+        .isEqualTo("jsy");
     assertThat(body.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("001234");
     assertThat(body.path("remark").asText()).contains("退回修改", "净损失率", "调整净损失率");
     verifyNoInteractions(workflow);
@@ -96,7 +94,6 @@ class OaTechnicalReturnClientTest {
   @ParameterizedTest
   @ValueSource(strings = {"FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005"})
   void bothBusinessUnitsSaveReturnPeopleBeforeRejecting(String process) {
-    properties.getTechnicalPeopleDataKeys().putIfAbsent(process, "jsy");
     var command = new OaTechnicalReturnClient.Request("FLOW-1", process, "00101516",
         List.of(new OaTechnicalReturnClient.Target("P1", List.of("PROFILE"), "001234", "张三", "修改")),
         "https://quote.test/technical-data/workbench?formId=1");
@@ -113,6 +110,45 @@ class OaTechnicalReturnClientTest {
     assertThat(body).isEqualTo(historical);
     assertThat(OaTechnicalPeopleRequest.build(new ObjectMapper(), "jsy", "FLOW-1", "00101516",
         List.of("001234"), "分派技术员").at("/otherParams/src").asText()).isEqualTo("submit");
+  }
+
+  @Test
+  void sameLinkAndOnlyOneEmployeeForReturnedAndAdditionalProducts() {
+    var request = request(List.of(
+        new OaTechnicalReturnClient.Target("A", List.of("PACKAGE"), "001234", "小王", "核实包装"),
+        new OaTechnicalReturnClient.Target("C", List.of("NET_LOSS"), "001234", "小王", "漏选补录", true)));
+    var body = client.preview(request);
+    assertThat(body.path("requestId").asText()).isEqualTo(request.requestId());
+    assertThat(body.at("/otherParams/src").asText()).isEqualTo("save");
+    assertThat(body.at("/formData/dataDetails/0/dataOptions")).hasSize(1);
+    assertThat(body.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("001234");
+    assertThat(body.path("remark").asText()).contains("产品A", "核实包装", "新增产品C", "漏选补录")
+        .endsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>");
+  }
+
+  @Test
+  void longAdditionListKeepsDistinctReasonsCountsAndUrlWithinOaLimit() {
+    var products = new java.util.ArrayList<OaTechnicalReturnClient.Target>();
+    products.add(new OaTechnicalReturnClient.Target("A", List.of("PRICE"), "001234", "小王", "核实价格"));
+    for (int i = 0; i < 12; i++)
+      products.add(new OaTechnicalReturnClient.Target("B-" + i, List.of("PACKAGE"), "001234", "小王", "补齐包装", true));
+    var request = request(products);
+    var remark = client.preview(request).path("remark").asText();
+    assertThat(remark).contains("退回修改 1 个产品", "新增补录 12 个产品", "核实价格", "补齐包装")
+        .endsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>")
+        .hasSizeLessThanOrEqualTo(OaWorkflowClient.REMARK_MAX_LENGTH);
+    assertThatThrownBy(() -> client.preview(request(List.of(new OaTechnicalReturnClient.Target(
+        "C", List.of("PACKAGE"), "001234", "小王", "补".repeat(200), true))))).hasMessageContaining("200");
+    verifyNoInteractions(workflow);
+  }
+
+  @Test
+  void originalReturnReasonAndLabelsCannotInjectAnotherLink() {
+    var request = request(List.of(new OaTechnicalReturnClient.Target(
+        "A<B", List.of("PRICE"), "001234", "小王", "核对 <a>金额 & 数量")));
+    assertThat(client.preview(request).path("remark").asText())
+        .contains("A&lt;B", "&lt;a&gt;金额 &amp; 数量").containsOnlyOnce("<a ")
+        .endsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>");
   }
 
   @Test

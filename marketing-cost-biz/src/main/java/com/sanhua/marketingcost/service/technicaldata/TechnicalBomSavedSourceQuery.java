@@ -23,6 +23,15 @@ public class TechnicalBomSavedSourceQuery {
   public record Saved(QuoteTechTask task,QuoteTechProduct product,QuoteTechModule module,QuoteTechDataVersion version,
       TechnicalBomContent bom,String fingerprint) {}
   public Saved read(QuoteBomReadContext context) {
+    return find(context,false);
+  }
+
+  /** 仅供补录检查，调用方仍需核实该办理人可见的版本。 */
+  Saved forInspection(QuoteBomReadContext context) {
+    return find(context,true);
+  }
+
+  private Saved find(QuoteBomReadContext context, boolean includePending) {
     var scope=TechnicalDataSharedModules.Scope.of(context);
     var owner=shared.find(scope,"DRAWING_BOM");
     boolean foreign=owner!=null && !scope.current(owner);
@@ -53,8 +62,11 @@ public class TechnicalBomSavedSourceQuery {
         ||!Objects.equals(bom.scope().accountingMonth(),product.getAccountingMonth())||!Objects.equals(bom.scope().priceOrgCode(),context.priceOrgCode())
         ||!Objects.equals(bom.scope().materialOrgCode(),context.materialOrganizationCode())||!Objects.equals(bom.scope().costingProductCode(),context.productCode()))
       throw new IllegalStateException("完整BOM不属于本次报价产品、月份或组织");
+    if (!foreign && "DRAFT".equals(version.getVersionStatus()) && !bom.ready())
+      return includePending && "EDITING".equals(module.getModuleStatus())
+          ? new Saved(task,product,module,version,bom,json.dataFingerprint(bom.inputBasis())) : null;
     if(!Set.of("READY","RETURNED","FROZEN","SUBMITTED","APPROVED").contains(module.getModuleStatus())
-        ||!"TECH_BOM_VERIFIED".equals(module.getLastValidationCode())||bom.nodes().isEmpty())
+        ||!"TECH_BOM_VERIFIED".equals(module.getLastValidationCode())||!bom.ready())
       throw new IllegalStateException("完整BOM尚未校验保存，请先处理BOM补录");
     if(bom.nodes().stream().anyMatch(node->node.resolvedMaterialCode()==null||node.categoryCode()==null||node.purchasingUnit()==null
         ||node.quantityPerParent()==null||node.quantityPerParent().signum()<0||node.quantityPerTop()==null||node.quantityPerTop().signum()<0))

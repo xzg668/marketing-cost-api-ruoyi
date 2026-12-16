@@ -73,10 +73,19 @@ public class TechnicalDataPriceOwnership {
   }
 
   public TechnicalDataPriceOwner personal(long product,PriceItem row,String bu) {
-    var local=find(TechnicalDataPriceIdentity.personal(product,row.claimKey(bu),row.organizationCode(),bu,row.unit(),row.currency()));
-    if (local!=null) return matches(local,row.organizationCode(),bu,row.unit(),row.currency()) && Objects.equals(product,local.productId()) ? local : null;
-    var legacy=find(row.claimKey(bu));
-    return matches(legacy,row.organizationCode(),bu,row.unit(),row.currency()) && Objects.equals(product,legacy.productId()) ? legacy : null;
+    return personal(product, row.claimKey(bu), row.organizationCode(), bu, row.unit(), row.currency());
+  }
+
+  TechnicalDataPriceOwner forRequirement(long product, TechnicalDataPriceRequirement row, String bu) {
+    return row.requiresEntry()
+        ? personal(product, row.claimKey(bu), row.organizationCode(), bu, row.unit(), row.currency())
+        : find(row.claimKey(bu));
+  }
+
+  private TechnicalDataPriceOwner personal(long product, String key, String org, String bu, String unit, String currency) {
+    var owner = find(TechnicalDataPriceIdentity.personal(product, key, org, bu, unit, currency));
+    if (owner == null) owner = find(key);
+    return matches(owner, org, bu, unit, currency) && Objects.equals(product, owner.productId()) ? owner : null;
   }
 
   boolean confirmed(TechnicalDataPriceOwner source) {

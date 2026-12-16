@@ -49,6 +49,16 @@ public class TechnicalDataOaRecipientRepository {
         this::recipient, taskId);
   }
 
+  public List<Long> assignedTaskIds(long formId, Long userId) {
+    if (userId == null) return List.of();
+    return jdbc.queryForList("""
+        SELECT DISTINCT t.id FROM lp_quote_tech_task t JOIN lp_quote_tech_oa_recipient r ON r.task_id=t.id
+        WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 AND r.assignee_user_id=? AND NOT (%s)
+        ORDER BY t.id
+        """.formatted(com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL),
+        Long.class, formId, userId);
+  }
+
   /** 制造件带出的缺价属于同一人的当前办理内容；原送审记录和 OA 消息均不改写。 */
   public void manufacturingPriceScope(long taskId, long userId, boolean required) {
     var rows = jdbc.query("SELECT * FROM lp_quote_tech_oa_recipient WHERE task_id=? AND assignee_user_id=? AND active_flag=1 FOR UPDATE",
@@ -185,6 +195,28 @@ public class TechnicalDataOaRecipientRepository {
         """, messageId, userId, reason, id, submissionId) != 1) throw conflict("所选人员的提交版本已变化");
   }
 
+  /** 新产品尚无提交记录，不能套用已提交产品的 RETURN_PENDING 状态。 */
+  public void recordAddition(long messageId, long actorId, String reason) {
+    if (jdbc.update("""
+        UPDATE lp_quote_tech_oa_recipient SET return_message_id=outbound_message_id,
+          return_requested_by=?,return_reason=?,row_version=row_version+1,updated_at=NOW(3)
+        WHERE outbound_message_id=? AND active_flag=0 AND todo_status='WAITING'
+          AND dispatch_status='QUEUED' AND latest_submission_id IS NULL
+        """, actorId, reason, messageId) != 1) throw conflict("追加补录产品的办理人已变化");
+  }
+
+  public boolean includesNewProduct(Recipient person) {
+    if (person.returnMessageId() == null || !"OPEN".equals(person.todoStatus())
+        || person.latestSubmissionId() == null) return false;
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS(SELECT 1 FROM lp_oa_integration_message old
+          JOIN lp_oa_integration_message added ON added.technical_batch_id=old.technical_batch_id
+          JOIN lp_quote_tech_oa_recipient r ON r.outbound_message_id=added.id
+          WHERE old.id=? AND added.interface_type='TECH_RETURN' AND r.assignee_user_id=?
+            AND r.active_flag=1 AND r.todo_status='OPEN' AND r.latest_submission_id IS NULL)
+        """, Boolean.class, person.returnMessageId(), person.userId()));
+  }
+
   public void revisionScope(long id, List<String> modules) {
     if (modules == null || modules.isEmpty()) throw conflict("退回板块不能为空");
     jdbc.update("UPDATE lp_quote_tech_oa_recipient SET revision_module_types_json=? WHERE id=? AND active_flag=1",
@@ -224,7 +256,8 @@ public class TechnicalDataOaRecipientRepository {
         """, Boolean.class, taskId));
     boolean open = current.stream().anyMatch(row -> "OPEN".equals(row.todoStatus()));
     boolean prepared = current.stream().anyMatch(row -> "PREPARED".equals(row.todoStatus()));
-    boolean returned = current.stream().anyMatch(row -> "OPEN".equals(row.todoStatus()) && row.returnReason() != null);
+    boolean returned = current.stream().anyMatch(row -> "OPEN".equals(row.todoStatus())
+        && row.returnReason() != null && row.latestSubmissionId() != null);
     boolean returning = current.stream().anyMatch(row -> "RETURN_PENDING".equals(row.todoStatus()));
     String status = returning ? "RETURN_PENDING" : returned ? "PARTIALLY_RETURNED" : open ? "IN_PROGRESS"
         : prepared ? "PREPARED" : additional ? "PENDING" : "SUBMITTED";

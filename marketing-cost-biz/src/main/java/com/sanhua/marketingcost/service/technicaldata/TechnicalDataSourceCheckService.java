@@ -77,11 +77,24 @@ public class TechnicalDataSourceCheckService {
 
   private TechnicalDataSourceFact checkPrice(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
       Map<String, Object> evidence, boolean technicalPreview, String prepareNo, String sourceRevision) {
-    if (workspace == null || workspace.getCurrentBomBuildBatchId() == null) {
-      return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.UNCONFIRMED,
-          "PRICE_BOM_NOT_READY", "先确定本产品实际 BOM 及计价物料，再检查价格", null);
-    }
     try {
+      var direct = priceRequirements == null ? null : priceRequirements.compressorPrice(context, null);
+      if (direct != null) {
+        var row = direct.items().getFirst();
+        evidence.put("PRICE", direct);
+        var availability = switch (row.status()) {
+          case "MISSING" -> TechnicalDataAvailability.MISSING;
+          case "AVAILABLE" -> TechnicalDataAvailability.AVAILABLE;
+          case "WAIT_FINANCE_RATIO" -> TechnicalDataAvailability.UNCONFIRMED;
+          default -> TechnicalDataAvailability.ERROR;
+        };
+        return fact(context, TechnicalDataModuleType.PRICE, availability,
+            "OEM_COMPRESSOR_PRICE_" + row.status(), row.message(), direct.fingerprint());
+      }
+      if (workspace == null || workspace.getCurrentBomBuildBatchId() == null) {
+        return fact(context, TechnicalDataModuleType.PRICE, TechnicalDataAvailability.UNCONFIRMED,
+            "PRICE_BOM_NOT_READY", "先确定本产品实际 BOM 及计价物料，再检查价格", null);
+      }
       var request = new PricePrepareGenerateRequest();
       request.setOaNo(context.oaNo());
       request.setOaFormItemId(context.oaFormItemId());

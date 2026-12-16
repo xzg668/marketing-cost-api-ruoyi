@@ -15,7 +15,15 @@ public record MonthlyPriceFamilyKey(
     TaxBasis taxBasis,
     String requestedSupplierCode,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
-    boolean specificationOnly) implements Comparable<MonthlyPriceFamilyKey> {
+    boolean specificationOnly,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    Long confirmedPackageItemId) implements Comparable<MonthlyPriceFamilyKey> {
+
+  public MonthlyPriceFamilyKey(YearMonth month,String businessUnitType,String materialCode,
+      String specification,String unit,String currency,TaxBasis taxBasis,String requestedSupplierCode,
+      boolean specificationOnly) {
+    this(month,businessUnitType,materialCode,specification,unit,currency,taxBasis,requestedSupplierCode,specificationOnly,null);
+  }
 
   public MonthlyPriceFamilyKey(YearMonth month,String businessUnitType,String materialCode,
       String specification,String unit,String currency,TaxBasis taxBasis,String requestedSupplierCode) {
@@ -43,9 +51,16 @@ public record MonthlyPriceFamilyKey(
     }
     Objects.requireNonNull(taxBasis, "Tax basis is required");
     requestedSupplierCode = bounded(optional(requestedSupplierCode), "Requested supplier code", 64);
+    if (confirmedPackageItemId != null && (confirmedPackageItemId <= 0 || specificationOnly
+        || requestedSupplierCode != null || taxBasis != TaxBasis.EXCLUDED || !"CNY".equals(currency)))
+      throw new IllegalArgumentException("包装手填价必须来自已确认的包装明细，按不含税人民币计价");
   }
 
   public String canonical() {
+    // An approved line can be adopted without competing with any public monthly price.
+    if (confirmedPackageItemId != null)
+      return MonthlyPriceCanonical.fields("APPROVED_PACKAGE_ITEM_V1", month.toString(), businessUnitType,
+          materialCode, specification, unit, currency, taxBasis.name(), confirmedPackageItemId.toString());
     return MonthlyPriceCanonical.fields(specificationOnly ? "MONTHLY_PRICE_SPECIFICATION_FAMILY_V1" : "MONTHLY_PRICE_FAMILY_V1", month.toString(),
         businessUnitType, materialCode, specification, unit, currency, taxBasis.name(),
         requestedSupplierCode);

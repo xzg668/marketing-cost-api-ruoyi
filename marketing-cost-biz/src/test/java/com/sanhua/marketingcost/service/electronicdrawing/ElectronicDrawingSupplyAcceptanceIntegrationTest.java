@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.integration.oa.OaWorkflowNotification;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationHandler.Scope;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataGapStatusQuery;
 import java.util.List;
 import java.util.Map;
@@ -59,9 +60,10 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     jdbc = new JdbcTemplate(new DriverManagerDataSource(db.getJdbcUrl(),db.getUsername(),db.getPassword()));
     schema.forEach(table -> jdbc.execute("CREATE TABLE " + table));
     approval = new ElectronicDrawingSupplyAcceptance(jdbc,codec, unit -> MONTH);
-    gaps = new TechnicalDataGapStatusQuery(jdbc,json);
+    var modules = mock(TechnicalModuleAcceptance.class);
+    gaps = new TechnicalDataGapStatusQuery(jdbc,json,modules);
     ReflectionTestUtils.setField(gaps,"supplyAcceptance",approval);
-    costing = new QuoteCostingSubmissionService(jdbc,mock(TechnicalDataOaWorkflowRepository.class),codec,approval);
+    costing = new QuoteCostingSubmissionService(jdbc,mock(TechnicalDataOaWorkflowRepository.class),codec,approval,modules);
   }
   @AfterAll static void stop() { db.stop(); }
   @BeforeEach void fixture() {

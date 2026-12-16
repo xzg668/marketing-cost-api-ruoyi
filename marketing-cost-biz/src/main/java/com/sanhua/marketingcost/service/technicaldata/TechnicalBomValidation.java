@@ -72,11 +72,13 @@ public class TechnicalBomValidation {
     for (int index = 0; index < rows.size(); index++) {
       var row = rows.get(index); var master = resolved.get(row.hierarchy());
       if (master == null || !cumulative.containsKey(row.hierarchy())) continue;
-      if (Set.of("制造件", "委外加工件").contains(row.attribute()) && !parents.contains(row.hierarchy())
-          && cumulative.get(row.hierarchy()).signum() > 0)
+      boolean missing = TechnicalBomSubtree.needsMaterial(row.attribute(), master.getMainCategoryName())
+          && !parents.contains(row.hierarchy()) && cumulative.get(row.hierarchy()).signum() > 0;
+      if (missing && !referenceMode)
         issues.add(new TechnicalBomRows.Issue(row.lineNo(), "层级编号", row.attribute() + "缺少下级材料，请在本BOM中补全实际材料关系"));
       nodes.add(new TechnicalBomContent.Node(row, master.getMaterialCode(), master.getMainCategoryCode(), master.getMainCategoryName(),
-          master.getCostElement(), master.getUnit(), normalizedByHierarchy.get(row.hierarchy()).quantity(), cumulative.get(row.hierarchy()), reference.get(row.hierarchy())));
+          master.getCostElement(), master.getUnit(), normalizedByHierarchy.get(row.hierarchy()).quantity(), cumulative.get(row.hierarchy()),
+          reference.get(row.hierarchy()), missing ? TechnicalBomContent.Pending.raw() : null, null));
     }
     return new Result(nodes, issues);
   }

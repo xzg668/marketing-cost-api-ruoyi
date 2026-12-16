@@ -124,6 +124,87 @@ class OaQuotationRequestMapperTest {
     }
   }
 
+  static ObjectNode srNewDetailPush(int fixture) throws Exception {
+    var source = sample(fixture);
+    var row = (ObjectNode) source.at("/detailData/0");
+    row.put("tableKey", "新品明细表").put("rowId", "000000000000000017").put("rowIndex", "1");
+    row.remove("fields");
+    row.putObject("xpmxb").put("cpmc", "测试产品").put("lh", "/").put("khmc", "DRAW-01")
+        .put("shxh", "SR-MODEL").put("yjnylwz", "2.000");
+    return source;
+  }
+
+  @Test
+  void srNewAndDerivedProductsAcceptTheNewProductDetailObjectWithoutChangingTheOriginal()
+      throws Exception {
+    for (int fixture : new int[] {5, 6}) {
+      var source = srNewDetailPush(fixture);
+      source.withObject("/mainData").remove("sftghwshxs");
+      var before = source.deepCopy();
+      var mapped = mapper.map(source, PEER);
+      var item = mapped.quote().request().getItems().getFirst();
+
+      assertThat(item.getBusinessType()).isEqualTo(fixture == 5 ? "新品" : "衍生品");
+      assertThat(item.getMaterialNo()).isNull();
+      assertThat(item.getSunlModel()).isEqualTo("SR-MODEL");
+      assertThat(item.getCustomerDrawing()).isEqualTo("DRAW-01");
+      assertThat(item.getAnnualVolume()).isEqualTo("2.000");
+      assertThat(item.getSupportQty()).isNull();
+      assertThat(item.getExtraFields()).anySatisfy(field -> {
+        assertThat(field.getFieldCode()).isEqualTo("yjnylwz");
+        assertThat(field.getSourceFieldPath()).isEqualTo("detailData[0].xpmxb.yjnylwz");
+      });
+      assertThat(mapped.lines().getFirst().tableKey()).isEqualTo("新品明细表");
+      assertThat(mapped.lines().getFirst().rowId()).isEqualTo("000000000000000017");
+      assertThat(mapped.quote().request().getHeader().getOverseasSalesMode()).isNull();
+      assertThat(mapped.issues()).extracting(OaQuotationResponse.InputIssue::field)
+          .containsExactly("mainData.sftghwshxs");
+      assertThat(source).isEqualTo(before);
+    }
+  }
+
+  @Test
+  void srNewDetailAliasesAreIndependentAndNeverSilentlyChooseBetweenConflictingRows()
+      throws Exception {
+    for (int fixture : new int[] {5, 6}) {
+      var source = srNewDetailPush(fixture);
+      var row = (ObjectNode) source.at("/detailData/0");
+      String identity = mapper.map(source, PEER).lines().getFirst().externalLineId();
+      row.put("tableKey", "明细表2").putNull("fields");
+      assertThat(mapper.map(source, PEER).lines().getFirst().externalLineId()).isEqualTo(identity);
+      row.put("tableKey", "新品明细表").set("fields", row.remove("xpmxb"));
+      assertThat(mapper.map(source, PEER).lines().getFirst().externalLineId()).isEqualTo(identity);
+      row.set("xpmxb", row.get("fields").deepCopy());
+      assertThat(mapper.map(source, PEER).quote().request().getItems()).hasSize(1);
+      row.withObject("/xpmxb").put("shxh", "OTHER");
+      assertThatThrownBy(() -> mapper.map(source, PEER)).hasMessageContaining("fields与xpmxb内容不一致");
+
+      row.remove("fields");
+      row.withObject("/xpmxb").put("yjnylwz", "bad");
+      assertThatThrownBy(() -> mapper.map(source, PEER))
+          .isInstanceOfSatisfying(OaQuotationValidationException.class,
+              e -> assertThat(e.errors().getFirst().field()).isEqualTo("detailData[0].xpmxb.yjnylwz"));
+    }
+  }
+
+  @Test
+  void srDetailAliasesCannotCrossBusinessTypesOrCommercialTemplates() throws Exception {
+    for (int fixture = 1; fixture <= 6; fixture++) {
+      var source = sample(fixture);
+      var row = (ObjectNode) source.at("/detailData/0");
+      String wrongKey = fixture < 5 ? "xpmxb" : "plpmxb";
+      row.set(wrongKey, row.get("fields").deepCopy());
+      assertThatThrownBy(() -> mapper.map(source, PEER))
+          .isInstanceOfSatisfying(OaQuotationValidationException.class,
+              e -> assertThat(e.errors().getFirst().field()).isEqualTo("detailData[0]." + wrongKey));
+      row.remove(wrongKey);
+      row.put("tableKey", fixture < 5 ? "新品明细表" : "批量品明细表");
+      assertThatThrownBy(() -> mapper.map(source, PEER))
+          .isInstanceOfSatisfying(OaQuotationValidationException.class,
+              e -> assertThat(e.errors().getFirst().field()).isEqualTo("detailData[0].tableKey"));
+    }
+  }
+
   static ObjectNode srBatchPush() throws Exception {
     var source = sample(4);
     var main = (ObjectNode) source.path("mainData");

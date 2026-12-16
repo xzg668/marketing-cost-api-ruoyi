@@ -284,6 +284,11 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("未知字段");
     when(u9.read(org.mockito.ArgumentMatchers.any())).thenReturn(
         com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult.available("U9","V1","B1",2));
+    // 分派按 U9 料品档案检查产品属性。无缺项产品也需要同组织的有效公共资料。
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,organization_code,product_attr,unit,active_flag,import_batch_id,source_type)
+        SELECT material_no,'COMMERCIAL','标准品','只',1,material_no,'EXCEL' FROM oa_form_item WHERE id=?
+        """, ids.getFirst());
     // U9 alone does not imply an effective salary. Supply the actual public source
     // required by the current rule before asserting that this product has no gaps.
     jdbc.update("""
@@ -321,6 +326,85 @@ class TechnicalDataTaskApplicationIntegrationTest extends OriginalPricingIntegra
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_task WHERE oa_form_item_id IN (?,?)",
         Integer.class, ids.get(0),ids.get(1))).isZero();
   }
+  private TechnicalDataTaskPublishRequest split(List<Long> ids) {
+    var command = request(ids, 101L);
+    command.setAssigneeUserId(null);
+    command.setAssigneeUserIds(List.of(101L, 102L));
+    command.setProductAssignees(ids.stream().collect(java.util.stream.Collectors.toMap(
+        id -> id, id -> ids.indexOf(id) < 3 ? 101L : 102L)));
+    return command;
+  }
+
+  @Test void fiveProductsGoToTwoNamedOwnersInOneDispatchAndReplayCannotChangeAllocation() {
+    var ids = products(5);
+    var request = split(ids);
+    var result = service.publish(request, ADMIN);
+    assertThat(result.items()).hasSize(5).allSatisfy(item -> {
+      long owner = request.getProductAssignees().get(item.oaFormItemId());
+      assertThat(item.task().assigneeUserId()).isEqualTo(owner);
+      assertThat(item.task().products().getFirst().modules()).filteredOn(module -> module.required())
+          .isNotEmpty().allSatisfy(module -> assertThat(module.assigneeUserId()).isEqualTo(owner));
+      assertThat(jdbc.queryForList("SELECT assignee_user_id FROM lp_quote_tech_oa_recipient WHERE task_id=? AND active_flag=1",
+          Long.class, item.task().id())).containsExactly(owner);
+    });
+    assertThat(service.publish(request, ADMIN).batchId()).isEqualTo(result.batchId());
+    request.getProductAssignees().put(ids.get(1), 102L);
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("不能更换");
+    org.mockito.Mockito.verify(oa).submit(org.mockito.ArgumentMatchers.argThat(body ->
+        body.at("/formData/dataDetails/0/dataKey").asText().equals("jsy")
+        && body.at("/formData/dataDetails/0/dataOptions").size() == 2
+        && body.at("/formData/dataDetails/0/dataOptions/0/optionId").asText().equals("TEST101")
+        && body.at("/formData/dataDetails/0/dataOptions/1/optionId").asText().equals("TEST102")
+        && body.path("remark").asText().contains("/collaboration/technical-data/forms/")));
+  }
+
+  @Test void secondExplicitDispatchUsesTheActualOaReplyAndPreservesTheFirstProduct() {
+    var ids = products(2);
+    var first = request(List.of(ids.getFirst()), 101L);
+    var other = request(List.of(ids.getLast()), 102L);
+    var batch = service.publish(first, ADMIN);
+    assertThat(service.publish(first, ADMIN).batchId()).isEqualTo(batch.batchId());
+    org.mockito.Mockito.doReturn(new com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowResult("test",
+        com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowResult.Status.REJECTED, 200, "1200504",
+        "无流程提交权限，请检查核算员是否已经操作", null, null, 1)).when(oa).submit(org.mockito.ArgumentMatchers.any());
+    var rejected = service.publish(other, ADMIN);
+    assertThat(rejected.oaResult().errorCode()).isEqualTo("1200504");
+    assertThat(rejected.items().getFirst().task().taskStatus()).isEqualTo("UNASSIGNED");
+    assertThat(service.detail(batch.items().getFirst().task().id(), ADMIN).assigneeUserId()).isEqualTo(101L);
+    assertThat(service.publish(other, ADMIN).batchId()).isEqualTo(rejected.batchId());
+    org.mockito.Mockito.verify(oa, org.mockito.Mockito.times(2)).submit(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test void partialOrAmbiguousProductAssignmentsFailBeforeSendingOrCreatingAnyTask() {
+    var ids = products(5);
+    var request = split(ids);
+    var owners = request.getProductAssignees();
+    owners.remove(ids.getLast());
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("产品");
+    owners.put(123456789L, 102L);
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("产品");
+    owners.remove(123456789L);
+    owners.put(ids.getLast(), 103L);
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("技术员");
+    owners.put(ids.getLast(), 102L);
+    request.setAssigneeUserIds(List.of(101L, 102L, 103L));
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("技术员");
+    request.setAssigneeUserIds(List.of(101L, 102L, 102L));
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("技术员");
+    request.setAssigneeUserIds(List.of(101L, 102L));
+    request.setAssigneeUserId(101L);
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("分工");
+    request.setAssigneeUserId(null);
+    request.setModuleAssignees(Map.of("PROFILE", 102L));
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("分工");
+    request.setModuleAssignees(null);
+    when(users.findPermissionsByUserId(102L)).thenReturn(Set.of());
+    assertThatThrownBy(() -> service.publish(request, ADMIN)).hasMessageContaining("办理权限");
+    verifyNoInteractions(oa);
+    for (var id : ids) assertThat(jdbc.queryForObject(
+        "SELECT COUNT(*) FROM lp_quote_tech_task WHERE oa_form_item_id=?", Integer.class, id)).isZero();
+  }
+
   @Test void sameDispatchRequestIsReplayedWithoutCallingOaAgain() {
     var ids=products(2);var command=request(ids,101L);
     var first=service.publish(command,ADMIN);var replay=service.publish(command,ADMIN);

@@ -16,10 +16,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** 检查本人当前BOM的价格需求，只更新原技术模块，不生成正式核算BOM或采用月价。 */
 @Service
 public class TechnicalDataBomPriceCheck {
+  private final TechnicalDataReadPolicy packageAccess;
   private static final Logger log = LoggerFactory.getLogger(TechnicalDataBomPriceCheck.class);
   private static final Set<String> INPUTS = Set.of("MANUFACTURING", "PACKAGE", "SOLDER", "PRICE");
   private final QuoteTechnicalDataRepository repository;
   private final QuoteTechModuleMapper modules;
+  private final TechnicalDataGalleryReturnMaterials materialGaps;
   private final TechnicalDataPriceEditor editor;
   private final TechnicalDataPriceRequirements requirements;
   private final TechnicalDataPriceApplicationService prices;
@@ -33,7 +35,10 @@ public class TechnicalDataBomPriceCheck {
   public TechnicalDataBomPriceCheck(QuoteTechnicalDataRepository repository, QuoteTechModuleMapper modules,
       TechnicalDataPriceEditor editor, TechnicalDataPriceRequirements requirements,
       TechnicalDataPriceApplicationService prices, TechnicalDataVersionContentCodec content,
-      TechnicalDataOaRecipientRepository recipients, PlatformTransactionManager manager, com.fasterxml.jackson.databind.ObjectMapper json) {
+      TechnicalDataOaRecipientRepository recipients, PlatformTransactionManager manager, com.fasterxml.jackson.databind.ObjectMapper json,
+      TechnicalDataGalleryReturnMaterials materialGaps, TechnicalDataReadPolicy packageAccess) {
+    this.packageAccess = packageAccess;
+    this.materialGaps = materialGaps;
     this.json = json;
     this.repository = repository; this.modules = modules; this.editor = editor; this.requirements = requirements;
     this.prices = prices; this.content = content; this.recipients = recipients;
@@ -41,10 +46,26 @@ public class TechnicalDataBomPriceCheck {
   }
 
   public void afterSaved(Long productId, TechnicalDataActor actor) {
+    refresh(productId,actor,false);
+  }
+
+  public void afterAuxiliarySaved(Long productId, TechnicalDataActor actor) {
+    refresh(productId,actor,true);
+  }
+
+  private void refresh(Long productId, TechnicalDataActor actor, boolean completeBomOnly) {
     try {
       var ready = transaction.execute(status -> {
-        scope(productId, actor);
-        return repository.lockModules(productId).stream().filter(row -> "MANUFACTURING".equals(row.getModuleType()))
+        if (completeBomOnly && !TechnicalBomPriceReadiness.active(modules.selectByProductId(productId))) return false;
+        var scope = scope(productId, actor);
+        var current = repository.lockModules(productId);
+        if (completeBomOnly && !TechnicalBomPriceReadiness.active(current)) return false;
+        if (TechnicalBomPriceReadiness.active(current)) {
+          if (!scope.financialAdjustment()) materialGaps.reconcileOpenDraft(scope.task().getId(), actor);
+          return true;
+        }
+        if (returnedPriceNeedsCheck(current, scope.price(), actor.canEditModule(scope.task(), scope.price()))) return true;
+        return current.stream().filter(row -> "MANUFACTURING".equals(row.getModuleType()))
             .allMatch(row -> !Integer.valueOf(1).equals(row.getRequiredFlag()) || "READY".equals(row.getModuleStatus()));
       });
       if (Boolean.TRUE.equals(ready)) check(productId, actor);
@@ -54,16 +75,52 @@ public class TechnicalDataBomPriceCheck {
     }
   }
 
+  /** 每次保存用料都按本次内容取价。第一次查过或之前无需补价，不能代替这次检查。 */
+  static boolean returnedPriceNeedsCheck(List<QuoteTechModule> modules, QuoteTechModule price, boolean editable) {
+    if (Integer.valueOf(1).equals(price.getRequiredFlag()) && !editable) return false;
+    if (!Set.of("NOT_REQUIRED", "PENDING", "EDITING", "READY", "RETURNED").contains(price.getModuleStatus())) return false;
+    boolean changed = false;
+    for (var input : modules) {
+      if (!Integer.valueOf(1).equals(input.getRequiredFlag())
+          || !Set.of("DRAWING_BOM", "MANUFACTURING", "PACKAGE", "SOLDER").contains(input.getModuleType())) continue;
+      if (input.getCurrentVersionId() == null
+          || !Set.of("READY", "RETURNED", "FROZEN", "SUBMITTED", "APPROVED").contains(input.getModuleStatus())) return false;
+      if ("READY".equals(input.getModuleStatus())) changed = true;
+    }
+    return changed;
+  }
+
   public Result check(Long productId, TechnicalDataActor actor) {
     // 先验证权限；异常处理不能把越权访问变为状态写入。
     transaction.executeWithoutResult(status -> scope(productId, actor));
     try {
       return transaction.execute(status -> {
         var scope = scope(productId, actor);
-        var checked = editor.get(productId, null, actor).requirements();
+        var current = repository.lockModules(productId);
+        String waiting = TechnicalBomPriceReadiness.waiting(current);
+        // 图库允许逐件保存。没有已分派的价格需求时，先等制造件补齐，避免把暂缺的分支写成价格查询失败。
+        boolean partialDrawing = waiting == null && !TechnicalBomPriceReadiness.active(current)
+            && !Integer.valueOf(1).equals(scope.price().getRequiredFlag())
+            && current.stream().anyMatch(row -> "MANUFACTURING".equals(row.getModuleType())
+                && "MANUFACTURING_RAW_MISSING".equals(row.getRequirementReasonCode())
+                && Integer.valueOf(1).equals(row.getRequiredFlag()) && "EDITING".equals(row.getModuleStatus()));
+        if (partialDrawing) waiting = "请在「BOM补录」补齐待补用料并保存，系统会自动检查价格";
+        if (waiting != null) {
+          var price = scope.price();
+          var pending = new TechnicalDataModuleRequirement("PRICE",false,
+              partialDrawing ? "PRICE_BOM_NOT_READY" : TechnicalBomPriceReadiness.WAITING,
+              waiting,TechnicalDataAvailability.UNCONFIRMED,null,LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE));
+          if (modules.refreshRequirement(price.getId(),price.getRowVersion(),pending,"PENDING") != 1)
+            throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "价格资料已变化，请刷新后重试");
+          return new Result(false, 0, 0, List.of(waiting));
+        }
+        // 财务只改包装。按已保存的价格需求和包装行重新核对，不打开其他办理人的私有编辑页。
+        var checked = scope.financialAdjustment()
+            ? requirements.check(scope.task(), scope.product())
+            : editor.get(productId, null, actor).requirements();
         var result = update(scope, checked, actor);
         // 已由同单其他产品填写的价格只保存引用，技术员无需再填一次。
-        prices.prepareSharedReference(scope.task().getId(), actor);
+        if (!scope.financialAdjustment()) prices.prepareSharedReference(scope.task().getId(), actor);
         return result;
       });
     } catch (TechnicalDataTaskException exception) {
@@ -89,14 +146,15 @@ public class TechnicalDataBomPriceCheck {
     var product = repository.lockProduct(id).orElseThrow();
     var all = repository.lockModules(id);
     var price = all.stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow();
+    var adjustment = all.stream().filter(row -> packageAccess.canAdjustPackage(actor, row)).findFirst().orElse(null);
     if (actor == null || !Integer.valueOf(1).equals(product.getActiveFlag())
-        || all.stream().noneMatch(row -> (INPUTS.contains(row.getModuleType())
-            || "DRAWING_BOM".equals(row.getModuleType()) && Set.of("TECH_REFERENCE", "TECH_UPLOAD").contains(Objects.toString(row.getReferenceSourceType(), "")))
+        || adjustment == null && all.stream().noneMatch(row -> (INPUTS.contains(row.getModuleType())
+            || ("DRAWING_BOM".equals(row.getModuleType()) || "AUXILIARY".equals(row.getModuleType())) && TechnicalBomPriceReadiness.active(all))
             && actor.canEditModule(task, row)))
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, "只能检查本人正在补录的产品");
     if (!Set.of("PENDING", "NOT_REQUIRED", "EDITING", "READY", "RETURNED").contains(price.getModuleStatus()))
       throw invalid("价格资料已提交，不能改变本次审批范围");
-    return new Scope(task, product, price);
+    return new Scope(task, product, price, adjustment);
   }
 
   private Result update(Scope scope, TechnicalDataPriceRequirementsResponse checked, TechnicalDataActor actor) {
@@ -109,7 +167,9 @@ public class TechnicalDataBomPriceCheck {
     var filled = new HashSet<String>();
     if (draft != null && draft.items() != null) {
       for (var item : draft.items()) {
-        if (TechnicalDataPriceRules.validate(item).isEmpty()) filled.add(item.itemKey());
+        if (TechnicalDataPriceRules.validate(item).isEmpty()
+            && ("FIXED".equals(item.entryMode()) || entries.stream().noneMatch(row ->
+                row.fixedOnly() && row.itemKey().equals(item.itemKey())))) filled.add(item.itemKey());
       }
     }
     int missing = (int) entries.stream().filter(row -> !filled.contains(row.itemKey())).count();
@@ -119,10 +179,21 @@ public class TechnicalDataBomPriceCheck {
     // 已有价格负责人继续办理；不会被保存制造件的其他人员抢走。
     Long user = otherOwner ? price.getAssigneeUserId() : actor.admin() ? scope.task().getAssigneeUserId() : actor.userId();
     String name = otherOwner ? price.getAssigneeName() : actor.admin() ? scope.task().getAssigneeName() : actor.name();
+    if (!otherOwner && scope.financialAdjustment()) {
+      user = scope.adjustment().getAssigneeUserId();
+      name = scope.adjustment().getAssigneeName();
+    }
     if (actor.admin() && user == null && !actor.canFillUnassigned(scope.task()))
       throw invalid("价格缺口尚无明确办理人，请先分派价格板块");
-    if (!otherOwner && scope.task().getOaAssignmentVersion() != null && scope.task().getOaAssignmentVersion() > 0)
+    // 财务补齐或清空包装价后，同步原办理人尚未提交的补价待办，避免保留已消失的缺价。
+    if ((!otherOwner || scope.financialAdjustment()) && scope.task().getOaAssignmentVersion() != null
+        && scope.task().getOaAssignmentVersion() > 0)
       recipients.manufacturingPriceScope(scope.task().getId(), user, required);
+    // 仅在本次补充提交时记录管理员，检查价格不应占用未分派的空板块。
+    if (!otherOwner && actor.canCompleteAdminSupplement(scope.task())) {
+      user = null;
+      name = null;
+    }
     String availability = required ? "MISSING" : failed ? "ERROR" : "AVAILABLE";
     String reason = failed ? "TECHNICAL_BOM_PRICE_FAILED" : shared && missing == 0 && !assigned
         ? "TECHNICAL_BOM_PRICE_SHARED" : "TECHNICAL_BOM_PRICE_CHECKED";
@@ -156,7 +227,9 @@ public class TechnicalDataBomPriceCheck {
     return content.prices(version);
   }
 
-  private record Scope(QuoteTechTask task, QuoteTechProduct product, QuoteTechModule price) {}
+  private record Scope(QuoteTechTask task, QuoteTechProduct product, QuoteTechModule price, QuoteTechModule adjustment) {
+    boolean financialAdjustment() { return adjustment != null; }
+  }
   private static TechnicalDataTaskException invalid(String text) {
     return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, text);
   }

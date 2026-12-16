@@ -96,7 +96,7 @@ public class TechnicalDataManufacturingReuseQuery {
   private boolean matches(Node node, RawMaterial raw) {
     if (node.state() != State.MISSING_RAW || !Objects.equals(node.parentMaterialNo(), raw.parentMaterialNo())
         || raw.evidence() == null || !Objects.equals(trim(node.drawingNo()), trim(raw.evidence().parentDrawingNo()))) return false;
-    if ("SPEC".equals(raw.evidence().materialBasis()) && !raw.rawMaterialNo().equals(trim(node.specification()))) return false;
+    if (TechnicalDataManufacturingRules.drawingRawIssue(raw) != null) return false;
     try {
       return same(TechnicalDataManufacturingUnits.sourceWeightG(node.sourceNetWeight(), node.sourceNetWeightUnit()),
           TechnicalDataManufacturingRules.calculationInput(raw).netWeightG());

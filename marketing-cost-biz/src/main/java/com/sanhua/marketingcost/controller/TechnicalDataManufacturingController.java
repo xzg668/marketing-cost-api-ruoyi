@@ -35,12 +35,6 @@ public class TechnicalDataManufacturingController {
     return execute(() -> service.readQuote(itemId, accountingMonth, actors.current()));
   }
 
-  @GetMapping("/products/{productId}/manufacturing/material-scrap-options")
-  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
-  public CommonResult<?> materialScrapOptions(@PathVariable Long productId, @RequestParam Long sourceNodeId) {
-    return execute(() -> service.materialScrapOptions(productId, sourceNodeId, actors.current()));
-  }
-
   @PutMapping("/products/{productId}/manufacturing/scrap-gap")
   @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
   public CommonResult<?> reportScrapGap(@PathVariable Long productId,

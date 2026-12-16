@@ -78,7 +78,7 @@ class TechnicalDataRequirementRefreshServiceTest {
     assertThat(service.reconcile(168L,"2026-10","210",List.of(gap))).contains("新增", "原已提交资料保留");
     verify(mapper).refreshRequirement(8L,0,gap,"PENDING");
     verify(mapper,never()).refreshRequirement(eq(7L),anyInt(),any(),anyString());
-    verify(jdbc).update(contains("oa_edit_allowed=0"),eq(8L));
+    verify(jdbc).update(contains("oa_edit_allowed=?"), eq(0), eq(8L));
     var order = inOrder(jdbc, mapper);
     order.verify(jdbc).update(contains("task_status='PENDING'"), eq(6L));
     order.verify(mapper).refreshRequirement(8L,0,gap,"PENDING");

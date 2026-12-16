@@ -5,6 +5,8 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent
 import com.sanhua.marketingcost.entity.BomCostingRow;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -44,6 +46,11 @@ public class TechnicalManufacturingInputs {
   /** A partial drawing has request-local details until the complete tree can be composed. */
   public Map<String,Input> byParentPath(Long itemId,String month,Map<String,TechnicalDataCostingSources.Source> selected,
       java.util.List<QuoteBomSupplementDetail> previewDetails) {
+    return previewInputs(itemId, month, selected, previewDetails, Set.of());
+  }
+
+  Map<String,Input> previewInputs(Long itemId, String month, Map<String,TechnicalDataCostingSources.Source> selected,
+      java.util.List<QuoteBomSupplementDetail> previewDetails, Set<Long> deferredRawParents) {
     var full = selected.get("DRAWING_BOM");
     if (full != null && codec.technicalBom(full.version()) != null) return completeBom.read(full);
     var result = new LinkedHashMap<>(drawingInputs.read(selected.get("DRAWING_BOM")));
@@ -51,19 +58,30 @@ public class TechnicalManufacturingInputs {
     var source = selected.get("MANUFACTURING");
     if (source == null) return Map.copyOf(result);
     var content = codec.manufacturing(source.version());
+    if ("DRAFT".equals(source.version().getVersionStatus())) {
+      var issues = TechnicalDataManufacturingRules.drawingRawIssues(content);
+      if (!issues.isEmpty()) throw new IllegalArgumentException(issues.getFirst());
+    }
     var issues = TechnicalDataManufacturingRules.validate(content, source.product());
     if (!issues.isEmpty()) throw new IllegalArgumentException(String.join("；", issues));
     var rows = previewDetails != null ? previewDetails :
         details.selectList(
             Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
                 .eq(QuoteBomSupplementDetail::getSupplementVersionId, content.evidence().drawingSourceVersionId()));
-    result.putAll(byParentPath(content,source.version().getId(),rows));
+    result.putAll(previewInputs(content, source.version().getId(), rows,
+        previewDetails == null ? Set.of() : deferredRawParents));
     return Map.copyOf(result);
   }
 
   public Map<String,Input> byParentPath(
       com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing content,
       Long versionId,java.util.List<QuoteBomSupplementDetail> rows) {
+    return previewInputs(content, versionId, rows, Set.of());
+  }
+
+  Map<String,Input> previewInputs(
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing content,
+      Long versionId, java.util.List<QuoteBomSupplementDetail> rows, Set<Long> deferredRawParents) {
     var result=new LinkedHashMap<String,Input>();
     var submittedPaths = new java.util.HashSet<String>();
     for (var material : content.items()) {
@@ -75,6 +93,10 @@ public class TechnicalManufacturingInputs {
                               row.getSourceElectronicNodeId(), Long.valueOf(material.parentSourceNodeId()))
                           && Objects.equals(row.getMaterialCode(), material.parentMaterialNo()))
               .toList();
+      // 只暂缓本轮预览中被整支移除的原料。已出现的父件仍须唯一，且料号、用量及单位必须一致。
+      if (parents.isEmpty() && deferredRawParents.contains(Long.valueOf(material.parentSourceNodeId()))
+          && rows.stream().noneMatch(row -> Objects.equals(row.getSourceElectronicNodeId(), Long.valueOf(material.parentSourceNodeId()))))
+        continue;
       if (parents.size() != 1)
         throw new IllegalArgumentException("制造件补录找不到唯一图库节点：" + material.parentSourceNodeId());
       var parent = parents.getFirst();
@@ -109,16 +131,21 @@ public class TechnicalManufacturingInputs {
     }
     var raw = children.getFirst();
     if (!Objects.equals(raw.getUnit(), material.unit())
-        || raw.getQtyPerParent() == null
-        || raw.getQtyPerParent().compareTo(material.quantityPerParent()) != 0) {
+        || !matchesRawQuantity(raw, raw.getQtyPerParent(), material.quantityPerParent())) {
       throw new IllegalArgumentException("制造件原料单位或单件用量与已确认补录不一致，请核实受影响的制造件");
     }
     if (parent.getQtyPerTop() == null
-        || raw.getQtyPerTop() == null
-        || raw.getQtyPerTop().compareTo(parent.getQtyPerTop().multiply(raw.getQtyPerParent()))
-            != 0) {
+        || !matchesRawQuantity(raw, raw.getQtyPerTop(), parent.getQtyPerTop().multiply(material.quantityPerParent()))) {
       throw new IllegalArgumentException("制造件原料总用量与父件数量不一致，请重新检查 BOM");
     }
+  }
+
+  /** 补录保留原值。仅已入库的 TECH_RAW 明细按 DECIMAL(20,8) 分别存放单件和总量。 */
+  public static boolean matchesRawQuantity(QuoteBomSupplementDetail raw, BigDecimal actual, BigDecimal confirmed) {
+    if (actual == null || confirmed == null || actual.signum() <= 0) return false;
+    if (actual.compareTo(confirmed) == 0) return true;
+    return raw.getId() != null && "TECH_RAW".equals(raw.getNodeSourceType())
+        && actual.compareTo(confirmed.setScale(8, RoundingMode.HALF_UP)) == 0;
   }
 
   public Input forParent(BomCostingRow parent,TechnicalBomCalculationInput input) {
@@ -223,11 +250,11 @@ public class TechnicalManufacturingInputs {
               material.parentMaterialNo(),
               scrap.materialNo(),
               scrap.name(),
-              evidence.manualScrap() ? com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo()) : null,
-              input.drawingSupply() || evidence.manualScrap() ? grams.movePointLeft(3) : quantity,
-              input.drawingSupply() || evidence.manualScrap() ? "KG" : scrap.unit(),
+              input.usesDeclaredScrapPrice() ? com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo()) : null,
+              input.drawingSupply() || input.usesDeclaredScrapPrice() ? grams.movePointLeft(3) : quantity,
+              input.drawingSupply() || input.usesDeclaredScrapPrice() ? "KG" : scrap.unit(),
               "主制造",
-              (input.drawingSupply() || evidence.manualScrap() ? "TECH_SUPPLY:" : "TECH:") + input.versionId(),
+              (input.drawingSupply() || input.usesDeclaredScrapPrice() ? "TECH_SUPPLY:" : "TECH:") + input.versionId(),
               java.time.YearMonth.parse(month).atDay(1),
               null,
               businessUnit,
@@ -241,7 +268,16 @@ public class TechnicalManufacturingInputs {
         java.util.List.copyOf(values), publicResult.scrapRefs(), publicResult.warnings(),incompleteInputs);
   }
 
-  public record Input(Long versionId, String parentPath, RawMaterial material, boolean drawingSupply) {
+  public record Input(Long versionId, String parentPath, RawMaterial material, boolean drawingSupply,
+      boolean completeBomMaterial) {
+    public Input(Long versionId, String parentPath, RawMaterial material, boolean drawingSupply) {
+      this(versionId, parentPath, material, drawingSupply, false);
+    }
     public Input(Long versionId, String parentPath, RawMaterial material) { this(versionId,parentPath,material,false); }
+
+    /** 仅在公共废料价缺失时，用本位置已核实的回收关系匹配技术补价。 */
+    public boolean usesDeclaredScrapPrice() {
+      return completeBomMaterial || material.evidence().manualScrap();
+    }
   }
 }

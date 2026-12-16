@@ -164,6 +164,31 @@ class QuoteCostingWorkbenchServiceImplTest {
   }
 
   @Test
+  void returnedDrawingRecompositionDoesNotRecognizeOldRowsOrOverwriteThePreviousCost() {
+    when(oaFormMapper.selectOne(any())).thenReturn(form());
+    when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L, "FIN-001"));
+    when(quoteBomStatusMapper.selectOne(any())).thenReturn(status(SAMPLE_PERIOD_MONTH));
+    when(bomCostingRowMapper.selectQuoteCostingSnapshot("OA-001", 10L, "FIN-001", SAMPLE_PERIOD_MONTH))
+        .thenReturn(List.of(row(10L, "FIN-001", "OLD-MAT")));
+    when(bomCostingRowMapper.hasPendingDrawingRevision(10L, SAMPLE_PERIOD_MONTH)).thenReturn(true, false);
+    var previous = workspace("OLD-BUILD", "SUCCESS");
+    previous.setCurrentCostVersionId(1309L);
+    when(workspaceService.find(10L, SAMPLE_PERIOD_MONTH)).thenReturn(Optional.of(previous));
+
+    var pending = service.getWorkbench("OA-001", 10L);
+    assertThat(pending.getWorkflowStatus().getQuoteBomStatus()).isEqualTo("STALE");
+    assertThat(pending.getWorkflowStatus().getCurrentBlockedStep()).isEqualTo("QUOTE_BOM");
+    assertThat(pending.getCostingWorkspace().getCurrentCostVersionId()).isEqualTo(1309L);
+    assertThat(previous.getWorkspaceStatus()).isEqualTo("SUCCESS");
+    verifyNoInteractions(priceTypeRecognitionService, effectiveBomCostingService, costRunVersionInvalidationService);
+    verify(workspaceService, never()).update(any(), anyInt());
+
+    var published = service.getWorkbench("OA-001", 10L);
+    assertThat(published.getWorkflowStatus().getQuoteBomStatus()).isEqualTo("DONE");
+    verify(priceTypeRecognitionService).getRecognition("OA-001", 10L, SAMPLE_PERIOD_MONTH);
+  }
+
+  @Test
   void failedBomPreparationKeepsIdentityAndFailureInsteadOfRecognizingOldRows() {
     when(oaFormMapper.selectOne(any())).thenReturn(form());
     when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L, "FIN-001"));
@@ -237,7 +262,8 @@ class QuoteCostingWorkbenchServiceImplTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED",
+      "TECH_DATA_APPROVAL_REQUIRED"})
   void pendingTechnicalDataLeavesSavedCostIntactAndOpensTheCurrentWorkspace(String errorCode) {
     when(oaFormMapper.selectOne(any())).thenReturn(form());
     when(oaFormItemMapper.selectById(761L)).thenReturn(item(761L, "1108900030940"));

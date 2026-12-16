@@ -13,6 +13,7 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -27,9 +28,12 @@ public class TechnicalDataAuxiliaryController {
       "@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate',"
           + "'ingest:quote:cost-run:execute')";
   private final TechnicalDataAuxiliaryApplicationService applicationService;
+  private final TechnicalDataBomPriceCheck prices;
   private final TechnicalDataActorProvider actorProvider;
 
-  public TechnicalDataAuxiliaryController(TechnicalDataAuxiliaryApplicationService applicationService, TechnicalDataActorProvider actorProvider) {
+  public TechnicalDataAuxiliaryController(TechnicalDataAuxiliaryApplicationService applicationService, TechnicalDataActorProvider actorProvider,
+      TechnicalDataBomPriceCheck prices) {
+    this.prices = prices;
     this.applicationService = applicationService; this.actorProvider = actorProvider;
   }
 
@@ -77,7 +81,12 @@ public class TechnicalDataAuxiliaryController {
   @PreAuthorize(EDIT_PERMISSION)
   @PutMapping
   public CommonResult<TechnicalDataAuxiliaryResponse> save(@PathVariable Long productId, @RequestBody TechnicalDataAuxiliarySaveRequest request) {
-    return execute(() -> applicationService.save(productId, request, actorProvider.current()));
+    return execute(() -> {
+      var actor = actorProvider.current();
+      var response = applicationService.save(productId, request, actor);
+      prices.afterAuxiliarySaved(productId, actor);
+      return response;
+    });
   }
 
   private ResponseEntity<?> download(Supplier<TechnicalDataAttachmentStore.StoredFile> supplier) {

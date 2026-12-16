@@ -8,6 +8,8 @@ quote:
     request-timeout: ${DRAWING_PDF_REQUEST_TIMEOUT:5m}
 
 spring:
+  jackson:
+    time-zone: Asia/Shanghai
   application:
     name: sales-cost-worker
   main:

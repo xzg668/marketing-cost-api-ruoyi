@@ -51,6 +51,7 @@ class TechnicalDataPendingMonthIntegrationTest extends OriginalPricingIntegratio
     long item = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?", Long.class, form);
     var sources = new OrdinaryCostingTestSources(jdbc, hierarchy);
     sources.ordinarySources(oa, material, form, LocalDateTime.of(2026, 10, 1, 12, 0));
+    sources.existingAuxiliaryAndSolder(oa, java.time.YearMonth.of(2026,10));
     jdbc.update("UPDATE lp_material_master_raw SET main_category_code='12',bare_code=? WHERE material_code=?", oa + "-BARE", oa);
     jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,organization_code,import_batch_id,active_flag,main_category_code,shape_attr,unit) VALUES(?,?,'COMMERCIAL',?,1,'11','制造件','件')", oa + "-BARE", oa + "-BARE", oa);
     jdbc.update("UPDATE lp_quality_loss_rate SET bare_product_code=? WHERE bare_product_code=?", oa + "-BARE", oa);

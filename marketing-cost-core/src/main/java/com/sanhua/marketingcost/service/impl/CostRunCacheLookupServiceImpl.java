@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.entity.DepartmentFundRate;
 import com.sanhua.marketingcost.entity.ManufactureRate;
 import com.sanhua.marketingcost.entity.OtherExpenseRate;
 import com.sanhua.marketingcost.entity.ProductProperty;
+import com.sanhua.marketingcost.dto.CostRunFeeQuery;
 import com.sanhua.marketingcost.entity.ProductPropertyRule;
 import com.sanhua.marketingcost.entity.ThreeExpenseDimensionMapping;
 import com.sanhua.marketingcost.entity.ThreeExpenseRate;
@@ -190,6 +191,14 @@ public class CostRunCacheLookupServiceImpl implements CostRunCacheLookupService 
       property.setCoefficient(coefficient);
     }
     return property;
+  }
+
+  @Override
+  public List<CostRunFeeQuery.PropertyFacts> readPropertyFacts(List<CostRunFeeQuery.PropertyContext> queries) {
+    if (queries.isEmpty()) return List.of();
+    var rows = productPropertyMapper.selectPropertyFacts(queries);
+    if (rows.size() != queries.size()) throw new IllegalStateException("报价产品的年用量单位或特殊型号配置不唯一");
+    return rows;
   }
 
   @Override

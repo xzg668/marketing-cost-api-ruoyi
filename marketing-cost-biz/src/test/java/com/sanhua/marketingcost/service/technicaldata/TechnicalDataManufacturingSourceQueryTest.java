@@ -5,6 +5,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.ManufacturingEvidence;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
@@ -224,6 +227,46 @@ class TechnicalDataManufacturingSourceQueryTest {
     assertThat(result.nodes().getFirst().sourceNetWeight()).isEqualByComparingTo("0.010");
     assertThat(result.nodes().getFirst().sourceNetWeightUnit()).isEqualTo("kg");
     verify(materials, times(1)).selectByLatestBatchAndCodes(any(), any(), eq("COMMERCIAL"));
+  }
+
+  @Test void editingOwnTechnicalBranchesKeepsDuplicatePositionsSeparateAndLeavesTheAdoptedTreeIntact() {
+    version.setVersionStatus("APPROVED"); version.setQuoteProductCode("TOP"); version.setCompositionFingerprint("saved");
+    var left = node(10, "M", null); left.setCorrectedFromSourceNodeId(1L);
+    var right = node(20, "M", null); right.setCorrectedFromSourceNodeId(2L);
+    when(sources.findByVersionId(31L)).thenReturn(List.of(left, right, node(30, "M", null)));
+    var first = saved(2, "CU", "M", "/TOP/ED:1/TECH:15:RAW:1/", "采购件", 10L, "TECH_RAW");
+    var second = saved(2, "CU", "M", "/TOP/ED:2/TECH:15:RAW:2/", "采购件", 20L, "TECH_RAW");
+    when(details.selectList(any())).thenReturn(List.of(
+        saved(0, "TOP", null, "/TOP/", null, null, "E_DRAWING"),
+        saved(1, "M", "TOP", "/TOP/ED:1/", "制造件", 10L, "E_DRAWING"), first,
+        saved(1, "M", "TOP", "/TOP/ED:2/", "制造件", 20L, "E_DRAWING"), second,
+        saved(1, "M", "TOP", "/TOP/ED:3/", "制造件", 30L, "E_DRAWING"),
+        saved(2, "CU", "M", "/TOP/ED:3/U9:3/", "采购件", 30L, "U9_EXPANDED")));
+    var original = new Manufacturing(List.of(raw(2, "2.02"), raw(1, "1.01")),
+        new ManufacturingEvidence(11L, "2026-09", 28L, "before", null));
+    assertThat(query.inspect(context).hasMissing()).isFalse();
+    var edit = query.forEdit(context, 15L, original);
+    assertThat(edit.source().nodes()).extracting(n -> n.state().name())
+        .containsExactly("MISSING_RAW", "MISSING_RAW", "U9_READY");
+    assertThat(edit.saved().items()).extracting(RawMaterial::parentSourceNodeId).containsExactly("20", "10");
+    assertThat(edit.saved().items()).extracting(RawMaterial::grossWeightKg)
+        .containsExactly(new BigDecimal("2.02"), new BigDecimal("1.01"));
+    assertThat(edit.saved().evidence().sourceFingerprint()).isEqualTo(edit.source().fingerprint());
+    assertThat(original.evidence().drawingSourceVersionId()).isEqualTo(28L);
+    assertThat(query.inspect(context).hasMissing()).isFalse();
+    assertThat(query.forEdit(context, 99L, original).source().hasMissing()).isFalse();
+    var foreign = new Manufacturing(original.items(), new ManufacturingEvidence(12L, "2026-09", 28L, "foreign", null));
+    assertThat(query.forEdit(context, 15L, foreign).source().hasMissing()).isFalse();
+    var later = new Manufacturing(original.items(), new ManufacturingEvidence(11L, "2026-10", 28L, "later", null));
+    assertThat(query.forEdit(context, 15L, later).source().hasMissing()).isFalse();
+    first.setQtyPerParent(BigDecimal.TEN);
+    assertThat(query.forEdit(context, 15L, original).source().unavailableReason()).isNotBlank();
+    verifyNoInteractions(u9);
+  }
+
+  private RawMaterial raw(long id, String gross) {
+    return new RawMaterial("RAW:" + id, Long.toString(id), 28L, "M", "CU", null,
+        BigDecimal.ONE, BigDecimal.ONE, "只", null, new BigDecimal(gross), null, null);
   }
 
   @Test void approvedExpandedBranchUsesSavedPurchaseDescendantsDespiteChangedCurrentU9() {

@@ -37,6 +37,12 @@ public class ElectronicDrawingMaterialMatcher {
             .map(ElectronicDrawingMaterialMatcher::normalize)
             .filter(Objects::nonNull)
             .collect(Collectors.toCollection(LinkedHashSet::new));
+    // 明细的“图号”有时已经是本组织的 U9 料号。精确命中不要求档案另填图号。
+    var byCode = drawingCodes.isEmpty() ? Map.<String, List<MaterialMasterRaw>>of()
+        : mapper.selectByLatestBatchAndCodes(drawingCodes, null, organization).stream()
+            .filter(row -> normalize(row.getMaterialCode()) != null)
+            .collect(Collectors.groupingBy(row -> normalize(row.getMaterialCode())));
+    drawingCodes.removeAll(byCode.keySet());
     List<String> suffixes = drawingCodes.isEmpty() ? List.of() : rules.enabledSuffixes(organization);
     Set<String> lookupCodes = new LinkedHashSet<>(drawingCodes);
     for (String drawing : drawingCodes) {
@@ -54,7 +60,9 @@ public class ElectronicDrawingMaterialMatcher {
     for (Input node : nodes) {
       String identity = normalize(node.drawingCode());
       List<Option> options = identity == null
-          ? List.of() : options(identity, suffixes, byDrawing);
+          ? List.of() : byCode.containsKey(identity)
+              ? toOptions(byCode.get(identity), "MATERIAL_CODE")
+              : options(identity, suffixes, byDrawing);
       Status status =
           options.isEmpty()
               ? Status.UNMATCHED

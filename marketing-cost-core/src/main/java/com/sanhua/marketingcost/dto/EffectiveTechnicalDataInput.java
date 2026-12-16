@@ -31,7 +31,24 @@ public record EffectiveTechnicalDataInput(
     List<MaterialLine> materialItems,
     List<PriceSource> priceSources,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-    PlateMaterialEvidence plateMaterial) {
+    PlateMaterialEvidence plateMaterial,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    String auxiliaryProductCode) {
+
+  public EffectiveTechnicalDataInput(Long productId, Long versionId, Integer versionNo,
+      String accountingMonth, String sourceType, String contentFingerprint, LocalDateTime retrievedAt,
+      boolean packageRequired, boolean auxiliaryRequired, boolean salaryRequired,
+      BigDecimal packageTotalAmount, BigDecimal auxiliaryTotalAmount, BigDecimal salaryTotalAmount,
+      List<PackageLine> packageItems, List<AuxiliaryLine> auxiliaryItems, List<SalaryLine> salaryItems,
+      ProductFees productFees, BigDecimal netLossRate, String productProperty,
+      List<ModuleSource> moduleSources, List<MaterialLine> materialItems, List<PriceSource> priceSources,
+      PlateMaterialEvidence plateMaterial) {
+    this(productId,versionId,versionNo,accountingMonth,sourceType,contentFingerprint,retrievedAt,
+        packageRequired,auxiliaryRequired,salaryRequired,packageTotalAmount,auxiliaryTotalAmount,salaryTotalAmount,
+        packageItems,auxiliaryItems,salaryItems,productFees,netLossRate,productProperty,moduleSources,
+        materialItems,priceSources,plateMaterial,null);
+  }
+
 
   public static final String SOURCE_EFFECTIVE_VERSION = "QUOTE_TECH_EFFECTIVE_VERSION";
 

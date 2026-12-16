@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 
-/** I04/I08：reason 可不传或为空；未传 employeeNos 时由本单唯一有效分派确定技术员。 */
+/** I04/I08：reason 可空。省略 employeeNos 时按本次退回、唯一办理人或可核对的同批分派确定范围。 */
 public record OaWorkflowNotification(String requestId, String eventType, List<String> employeeNos,
     String reason) {
   public boolean technical() { return "TECHNICAL".equals(eventType); }

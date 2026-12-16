@@ -5,12 +5,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.integration.oa.*;
 import com.sanhua.marketingcost.integration.oa.workflow.*;
-import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient;
+import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechSubmissionMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -28,7 +29,11 @@ public class TechnicalDataReturnService {
     }
   }
 
-  public record Request(String requestKey, List<Target> targets) {
+  public record Request(String requestKey, List<Target> targets, TechnicalDataReturnAdditions.Selection addition) {
+    public Request(String requestKey, List<Target> targets) {
+      this(requestKey, targets, null);
+    }
+
     @JsonAnySetter
     public void rejectUnknown(String key, JsonNode value) {
       throw invalid("未定义字段：" + key);
@@ -37,13 +42,15 @@ public class TechnicalDataReturnService {
 
   public record Reason(long taskId, String reason) {}
 
-  public record Module(String moduleType, String label, String assigneeName, String employeeNo) {}
+  public record Module(String moduleType, String label, String assigneeName, String employeeNo,
+                       long recipientId, Long submissionId) {}
 
   public record Candidate(
       long taskId,
       long formId,
       String oaNo,
       String productNo,
+      String accountingMonth,
       int taskVersion,
       List<Module> modules,
       Result lastReturn,
@@ -51,9 +58,10 @@ public class TechnicalDataReturnService {
 
   public record Result(
       String batchId, String requestKey, String status, OaWorkflowResult oaResult,
-      String step, int attempt, boolean canRetry, long actorId) {}
+      String step, int attempt, boolean canRetry, long actorId, List<TechnicalDataReturnAdditions.Added> added) {}
 
   private final TechnicalDataGalleryReturnMaterials galleryMaterials;
+  private final TechnicalDataReturnAdditions additions;
   private final JdbcTemplate jdbc;
   private final QuoteTechTaskMapper tasks;
   private final QuoteTechModuleMapper modules;
@@ -91,7 +99,9 @@ public class TechnicalDataReturnService {
       OaMessageCodec codec,
       OaWorkflowNotificationRepository notifications,
       TechnicalDataAuditLogService audit,
-      PlatformTransactionManager manager, TechnicalDataGalleryReturnMaterials galleryMaterials) {
+      PlatformTransactionManager manager, TechnicalDataGalleryReturnMaterials galleryMaterials,
+      TechnicalDataReturnAdditions additions) {
+    this.additions = additions;
     this.galleryMaterials = galleryMaterials;
     this.jdbc = jdbc;
     this.tasks = tasks;
@@ -111,6 +121,7 @@ public class TechnicalDataReturnService {
     this.notifications = notifications;
     this.audit = audit;
     this.transaction = new TransactionTemplate(manager);
+    this.transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
   }
 
   @Transactional(readOnly = true)
@@ -118,12 +129,23 @@ public class TechnicalDataReturnService {
     if (ids == null || ids.isEmpty() || ids.stream().anyMatch(Objects::isNull) || ids.size() > 100)
       throw invalid("请选择 1 至 100 个产品");
     List<Candidate> result = new ArrayList<>();
-    Long formId = null;
-    for (long id : new TreeSet<>(ids)) {
+    Long formId = requireTask(ids.getFirst(), actor, false).getOaFormId();
+    // 从本批任一原产品重新进入时，恢复本次全部原产品及原因，避免只按当前一行重试。
+    String pendingAddition = additions.pendingBatch(formId);
+    var originals = new TreeSet<Long>();
+    if (pendingAddition != null) {
+      for (long message : batches.messageIds(pendingAddition)) {
+        var scope = payload(message);
+        originals.add(scope.path(TechnicalDataReturnAdditions.added(scope) ? "anchorTaskId" : "taskId").asLong());
+      }
+    }
+    var selected = new TreeSet<>(ids);
+    if (!Collections.disjoint(selected, originals)) selected.addAll(originals);
+    var previews = new HashMap<String, Result>();
+    var view = access.view(formId);
+    for (long id : selected) {
       var task = requireTask(id, actor, false);
-      if (formId != null && !formId.equals(task.getOaFormId())) throw invalid("一次只能退回同一张 OA 单的资料");
-      formId = task.getOaFormId();
-      var view = access.view(formId);
+      if (!formId.equals(task.getOaFormId())) throw invalid("一次只能退回同一张 OA 单的资料");
       boolean allowed =
           view != null
               && view.canCost()
@@ -142,7 +164,8 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
 """,
               String.class,
               id);
-      var previous = last.isEmpty() ? null : batches.find(last.getFirst(), false);
+      var previous = originals.contains(id) ? batches.find(pendingAddition, false)
+          : last.isEmpty() ? null : batches.find(last.getFirst(), false);
       boolean restarting = pending && allowed && canRestart(previous);
       var additions = allowed && (!pending || restarting) ? galleryMaterials.missing(task, productModules, currentPeople) : Map.<String,TechnicalDataModuleRequirement>of();
       boolean completeProduct = productModules.stream().filter(module -> Integer.valueOf(1).equals(module.getRequiredFlag()))
@@ -165,7 +188,9 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
                     module.getModuleType(),
                     TechnicalDataModuleType.valueOf(module.getModuleType()).displayName(),
                     person.name(),
-                    person.externalUserId()));
+                    person.externalUserId(),
+                    person.id(),
+                    person.latestSubmissionId()));
           }
         }
       }
@@ -179,9 +204,10 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
               formId,
               task.getOaNo(),
               TechnicalDataSubmissionRemark.productLabel(product),
+              task.getAccountingMonth(),
               task.getTaskVersion(),
               choices,
-              previous == null ? null : result(previous),
+              previous == null ? null : previews.computeIfAbsent(previous.id(), ignored -> result(previous)),
               returnReason));
     }
     return result;
@@ -241,7 +267,7 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
       var scope = payload(message);
       long taskId = scope.path("taskId").asLong();
       expected.add(taskId);
-      var person = recipients.findById(scope.path("recipientId").asLong());
+      var person = returnPerson(message, scope);
       if (person == null) throw invalid("原退回负责人不存在，请核实原任务");
       changed |= !Objects.equals(byTask.get(taskId), currentReason(person, scope));
     }
@@ -253,12 +279,12 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     for (long message : linked) {
       var scope = payload(message);
       var task = requireTask(scope.path("taskId").asLong(), actor, true);
-      var person = recipients.findById(scope.path("recipientId").asLong());
+      var person = returnPerson(message, scope);
       var product = products.lockActiveProducts(task.getId()).getFirst();
       List<String> selected = new ArrayList<>();
       scope.path("moduleTypes").forEach(type -> selected.add(type.asText()));
       targets.add(new OaTechnicalReturnClient.Target(TechnicalDataSubmissionRemark.productLabel(product), selected,
-          person.externalUserId(), person.name(), byTask.get(task.getId())));
+          person.externalUserId(), person.name(), byTask.get(task.getId()), TechnicalDataReturnAdditions.added(scope)));
     }
     var request = batch.request().deepCopy();
     var revised = client.preview(new OaTechnicalReturnClient.Request(document.requestId(), document.processCode(),
@@ -269,10 +295,11 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     for (long message : linked) {
       var scope = payload(message);
       var task = tasks.selectByIdForUpdate(scope.path("taskId").asLong());
-      var person = recipients.findById(scope.path("recipientId").asLong());
+      var person = returnPerson(message, scope);
       String before = currentReason(person, scope), after = byTask.get(task.getId());
       if (!Objects.equals(before, after)) {
-        recipients.state(person.id(), person.latestSubmissionId(), "RETURN_PENDING", "RETURN_PENDING", after);
+        if (TechnicalDataReturnAdditions.added(scope)) recipients.recordAddition(message, actor.userId(), after);
+        else recipients.state(person.id(), person.latestSubmissionId(), "RETURN_PENDING", "RETURN_PENDING", after);
         audit.record(task, products.lockActiveProducts(task.getId()).getFirst(), person.latestSubmissionId(),
             "RETURN_REASON_CHANGED", before, after, "报价员修改退回原因", actor, batch.id(),
             "I05-REASON:" + batch.id() + ":" + batch.returnAttempt() + ":" + message);
@@ -280,12 +307,21 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     }
     var firstScope = payload(linked.getFirst());
     var task = tasks.selectByIdForUpdate(firstScope.path("taskId").asLong());
-    audit.record(task, products.lockActiveProducts(task.getId()).getFirst(), firstScope.path("submissionId").asLong(),
+    audit.record(task, products.lockActiveProducts(task.getId()).getFirst(), submissionId(firstScope),
         "RETURN_REMARK_REVISED", codec.write(Map.of("request", batch.request(), "receipt", batch.peopleResult())),
         codec.write(request), "重新同步修改后的退回说明", actor, batch.id(),
         "I05-REMARK:" + batch.id() + ":" + batch.returnAttempt());
     batches.reviseReturnRemark(batch, request);
     return true;
+  }
+
+  private Recipient returnPerson(long message, JsonNode scope) {
+    return TechnicalDataReturnAdditions.added(scope) ? recipients.findByMessage(message)
+        : recipients.findById(scope.path("recipientId").asLong());
+  }
+
+  private static Long submissionId(JsonNode scope) {
+    return scope.hasNonNull("submissionId") ? scope.path("submissionId").asLong() : null;
   }
 
   private String currentReason(Recipient person, JsonNode scope) {
@@ -315,14 +351,14 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
       evidence.set("originalResult", codec.read(codec.write(batch.peopleResult())));
       evidence.putObject("manualConfirmation").put("actorId", actor.userId()).put("actorName", actor.name())
           .put("attempt", expectedAttempt).put("note", note.trim())
-          .put("confirmedAt", java.time.Instant.now().toString());
+          .put("confirmedAt", CostPricingPeriodUtils.businessTimestamp(java.time.Instant.now()));
       var result = new OaWorkflowResult("MANUAL:" + id, OaWorkflowResult.Status.SUCCESS, null,
           "MANUAL_CONFIRMED", "原报价员核实 OA 人员更新成功", batch.request().path("requestId").asText(), evidence, 0);
       batches.confirmPeopleManually(batch, result);
       for (long message : linked) {
         var scope = payload(message);
         var task = requireTask(scope.path("taskId").asLong(), actor, false);
-        audit.record(task, products.lockActiveProducts(task.getId()).getFirst(), scope.path("submissionId").asLong(),
+        audit.record(task, products.lockActiveProducts(task.getId()).getFirst(), submissionId(scope),
             "RETURN_PEOPLE_MANUALLY_CONFIRMED", "UNKNOWN", "REJECT_READY", note.trim(), actor, id,
             "I05-CONFIRM-PEOPLE:" + message);
       }
@@ -349,6 +385,11 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     Set<String> expectedEmployees = new HashSet<>();
     for (long message : batches.messageIds(id)) {
       var scope = payload(message);
+      if (TechnicalDataReturnAdditions.added(scope)) {
+        var task = tasks.selectByIdForUpdate(scope.path("taskId").asLong());
+        expectedEmployees.add(additions.requireWaiting(task, scope, message).externalUserId());
+        continue;
+      }
       var person = recipients.findById(scope.path("recipientId").asLong());
       if (person == null || !person.active() || !"RETURN_PENDING".equals(person.todoStatus())
           || !Objects.equals(person.returnMessageId(), message)
@@ -378,9 +419,7 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
 
   private String prepare(Request request, TechnicalDataActor actor) {
     context.lockActor(actor);
-    String fingerprint =
-        codec.canonicalHash(
-            request.targets().stream()
+    var normalized = request.targets().stream()
                 .sorted(Comparator.comparingLong(Target::taskId))
                 .map(
                     target ->
@@ -389,14 +428,19 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
                             target.expectedTaskVersion(),
                             target.modules().stream().sorted().toList(),
                             target.reason().trim()))
-                .toList());
+                .toList();
+    // 旧请求继续使用原摘要，避免升级后将同一退回识别成新的操作。
+    String fingerprint = codec.canonicalHash(request.addition() == null ? normalized
+        : Map.of("targets", normalized, "addition", request.addition()));
     var previous = batches.findRequest("I05", actor.userId(), request.requestKey());
     if (previous != null) {
       if (!previous.inputFingerprint().equals(fingerprint)) throw invalid("同一退回编号不能更换产品、板块或原因");
       for (var target : request.targets()) requireTask(target.taskId(), actor, false);
+      if (request.addition() != null) requireAnchor(request.addition(), actor, false);
       return previous.id();
     }
-    var first = requireTask(request.targets().getFirst().taskId(), actor, false);
+    var first = request.addition() == null ? requireTask(request.targets().getFirst().taskId(), actor, false)
+        : requireAnchor(request.addition(), actor, false);
     var document = context.document(first.getOaFormId());
     jdbc.queryForObject("SELECT id FROM oa_form WHERE id=? FOR UPDATE", Long.class, document.formId());
     var node = access.quoterNode(document.formId());
@@ -406,10 +450,25 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     String id = UUID.randomUUID().toString();
     batches.insert(id, "I05", document.formId(), actor.userId(), request.requestKey(), fingerprint);
     List<OaTechnicalReturnClient.Target> commands = new ArrayList<>();
+    Recipient original = null;
+    if (request.addition() != null) {
+      var anchor = requireAnchor(request.addition(), actor, true);
+      original = recipients.findById(request.addition().recipientId());
+      if (!submitted(original) || !anchor.getOaFormId().equals(document.formId()))
+        throw invalid("只能追加给本单已提交资料的原技术员，请刷新后重试");
+      commands.addAll(additions.prepare(request.addition(), anchor, original, document, node.formVersion(),
+          id, request.requestKey(), actor));
+    }
     for (var target :
         request.targets().stream().sorted(Comparator.comparingLong(Target::taskId)).toList()) {
-      commands.addAll(
-          prepareProductReturn(target, id, request.requestKey(), document, node, actor));
+      var returned = prepareProductReturn(target, id, request.requestKey(), document, node, actor);
+      if (original != null) {
+        if (!Objects.equals(first.getOaFlowId(), tasks.selectById(target.taskId()).getOaFlowId()))
+          throw invalid("追加产品和退回资料必须属于同一张单、同一核算月份");
+        for (var command : returned) if (!command.employeeNo().equals(original.externalUserId()))
+          throw invalid("追加时只能同时退回同一位原技术员的产品，请分开办理");
+      }
+      commands.addAll(returned);
     }
     batches.prepareReturn(
         id,
@@ -421,6 +480,13 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
                 commands,
                 context.workbenchUrl(document.formId()))), rejection);
     return id;
+  }
+
+  private QuoteTechTask requireAnchor(TechnicalDataReturnAdditions.Selection selection, TechnicalDataActor actor,
+      boolean lock) {
+    var person = recipients.findById(selection.recipientId());
+    if (person == null) throw invalid("未找到原技术员的办理记录，请刷新后重试");
+    return requireTask(person.taskId(), actor, lock);
   }
 
   /** OA 可人工干预后重新办理；明确失败的旧请求不再占用整单，原报文和回执保留。 */
@@ -444,6 +510,10 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
       for (long message : batches.messageIds(batch.id())) {
         var scope = payload(message);
         var task = tasks.selectByIdForUpdate(scope.path("taskId").asLong());
+        if (TechnicalDataReturnAdditions.added(scope)) {
+          additions.finish(batch, task, scope, message, false);
+          continue;
+        }
         var person = recipients.findById(scope.path("recipientId").asLong());
         if (person == null || !person.active() || !"RETURN_PENDING".equals(person.todoStatus())
             || !Objects.equals(person.returnMessageId(), message)
@@ -488,6 +558,11 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
       var scope = payload(message);
       var task = tasks.selectById(scope.path("taskId").asLong());
       if (task == null) continue;
+      if (TechnicalDataReturnAdditions.added(scope)) {
+        var person = recipients.findByMessage(message);
+        if (person == null || !"WAITING".equals(person.todoStatus()) || !additions.sameModules(task, scope)) return true;
+        continue;
+      }
       var rows = modules.selectByTaskId(task.getId());
       var additions = galleryMaterials.missing(task, rows, recipients.current(task.getId()));
       Set<String> current = new HashSet<>(additions.keySet());
@@ -616,8 +691,13 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
           || node.formVersion() != scope.path("formVersion").asLong()) {
         throw invalid("OA 报价员办理状态或需求版本已变化，本次退回未发送");
       }
-      var person = recipients.findById(scope.path("recipientId").asLong());
       var task = tasks.selectByIdForUpdate(scope.path("taskId").asLong());
+      if (TechnicalDataReturnAdditions.added(scope)) {
+        additions.requireWaiting(task, scope, message);
+        additions.requireSameModules(task, scope);
+        continue;
+      }
+      var person = recipients.findById(scope.path("recipientId").asLong());
       if (!Integer.valueOf(1).equals(task.getActiveFlag())
           || person == null
           || !person.active()
@@ -679,6 +759,16 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
     for (long message : batches.messageIds(id)) {
       var scope = payload(message);
       var task = tasks.selectByIdForUpdate(scope.path("taskId").asLong());
+      if (TechnicalDataReturnAdditions.added(scope)) {
+        if (accepted) {
+          if (!"REJECT".equals(batch.returnStep()) || batch.peopleResult() == null
+              || batch.peopleResult().status() != OaWorkflowResult.Status.SUCCESS)
+            throw invalid("退回两步尚未全部确认，不能开放新增产品");
+          requireApplicableReceipt(batch, scope, notifiedByOa);
+        }
+        additions.finish(batch, task, scope, message, accepted);
+        continue;
+      }
       if (!Integer.valueOf(1).equals(task.getActiveFlag())) continue;
       var person = recipients.findById(scope.path("recipientId").asLong());
       if (person == null) throw invalid("原退回负责人不存在，请核实原任务");
@@ -782,10 +872,22 @@ SET m.oa_edit_allowed=1 WHERE p.task_id=? AND p.active_flag=1 AND m.module_type=
   }
 
   private Result result(OaTechnicalBatchRepository.Batch batch) {
+    List<TechnicalDataReturnAdditions.Added> added = new ArrayList<>();
+    if (!Set.of("SUCCESS", "REJECTED", "NOT_SENT").contains(batch.status())) {
+      for (long message : batches.messageIds(batch.id())) {
+        var scope = payload(message);
+        if (!TechnicalDataReturnAdditions.added(scope)) continue;
+        var person = recipients.findByMessage(message);
+        added.add(new TechnicalDataReturnAdditions.Added(person.taskId(), scope.path("itemId").asLong(),
+            scope.path("productNo").asText(), scope.path("name").asText(), scope.path("model").asText(),
+            person.name(), currentReason(person, scope),
+            scope.path("anchorRecipientId").asLong(), person.modules()));
+      }
+    }
     return new Result(batch.id(), batch.requestKey(), batch.status(), batch.result(),
         batch.returnStep(), batch.returnAttempt(), "REJECT".equals(batch.returnStep())
             && Set.of("RETURN_FAILED", "REJECT_READY").contains(batch.status())
-            && !(canRestart(batch) && returnScopeChanged(batch)), batch.actorId());
+            && !(canRestart(batch) && returnScopeChanged(batch)), batch.actorId(), added);
   }
 
   private static IllegalArgumentException invalid(String message) {
@@ -797,8 +899,9 @@ SET m.oa_edit_allowed=1 WHERE p.task_id=? AND p.active_flag=1 AND m.module_type=
         || request.requestKey() == null
         || !request.requestKey().matches("[A-Za-z0-9._:-]{1,128}")
         || request.targets() == null
-        || request.targets().isEmpty()
+        || request.targets().isEmpty() && request.addition() == null
         || request.targets().size() > 100) throw invalid("退回请求编号及产品不能为空");
+    if (request.addition() != null) request.addition().validate(request.targets().size());
     var ids = new HashSet<Long>();
     for (var target : request.targets()) {
       if (target == null

@@ -9,12 +9,17 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.HtmlUtils;
 
 /** I05 仅负责退回说明和原生报文；负责人、范围及编辑权限由业务服务校验。 */
 @Component
 public class OaTechnicalReturnClient {
   public record Target(
-      String productNo, List<String> modules, String employeeNo, String name, String reason) {}
+      String productNo, List<String> modules, String employeeNo, String name, String reason, boolean added) {
+    public Target(String productNo, List<String> modules, String employeeNo, String name, String reason) {
+      this(productNo, modules, employeeNo, name, reason, false);
+    }
+  }
 
   public record Request(
       String requestId,
@@ -48,8 +53,9 @@ public class OaTechnicalReturnClient {
       throw new IllegalArgumentException("补录工作台地址无效");
     }
     var employees = new TreeSet<String>();
-    String remark =
-        "退回修改："
+    boolean withAdditions = request.targets().stream().anyMatch(Target::added);
+    String description =
+        (withAdditions ? "退回补录：" : "退回修改：")
             + request.targets().stream()
                 .map(
                     target -> {
@@ -67,7 +73,7 @@ public class OaTechnicalReturnClient {
                                       TechnicalDataModuleType::orderOf))
                               .map(code -> TechnicalDataModuleType.valueOf(code).displayName())
                               .collect(Collectors.joining("、"));
-                      return "产品"
+                      return (target.added() ? "新增产品" : "产品")
                           + line(target.productNo(), "产品")
                           + " "
                           + modules
@@ -77,8 +83,18 @@ public class OaTechnicalReturnClient {
                           + line(target.reason(), "退回原因");
                     })
                 .collect(Collectors.joining("；"))
-            + "。\n修改地址："
-            + url;
+            + "。";
+    String link = OaTechnicalPeopleRequest.workbenchLink(url);
+    String remark = HtmlUtils.htmlEscape(description, "UTF-8") + "\n" + link;
+    // 多产品的完整明细保留在原表单。OA 有 200 字限制，优先保留原因和原链接。
+    if (remark.codePointCount(0, remark.length()) > OaWorkflowClient.REMARK_MAX_LENGTH) {
+      long added = request.targets().stream().filter(Target::added).count();
+      String reasons = request.targets().stream().map(target -> target.reason().trim()).distinct()
+          .collect(Collectors.joining("；"));
+      String counts = "退回修改 " + (request.targets().size() - added) + " 个产品"
+          + (withAdditions ? "，新增补录 " + added + " 个产品" : "");
+      remark = counts + "。" + HtmlUtils.htmlEscape(reasons, "UTF-8") + "\n" + link;
+    }
     OaWorkflowClient.validateRemark(remark);
     var body = OaTechnicalPeopleRequest.build(
         json,

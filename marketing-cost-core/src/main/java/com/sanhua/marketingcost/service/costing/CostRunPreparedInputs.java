@@ -22,13 +22,13 @@ public final class CostRunPreparedInputs {
       .enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
   private record Identity(String oaNo, Long itemId, String product, String month, String unit,
       String materialOrg, String priceOrg, String scene, String repriceNo, String objectKey,
-      java.time.LocalDateTime priceAsOf, String priceScenario) {
+      java.time.LocalDateTime priceAsOf, String priceScenario, String cmsProduct) {
     static Identity of(CostRunContext context) {
       return new Identity(context.getOaNo(), context.getOaFormItemId(), context.getProductCode(),
           context.getPricingMonth(), context.getBusinessUnitType(),
           context.getMaterialOrganizationCode(), context.getPriceOrgCode(), context.getScene(),
           context.getRepriceNo(), context.getCalcObjectKey(), context.getPriceAsOfTime(),
-          context.getPriceScenarioType());
+          context.getPriceScenarioType(), context.getCmsProductCode());
     }
   }
 

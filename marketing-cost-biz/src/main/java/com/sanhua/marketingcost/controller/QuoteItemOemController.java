@@ -5,7 +5,8 @@ import com.sanhua.marketingcost.annotation.OperationLog;
 import com.sanhua.marketingcost.annotation.OperationType;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
-import com.sanhua.marketingcost.service.costing.OemProductConfigStore;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import com.sanhua.marketingcost.service.reprice.QuotationWrite;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -23,17 +24,25 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/quote-requests/{oaNo}/items/{itemId}/oem")
 public class QuoteItemOemController {
   private final JdbcTemplate jdbc;
-  private final OemProductConfigStore store;
+  private final QuoteItemOemStore store;
   private final OaWorkflowAccessPolicy workflow;
 
-  public QuoteItemOemController(JdbcTemplate jdbc, OemProductConfigStore store, OaWorkflowAccessPolicy workflow) {
+  private final com.sanhua.marketingcost.service.QuotePricingPeriod periods;
+  private final com.sanhua.marketingcost.service.QuoteCostingWorkspaceService workspaces;
+
+  public QuoteItemOemController(JdbcTemplate jdbc, QuoteItemOemStore store, OaWorkflowAccessPolicy workflow,
+      com.sanhua.marketingcost.service.QuotePricingPeriod periods,
+      com.sanhua.marketingcost.service.QuoteCostingWorkspaceService workspaces) {
+    this.periods = periods;
+    this.workspaces = workspaces;
     this.jdbc = jdbc;
     this.store = store;
     this.workflow = workflow;
   }
 
-  public record Selection(@NotNull Boolean oem, @NotNull Boolean expectedOem) {}
-  private record Item(long formId, String unit, String materialNo) {}
+  public record Selection(@NotNull Boolean oem, @NotNull Boolean expectedOem,
+      Boolean auxiliaryRequired, Boolean expectedAuxiliaryRequired) {}
+  private record Item(long formId, String unit) {}
 
   @PutMapping
   @PreAuthorize("@ss.hasPermi('ingest:quote:list') and @ss.hasAnyRole('admin','bu_director','bu_staff')")
@@ -43,23 +52,27 @@ public class QuoteItemOemController {
   public CommonResult<Boolean> change(@PathVariable String oaNo, @PathVariable long itemId,
       @Valid @RequestBody Selection selection) {
     Item item = jdbc.query("""
-        SELECT f.id,COALESCE(NULLIF(TRIM(i.business_unit_type),''),f.business_unit_type),i.material_no
+        SELECT f.id,COALESCE(NULLIF(TRIM(i.business_unit_type),''),f.business_unit_type)
         FROM oa_form f JOIN oa_form_item i ON i.oa_form_id=f.id
         WHERE f.oa_no=? AND i.id=? AND f.deleted=0 AND i.deleted=0
         FOR UPDATE
-        """, (row, index) -> new Item(row.getLong(1), row.getString(2), row.getString(3)),
+        """, (row, index) -> new Item(row.getLong(1), row.getString(2)),
         oaNo, itemId).stream().findFirst().orElseThrow(() -> new IllegalArgumentException("报价产品行不存在"));
     if (item.unit() == null || !Objects.equals(item.unit(), BusinessUnitContext.getCurrentBusinessUnitType())) {
       throw new IllegalArgumentException("报价产品行不属于当前业务单元");
     }
     workflow.requireCosting(item.formId());
-    if (selection.oem() && (item.materialNo() == null || item.materialNo().isBlank())) {
-      throw new IllegalArgumentException("请先补齐产品料号，再选择OEM");
-    }
-    boolean current = store.quoteOption(itemId, item.unit(), item.materialNo()).enabled();
-    if (current != selection.oem()) {
-      if (current != selection.expectedOem()) throw new IllegalArgumentException("OEM标记已变化，请刷新后重试");
-      store.setQuoteItem(item.formId(), itemId, selection.oem());
+    var current = store.forItem(itemId);
+    boolean auxiliary = selection.oem() && (selection.auxiliaryRequired() == null
+        ? current.auxiliaryRequired() : selection.auxiliaryRequired());
+    var requested = new QuoteItemOem(selection.oem(), auxiliary);
+    if (!current.equals(requested)) {
+      if (current.enabled() != selection.expectedOem()
+          || current.auxiliaryRequired() != Boolean.TRUE.equals(selection.expectedAuxiliaryRequired())) {
+        throw new IllegalArgumentException("OEM 或辅料选择已变化，请刷新后重试");
+      }
+      store.save(item.formId(), itemId, requested);
+      workspaces.markItemStale(itemId, periods.currentMonth(item.unit()), "OEM_SELECTION_CHANGED");
     }
     return CommonResult.success(selection.oem());
   }

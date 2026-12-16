@@ -64,9 +64,7 @@ integration.oa-workflow.debug-enabled=false
 # integration.oa-workflow.final-cost-sub-form-ids[FI-SC-020]=
 # integration.oa-workflow.final-cost-sub-form-ids[FI-SR-005_NEW]=
 # integration.oa-workflow.final-cost-sub-form-ids[FI-SR-005_MASS]=
-# integration.oa-workflow.technical-people-data-keys[FI-SC-005]=jsy
-# integration.oa-workflow.technical-people-data-keys[FI-SC-006]=
-# integration.oa-workflow.technical-people-data-keys[FI-SR-005]=FI-SR-005
+# FI-SC-005、FI-SC-006、FI-SC-020、FI-SR-005 的 I02 分派和 I05 保存技术员固定传 dataKey=jsy。
 
 # OA 人员。沿用启用状态、人员来源、时间表、部门范围和请求限制。
 integration.oa-person-directory.enabled=false

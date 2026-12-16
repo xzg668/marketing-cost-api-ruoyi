@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.mapper.FactorUploadBatchMapper;
 import com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Stored;
 import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import com.sanhua.marketingcost.service.costing.ProductFeeContract;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.costing.TechnicalAmountReferenceReader;
 import java.math.*;
 import java.util.*;
@@ -244,12 +245,15 @@ public class JjbProjection {
     for (int i=0;i<metals.length;i++) if (metals[i] != null) quotation.put(metalKeys[i],money(metals[i]));
     if (form.getCopperPrice() != null) quotation.put("customerCuPrice",money(form.getCopperPrice().movePointLeft(3)));
     if (snapshot != null) new JjbMaterialBasePrices(json).apply(quotation, snapshot.priceScenarios(), warnings);
-    var header = new Header(item.getProductName(),item.getSunlModel(),form.getCustomer(),item.getCustomerCode(),item.getCustomerDrawing(),
+    var nodes = snapshot == null || snapshot.pricingBom() == null
+        ? List.<com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse>of() : snapshot.pricingBom().nodes();
+    String name = nodes.size() == 1 && QuoteItemOem.COMPRESSOR.equals(nodes.getFirst().sourceBomType())
+        ? nodes.getFirst().materialName() : item.getProductName();
+    var header = new Header(name,item.getSunlModel(),form.getCustomer(),item.getCustomerCode(),item.getCustomerDrawing(),
         "表头铜锌及两项黄铜按本版本客户Cu对应的财务影响因素档展示；公式实际代入值见保存明细；报价信息取报价需求单；裸品码取同组织U9料品档案；核算金额、费率及财务Cu取所选保存版本",
         money(v.getFinanceCuPrice()),money(v.getOaCuPrice()),"元/公斤",property,coefficient,quotation,bareCode);
     rows = new JjbPricePresentation(json).apply(rows, calc, preparations, traces, processingFees);
-    var order = new JjbBomOrder(snapshot == null || snapshot.pricingBom() == null
-        ? List.of() : snapshot.pricingBom().nodes());
+    var order = new JjbBomOrder(nodes);
     rows = order.apply(rows);
     return new JjbReadModel(identity,header,order.apply(recoveries.apply(v, rows, preparations)),
         calc==null?List.of():monthly(calc, snapshot.priceScenarios()),

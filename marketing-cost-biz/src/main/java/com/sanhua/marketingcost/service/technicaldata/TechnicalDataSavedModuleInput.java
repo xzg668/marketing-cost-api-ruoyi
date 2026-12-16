@@ -51,6 +51,7 @@ final class TechnicalDataSavedModuleInput {
     return rows(input.getItems(), repository.findPackageItems(version.getId()), (row, old) -> {
       var evidence = codec.packageEvidence(old);
       return evidence != null && row.getUnknownFields().isEmpty() && number(row.getQuantity(), old.getQuantity())
+          && number(row.getConfirmedUnitPrice(), evidence.confirmedUnitPrice())
           && text(row.getRemark(), old.getRemark()) && Objects.equals(row.getSourceNodeId(), evidence.sourceNodeId())
           && Objects.equals(row.getSourceParentNodeId(), evidence.parentNodeId())
           && Objects.equals(row.getSourceFingerprint(), evidence.sourceFingerprint())
@@ -122,6 +123,7 @@ final class TechnicalDataSavedModuleInput {
         && Objects.equals(input.getSourceVersionId(), saved.evidence().drawingSourceVersionId())
         && Objects.equals(input.getSourceFingerprint(), saved.evidence().sourceFingerprint())
         && rows(input.getItems(), saved.items(), (row, old) -> row.getUnknownFields().isEmpty()
+            && !"SPEC".equals(row.getMaterialBasis()) && TechnicalDataManufacturingRules.drawingRawIssue(old) == null
             && Objects.equals(Objects.toString(row.getParentSourceNodeId(), null), old.parentSourceNodeId())
             && text(row.getRawMaterialNo(), old.rawMaterialNo()) && number(row.getNetLengthMm(), old.netLengthMm())
             && (row.getRawMaterialDrawingNo() == null || text(row.getRawMaterialDrawingNo(), old.rawMaterialDrawingNo()))

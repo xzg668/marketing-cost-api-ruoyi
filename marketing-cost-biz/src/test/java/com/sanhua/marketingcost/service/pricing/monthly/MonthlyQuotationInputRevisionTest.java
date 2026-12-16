@@ -20,12 +20,13 @@ class MonthlyQuotationInputRevisionTest {
   final QuoteCostingWorkspaceService workspaces = mock(QuoteCostingWorkspaceService.class);
   final MonthlyMaterialPrices prices = mock(MonthlyMaterialPrices.class);
   final MonthlyPriceDocumentCodec codec = new MonthlyPriceDocumentCodec(new ObjectMapper());
+  final PriceLinkedItemMapper linkedItems = mock(PriceLinkedItemMapper.class);
   final MonthlyQuotationInputRevision service = new MonthlyQuotationInputRevision(prepared, nodes,
       workspaces, prices, codec, mock(com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper.class),
       mock(com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis.class),
       mock(com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService.class),
       mock(BomCostingRowMapper.class),
-      mock(MonthlyQuotationPrices.class, withSettings().mockMaker(org.mockito.MockMakers.INLINE)));
+      mock(MonthlyQuotationPrices.class, withSettings().mockMaker(org.mockito.MockMakers.INLINE)), linkedItems);
   final OaForm form = new OaForm();
   final OaFormItem item = new OaFormItem();
   final MonthlyPriceRequest request = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.of(2026, 10),
@@ -53,6 +54,28 @@ class MonthlyQuotationInputRevisionTest {
     when(prepared.selectList(any())).thenAnswer(ignored -> List.of(row));
     when(prices.readByIds(eq("COMMERCIAL"), any())).thenReturn(Map.of(17L, selection));
     when(prices.lookup(any())).thenReturn(new MonthlyMaterialPrices.Lookup(Map.of(request, selection), Set.of()));
+  }
+
+  @Test void onlyTheSelectedBlankConsumptionObservesNetWeightEdits() {
+    var fact = MonthlyAdoptionPlan.PriceFact.normal(BigDecimal.TEN, MonthlyAdoptionPlan.SourceEvidence.ofJson("""
+        {"sourceKind":"LINKED","source":{"selected":{"id":8332},"candidates":[{"id":8287}]}}
+        """), Set.of());
+    var picked = new MonthlyAdoptionPlan.Selection(17L, selection.applicability(), fact);
+    var plan = new MonthlyAdoptionPlan(Map.of(request, picked),
+        List.of(new MonthlyAdoptionPlan.Use("P/A/make-0/raw", request, new BigDecimal("2.5"))), Set.of());
+    var evidence = new MonthlyPreparationEvidence(codec);
+    row.setResultRefType("MAKE_PART_PRICE");
+    row.setInputSnapshotJson("""
+        {"calculatorVersion":"MAKE_PART_V1","rows":[{"itemProcessType":"毛坯加工"}]}
+        """);
+    row.setInputSnapshotJson(evidence.attach(row, evidence.capture(row, plan, "P/A")));
+    var ids = new TreeSet<Long>();
+    evidence.read(row, ids);
+    assertThat(ids).containsExactly(8332L);
+    row.setInputSnapshotJson(row.getInputSnapshotJson().replace("毛坯加工","原料加工"));
+    ids.clear();
+    evidence.read(row, ids);
+    assertThat(ids).isEmpty();
   }
 
   @Test void savedNormalPriceObservesOnlyTheUnpricedStructureAndNeverReadsCurrentSources() {

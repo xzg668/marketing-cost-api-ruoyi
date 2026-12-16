@@ -119,6 +119,55 @@ class OaQuotationIntegrationTest extends BomMapperTestBase {
   }
 
   @Test
+  void srNewDetailRevisionChangesOnlyRealInputsAndKeepsTheSameProductAcrossAliases()
+      throws Exception {
+    var source = OaQuotationRequestMapperTest.srNewDetailPush(6);
+    String id = "SR-NEW-" + UUID.randomUUID();
+    source.put("requestId", id).put("formNo", id);
+    source.withObject("/mainData").remove("sftghwshxs");
+    String raw = source.toString();
+    var response = http.perform(post(URL).header("Authorization", TOKEN)
+            .contentType("application/json").content(raw))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("0"))
+        .andExpect(jsonPath("$.data.inputStatus").value("BLOCKED"))
+        .andExpect(jsonPath("$.data.itemMappings[0].tableKey").value("新品明细表"))
+        .andExpect(jsonPath("$.data.itemMappings[0].rowId").value("000000000000000017"))
+        .andReturn();
+    var receipt = json.readTree(response.getResponse().getContentAsByteArray());
+    long formId = receipt.at("/data/quoteId").asLong();
+    long itemId = receipt.at("/data/itemMappings/0/quoteItemId").asLong();
+    assertThat(service.receive(PEER, raw)).isEqualTo(receipt);
+    assertThat(jdbc.queryForObject("SELECT source_field_path FROM lp_oa_form_item_extra_field "
+        + "WHERE oa_form_item_id=? AND field_code='yjnylwz'", String.class, itemId))
+        .isEqualTo("detailData[0].xpmxb.yjnylwz");
+    jdbc.update("""
+        INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,
+          business_unit_type,workspace_status,current_step,lock_version)
+        VALUES (?,?,?,'2026-10','COMMERCIAL','SUCCESS','DONE',1)
+        """, id, itemId, "SR-MODEL");
+
+    var row = (ObjectNode) source.at("/detailData/0");
+    row.withObject("/xpmxb").put("yjnylwz", "3.500");
+    assertThat(service.receive(PEER, source.toString())).isEqualTo(receipt);
+    assertThat(jdbc.queryForObject("SELECT annual_volume FROM oa_form_item WHERE id=?",
+        BigDecimal.class, itemId)).isEqualByComparingTo("3.5");
+    String state = "SELECT workspace_status,lock_version FROM lp_quote_costing_workspace WHERE oa_form_item_id=?";
+    assertThat(jdbc.queryForMap(state, itemId)).containsEntry("workspace_status", "STALE")
+        .containsEntry("lock_version", 2);
+
+    row.put("tableKey", "明细表2").set("fields", row.remove("xpmxb"));
+    var canonical = service.receive(PEER, source.toString());
+    assertThat(canonical.at("/data/quoteId").asLong()).isEqualTo(formId);
+    assertThat(canonical.at("/data/itemMappings/0/quoteItemId").asLong()).isEqualTo(itemId);
+    assertThat(canonical.at("/data/itemMappings/0/tableKey").asText()).isEqualTo("明细表2");
+    assertThat(jdbc.queryForMap(state, itemId)).containsEntry("lock_version", 2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM oa_form_item WHERE oa_form_id=?",
+        Integer.class, formId)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT raw_payload FROM lp_oa_integration_message WHERE request_id=?",
+        String.class, id)).isEqualTo(raw);
+  }
+
+  @Test
   void srBatchOaPushPersistsThreeProductsOriginalFieldsAndOneStableReceipt() throws Exception {
     var source = OaQuotationRequestMapperTest.srBatchPush();
     String identity = UUID.randomUUID().toString();

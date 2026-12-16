@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 public class TechnicalBomAbsenceQuery {
   public record Result(String state, String evidence, String message) {
     public boolean allowsEntry() { return "MISSING".equals(state); }
+
   }
   private final LiveU9BomGateway u9;
   private final QuoteBomMonthlySnapshotMapper monthly;
@@ -55,6 +56,7 @@ public class TechnicalBomAbsenceQuery {
       var task = verifications.current(drawing).orElse(null);
       if (task != null) {
         if (!verifications.matchesCurrentInputs(drawing, task)) return blocked("图库检查不属于本产品的当前资料，请重新检查");
+        if (DrawingVerificationService.confirmedMissing(task)) return missing("PLM_NOT_FOUND:" + task.getId());
         if (!"RECEIVED".equals(task.getTaskState()) || task.getCurrentResultId() == null)
           return blocked("图库检查尚未完成或待确认，不能当作没有图库明细");
         var result = results.findById(task.getCurrentResultId());

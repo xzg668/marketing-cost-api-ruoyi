@@ -379,6 +379,36 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(repository.findPackageItems(complete.draftVersionId()).getFirst().getQuantity()).isEqualByComparingTo("2");
   }
 
+  @Test void uploadedPriceSurvivesReopenAndCanBeClearedWithoutChangingTheChildOrTheBase() {
+    var input = manual("BOX-MODEL", "10");
+    input.setEntryMode("UPLOAD");
+    var child = input.getItems().getFirst();
+    child.setConfirmedUnitPrice(new BigDecimal("12.01234567"));
+    var saved = service.save(productId, input, WANG);
+    var reopened = service.get(productId, null, WANG);
+    assertThat(reopened.items().getFirst().evidence().confirmedUnitPrice()).isEqualByComparingTo("12.01234567");
+    assertThat(reopened.items().getFirst().quantity()).isEqualByComparingTo("0.5");
+    assertThat(reopened.packaging().parentBaseQuantity()).isEqualByComparingTo("10");
+    input.setExpectedVersion(saved.expectedVersion());
+    child.setConfirmedUnitPrice(null);
+    service.save(productId, input, WANG);
+    assertThat(service.get(productId, null, WANG).items().getFirst().evidence().confirmedUnitPrice()).isNull();
+    assertThat(repository.findPackageItems(saved.draftVersionId()).getFirst().getSourceSnapshotJson())
+        .doesNotContain("confirmedUnitPrice");
+  }
+
+  @Test void onlyAnUploadCanCarryAValidExplicitPrice() {
+    var input = manual("BOX-MODEL", "10");
+    var child = input.getItems().getFirst();
+    child.setConfirmedUnitPrice(BigDecimal.TEN);
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("仅上传包装表");
+    input.setEntryMode("UPLOAD");
+    for (var invalid : List.of("0", "-1", "0.123456789", "1000000000000")) {
+      child.setConfirmedUnitPrice(new BigDecimal(invalid));
+      assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("包装子件单价");
+    }
+  }
+
   @Test void uploadedCodeTakesPrecedenceOverItsModelWithNoMaster() {
     var input = manual("BZ-DRAWING", "10");
     input.setEntryMode("UPLOAD");

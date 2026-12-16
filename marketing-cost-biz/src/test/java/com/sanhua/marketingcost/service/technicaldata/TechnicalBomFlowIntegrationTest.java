@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomSaveRequest;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomSelection;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper;
 import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
@@ -25,8 +26,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Tag("integration")
 class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
   private static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin", "*:*:*"), null, "admin");
+  @Autowired TechnicalBomNodeOptions nodeOptions;
   @Autowired TechnicalBomApplicationService service;
   @Autowired TechnicalBomWorkbook workbooks;
+  @Autowired TechnicalDataAttachmentStore attachments;
   @Autowired QuoteTechnicalDataPersistenceService persistence;
   @Autowired QuoteTechnicalDataRepository repository;
   @Autowired TechnicalDataVersionContentCodec codec;
@@ -78,25 +81,198 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
         new TechnicalBomRows.Row(3,"1.10",raw,"原材料",null,null,new BigDecimal(quantity),"g","采购件","铜",null,""),
         new TechnicalBomRows.Row(4,"2",raw,"原材料",null,null,new BigDecimal("3"),"kg","采购件","铜",BigDecimal.ZERO,"g"));
   }
-  private byte[] workbook(String quantity,String targetModel) throws Exception {
-    return workbook(quantity,targetModel,"");
+  private byte[] workbook(String grams) throws Exception {
+    return drawing(List.of(
+        List.of("1", make, "制造件", "2", "铜", "", "", "100", ""),
+        List.of("1.10", raw, "原材料", "1", "铜", "", "", grams, ""),
+        List.of("2", raw, "原材料", "3", "铜", "", "", "1000", "")));
   }
-  private byte[] workbook(String quantity,String targetModel,String code) throws Exception {
-    var target=new TechnicalBomRows.Product(code,"新产品",targetModel,"");
-    byte[] template=workbooks.template(new TechnicalBomRows.Product("SAMPLE","示例","SAMPLE-MODEL",""),rows(quantity));
+  private byte[] drawing(List<List<String>> rows) throws Exception {
+    byte[] template=workbooks.template(new TechnicalBomRows.Product("SAMPLE","示例","SAMPLE-MODEL",""),rows("250"));
     try(var book=new XSSFWorkbook(new ByteArrayInputStream(template)); var out=new ByteArrayOutputStream()) {
       var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);
-      for(int index=0;index<rows(quantity).size();index++) { var row=sheet.createRow(index+1); var input=rows(quantity).get(index);
-        var values=List.of(target.code(),target.name(),target.model(),"",input.hierarchy(),input.materialCode(),input.name(),"","",input.quantity().toPlainString(),input.unit(),input.attribute(),input.material(),input.netWeight()==null?"":input.netWeight().toPlainString(),input.netWeightUnit());
-        for(int col=0;col<values.size();col++) row.createCell(col).setCellValue(values.get(col)); }
+      for(int index=0;index<rows.size();index++) {
+        var row=sheet.createRow(index+1);
+        var values=rows.get(index);
+        for(int col=0;col<values.size();col++) row.createCell(col).setCellValue(values.get(col));
+      }
       book.write(out); return out.toByteArray();
     }
   }
   private TechnicalBomSaveRequest upload(String hash,int expected) {
     var request=new TechnicalBomSaveRequest(); request.setEntryMode("UPLOAD"); request.setExpectedVersion(expected); request.setFileSha256(hash); return request;
   }
+  @Test void templateWithoutAReferenceStillHasTheNineColumnsAndAnEmptyEntrySheet() throws Exception {
+    var file = service.template(productId,null,ADMIN);
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(file.bytes()))) {
+      var sheet = book.getSheet(TechnicalBomWorkbook.ENTRY);
+      assertThat(book.getSheetAt(book.getActiveSheetIndex())).isSameAs(sheet);
+      assertThat(sheet.getPhysicalNumberOfRows()).isEqualTo(1);
+      assertThat(sheet.getRow(0).getPhysicalNumberOfCells()).isEqualTo(9);
+    }
+    verifyNoInteractions(references);
+    assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
+  }
+
+  @Test void twoBallsAtHalfAGramCostTenCentsPerHundredYuanKilogram() throws Exception {
+    var file = drawing(List.of(List.of("1",raw,"钢球","2","钢","","","0.5","")));
+    var preview = service.preview(productId, "steel.xlsx", file, ADMIN);
+    assertThat(preview.issues()).isEmpty();
+    var saved = service.save(productId, upload(preview.upload().sha256(), 0), ADMIN);
+    var ball = saved.bom().nodes().getFirst();
+    assertThat(ball.input().drawing().count()).isEqualByComparingTo("2");
+    assertThat(ball.input().drawing().unitUsage()).isEqualByComparingTo("0.0005");
+    assertThat(ball.quantityPerParent()).isEqualByComparingTo("0.001");
+    assertThat(ball.quantityPerTop().multiply(new BigDecimal("100"))).isEqualByComparingTo("0.10");
+  }
+
+  @Test void repeatedAmbiguousDrawingIsChosenByHierarchyAndOnlyOneDraftSurvives() throws Exception {
+    String drawing = key + "-D";
+    jdbc.update("UPDATE lp_material_master_raw SET drawing_no=? WHERE material_code IN (?,?)",drawing,raw,make);
+    var file = drawing(List.of(List.of("1",drawing,"阀体","2","","","","0.5",""),
+        List.of("2",drawing,"阀体","1","","","","0.5","")));
+    var preview = service.preview(productId,"ambiguous.xlsx",file,ADMIN);
+    assertThat(preview.issues()).isEmpty();
+    var first = service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
+    assertThat(first.bom().nodes()).hasSize(2).allSatisfy(node -> {
+      assertThat(node.pending().kind()).isEqualTo("MATERIAL");
+      assertThat(node.pending().candidates()).extracting(TechnicalBomReferenceQuery.Candidate::code)
+          .containsExactlyInAnyOrder(raw,make);
+      assertThat(node.resolvedMaterialCode()).isNull();
+    });
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(first.versionId()).orElseThrow())).hasSize(2);
+    assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT")).isNull();
+    var next = upload(preview.upload().sha256(),first.rowVersion());
+    next.setSelections(Map.of("1",new TechnicalBomSelection("unrelated",null,null,null,null)));
+    assertThatThrownBy(() -> service.save(productId,next,ADMIN)).hasMessageContaining("候选料号");
+    var picked = new TechnicalBomSelection(raw,null,null,null,null);
+    next.setSelections(Map.of("1",picked));
+    var second = service.save(productId,next,ADMIN);
+    assertThat(second.versionId()).isEqualTo(first.versionId());
+    assertThat(nodeOptions.candidates(productId,"1",second.rowVersion(),ADMIN))
+        .extracting(TechnicalBomReferenceQuery.Candidate::code).containsExactlyInAnyOrder(raw,make);
+    assertThatThrownBy(() -> nodeOptions.candidates(productId,"1",first.rowVersion(),ADMIN)).hasMessageContaining("刷新");
+    assertThatThrownBy(() -> nodeOptions.scrap(productId,"1",second.rowVersion(),ADMIN)).hasMessageContaining("自制件");
+    assertThat(second.bom().pendingMessages()).hasSize(1);
+    next.setExpectedVersion(second.rowVersion());
+    next.setSelections(Map.of("1",picked,"2",picked));
+    var last = service.save(productId,next,ADMIN);
+    assertThat(last.versionId()).isEqualTo(first.versionId());
+    assertThat(last.bom().ready()).isTrue();
+    assertThat(last.bom().nodes()).extracting(n -> n.input().attribute()).containsExactly("采购件","采购件");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(last.versionId()).orElseThrow())).isEmpty();
+    assertThat(service.read(productId,null,ADMIN).bom()).isEqualTo(last.bom());
+  }
+
+  @Test void missingWeightOrSupplyCanBeCompletedOnTheSameUploadedTree() throws Exception {
+    var file = drawing(List.of(List.of("1",raw,"钢球","2"), List.of("2","D-" + key,"部件","3")));
+    var preview = service.preview(productId,"pending.xlsx",file,ADMIN);
+    var first = service.save(productId, upload(preview.upload().sha256(),0),ADMIN);
+    assertThat(first.bom().nodes()).extracting(n -> n.pending().kind()).containsExactly("USAGE","SUPPLY");
+    var choice = upload(preview.upload().sha256(),first.rowVersion());
+    choice.setSelections(Map.of("1",new TechnicalBomSelection(null,null,null,null,new BigDecimal("0.0005")),
+        "2",new TechnicalBomSelection(null,"PURCHASE",key,"只",null)));
+    var last = service.save(productId,choice,ADMIN);
+    assertThat(last.bom().ready()).isTrue();
+    assertThat(last.bom().nodes().getFirst().quantityPerTop()).isEqualByComparingTo("0.001");
+    assertThat(last.bom().nodes().getLast().resolvedMaterialCode()).startsWith("DRAW-P:");
+  }
+
+  @Test void missingManufacturingMaterialIsDraftableAndBlocksSubmission() throws Exception {
+    var file = drawing(List.of(List.of("1",make,"阀体","2","黄铜","","","100","")));
+    var preview = service.preview(productId,"pending.xlsx",file,ADMIN);
+    assertThat(preview.issues()).isEmpty();
+    var saved = service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
+    assertThat(saved.bom().nodes().getFirst().pending().kind()).isEqualTo("RAW");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.versionId()).orElseThrow())).anyMatch(msg -> msg.contains("阀体") && msg.contains("用料"));
+    assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT")).isNull();
+  }
+
+  private void scrap(String code) {
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-11','FINANCE',?,?,'kg',1,'COMMERCIAL',NOW(),NOW())",raw,code);
+  }
+  private void material(TechnicalBomSaveRequest request, String path, String process, String scrapCode) throws Exception {
+    var row = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingSaveRequest.Item();
+    row.setRawMaterialNo(raw);
+    row.setProcessType(process);
+    row.setGrossWeightKg(new BigDecimal("0.25"));
+    row.setScrapMaterialNo(scrapCode);
+    request.setMaterials(Map.of(path, row));
+  }
+
+  @Test void oneManufacturingNodeAtATimeRechecksScrapAndKeepsOnlyMatchingBranches() throws Exception {
+    var file = drawing(List.of(List.of("1",make,"阀体","2","铜","","","100",""),
+        List.of("2",make,"阀体","3","铜","","","150","")));
+    var sha = service.preview(productId,"用料.xlsx",file,ADMIN).upload().sha256();
+    var original = service.save(productId,upload(sha,0),ADMIN);
+    assertThat(nodeOptions.scrap(productId,"1",original.rowVersion(),ADMIN)).isEmpty();
+    assertThatThrownBy(() -> nodeOptions.scrap(productId,"9",original.rowVersion(),ADMIN)).hasMessageContaining("零件");
+    var request = upload(sha,original.rowVersion());
+    material(request,"1","原材料加工",null);
+    assertThatThrownBy(() -> service.save(productId,request,ADMIN)).hasMessageContaining("废料映射");
+    scrap(key + "-A"); scrap(key + "-B");
+    assertThatThrownBy(() -> service.save(productId,request,ADMIN)).hasMessageContaining("请选择");
+    material(request,"1","原材料加工",key+"-B");
+    var partial = service.save(productId,request,ADMIN);
+    assertThat(partial.bom().pendingMessages()).singleElement().asString().startsWith("2 ");
+    assertThat(partial.bom().nodes().get(1).quantityPerTop()).isEqualByComparingTo("0.50");
+    var second = upload(sha,partial.rowVersion());
+    material(second,"2","原材料加工",key+"-A");
+    var complete = service.save(productId,second,ADMIN);
+    assertThat(complete.bom().ready()).isTrue();
+    assertThat(complete.versionId()).isEqualTo(original.versionId());
+    assertThat(complete.bom().nodes()).extracting(n -> n.input().hierarchy()).containsExactly("1","1.1","2","2.1");
+    assertThat(complete.bom().nodes().getLast().quantityPerTop()).isEqualByComparingTo("0.75");
+    var inputs = costingInputs.read(complete.bom(),complete.versionId());
+    assertThat(inputs.values()).extracting(i -> i.material().evidence().scrapMappings().getFirst().materialNo())
+        .containsExactlyInAnyOrder(key+"-B",key+"-A");
+    var product = repository.findProduct(productId).orElseThrow();
+    var version = repository.findVersion(complete.versionId()).orElseThrow();
+    assertThat(service.validateCurrent(product,version)).isEmpty();
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=? AND scrap_code=?",raw,key+"-A");
+    assertThat(service.validateCurrent(product,version)).isNotEmpty();
+    var other = drawing(List.of(List.of("1",make,"新阀体","1","铜","","","115","")));
+    var newHash = service.preview(productId,"另外的表.xlsx",other,ADMIN).upload().sha256();
+    var replaced = service.save(productId,upload(newHash,complete.rowVersion()),ADMIN);
+    assertThat(replaced.bom().ready()).isFalse();
+    assertThat(replaced.bom().nodes()).hasSize(1);
+  }
+
+  @Test void referenceManufacturingLeafSupportsBlankAndNeverMutatesReference() throws Exception {
+    jdbc.update("UPDATE lp_material_master_raw SET unit='只' WHERE material_code=?",raw);
+    scrap(key + "-A");
+    var ctx=contexts.read(repository.findTask(taskId).orElseThrow(),repository.findProduct(productId).orElseThrow()).context();
+    var evidence=new TechnicalBomContent.Reference("REF","已有成品","MODEL","","COMMERCIAL","210","主制造",List.of("F001"),ctx.bomEffectiveDate(),"f".repeat(64));
+    var rows=List.of(rows("250").getFirst());
+    when(references.read(any(),eq("REF"))).thenReturn(new TechnicalBomReferenceQuery.Result(
+        new TechnicalBomRows.Product("REF","已有成品","MODEL",""),rows,evidence,Map.of()));
+    var request=new TechnicalBomSaveRequest();
+    request.setEntryMode("REFERENCE"); request.setExpectedVersion(0); request.setReferenceCode("REF");
+    request.setReferenceFingerprint(evidence.fingerprint()); request.setQuantities(Map.of("1",new BigDecimal("4")));
+    var draft=service.save(productId,request,ADMIN);
+    assertThat(draft.bom().nodes().getFirst().pending().kind()).isEqualTo("RAW");
+    request.setExpectedVersion(draft.rowVersion());
+    material(request,"1","毛坯加工",null);
+    var ready=service.save(productId,request,ADMIN);
+    assertThat(ready.bom().ready()).isTrue();
+    assertThat(ready.bom().nodes().getLast().quantityPerTop()).isEqualByComparingTo("4");
+    assertThat(rows.getFirst().quantity()).isEqualByComparingTo("2");
+    assertThat(costingInputs.read(ready.bom(),ready.versionId()).values()).singleElement().satisfies(input -> {
+      assertThat(input.material().evidence().processType()).isEqualTo("毛坯加工");
+      assertThat(input.material().grossWeightKg()).isEqualByComparingTo("0.25");
+    });
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),repository.findVersion(ready.versionId()).orElseThrow())).isEmpty();
+  }
+
   @Test void modelOnlyUploadRetainsBranchesUnitsAndOriginalFileAndFreezesWithoutGalleryForm() throws Exception {
-    var preview=service.preview(productId,"自编BOM.xlsx",workbook("250",model),ADMIN);
+    finishedProduct();
+    aux(key,"0");
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432' WHERE material_code=?",raw);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_name='包装组件' WHERE material_code=?",make);
+    var preview=service.preview(productId,"自编BOM.xlsx",workbook("250"),ADMIN);
     assertThat(preview.issues()).isEmpty(); assertThat(preview.rows()).hasSize(3);
     var saved=service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
     assertThat(saved.bom().product().code()).isEmpty(); assertThat(saved.bom().scope().oaFormItemId()).isEqualTo(itemId);
@@ -117,16 +293,19 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(frozen.getVersionStatus()).isEqualTo("FROZEN");
     assertThatThrownBy(()->service.save(productId,upload(preview.upload().sha256(),saved.rowVersion()),ADMIN)).isInstanceOf(TechnicalDataTaskException.class);
   }
-  @Test void invalidTargetAndStaleVersionCannotReplaceSavedTree() throws Exception {
-    var parsed=service.preview(productId,"BOM.xlsx",workbook("250",model),ADMIN);
+  @Test void invalidWorkbookAndStaleVersionCannotReplaceSavedTree() throws Exception {
+    var parsed=service.preview(productId,"BOM.xlsx",workbook("250"),ADMIN);
     var first=service.save(productId,upload(parsed.upload().sha256(),0),ADMIN);
-    var wrong=service.preview(productId,"wrong.xlsx",workbook("500","OTHER-MODEL"),ADMIN);
-    assertThat(wrong.issues()).anyMatch(issue->issue.message().contains("产品型号")); assertThat(wrong.upload()).isNull();
-    var next=service.preview(productId,"next.xlsx",workbook("500",model),ADMIN);
+    var wrong=service.preview(productId,"wrong.xlsx",workbook("-1"),ADMIN);
+    assertThat(wrong.issues()).anyMatch(issue->issue.message().contains("单重")); assertThat(wrong.upload()).isNull();
+    var next=service.preview(productId,"next.xlsx",workbook("500"),ADMIN);
     assertThatThrownBy(()->service.save(productId,upload(next.upload().sha256(),0),ADMIN)).hasMessageContaining("其他会话");
     assertThat(service.read(productId,null,ADMIN).bom().nodes().get(1).quantityPerTop()).isEqualByComparingTo("0.5");
     var second=service.save(productId,upload(next.upload().sha256(),first.rowVersion()),ADMIN);
     assertThat(second.bom().nodes().get(1).quantityPerTop()).isEqualByComparingTo("1");
+    assertThat(second.versionId()).isEqualTo(first.versionId());
+    assertThat(attachments.lease(productId, parsed.upload().sha256())).isNull();
+    assertThat(service.file(productId, null, ADMIN).sha256()).isEqualTo(next.upload().sha256());
     var unauthorized=new TechnicalDataActor(102L,"其他技术员",Set.of("technical:data:task:edit"));
     assertThatThrownBy(()->service.read(productId,null,unauthorized)).hasMessageContaining("无权");
   }
@@ -157,8 +336,44 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(()->service.save(productId,request,ADMIN)).hasMessageContaining("参考BOM已变化");
     assertThat(service.read(productId,null,ADMIN).bom().scope().costingProductCode()).isEqualTo(QuoteProductIdentityUtils.resolveCostingCode(null,model,null));
   }
+  private void finishedProduct() {
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,material_name,material_model,unit,organization_code,
+            import_batch_id,active_flag,main_category_code,shape_attr,product_attr)
+        VALUES(?, '成品', ?, '件','COMMERCIAL',?,1,'10','制造件','标准品')
+        """,key,model,key);
+  }
+
+  private void aux(String code, String amount) {
+    jdbc.update("""
+        INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+          source_table,source_row_ids,amount_yuan,business_unit_type)
+        VALUES(2026,'AUX_SUBJECT',?,'2026-01','0201','工艺辅料','cms_product_subject_cost_raw','1',?,'COMMERCIAL')
+        """,code,new BigDecimal(amount));
+  }
+  @Test void quotedAuxiliaryEvenAtZeroTakesPriorityOverReferenceAndRechecksAfterSourceChange() {
+    var c=contexts.read(repository.findTask(taskId).orElseThrow(),repository.findProduct(productId).orElseThrow()).context();
+    var ref=key+"-REF";
+    var evidence=new TechnicalBomContent.Reference(ref,"已有成品","REF-MODEL","","COMMERCIAL","210","主制造",List.of("F001"),c.bomEffectiveDate(),"f".repeat(64));
+    when(references.read(any(),eq(ref))).thenReturn(new TechnicalBomReferenceQuery.Result(
+        new TechnicalBomRows.Product(ref,"已有成品","REF-MODEL",""),rows("250"),evidence,Map.of()));
+    var request=new TechnicalBomSaveRequest(); request.setEntryMode("REFERENCE"); request.setExpectedVersion(0);
+    request.setReferenceCode(ref); request.setReferenceFingerprint(evidence.fingerprint());
+    request.setQuantities(Map.of("1",new BigDecimal("4"),"1.10",new BigDecimal("250"),"2",new BigDecimal("3")));
+    service.save(productId,request,ADMIN);
+    var types=Set.of(TechnicalDataModuleType.AUXILIARY);
+    assertThat(publicSources.checkDataSources(c,types).getFirst().availability()).isEqualTo(TechnicalDataAvailability.MISSING);
+    aux(ref,"2");
+    assertThat(publicSources.checkDataSources(c,types).getFirst().sourceReference()).isEqualTo("CMS_AUX:"+ref+":2026-11");
+    finishedProduct();
+    aux(key,"0");
+    assertThat(publicSources.checkDataSources(c,types).getFirst().sourceReference()).isEqualTo("CMS_AUX:"+key+":2026-11");
+    jdbc.update("UPDATE cms_cost_source_effective SET period='2026-12' WHERE parent_code=?",key);
+    assertThat(publicSources.checkDataSources(c,types).getFirst().sourceReference()).isEqualTo("CMS_AUX:"+ref+":2026-11");
+  }
+
   @Test void savedBomCoversOnlyMaterialsAndStableSaveKeepsPrivateInputs() throws Exception {
-    var preview=service.preview(productId,"BOM.xlsx",workbook("250",model),ADMIN);
+    var preview=service.preview(productId,"BOM.xlsx",workbook("250"),ADMIN);
     var first=service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
     var before=preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT");
     var second=service.save(productId,upload(preview.upload().sha256(),first.rowVersion()),ADMIN);
@@ -167,9 +382,11 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(second.bom().inputBasis()).isEqualTo(first.bom().inputBasis());
     assertThat(preparation.snapshot(itemId,"2026-11","COMMERCIAL","210","","DEFAULT")).isNull();
     var modules=taskRepository.findModules(productId);
-    assertThat(modules.stream().filter(module->Set.of("MANUFACTURING","AUXILIARY","SOLDER").contains(module.getModuleType())))
-        .allSatisfy(module->{assertThat(module.getRequiredFlag()).isZero();assertThat(module.getRequirementReasonCode()).isEqualTo("TECH_BOM_MATERIALS_AVAILABLE");});
-    assertThat(modules.stream().filter(module->Set.of("PACKAGE","SALARY","NET_LOSS").contains(module.getModuleType())))
+    assertThat(modules).filteredOn(m -> "MANUFACTURING".equals(m.getModuleType())).singleElement()
+        .satisfies(m -> assertThat(m.getRequiredFlag()).isZero());
+    assertThat(modules).filteredOn(m -> Set.of("AUXILIARY","SOLDER","PACKAGE").contains(m.getModuleType())).hasSize(3)
+        .allSatisfy(m -> assertThat(m.getRequiredFlag()).isOne());
+    assertThat(modules.stream().filter(module->Set.of("SALARY","NET_LOSS").contains(module.getModuleType())))
         .allSatisfy(module->assertThat(module.getRequirementReasonCode()).isEqualTo("TEST_CHECK"));
     var source=new TechnicalDataCostingSources.Source("DRAWING_BOM",repository.findTask(taskId).orElseThrow(),
         repository.findProduct(productId).orElseThrow(),repository.findVersion(second.versionId()).orElseThrow(),second.versionId());
@@ -191,7 +408,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     jdbc.update("UPDATE lp_quote_bom_preparation_record SET quote_product_code=?,product_type='BARE' WHERE oa_form_item_id=?",key,itemId);
     jdbc.update("INSERT INTO lp_material_master_raw(material_code,organization_code,main_category_code,unit,active_flag,import_batch_id) VALUES(?,'COMMERCIAL','11101','只',1,?)",key,key);
     if (containsSolder) jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432' WHERE material_code=?",raw);
-    var parsed = service.preview(productId,"完整BOM.xlsx",workbook("250",model,key),ADMIN);
+    var parsed = service.preview(productId,"完整BOM.xlsx",workbook("250"),ADMIN);
     assertThat(parsed.issues()).isEmpty();
     service.save(productId,upload(parsed.upload().sha256(),0),ADMIN);
     var modules=taskRepository.findModules(productId);
@@ -204,6 +421,9 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
   void assignedMaterialsKeepTheirOwnerAndFreezeOnlyBomReference(boolean packagingInBom) throws Exception {
+    finishedProduct();
+    aux(key,"0");
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432' WHERE material_code=?",raw);
     if(packagingInBom) jdbc.update("UPDATE lp_material_master_raw SET main_category_name='包装组件' WHERE material_code=?",make);
     var materialTypes=new ArrayList<>(List.of("MANUFACTURING","AUXILIARY","SOLDER"));
     if(packagingInBom) materialTypes.add("PACKAGE");
@@ -213,7 +433,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',module_status='PENDING',assignee_user_id=12,assignee_name='原材料技术员',oa_edit_allowed=1 WHERE product_id=? AND module_type IN ('MANUFACTURING','AUXILIARY','SOLDER')",productId);
     if(packagingInBom) jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',module_status='PENDING',assignee_user_id=12,assignee_name='原材料技术员',oa_edit_allowed=1 WHERE product_id=? AND module_type='PACKAGE'",productId);
     var actor=new TechnicalDataActor(11L,"BOM技术员",Set.of("technical:data:task:edit"));
-    var preview=service.preview(productId,"BOM.xlsx",workbook("250",model),actor);
+    var preview=service.preview(productId,"BOM.xlsx",workbook("250"),actor);
     var saved=service.save(productId,upload(preview.upload().sha256(),0),actor);
     var all=taskRepository.findModules(productId);
     var covered=all.stream().filter(TechnicalBomModuleCoverage::covered).toList();
@@ -229,7 +449,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(repository.findAuxItems(frozen.getId())).isEmpty();
     assertThat(codec.supplementContent(frozen).sources().dependencies()).hasSize(materialTypes.size());
     assertThat(repository.findPackageItems(frozen.getId())).isEmpty();
-    var next=service.preview(productId,"new.xlsx",workbook("500",model),actor);
+    var next=service.preview(productId,"new.xlsx",workbook("500"),actor);
     service.save(productId,upload(next.upload().sha256(),repository.findProduct(productId).orElseThrow().getRowVersion()),actor);
     var after=taskRepository.findModules(productId);
     assertThat(after.stream().filter(TechnicalBomModuleCoverage::covered)).allSatisfy(module->{

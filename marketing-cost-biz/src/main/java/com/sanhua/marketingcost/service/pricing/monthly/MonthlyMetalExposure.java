@@ -30,7 +30,7 @@ public final class MonthlyMetalExposure {
     var source = root.path("source");
     boolean affected = switch (root.path("sourceKind").asText()) {
       case "HOUSEHOLD_INQUIRY" -> root.path("metalInputs").path("copperGrams").decimalValue().signum()!=0 || root.path("metalInputs").path("zincGrams").decimalValue().signum()!=0;
-      case "PURCHASE_FIXED", "TECH_FIXED", "RANGE_QTY", "SETTLE_FIXED", "ODS_ORDER", "ODS_TIER", "INVOICE" -> false;
+      case "PURCHASE_FIXED", "TECH_FIXED", "TECH_PACKAGE", "RANGE_QTY", "SETTLE_FIXED", "ODS_ORDER", "ODS_TIER", "INVOICE" -> false;
       case "LINKED" -> originalLinked(json(source.path("calculationJson").asText()));
       case "INQUIRY" -> hasMetal(source.path("selected").path("calculation").path("financeFactors"));
       case "RANGE_FACTOR" -> isMetalKey(json(source.path("calculationJson").asText()).path("factorKey"));

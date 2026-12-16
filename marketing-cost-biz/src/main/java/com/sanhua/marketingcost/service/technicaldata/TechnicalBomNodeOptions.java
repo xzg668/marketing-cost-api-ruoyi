@@ -1,0 +1,54 @@
+package com.sanhua.marketingcost.service.technicaldata;
+
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingMaterialMatcher;
+import java.util.List;
+import java.util.Objects;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 选料和查废料始终使用当前草稿中的图号、材料和组织，不能借其他产品的图库节点查询。 */
+@Service
+@Transactional(readOnly = true)
+public class TechnicalBomNodeOptions {
+  private final TechnicalBomApplicationService service;
+  private final ElectronicDrawingMaterialMatcher matcher;
+  private final TechnicalDrawingScrapCandidates scraps;
+
+  public TechnicalBomNodeOptions(TechnicalBomApplicationService service, ElectronicDrawingMaterialMatcher matcher,
+      TechnicalDrawingScrapCandidates scraps) {
+    this.service = service;
+    this.matcher = matcher;
+    this.scraps = scraps;
+  }
+
+  public List<TechnicalBomReferenceQuery.Candidate> candidates(Long productId, String hierarchy,
+      Integer expectedVersion, TechnicalDataActor actor) {
+    var draft = resolve(productId, hierarchy, expectedVersion, actor);
+    var row = draft.node().input();
+    if (row.drawing() == null) throw new IllegalArgumentException("请选择上传明细中的零件");
+    var input = new ElectronicDrawingMaterialMatcher.Input(hierarchy, row.lineNo(), row.drawing().code(), row.name());
+    var match = matcher.match(draft.scope().materialOrgCode(), List.of(input)).getFirst();
+    return TechnicalBomUploadResolver.candidates(match);
+  }
+
+  public List<TechnicalDrawingScrapCandidates.Candidate> scrap(Long productId, String hierarchy,
+      Integer expectedVersion, TechnicalDataActor actor) {
+    var draft = resolve(productId, hierarchy, expectedVersion, actor);
+    var node = draft.node();
+    if (node.rawMaterial() == null && (node.pending() == null || !"RAW".equals(node.pending().kind())))
+      throw new IllegalArgumentException("请选择需要补用料的自制件");
+    return scraps.find(draft.scope().businessUnit(), draft.scope().accountingMonth(), node.input().material());
+  }
+
+  private Located resolve(Long productId, String hierarchy, Integer expectedVersion, TechnicalDataActor actor) {
+    var state = service.read(productId, null, actor);
+    if (!state.editable()) throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, "当前 BOM 不可编辑");
+    if (state.bom() == null || !Objects.equals(expectedVersion, state.rowVersion()))
+      throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "资料已变化，请刷新后重试");
+    var node = state.bom().nodes().stream().filter(n -> n.input().hierarchy().equals(hierarchy)).findFirst()
+        .orElseThrow(() -> new IllegalArgumentException("未找到该零件，请刷新 BOM"));
+    return new Located(state.bom().scope(), node);
+  }
+
+  private record Located(TechnicalBomContent.Scope scope, TechnicalBomContent.Node node) {}
+}

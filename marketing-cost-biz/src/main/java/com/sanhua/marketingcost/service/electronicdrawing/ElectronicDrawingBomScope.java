@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 
@@ -43,6 +44,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class ElectronicDrawingBomScope {
   public static final String DRAWING_NODE = "E_DRAWING_NODE";
+  private static final Pattern DRAWING_SPACES = Pattern.compile("(?U)\\s+|\\\\[rn]");
   public enum State { PURCHASE, U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, RECIPE_NEEDED, WAIT_FINANCE, EXCLUDED, ERROR }
   public record Branch(ElectronicDrawingSourceNode source, MaterialSnapshot material,
       State state, String message, SubBomResult subBom) {}
@@ -75,28 +77,40 @@ public class ElectronicDrawingBomScope {
       LocalDate date) {
     var bySequence = new LinkedHashMap<String, ElectronicDrawingSourceNode>();
     var ids = new HashSet<Long>();
+    var valveAssemblySequences = new HashSet<String>();
     for (var row : rows) {
       if (row.getId() == null || !ids.add(row.getId()) || row.getSourceSequence() == null
           || bySequence.putIfAbsent(row.getSourceSequence(), row) != null)
         throw new IllegalArgumentException("图库来源节点身份缺失或重复");
+      if (isValveBodyAssembly(row)) valveAssemblySequences.add(row.getSourceSequence());
     }
+    var branches = new LinkedHashMap<Long, Branch>();
     var children = new LinkedHashMap<String, List<ElectronicDrawingSourceNode>>();
     var roots = new ArrayList<ElectronicDrawingSourceNode>();
+    var codes = new LinkedHashSet<String>();
     for (var row : rows) {
       var seen = new HashSet<String>();
+      boolean excluded = false;
       for (var current = row; current != null;) {
         if (!seen.add(current.getSourceSequence())) throw new IllegalArgumentException("图库存在循环父子关系");
+        if (valveAssemblySequences.contains(current.getSourceSequence())) excluded = true;
         String parent = text(current.getParentSourceSequence());
         if (parent == null) break;
         current = bySequence.get(parent);
         if (current == null) throw new IllegalArgumentException("图库存在未找到父节点的明细");
       }
+      // 总成行可能匹配成品自身。保留原图证据，在建立核算父子关系和展开 U9 之前排除该分支。
+      if (excluded) {
+        branches.put(row.getId(), new Branch(row, null, State.EXCLUDED, "图库阀体总成不参与成本核算", null));
+        continue;
+      }
+      if (text(row.getResolvedMaterialCode()) != null) codes.add(row.getResolvedMaterialCode());
       if (text(row.getParentSourceSequence()) == null) roots.add(row);
       else children.computeIfAbsent(row.getParentSourceSequence(), ignored -> new ArrayList<>()).add(row);
     }
+    if (roots.isEmpty() && !valveAssemblySequences.isEmpty())
+      throw new IllegalArgumentException("电子图库排除阀体总成后没有可核算的明细，请核对图纸");
     if (roots.isEmpty()) throw new IllegalArgumentException("图库明细缺少根节点");
-    Set<String> codes = rows.stream().map(ElectronicDrawingSourceNode::getResolvedMaterialCode)
-        .filter(code -> text(code) != null).collect(Collectors.toCollection(LinkedHashSet::new));
     var catalog = codes.isEmpty() ? Map.<String, List<MaterialMasterRaw>>of()
         : materials.selectByLatestBatchAndCodes(codes, null, context.materialOrgCode()).stream()
             .collect(Collectors.groupingBy(row -> row.getMaterialCode().toUpperCase(java.util.Locale.ROOT)));
@@ -116,7 +130,6 @@ public class ElectronicDrawingBomScope {
     var attr = attributes.resolve(codes, context.materialOrgCode());
     var excludes = rules.listEnabledCandidates().stream()
         .filter(rule -> "EXCLUDE".equals(rule.getSettlementAction())).toList();
-    var branches = new LinkedHashMap<Long, Branch>();
     var pending = new LinkedHashSet<Long>();
     var retained = new ArrayList<ElectronicNode>();
     var cache = new HashMap<String, SubBomResult>();
@@ -304,6 +317,11 @@ public class ElectronicDrawingBomScope {
       queue.addAll(byParent.getOrDefault(node.nodeKey(), List.of()));
     }
     return SubBomResult.available(parentCode, bom.priceOrgCode(), bom.materialOrganizationCode(), selected);
+  }
+
+  static boolean isValveBodyAssembly(ElectronicDrawingSourceNode row) {
+    String name = row.getSourceName();
+    return name != null && "阀体总成".equals(DRAWING_SPACES.matcher(name).replaceAll(""));
   }
 
   private static String text(String value) { return value == null || value.isBlank() ? null : value.trim(); }

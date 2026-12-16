@@ -235,6 +235,11 @@ class ManufactureRateCategoryCostMatchTest {
     when(rawMapper.selectByLatestBatchAndCodes(any(), any(), eq("COMMERCIAL")))
         .thenReturn(raw == null ? List.of() : List.of(raw));
 
+    var lookup = mock(CostRunCacheLookupService.class);
+    var property = new com.sanhua.marketingcost.entity.ProductProperty();
+    property.setProductAttr("标准品");
+    property.setCoefficient(BigDecimal.ONE);
+    when(lookup.findProductProperty(eq(materialCode), any(), eq("COMMERCIAL"))).thenReturn(property);
     CostRunCostItemServiceImpl service =
         new CostRunCostItemServiceImpl(
             mock(CostRunCostItemMapper.class),
@@ -251,7 +256,7 @@ class ManufactureRateCategoryCostMatchTest {
             mock(MaterialMasterMapper.class),
             rawMapper,
             mock(BomRawHierarchyMapper.class),
-            mock(CostRunCacheLookupService.class));
+            lookup);
     CostRunContext context =
         CostRunContext.quote(
             form.getOaNo(), 1L, materialCode, null, null, "COMMERCIAL", "2026-08", "TEST");

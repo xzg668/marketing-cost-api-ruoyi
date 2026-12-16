@@ -196,11 +196,8 @@ class OaWorkflowClientTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"FI-SC-005,jsy", "FI-SC-006,jsy", "FI-SC-020,jsy", "FI-SR-005,FI-SR-005"})
-  void dispatchSendsConfirmedPeopleFieldForEachProcess(String process, String expectedField) throws Exception {
-    // 006/020 沿用已联调通过的外部配置；家用字段使用新增默认映射。
-    properties.getTechnicalPeopleDataKeys().put("FI-SC-006", "jsy");
-    properties.getTechnicalPeopleDataKeys().put("FI-SC-020", "jsy");
+  @ValueSource(strings = {"FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005"})
+  void dispatchSendsJsyForEachProcess(String process) throws Exception {
     try (var validation = Validation.buildDefaultValidatorFactory()) {
       var builder = new OaTechnicalDispatchRequestBuilder(json, validation.getValidator(), properties);
       var assignment = new OaTechnicalDispatchRequest.Assignment("0002", "张三", List.of("SALARY"));
@@ -210,7 +207,7 @@ class OaWorkflowClientTest {
 
       assertThat(client.submit(body).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
       var sent = json.readTree(requestBody);
-      assertThat(sent.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo(expectedField);
+      assertThat(sent.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo("jsy");
       assertThat(sent.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("0002");
       assertThat(sent.path("requestId").asText()).isEqualTo("00123");
       assertThat(sent.path("userid").asText()).isEqualTo("0001");
@@ -219,6 +216,22 @@ class OaWorkflowClientTest {
       assertThat(path).isEqualTo(OaWorkflowClient.SUBMIT_PATH);
       assertThat(calls.get()).isEqualTo(1);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005"})
+  void returningSavesTechniciansWithJsyForEachProcess(String process) throws Exception {
+    var adapter = new OaTechnicalReturnClient(json, client, properties);
+    var target = new OaTechnicalReturnClient.Target("P1", List.of("SALARY"), "0002", "张三", "核实工资");
+    var request = new OaTechnicalReturnClient.Request("00123", process, "0001",
+        List.of(target), "https://quote.example.test/forms/1");
+
+    assertThat(adapter.updateTechnicians(adapter.preview(request)).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    var sent = json.readTree(requestBody);
+    assertThat(sent.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo("jsy");
+    assertThat(sent.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("0002");
+    assertThat(sent.at("/otherParams/src").asText()).isEqualTo("save");
+    assertThat(calls.get()).isEqualTo(1);
   }
 
   @ParameterizedTest @ValueSource(strings = {

@@ -26,6 +26,9 @@ public class CostRunContext {
   private String oaNo;
   private Long oaFormItemId;
   private String productCode;
+  /** 仅供本次工资、辅料查询使用。批量解析时沿用准备阶段选定的成品。 */
+  @JsonIgnore
+  private String cmsProductCode;
   private String packageMethod;
   private String customerName;
   private String calcObjectKey;

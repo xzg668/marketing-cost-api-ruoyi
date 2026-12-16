@@ -117,6 +117,23 @@ class ElectronicDrawingBomReuseTest {
   }
 
   @Test
+  void oldTreeContainingAChargedValveAssemblyMustBeRebuiltFromRetainedSources() {
+    var saved = row(11L, "R1", null, "VALVE", "1");
+    saved.setSourceName("阀体总成");
+    var rows = List.of(saved, row(12L, "R2", null, "GEAR", "1"));
+    var plan = plan(rows, rows, rows);
+    when(details.selectList(any())).thenReturn(List.of(detail("/P/", "P", "1", null),
+        detail("/P/E:11/", "VALVE", "1", 11L), detail("/P/E:12/", "GEAR", "1", 12L)));
+    var target = new QuoteBomSupplementVersion();
+    assertThat(reuse.copyApprovedBom(plan, target, null, LocalDateTime.of(2026, 12, 1, 0, 0))).isFalse();
+    assertThat(reuse.retainedRows(plan, rows)).extracting(ElectronicDrawingSourceNode::getCorrectedFromSourceNodeId)
+        .containsExactly(11L, 12L);
+    assertThat(target.getCompositionFingerprint()).isNull();
+    verify(details, never()).insertElectronicDrawingHybridBatch(anyList());
+    verifyNoInteractions(versions, publisher);
+  }
+
+  @Test
   void changedQuantityOfPreviouslyExcludedNodeDoesNotAlterTheCompleteBom() {
     var raw = row(1L, "R1", null, "EXCLUDED", "2");
     var saved = row(11L, "R1", null, "EXCLUDED", "2");

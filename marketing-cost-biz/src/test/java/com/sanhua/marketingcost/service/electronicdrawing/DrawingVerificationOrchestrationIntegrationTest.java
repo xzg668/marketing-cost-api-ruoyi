@@ -285,6 +285,63 @@ class DrawingVerificationOrchestrationIntegrationTest extends BomMapperTestBase 
     verify(client, times(1)).verify(any());
   }
 
+  private DrawingVerificationException missingDrawing() {
+    return new DrawingVerificationException(DrawingVerificationException.Code.HTTP_ERROR, "HTTP 404", 404,
+        "{\"detail\":{\"code\":\"plmNotFound\",\"message\":\"未找到对应图纸\"}}", null);
+  }
+
+  @Test
+  void confirmedAbsenceTriesOriginalModelOnceAndKeepsItsOwnTask() {
+    doThrow(missingDrawing()).doThrow(missingDrawing()).when(client).verify(any());
+    var task = service.start(scope(), null).orElseThrow();
+    var order = inOrder(client);
+    order.verify(client).verify(argThat(q -> "YCQB05L89-MX".equals(q.drawingNo())));
+    order.verify(client).verify(argThat(q -> (model + "-MX").equals(q.drawingNo())));
+    assertThat(task.getDrawingNo()).isEqualTo(model + "-MX");
+    assertThat(task.getErrorCode()).isEqualTo("PLM_NOT_FOUND");
+    assertThat(task.getErrorMessage()).contains("上传", "参考");
+    assertThat(service.matchesCurrentInputs(scope(), task)).isTrue();
+    assertThat(service.start(scope(), null).orElseThrow().getId()).isEqualTo(task.getId());
+    verify(client, times(2)).verify(any());
+    assertThat(taskCount()).isEqualTo(2);
+    jdbc.update("UPDATE lp_material_master_raw SET drawing_no='CHANGED' WHERE material_code=?", material);
+    assertThat(service.matchesCurrentInputs(scope(), task)).isFalse();
+  }
+
+  @Test
+  void confirmedAbsenceCanReceiveModelDrawingWithoutSkippingReviewOrRepeatingThePost() {
+    var result = codec.parse(DrawingVerificationFixtures.initial("fallback-" + itemId).toString());
+    doThrow(missingDrawing()).doReturn(result).when(client).verify(any());
+    var task = service.start(scope(), null).orElseThrow();
+    assertThat(task.getTaskState()).isEqualTo("RECEIVED");
+    assertThat(task.getDrawingNo()).isEqualTo(model + "-MX");
+    assertThat(service.start(scope(), task.getDrawingNo()).orElseThrow().getId()).isEqualTo(task.getId());
+    assertThat(service.matchesCurrentInputs(scope(), task)).isTrue();
+    verify(client, times(2)).verify(any());
+  }
+
+  @Test
+  void repeatedDrawingAndModelWithSuffixOnlyCallOnce() {
+    jdbc.update("UPDATE oa_form_item SET sunl_model='YCQB05L89-mx' WHERE id=?", itemId);
+    doThrow(missingDrawing()).when(client).verify(any());
+    assertThat(service.start(scope(), null).orElseThrow().getErrorCode()).isEqualTo("PLM_NOT_FOUND");
+    verify(client).verify(any());
+  }
+
+  @Test
+  void ordinary404AndTimeoutOnSecondRequestStayErrors() {
+    var web404 = new DrawingVerificationException(DrawingVerificationException.Code.HTTP_ERROR,
+        "HTTP 404", 404, "<html>plmNotFound</html>", null);
+    var timeout = new DrawingVerificationException(DrawingVerificationException.Code.TIMEOUT,
+        "超时", null, null, null);
+    doThrow(web404).doThrow(missingDrawing()).doThrow(timeout).when(client).verify(any());
+    var first = service.start(scope(), null).orElseThrow();
+    assertThat(first.getErrorCode()).isEqualTo("HTTP_ERROR");
+    var retry = service.restart(scope(), null, first.getId()).orElseThrow();
+    assertThat(retry.getErrorCode()).isEqualTo("TIMEOUT");
+    verify(client, times(3)).verify(any());
+  }
+
   @Test
   void transportFailureIsDurableAndSubsequentStartsDoNotRetryAutomatically() {
     doThrow(

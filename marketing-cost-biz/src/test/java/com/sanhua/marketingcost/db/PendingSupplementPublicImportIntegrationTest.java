@@ -62,7 +62,9 @@ class PendingSupplementPublicImportIntegrationTest extends OriginalPricingIntegr
     long formId=jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?",Long.class,oaNo);
     jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,product_name,business_type,shipping_fee,business_unit_type) VALUES(?,1,?,'公共资料导入验收','批量品',0,'COMMERCIAL')",formId,oaNo);
     itemId=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,formId);
-    new OrdinaryCostingTestSources(jdbc,hierarchy).ordinarySources(oaNo,material,formId,YearMonth.parse(month).atDay(1).atTime(12,0));
+    var ordinary = new OrdinaryCostingTestSources(jdbc,hierarchy);
+    ordinary.ordinarySources(oaNo,material,formId,YearMonth.parse(month).atDay(1).atTime(12,0));
+    ordinary.existingAuxiliaryAndSolder(oaNo,YearMonth.parse(month));
     jdbc.update("UPDATE lp_material_master_raw SET main_category_code='12',bare_code=? WHERE material_code=?",oaNo+"-BARE",oaNo);
     jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,organization_code,import_batch_id,active_flag,main_category_code,shape_attr,unit) VALUES(?,?,'COMMERCIAL',?,1,'11','制造件','件')",oaNo+"-BARE",oaNo+"-BARE",oaNo);
     jdbc.update("UPDATE lp_quality_loss_rate SET bare_product_code=? WHERE bare_product_code=?",oaNo+"-BARE",oaNo);

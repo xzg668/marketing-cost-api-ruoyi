@@ -5,16 +5,24 @@ import static com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceQuery
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceQueryService;
+import com.sanhua.marketingcost.service.pricing.monthly.VoidedSourceMonthlyPrices;
+import java.security.Principal;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/monthly-material-prices")
 public class MonthlyMaterialPriceController {
+  private static final Logger LOG = LoggerFactory.getLogger(MonthlyMaterialPriceController.class);
   private final MonthlyPriceQueryService service;
+  private final VoidedSourceMonthlyPrices voidedPrices;
 
-  public MonthlyMaterialPriceController(MonthlyPriceQueryService service) {
+  public MonthlyMaterialPriceController(MonthlyPriceQueryService service,
+      VoidedSourceMonthlyPrices voidedPrices) {
     this.service = service;
+    this.voidedPrices = voidedPrices;
   }
 
   @GetMapping
@@ -53,6 +61,18 @@ public class MonthlyMaterialPriceController {
   @PreAuthorize("@ss.hasPermi('price:monthly-material:query')")
   public CommonResult<Detail> detail(@PathVariable long id) {
     return CommonResult.success(service.detail(unit(), id));
+  }
+
+  @PostMapping("/{id}/void")
+  @PreAuthorize("@ss.hasPermi('price:monthly-material:list') and @ss.hasPermi('price:monthly-material:void')")
+  public CommonResult<Integer> voidPrice(@PathVariable long id, Principal principal) {
+    String businessUnit = unit();
+    int count = voidedPrices.voidAdoptedPrice(businessUnit, id);
+    if (count > 0) {
+      LOG.info("Adopted monthly price disabled: actor={}, businessUnit={}, priceId={}, affected={}",
+          principal.getName(), businessUnit, id, count);
+    }
+    return CommonResult.success(count);
   }
 
   @GetMapping("/{id}/references")

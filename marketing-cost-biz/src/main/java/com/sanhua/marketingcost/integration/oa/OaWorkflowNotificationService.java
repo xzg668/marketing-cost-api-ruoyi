@@ -32,17 +32,23 @@ public class OaWorkflowNotificationService {
         if (!peer.businessUnits().contains(document.businessUnit())) throw conflict("FORBIDDEN_BUSINESS_UNIT", "调用方无权处理该报价单");
         repository.lockForm(document.id());
         var flow = repository.lock(peer, event.requestId());
+        boolean withoutEmployees = event.technical() && event.employeeNos().isEmpty();
         event = handler.resolveTechnicians(event, document);
         if (event.technical()) {
           var initialScope = handler.initialScope(event, document);
           String initialHash = codec.canonicalHash(Map.of("notice", event, "scope", initialScope));
           var initial = messages.find(peer, "NOTIFY:" + initialHash);
-          if (initial != null && "PROCESSED".equals(initial.status())) {
+          if (initial != null && "PROCESSED".equals(initial.status())
+              && !handler.laterReturn(initialScope, initial.id())) {
             call.result("IDEMPOTENT_REPLAY", null, "0");
             return codec.read(initial.resultJson());
           }
         }
         var scope = handler.scope(event, document);
+        // 首次多人分派可沿用原名单。提交后的无名单新通知必须有明确的退回范围。
+        if (withoutEmployees && event.employeeNos().size() > 1 && !scope.localReturn() && !scope.submissionIds().isEmpty()) {
+          throw conflict("TECHNICIAN_AMBIGUOUS", "本单有多位技术员，需指定本次退回的技术员");
+        }
         // 原流程 ID 不是通知 ID。按本地本轮提交范围去重，避免 I01/I04/I08 互相占用 requestId。
         String hash = codec.canonicalHash(Map.of("notice", event, "scope", scope));
         var envelope = new OaMessageCodec.Envelope(5, "NOTIFY:" + hash,

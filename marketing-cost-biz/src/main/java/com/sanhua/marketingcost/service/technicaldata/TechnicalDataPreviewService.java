@@ -163,10 +163,8 @@ public class TechnicalDataPreviewService {
     if(bom.calculation()==null) return;
     bom.calculation().materialSources().forEach(fact->facts.put(fact.moduleType(),fact));
     if(bom.calculation().completeBom()!=null) {
-      boolean separate = TechnicalDataProductMaterialCheck.separateMaterials(List.copyOf(facts.values()));
-      for(var type:separate ? List.of(TechnicalDataModuleType.MANUFACTURING)
-          : List.of(TechnicalDataModuleType.MANUFACTURING,TechnicalDataModuleType.AUXILIARY,TechnicalDataModuleType.SOLDER))
-        facts.put(type,new TechnicalDataSourceFact(type,bom.state()==State.AVAILABLE?TechnicalDataAvailability.AVAILABLE:TechnicalDataAvailability.UNCONFIRMED,
+      var type = TechnicalDataModuleType.MANUFACTURING;
+      facts.put(type,new TechnicalDataSourceFact(type,bom.state()==State.AVAILABLE?TechnicalDataAvailability.AVAILABLE:TechnicalDataAvailability.UNCONFIRMED,
             "CURRENT_BOM_MATERIALS",bom.state()==State.AVAILABLE?"已有（来自本轮BOM），无需重复填写":"当前BOM尚未完整，先核实材料关系",
             bom.sourceRevision(),context.scanAt()));
     }

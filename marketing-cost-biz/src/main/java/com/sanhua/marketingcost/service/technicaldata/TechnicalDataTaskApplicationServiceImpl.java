@@ -16,6 +16,7 @@ import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.entity.SysUser;
+import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
@@ -64,6 +65,7 @@ public class TechnicalDataTaskApplicationServiceImpl
   private final TechnicalDataPendingProductQuery pendingProducts;
   private final TechnicalDataPlateMaterialProfile plateMaterials;
   private final TechnicalDataSharedModuleQuery sharedSources;
+  private final TechnicalDataOaRecipientRepository recipients;
 
   public TechnicalDataTaskApplicationServiceImpl(
       TechnicalDataTaskRepository repository,
@@ -76,7 +78,8 @@ public class TechnicalDataTaskApplicationServiceImpl
       com.sanhua.marketingcost.integration.oa.OaMessageCodec messageCodec,
       TechnicalDataRequirementRefreshService requirementRefresh, TechnicalDataPendingProductQuery pendingProducts,
       TechnicalDataReadPolicy readPolicy, TechnicalDataPlateMaterialProfile plateMaterials,
-      TechnicalDataSharedModuleQuery sharedSources) {
+      TechnicalDataSharedModuleQuery sharedSources, TechnicalDataOaRecipientRepository recipients) {
+    this.recipients = recipients;
     this.sharedSources = sharedSources;
     this.plateMaterials = plateMaterials;
     this.readPolicy=readPolicy;
@@ -222,17 +225,46 @@ public class TechnicalDataTaskApplicationServiceImpl
       }).toList();
       return new TechnicalDataTaskPublishResponse(command.requestId(), items, replay.id(), replay.result());
     }
-    SysUser assignee = assigneeResolver.resolve(command.assigneeUserId());
-    List<QuoteTechTask> selected = new ArrayList<>();
     List<TechnicalDataTaskPublishResponse.Item> results = new ArrayList<>();
+    var selected = prepareProducts(command, request.getCheckFingerprints(), actor, null, results);
+    String batchId = oaDispatch.prepare(selected, command.plan(),
+        command.requestId(), fingerprint, actor);
+    return new TechnicalDataTaskPublishResponse(command.requestId(), results, batchId, null);
+  }
+
+  /** 与首次分派共用真实来源、草稿和业务权限检查。追加只准备未分派行，不再次发送分派。 */
+  @Override
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public List<QuoteTechTask> prepareReturnProducts(long formId, String month, long assigneeId, String requestId,
+      java.util.Map<Long, String> checks, TechnicalDataActor actor) {
+    if (actor == null || !actor.canPublish() || actor.oaSession() || !actor.canAccessForm(formId))
+      throw forbidden("无权追加本单补录产品");
+    var command = new Command(requestId, month, TechnicalDataDispatchPlan.individual(assigneeId, null),
+        null, checks.keySet().stream().sorted().toList());
+    return prepareProducts(command, checks, actor, formId, null);
+  }
+
+  private List<QuoteTechTask> prepareProducts(Command command, java.util.Map<Long, String> checks,
+      TechnicalDataActor actor, Long returnFormId, List<TechnicalDataTaskPublishResponse.Item> results) {
+    Map<Long, SysUser> assignees = new LinkedHashMap<>();
+    for (long itemId : command.itemIds()) {
+      assignees.computeIfAbsent(command.plan().owner(itemId), assigneeResolver::resolve);
+    }
+    List<QuoteTechTask> selected = new ArrayList<>();
     // 一个本地事务：某项归属或数据校验失败时整批回滚，调用方不会遇到半批成功。
     for (Long itemId : command.itemIds()) {
+      SysUser assignee = assignees.get(command.plan().owner(itemId));
       var source = sourceReader.lockAndRead(itemId, command.accountingMonth());
       if (!actor.canAccessForm(source.product().oaFormId())) throw forbidden("无权访问该报价范围的单据");
+      if (returnFormId != null && !returnFormId.equals(source.product().oaFormId()))
+        throw invalid("只能追加同一张 OA 单的产品");
       oaWorkflowAccess.requireOaHandling(source.product().oaFormId());
-      requireCurrentCheck(request.getCheckFingerprints().get(itemId), source, "分派");
+      requireCurrentCheck(checks.get(itemId), source, returnFormId == null ? "分派" : "追加");
       requireSupplementGap(source);
       QuoteTechTask task = repository.lockActiveTask(itemId, command.accountingMonth()).orElse(null);
+      if (returnFormId != null && task != null && (!command.accountingMonth().equals(task.getAccountingMonth())
+          || !"UNASSIGNED".equals(task.getTaskStatus()) || task.getAssigneeUserId() != null))
+        throw invalid("只能追加本月尚未分派的产品，请刷新后重新选择");
       String action = task == null ? "CREATED" : "REUSED";
       if (task == null) {
         task = repository.upsertActiveTask(newTask(
@@ -269,15 +301,13 @@ public class TechnicalDataTaskApplicationServiceImpl
         }
       }
       selected.add(task);
-      results.add(new TechnicalDataTaskPublishResponse.Item(itemId, action,
+      if (results != null) results.add(new TechnicalDataTaskPublishResponse.Item(itemId, action,
           assemble(repository.findTask(task.getId()).orElseThrow(), actor)));
     }
     if(pendingState!=null) for(var task:selected) pendingState.changed(new TechnicalDataPendingState.Change(
         java.util.Set.copyOf(TechnicalDataModuleType.orderedCodes()),task.getBusinessUnitType(),
         repository.findProducts(task.getId()).stream().map(QuoteTechProduct::getMaterialNo).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()),java.util.Set.of()));
-    String batchId = oaDispatch.prepare(selected, command.assigneeUserId(), request.getModuleAssignees(),
-        command.requestId(), fingerprint, actor);
-    return new TechnicalDataTaskPublishResponse(command.requestId(), results, batchId, null);
+    return selected;
   }
 
   @Override
@@ -346,7 +376,7 @@ public class TechnicalDataTaskApplicationServiceImpl
               actor.assignedModules(task, modules.getOrDefault(product.getId(), List.of())),
               modules.getOrDefault(product.getId(), List.of()).stream()
                   .filter(module -> actor.canEditModule(task, module)).map(QuoteTechModule::getModuleType).toList(),
-              responses.get(product.getId()), null);
+              responses.get(product.getId()), null, task.getSourceSystem());
         })
         .toList());
     // 统计遵循月份、关键字和权限范围，不受当前页或状态筛选影响。
@@ -481,7 +511,7 @@ public class TechnicalDataTaskApplicationServiceImpl
       throw invalid("每个产品须携带本次来源检查版本，请先检查资料缺口");
     }
     return new Command(text("requestId", request.getRequestId(), 128, true),
-        month(request.getAccountingMonth()), positive("assigneeUserId", request.getAssigneeUserId()),
+        month(request.getAccountingMonth()), TechnicalDataDispatchPlan.from(request, itemIds),
         request.getDueAt(), itemIds.stream().sorted().toList());
   }
 
@@ -514,7 +544,7 @@ public class TechnicalDataTaskApplicationServiceImpl
   private void requireSameAssignment(
       QuoteTechTask task, Command command, TechnicalDataProductSource source) {
     requireSameContext(task, source);
-    if (!Objects.equals(task.getAssigneeUserId(), command.assigneeUserId())) {
+    if (!Objects.equals(task.getAssigneeUserId(), command.plan().owner(source.oaFormItemId()))) {
       throw error(TechnicalDataTaskErrorCode.ACTIVE_PRODUCT_CONFLICT,
           "产品 " + source.oaFormItemId() + " 已分派给 " + task.getAssigneeName() + "，请在原任务中办理改派");
     }
@@ -652,8 +682,14 @@ public class TechnicalDataTaskApplicationServiceImpl
   }
 
   private String visibleTaskStatus(QuoteTechTask task, List<TechnicalDataProductResponse> products, TechnicalDataActor actor) {
-    if ("UNASSIGNED".equals(task.getTaskStatus())) return task.getTaskStatus();
+    if ("UNASSIGNED".equals(task.getTaskStatus()) || TechnicalAdminSupplement.open(task))
+      return task.getTaskStatus();
     if (!actor.canViewSupplementOverview()) {
+      // OA 退回尚未成功时原稿仍是已提交。只对被退回的本人显示待确认，不改变同一款其他人的状态。
+      if ("RETURN_PENDING".equals(task.getTaskStatus()) && recipients.current(task.getId()).stream()
+          .anyMatch(person -> Objects.equals(person.userId(), actor.userId()) && "RETURN_PENDING".equals(person.todoStatus()))) {
+        return "RETURN_PENDING";
+      }
       var own = products.stream().flatMap(product -> product.modules().stream())
           .filter(module -> module.required() && Objects.equals(module.assigneeUserId(), actor.userId()))
           .map(TechnicalDataModuleResponse::moduleStatus).toList();
@@ -758,7 +794,7 @@ public class TechnicalDataTaskApplicationServiceImpl
   }
 
   private record Command(
-      String requestId, String accountingMonth, Long assigneeUserId,
+      String requestId, String accountingMonth, TechnicalDataDispatchPlan plan,
       LocalDateTime dueAt, List<Long> itemIds) {}
 
 

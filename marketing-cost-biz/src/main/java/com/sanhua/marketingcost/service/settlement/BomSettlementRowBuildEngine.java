@@ -783,7 +783,7 @@ public class BomSettlementRowBuildEngine {
     row.setSourceCategory(parent.productionCategory());
     row.setCostElementCode(parent.costElementCode());
     row.setBomPurpose(firstText(byproduct.bomPurpose(), requestedBomPurpose(request, parent)));
-    row.setBomVersion(firstText(byproduct.versionNo(), parent.bomVersion()));
+    row.setBomVersion(byproductVersion(byproduct, parent));
     row.setU9IsCostFlag(1);
     row.setEffectiveFrom(byproduct.effectiveFrom());
     row.setEffectiveTo(byproduct.effectiveTo());
@@ -796,6 +796,22 @@ public class BomSettlementRowBuildEngine {
     row.setMaterialOrganizationCode(parent.materialOrganizationCode());
     row.setBusinessUnitType(firstText(request.businessUnitType(), byproduct.businessUnitType()));
     return row;
+  }
+
+  private static String byproductVersion(BomSettlementByproduct byproduct, BomSettlementNode parent) {
+    String version = byproduct.versionNo();
+    if (version == null || version.length() <= 16 || byproduct.parentNodePath() == null) {
+      return firstText(version, parent.bomVersion());
+    }
+    // 结算行的 bom_version 只有 16 位。仅压缩技术补录生成的长标记，保留完整版本 ID。
+    // 36 进制的正 BIGINT 最多 13 位。识别回收范围仍使用原始标记。
+    if (version.startsWith("TECH_SUPPLY:")) {
+      return "TS:" + Long.toString(Long.parseLong(version.substring("TECH_SUPPLY:".length())), 36);
+    }
+    if (version.startsWith("TECH:")) {
+      return "T:" + Long.toString(Long.parseLong(version.substring("TECH:".length())), 36);
+    }
+    return version;
   }
 
   private static BigDecimal negativeQty(BigDecimal outputQty) {

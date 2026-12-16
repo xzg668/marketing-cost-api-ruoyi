@@ -17,4 +17,5 @@ public record TechnicalDataWorkbenchRowResponse(
     List<String> assignedModules,
     List<String> editableModules,
     TechnicalDataProductResponse product,
-    TechnicalDataSourceCheckResponse sourceCheck) {}
+    TechnicalDataSourceCheckResponse sourceCheck,
+    String sourceSystem) {}

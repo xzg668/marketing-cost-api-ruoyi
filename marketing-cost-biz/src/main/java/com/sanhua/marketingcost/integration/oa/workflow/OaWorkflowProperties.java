@@ -23,21 +23,13 @@ public class OaWorkflowProperties {
   private int readTimeoutMs = 30000;
   /** I07 明细表 ID；家用按新品/衍生品与批量品分别配置，字符串避免大整数精度丢失。 */
   private Map<String, String> finalCostSubFormIds = new LinkedHashMap<>();
-  /** I02/I05 共用的技术员表单字段；家用 FI-SR-005 使用已确认的同名字段。 */
-  private Map<String, String> technicalPeopleDataKeys = new LinkedHashMap<>(Map.of(
-      "FI-SC-005", "jsy",
-      "FI-SR-005", "FI-SR-005"));
 
+  /** 四张 OA 报价表的 I02 分派和 I05 保存技术员共用主表字段 jsy。 */
   public String requireTechnicalPeopleDataKey(String processCode) {
-    String value = technicalPeopleDataKeys == null ? null : technicalPeopleDataKeys.get(processCode);
-    if (value == null || value.isBlank()) {
-      throw new IllegalArgumentException("未配置 " + processCode + " 的技术员字段 dataKey，请先确认OA字段");
+    if (processCode == null || !Set.of("FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005").contains(processCode)) {
+      throw new IllegalArgumentException("不支持的技术员分派流程 " + processCode);
     }
-    String key = value.trim();
-    if (key.length() > 128 || key.codePoints().anyMatch(Character::isISOControl)) {
-      throw new IllegalArgumentException(processCode + " 的技术员字段 dataKey 格式不正确");
-    }
-    return key;
+    return "jsy";
   }
 
   public long requireFinalCostSubFormId(String processCode, String businessType) {

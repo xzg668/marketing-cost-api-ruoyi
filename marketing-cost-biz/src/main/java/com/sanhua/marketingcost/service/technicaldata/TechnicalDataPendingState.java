@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSourceCheckResponse;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -60,13 +61,12 @@ public class TechnicalDataPendingState {
   /** Called by the source-writing transaction, not by the list request. */
   @Transactional
   public int changed(Change change) {
+    // 价格提交时已经持有本单技术任务锁。UPDATE JOIN 会在排除已分派任务时再锁住
+    // 其他单据的任务，两个提交会互相等待。用普通查询找待刷新项，写时只锁工作区。
     var args=new ArrayList<Object>();
-    args.add(UUID.randomUUID().toString());
     var sql=new StringBuilder("""
-        UPDATE lp_quote_costing_workspace w JOIN oa_form_item i ON i.id=w.oa_form_item_id
-        SET w.technical_check_json=JSON_SET(w.technical_check_json,
-          '$.pending',JSON_SET(COALESCE(JSON_EXTRACT(w.technical_check_json,'$.pending'),JSON_OBJECT()),
-            '$.dirty',?,'$.nextAttemptEpoch',0)),w.updated_at=w.updated_at WHERE
+        SELECT w.id,w.technical_check_fingerprint
+        FROM lp_quote_costing_workspace w JOIN oa_form_item i ON i.id=w.oa_form_item_id WHERE
         """).append(ELIGIBLE);
     sql.append(" AND (");
     boolean first=true;
@@ -106,7 +106,36 @@ public class TechnicalDataPendingState {
       }
       sql.append(")");
     }
-    return jdbc.update(sql.toString(),args.toArray());
+    var targets = jdbc.query(sql.append(" ORDER BY w.id").toString(),
+        (row, index) -> new Target(row.getLong(1), row.getString(2)), args.toArray());
+    return markChanged(targets);
+  }
+
+  private record Target(long id, String fingerprint) {}
+
+  /** 与来源变更同事务提交。检查已换版时不标记旧结果，消费时还会复查任务和产品身份。 */
+  private int markChanged(List<Target> targets) {
+    if (targets.isEmpty()) return 0;
+    String token = UUID.randomUUID().toString();
+    // 按查询返回的主键顺序逐行定位，避免大批量 IN 被优化为扫描整张工作区表。
+    int[][] batches = jdbc.batchUpdate("""
+        UPDATE lp_quote_costing_workspace
+        SET technical_check_json=JSON_SET(technical_check_json,
+          '$.pending',JSON_SET(COALESCE(JSON_EXTRACT(technical_check_json,'$.pending'),JSON_OBJECT()),
+            '$.dirty',?,'$.nextAttemptEpoch',0)),updated_at=updated_at
+        WHERE id=? AND technical_check_fingerprint=? AND technical_check_json IS NOT NULL
+        """, targets, 256, (statement, target) -> {
+          statement.setString(1, token);
+          statement.setLong(2, target.id());
+          statement.setString(3, target.fingerprint());
+        });
+    int affected = 0;
+    for (int[] batch : batches) {
+      for (int count : batch) {
+        if (count > 0 || count == Statement.SUCCESS_NO_INFO) affected++;
+      }
+    }
+    return affected;
   }
 
   /** One-time conversion of old records; new costing writes already contain their projection. */

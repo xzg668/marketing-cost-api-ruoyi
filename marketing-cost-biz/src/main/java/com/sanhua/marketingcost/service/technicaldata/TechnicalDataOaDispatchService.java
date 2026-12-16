@@ -71,9 +71,15 @@ public class TechnicalDataOaDispatchService {
   }
 
   public String prepare(
+    List<QuoteTechTask> selected, long defaultUser, Map<String, Long> overrides,
+    String key, String fingerprint, TechnicalDataActor actor
+  ) {
+    return prepare(selected, TechnicalDataDispatchPlan.individual(defaultUser, overrides), key, fingerprint, actor);
+  }
+
+  String prepare(
     List<QuoteTechTask> selected,
-    long defaultUser,
-    Map<String, Long> overrides,
+    TechnicalDataDispatchPlan plan,
     String key,
     String fingerprint,
     TechnicalDataActor actor
@@ -89,19 +95,20 @@ public class TechnicalDataOaDispatchService {
     String batchId = UUID.randomUUID().toString();
     batches.insert(batchId, "I02", formId, actor.userId(), key, fingerprint);
     List<OaTechnicalDispatchRequest.Product> productCommands = new ArrayList<>();
-    Map<String, Long> changes = overrides == null ? Map.of() : overrides;
-    if (
-      !TechnicalDataModuleType.codes().containsAll(changes.keySet()) ||
-      changes
-        .values()
-        .stream()
-        .anyMatch(id -> id == null || id <= 0)
-    ) throw conflict("模块分工无效");
+    boolean byProduct = plan.byProduct();
+    Map<String, Long> employeeOwners = new HashMap<>();
+    if (byProduct && selected.stream().map(QuoteTechTask::getAccountingMonth).distinct().count() != 1) {
+      throw conflict("所选产品的核算月份不同，请按月份分别分派");
+    }
     for (var task : selected) {
+      long defaultUser = plan.owner(task.getOaFormItemId());
       int previous = Objects.requireNonNullElse(task.getOaAssignmentVersion(), 0);
       var last = recipients.find(task.getId(), previous);
       var current = recipients.current(task.getId());
       boolean additional = !current.isEmpty();
+      if (byProduct && (additional || !Objects.equals(task.getAssigneeUserId(), defaultUser))) {
+        throw conflict("已有办理人的产品不能重新分工，请按原任务办理");
+      }
       if (additional && current.stream().anyMatch(row ->
           !TechnicalDataSubmissionState.submittedTodo(row.todoStatus()))) throw conflict(
         "原技术员尚有未完成办理，不能追加分派；请先完成原任务"
@@ -118,10 +125,9 @@ public class TechnicalDataOaDispatchService {
         if (current.size() == 1 && !TechnicalDataSharedModules.isRequestedFeeModule(module)) {
           throw conflict("本产品已有办理人，请退回原技术员在原表单补齐，无需再次分派");
         }
-        if ("PRICE".equals(module.getModuleType())) prices.claimForDispatch(module.getProductId());
-        else sharedModules.requireOwnership(module.getProductId(), module.getModuleType());
+        claim(module);
         groups
-          .computeIfAbsent(changes.getOrDefault(module.getModuleType(), defaultUser), ignored ->
+          .computeIfAbsent(plan.modules().getOrDefault(module.getModuleType(), defaultUser), ignored ->
             new ArrayList<>()
           )
           .add(module.getModuleType());
@@ -137,6 +143,10 @@ public class TechnicalDataOaDispatchService {
             ? user.getUserName()
             : user.getNickName();
         String employee = context.technicianEmployeeNo(group.getKey());
+        Long previousOwner = employeeOwners.putIfAbsent(employee, group.getKey());
+        if (previousOwner != null && !previousOwner.equals(group.getKey())) {
+          throw conflict("所选技术员对应同一 OA 工号，请核对人员目录");
+        }
         group.getValue().sort(Comparator.comparingInt(TechnicalDataModuleType::orderOf));
         assignments.add(new OaTechnicalDispatchRequest.Assignment(employee, name, group.getValue()));
         // 当前办理人保留先前板块的归属，本轮仅处理新缺口；未选中的其他人保持原待办。
@@ -188,17 +198,21 @@ public class TechnicalDataOaDispatchService {
     return batchId;
   }
 
+  void claim(com.sanhua.marketingcost.entity.QuoteTechModule module) {
+    if ("PRICE".equals(module.getModuleType())) prices.claimForDispatch(module.getProductId());
+    else sharedModules.requireOwnership(module.getProductId(), module.getModuleType());
+  }
+
   static String dispatchRemark(String description, String url, int productCount) {
     String label = "\n补录地址：";
-    String link = "<a href=\"" + HtmlUtils.htmlEscape(url, "UTF-8") + "\">打开补录</a>";
+    String link = OaTechnicalPeopleRequest.workbenchLink(url);
     String full = HtmlUtils.htmlEscape(description, "UTF-8") + label + link;
     String concise = "技术补录：" + productCount + "个产品。\n" + link;
-    for (String html : List.of(full, concise, link)) {
+    for (String html : List.of(full, concise)) {
       if (html.codePointCount(0, html.length()) <= OaWorkflowClient.REMARK_MAX_LENGTH) return html;
     }
-    String remark = description + label + url;
-    OaWorkflowClient.validateRemark(remark);
-    return remark;
+    OaWorkflowClient.validateRemark(link);
+    return link;
   }
 
   public List<Long> taskIds(String batchId) {

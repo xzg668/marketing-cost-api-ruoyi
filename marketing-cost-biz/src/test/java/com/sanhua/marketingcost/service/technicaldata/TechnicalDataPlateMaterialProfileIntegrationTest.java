@@ -243,12 +243,17 @@ class TechnicalDataPlateMaterialProfileIntegrationTest extends BomMapperTestBase
     }
     for (var actor : List.of(
         new TechnicalDataActor(102L, "其他技术员", TECH.authorities()),
-        new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "technical:data:admin:operate"), null, "admin"))) {
+        new TechnicalDataActor(109L, "报价员", Set.of("ingest:quote:cost-run:execute")))) {
       assertCode(sendPatch(manual, request(initial, "水水316L"), actor), 403, null);
       assertThat(state(manual)).isEqualTo(before);
     }
     var missingRevision = request(initial, "水水316L"); missingRevision.remove("expectedPlateMaterialRevision");
     assertCode(sendPatch(manual, missingRevision, TECH), 400, "先读取");
+    var admin = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "technical:data:admin:operate"), null, "admin");
+    assertCode(sendPatch(manual, request(initial, "水水316L"), admin), 0, null);
+    assertThat(view(manual).profile().plateMaterial().value().value()).isEqualTo("水水316L");
+    assertThat(jdbc.queryForObject("SELECT assignee_user_id FROM lp_quote_tech_module WHERE product_id=? AND module_type='PROFILE'",
+        Long.class, manual.product())).isEqualTo(TECH.userId());
     var hidden = fixture();
     assertThat(view(hidden).profile().plateMaterial().mode()).isEqualTo(PlateMaterialMode.HIDDEN);
     assertCode(sendPatch(hidden, request(view(hidden), "水水316L"), TECH), 400, "不适用");

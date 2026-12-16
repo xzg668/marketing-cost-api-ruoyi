@@ -2,29 +2,30 @@ package com.sanhua.marketingcost.worker;
 
 import com.sanhua.marketingcost.config.AsyncConfig;
 import com.sanhua.marketingcost.config.CacheConfig;
-import com.sanhua.marketingcost.integration.drawing.DrawingVerificationProperties;
 import com.sanhua.marketingcost.config.MetaObjectHandlerConfig;
 import com.sanhua.marketingcost.config.MybatisPlusConfig;
 import com.sanhua.marketingcost.config.PasswordEncodingConfig;
+import com.sanhua.marketingcost.integration.drawing.DrawingVerificationProperties;
+import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationController;
+import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationHandler;
+import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationService;
 import com.sanhua.marketingcost.security.PermissionService;
 import com.sanhua.marketingcost.service.impl.BusinessUnitRepriceLockGuardImpl;
 import com.sanhua.marketingcost.service.impl.MonthlyRepriceQueryServiceImpl;
 import com.sanhua.marketingcost.service.impl.QuoteBatchCostRunServiceImpl;
 import com.sanhua.marketingcost.service.quotefinal.QuoteFinalSubmissionService;
 import com.sanhua.marketingcost.service.technicaldata.EffectiveTechnicalDataQueryServiceImpl;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataVersionContentCodec;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceCheckService;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSalarySourceQuery;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceCheckStore;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataModuleRequirementEvaluator;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceSnapshotFactory;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalDataRequirementRefreshService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAssigneeResolver;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAuditLogService;
-import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationController;
-import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationHandler;
-import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataModuleRequirementEvaluator;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataRequirementRefreshService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSalarySourceQuery;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceCheckService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceCheckStore;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceSnapshotFactory;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataVersionContentCodec;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.util.Map;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
@@ -128,6 +129,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class CostRunWorkerApplication {
 
   public static void main(String[] args) {
+    CostPricingPeriodUtils.useBusinessTimeZone();
     buildApplication().run(args);
   }
 

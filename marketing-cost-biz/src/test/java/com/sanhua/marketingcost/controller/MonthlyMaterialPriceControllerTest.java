@@ -137,6 +137,25 @@ class MonthlyMaterialPriceControllerTest {
     verifyNoInteractions(service);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"price:monthly-material:list", "price:monthly-material:void", "price:monthly-material:query"})
+  void voidRequiresListAndWritePermissions(String permission) throws Exception {
+    login(permission);
+    mvc.perform(post(BASE + "/12/void")).andExpect(status().isForbidden());
+    verifyNoInteractions(context.getBean(VoidedSourceMonthlyPrices.class));
+  }
+
+  @Test
+  void voidUsesOnlyTheAuthenticatedUnitAndSelectedId() throws Exception {
+    login("price:monthly-material:list", "price:monthly-material:void");
+    var voidedPrices = context.getBean(VoidedSourceMonthlyPrices.class);
+    when(voidedPrices.voidAdoptedPrice("COMMERCIAL", 12)).thenReturn(2);
+    mvc.perform(post(BASE + "/12/void").param("businessUnitType", "HOUSEHOLD")
+            .principal(() -> "finance"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(2));
+    verify(voidedPrices).voidAdoptedPrice("COMMERCIAL", 12);
+  }
+
   @Configuration
   @EnableMethodSecurity
   static class Config {
@@ -151,8 +170,14 @@ class MonthlyMaterialPriceControllerTest {
     }
 
     @Bean
-    MonthlyMaterialPriceController controller(MonthlyPriceQueryService service) {
-      return new MonthlyMaterialPriceController(service);
+    VoidedSourceMonthlyPrices voidedPrices() {
+      return mock(VoidedSourceMonthlyPrices.class);
+    }
+
+    @Bean
+    MonthlyMaterialPriceController controller(MonthlyPriceQueryService service,
+        VoidedSourceMonthlyPrices voidedPrices) {
+      return new MonthlyMaterialPriceController(service, voidedPrices);
     }
   }
 }
