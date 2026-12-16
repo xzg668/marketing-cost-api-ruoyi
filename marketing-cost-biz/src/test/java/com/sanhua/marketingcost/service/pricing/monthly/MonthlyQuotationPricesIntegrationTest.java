@@ -23,6 +23,15 @@ class MonthlyQuotationPricesIntegrationTest {
   @BeforeAll
   static void start() throws Exception {
     MonthlyFixedPriceSourceIntegrationTest.database();
+    var jdbc = MonthlyFixedPriceSourceIntegrationTest.jdbc;
+    jdbc.execute("""
+        CREATE TABLE lp_material_master_raw(material_code VARCHAR(64),organization_code VARCHAR(24),
+          active_flag TINYINT,drawing_no VARCHAR(512),material_model VARCHAR(512),material_spec VARCHAR(512))
+        """);
+    jdbc.execute("""
+        CREATE TABLE lp_material_price_type(material_code VARCHAR(64),business_unit_type VARCHAR(24),
+          price_org_code VARCHAR(16),period VARCHAR(7),manual_priority INT)
+        """);
     var config = new org.apache.ibatis.session.Configuration();
     config.setMapUnderscoreToCamelCase(true);
     config.addMapper(HouseholdInquiryStorageMapper.class);
@@ -73,6 +82,85 @@ class MonthlyQuotationPricesIntegrationTest {
     var direct=checked.read(context,List.of(item)).values().get(item);
     assertThat(direct.request().drawingUse()).isNull();
     assertThat(direct.candidate().selection().fact().price()).isEqualByComparingTo("1.25");
+  }
+
+  @Test
+  void materialWithRawSpecificationCanAdoptOnlyTheMatchingDrawingPurchase() {
+    var operation = MonthlyFixedPriceSourceIntegrationTest.operation;
+    var context = MonthlyFixedPriceSourceIntegrationTest.context();
+    String drawing = "US9075-800-A";
+    String bomCode = MonthlyFixedPriceSourceIntegrationTest.code();
+    var identities = org.mockito.Mockito.mock(BomSpecificationPriceIdentity.class,
+        org.mockito.Mockito.withSettings().mockMaker(org.mockito.MockMakers.INLINE));
+    var checked = new MonthlyQuotationPrices(operation, readerHousehold(), identities);
+    var item = new MonthlyQuotationPrices.Item(bomCode, "210", "件", drawing, TaxBasis.EXCLUDED, null,
+        NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.MATERIAL);
+    MonthlyFixedPriceSourceIntegrationTest.price("DRAW-F:" + drawing, "210", "S1", "2", "2026-10-01", "2027-01-01");
+    assertThat(checked.read(context, List.of(item)).values()).isEmpty();
+    MonthlyFixedPriceSourceIntegrationTest.price("DRAW-P:" + drawing, "210", "S1", "10", "2026-10-01", "2027-01-01");
+    var batch = checked.read(context, List.of(item));
+    var bound = batch.values().get(item);
+    assertThat(bound).as(batch.problems().toString()).isNotNull();
+    assertThat(bound.request().materialCode()).isEqualTo(bomCode);
+    assertThat(bound.candidate().selection().fact().price()).isEqualByComparingTo("10");
+    assertThat(bound.candidate().selection().fact().evidence().json()).contains("DRAW-P:" + drawing);
+    var plan = new MonthlyAdoptionPlan(Map.of(bound.request(), bound.candidate().selection()),
+        List.of(new Use("root/part", bound.request(), BigDecimal.ONE)), Set.of());
+    operation.adopt(context, plan);
+    var saved = checked.read(context, List.of(item)).values().get(item);
+    assertThat(saved.candidate().selection().monthlyPriceId()).isNotNull();
+    assertThat(saved.candidate().selection().fact()).isEqualTo(bound.candidate().selection().fact());
+  }
+
+  @Test
+  void drawingWinsThenModelOrSpecificationAndOnlyForMissingPurchasePrices() {
+    var jdbc = MonthlyFixedPriceSourceIntegrationTest.jdbc;
+    var context = MonthlyFixedPriceSourceIntegrationTest.context();
+    var checked = new MonthlyQuotationPrices(MonthlyFixedPriceSourceIntegrationTest.operation,
+        readerHousehold(), new BomSpecificationPriceIdentity(jdbc));
+    String number = "PURCHASE-EXACT-A", second = "PURCHASE-EXACT-B";
+    for (var price : Map.of("DRAW-P:" + number, "10", "DRAW-P:" + second, "30",
+        "DRAW-F:" + number, "2", "DRAW-P:" + number + "-1", "50").entrySet())
+      MonthlyFixedPriceSourceIntegrationTest.price(price.getKey(), "210", "S1", price.getValue(), "2026-10-01", "2027-01-01");
+    var byDrawing = purchaseItem(number, second, second);
+    var byModel = purchaseItem("NO-SUCH-DRAWING", number, null);
+    var bySpec = purchaseItem(null, null, "  " + number + "  ");
+    var ambiguous = purchaseItem(null, number, second);
+    var unmatched = purchaseItem(number.substring(0, number.length() - 1), null, null);
+    var designated = purchaseItem(number, null, null);
+    var direct = purchaseItem(number, null, null);
+    var wrongOrg = purchaseItem(null, null, null);
+    jdbc.update("INSERT INTO lp_material_master_raw VALUES (?, 'PLATE', 1, ?, NULL, NULL),"
+        + "(?, 'COMMERCIAL', 0, ?, NULL, NULL)", wrongOrg.materialCode(), number, wrongOrg.materialCode(), number);
+    jdbc.update("INSERT INTO lp_material_price_type VALUES (?, 'COMMERCIAL','210','2026-10',1)", designated.materialCode());
+    MonthlyFixedPriceSourceIntegrationTest.price(direct.materialCode(), "210", "S1", "17", "2026-10-01", "2027-01-01");
+    var fee = new MonthlyQuotationPrices.Item(byModel.materialCode(), "210", "件", number, TaxBasis.EXCLUDED, null,
+        NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE);
+    var result = checked.read(context, List.of(byDrawing, byModel, bySpec, direct, ambiguous, unmatched, designated, wrongOrg, fee));
+    assertThat(result.values()).containsOnlyKeys(byDrawing, byModel, bySpec, direct);
+    for (var item : List.of(byDrawing, byModel, bySpec)) {
+      var value = result.values().get(item);
+      assertThat(value.request().materialCode()).isEqualTo(item.materialCode());
+      assertThat(value.candidate().selection().fact().price()).isEqualByComparingTo("10");
+      assertThat(value.candidate().selection().fact().evidence().json()).contains("DRAW-P:" + number);
+    }
+    assertThat(result.values().get(direct).candidate().selection().fact().price()).isEqualByComparingTo("17");
+    assertThat(result.problems().get(ambiguous).message()).contains("核对", number, second);
+    for (var item : List.of(unmatched, designated, wrongOrg, fee))
+      assertThat(result.problems().get(item).reason()).isEqualTo(MonthlyAdoptionRetryPolicy.Failure.MISSING);
+  }
+
+  private static MonthlyQuotationPrices.Item purchaseItem(String drawing, String model, String specification) {
+    String code = MonthlyFixedPriceSourceIntegrationTest.code();
+    MonthlyFixedPriceSourceIntegrationTest.jdbc.update(
+        "INSERT INTO lp_material_master_raw VALUES (?, 'COMMERCIAL', 1, ?, ?, ?)", code, drawing, model, specification);
+    return new MonthlyQuotationPrices.Item(code, "210", "件", null, TaxBasis.EXCLUDED, null,
+        NonCuConditions.empty(), BigDecimal.ONE, MonthlyQuotationPrices.Purpose.MATERIAL);
+  }
+
+  private static HouseholdMonthlyPriceSource readerHousehold() {
+    return org.mockito.Mockito.mock(HouseholdMonthlyPriceSource.class,
+        org.mockito.Mockito.withSettings().mockMaker(org.mockito.MockMakers.INLINE));
   }
 
   @AfterAll

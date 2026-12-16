@@ -138,6 +138,23 @@ public class MakePartPricePrepareStrategyImpl implements MakePartPricePrepareStr
     var ready = rows.stream().filter(row -> STATUS_OK.equals(row.getStatus())
         && Boolean.TRUE.equals(row.getPriceComplete()) && row.getParentTotalCostPrice() != null).findFirst();
     if (ready.isPresent() && rows.stream().allMatch(row -> STATUS_OK.equals(row.getStatus()))) {
+      var session = scenarioContext.monthlyPrices().get();
+      if (session != null && parent.getQtyPerTop() != null && parent.getQtyPerTop().signum() > 0) {
+        var linkage = new ManufacturingPriceLinkage(monthlyCodec);
+        var missing = new java.util.LinkedHashMap<String, MakePartPricePrepareResult.Gap>();
+        for (var row : rows) {
+          if (!linkage.missing(row, session.customerPrices())) continue;
+          String code = row.getChildMaterialNo();
+          String name = trimToNull(row.getChildMaterialName());
+          String label = name == null ? code : name + "（" + code + "）";
+          var gap = new MakePartPricePrepareResult.Gap(GAP_TYPE_MISSING_PRICE, code, name,
+              "lp_price_linked_item", label + ManufacturingPriceLinkage.INSTRUCTION);
+          gap.setReasonCode(ManufacturingPriceLinkage.REQUIRED);
+          missing.putIfAbsent(code, gap);
+        }
+        if (!missing.isEmpty()) return MakePartPricePrepareResult.notReady(
+            STATUS_MISSING_PRICE, missing.firstEntry().getValue().getMessage(), List.copyOf(missing.values()));
+      }
       recordBaseUses(parent, rows, scenarioContext);
       var result = readyResult(ready.get(), planItem, "本报价制造节点价格计算完成");
       result.setInputSnapshotJson(evidence.capture(parent, rows));

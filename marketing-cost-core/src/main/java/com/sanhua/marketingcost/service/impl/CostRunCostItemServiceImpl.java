@@ -400,7 +400,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
 
   record InputDimensions(int year, String unit, String organization, String model,
       String sourceDivision, String accountingMonth, ThreeExpenseMatchContext threeExpense,
-      CostRunFeeQuery.CompressorOemSelection oemSelection, OemCompressorRates.Rate compressorRate) {}
+      CostRunFeeQuery.CompressorOemSelection oemSelection, OemCompressorRates.Rate compressorRate,
+      boolean excludesToolingOverhaul) {}
 
   InputDimensions inputDimensions(CostRunContext context) {
     var selected = Objects.requireNonNull(context.getQuotationInput(), "批量准备缺少选定OA资料");
@@ -411,7 +412,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     context.setCmsProductCode(resolved.cmsProduct);
     return new InputDimensions(resolved.costYear, resolved.businessUnitType, organization,
         resolved.productModel, resolved.sourceBusinessDivision, resolved.accountingPeriodMonth,
-        resolved.threeExpenseMatchContext, resolved.oemSelection, resolved.compressorRate);
+        resolved.threeExpenseMatchContext, resolved.oemSelection, resolved.compressorRate,
+        resolved.oemOption.excludesToolingOverhaul());
   }
 
   List<CostRunFeeQuery.Department> departmentRequests(String productCode, InputDimensions scope,
@@ -419,8 +421,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     var raw = preparedMaterial(productCode, scope.organization(), sources);
     String division = trimToNull(raw == null ? scope.sourceDivision() : raw.getProductionDivision());
     if (division == null) return List.of();
-    return java.util.stream.Stream.of(DEPARTMENT_SUBJECT_OVERHAUL, DEPARTMENT_SUBJECT_TOOLING,
-        DEPARTMENT_SUBJECT_WATER, DEPARTMENT_SUBJECT_OTHER).flatMap(List::stream).distinct()
+    var subjects = scope.excludesToolingOverhaul()
+        ? List.of(DEPARTMENT_SUBJECT_WATER, DEPARTMENT_SUBJECT_OTHER)
+        : List.of(DEPARTMENT_SUBJECT_OVERHAUL, DEPARTMENT_SUBJECT_TOOLING, DEPARTMENT_SUBJECT_WATER, DEPARTMENT_SUBJECT_OTHER);
+    return subjects.stream().flatMap(List::stream).distinct()
         .map(subject -> new CostRunFeeQuery.Department(scope.year(), division, subject, scope.unit())).toList();
   }
 
@@ -659,7 +663,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       if (INDIRECT_LABOR.equals(item.getCostCode()) && !laborResult.indirectSources.isEmpty())
         item.setComposition(CmsCostCompositions.labor(laborResult.indirectSources));
       if (Set.of(OVERHAUL, TOOLING_REPAIR, WATER_POWER, DEPT_OTHER).contains(item.getCostCode())
-          && item.getComposition() != null) {
+          && item.getComposition() != null
+          && !QuoteItemOem.isSavedExclusion(item.getCostCode(), item.getSourceTable())) {
         var evidence = item.getComposition();
         var laborSources = new ArrayList<>(laborResult.directSources); laborSources.addAll(laborResult.indirectSources);
         var parameters = new ArrayList<Map<String,String>>();
@@ -1325,22 +1330,14 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
             ? null
             : costSourceContext.costYear;
 
-    DepartmentSubjectAmount overhaul =
-        calculateDepartmentSubjectAmount(
-            finishedProductCode,
-            rateYear,
-            businessUnitType,
-            costSourceContext,
-            DEPARTMENT_SUBJECT_OVERHAUL,
-            laborTotal);
-    DepartmentSubjectAmount tooling =
-        calculateDepartmentSubjectAmount(
-            finishedProductCode,
-            rateYear,
-            businessUnitType,
-            costSourceContext,
-            DEPARTMENT_SUBJECT_TOOLING,
-            laborTotal);
+    // 免收时不依赖这两个科目的费率，水电和其他部门经费仍使用原工资基数。
+    boolean excluded = costSourceContext != null && costSourceContext.oemOption.excludesToolingOverhaul();
+    var overhaul = excluded ? DepartmentSubjectAmount.excludedByOem(costSourceContext.propertyItemId)
+        : calculateDepartmentSubjectAmount(finishedProductCode, rateYear, businessUnitType,
+            costSourceContext, DEPARTMENT_SUBJECT_OVERHAUL, laborTotal);
+    var tooling = excluded ? overhaul
+        : calculateDepartmentSubjectAmount(finishedProductCode, rateYear, businessUnitType,
+            costSourceContext, DEPARTMENT_SUBJECT_TOOLING, laborTotal);
     DepartmentSubjectAmount water =
         calculateDepartmentSubjectAmount(
             finishedProductCode,
@@ -1364,6 +1361,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   private CostRunCostItemDto buildDepartmentItem(
       String code, String name, DepartmentSubjectAmount subject) {
     var item = buildItem(code, name, subject.baseAmount(), subject.rate(), subject.amount(), subject.remark());
+    if (subject.excludedItemId() != null) {
+      item.setSourceTable(QuoteItemOem.SOURCE_TABLE);
+      item.setSourceId(subject.excludedItemId());
+    }
     item.setComposition(subject.composition());
     return item;
   }
@@ -1403,7 +1404,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         laborTotal, manhourRate, effectiveRate);
     return new DepartmentSubjectAmount(
         department.basis(), effectiveRate, department.amount(), lookup.remark(),
-        CmsCostCompositions.department(rate, laborTotal));
+        CmsCostCompositions.department(rate, laborTotal), null);
   }
 
   static BigDecimal resolveDepartmentEffectiveRate(DepartmentFundRate rate) {
@@ -2847,9 +2848,19 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   private record DepartmentFundLookup(DepartmentFundRate rate, String remark) {}
 
   private record DepartmentSubjectAmount(
-      BigDecimal baseAmount, BigDecimal rate, BigDecimal amount, String remark, CostAmountComposition composition) {
+      BigDecimal baseAmount, BigDecimal rate, BigDecimal amount, String remark,
+      CostAmountComposition composition, Long excludedItemId) {
     DepartmentSubjectAmount(BigDecimal base, BigDecimal rate, BigDecimal amount, String remark) {
-      this(base, rate, amount, remark, null);
+      this(base, rate, amount, remark, null, null);
+    }
+
+    static DepartmentSubjectAmount excludedByOem(Long itemId) {
+      var evidence = new CostAmountComposition("SAVED", "若本行选择不含工装大修费，本项不按部门费率计取。", "0", "0",
+          "", List.of(), List.of(Map.of(
+              "sourceTable", QuoteItemOem.SOURCE_TABLE, "sourceId", itemId.toString(),
+              "toolingOverhaulIncluded", "否")));
+      return new DepartmentSubjectAmount(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+          QuoteItemOem.EXCLUSION_NOTE, evidence, itemId);
     }
   }
 

@@ -130,6 +130,11 @@ public class TechnicalDataPricePublication {
   private void publishReference(QuoteTechTask task,QuoteTechProduct product,QuoteTechDataVersion version,PriceItem item) {
     var existing=linked.selectList(Wrappers.lambdaQuery(PriceLinkedItem.class).eq(PriceLinkedItem::getTechnicalVersionId,version.getId()).eq(PriceLinkedItem::getTechnicalItemKey,item.itemKey()));
     if(!existing.isEmpty() && "AVAILABLE".equals(existing.getFirst().getTechnicalPublicationStatus())) return;
+    // 已提交内容不可变。按件旧版本的单位冲突已留有失败记录，无需每次检查都重发同一个公式。
+    // 仍在使用的图号继续由现有补价校验阻断，重新提交的新版本单独发布。
+    if (!existing.isEmpty() && "FAILED".equals(existing.getFirst().getTechnicalPublicationStatus())
+        && item.materialNo() != null && item.materialNo().startsWith("DRAW-P")
+        && !compatibleReferenceUnit(item.unit(), item.reference().unit())) return;
     var row=new PriceLinkedItem(); row.setSourceKind("TECH_SUPPLEMENTAL"); row.setTechnicalVersionId(version.getId()); row.setTechnicalItemKey(item.itemKey());
     row.setTechnicalPublicationStatus("FAILED"); row.setMaterialCode(item.materialNo()); row.setSpecModel(publishedSpecification(item)); row.setMaterialName(item.name()); row.setOrgCode(item.organizationCode()); row.setUnit(item.unit());
     row.setBusinessUnitType(task.getBusinessUnitType()); row.setPricingMonth(product.getAccountingMonth()); row.setSourceName("技术补录");
@@ -157,7 +162,9 @@ public class TechnicalDataPricePublication {
     else row=existing.getFirst();
     try {
       String targetUnit = priceUnit(item.unit());
-      if (!Objects.equals(targetUnit, priceUnit(item.reference().unit()))) {
+      boolean drawing = item.materialNo() != null && item.materialNo().startsWith("DRAW-P");
+      if (drawing ? !compatibleReferenceUnit(item.unit(), item.reference().unit())
+          : !Objects.equals(targetUnit, priceUnit(item.reference().unit()))) {
         throw new IllegalArgumentException("参考公式计价单位与本次采购单位不一致，请核实换算依据");
       }
       var parameters = item.parameters();
@@ -187,6 +194,14 @@ public class TechnicalDataPricePublication {
     if (spec == null || spec.length() <= 64 || item.materialNo() == null || item.materialNo().isBlank()) return spec;
     return ElectronicDrawingSupplyMode.isPriceCode(item.materialNo())
         || spec.equals(ElectronicDrawingSupplyMode.scrapPriceSpecification(item.materialNo())) ? item.materialNo() : spec;
+  }
+
+  static boolean compatibleReferenceUnit(String purchase, String formula) {
+    String left = priceUnit(purchase), right = priceUnit(formula);
+    if (left == null || left.isBlank() || right == null || right.isBlank()) return false;
+    if (left.equals(right)) return true;
+    var standard = com.sanhua.marketingcost.service.electronicdrawing.DrawingPurchaseUsage.unit(left);
+    return standard != null && standard.equals(com.sanhua.marketingcost.service.electronicdrawing.DrawingPurchaseUsage.unit(right));
   }
 
   private static String priceUnit(String value) {

@@ -10,6 +10,8 @@ import com.sanhua.marketingcost.entity.QuoteEffectiveBomNode;
 import com.sanhua.marketingcost.mapper.BomCostingRowMapper;
 import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
 import com.sanhua.marketingcost.mapper.PriceLinkedItemMapper;
+import com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingPurchaseUsage;
 import com.sanhua.marketingcost.mapper.QuoteEffectiveBomNodeMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper;
 import com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs;
@@ -39,6 +41,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
   private final BomCostingRowMapper costingRows;
   private final MonthlyQuotationPrices quotationPrices;
   private final PriceLinkedItemMapper linkedItems;
+  private final ElectronicDrawingU9UsageMapper drawingUsage;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader financeFactors;
 
@@ -46,7 +49,9 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
       QuoteEffectiveBomNodeMapper nodes, QuoteCostingWorkspaceService workspaces,
       MonthlyMaterialPrices prices, MonthlyPriceDocumentCodec codec, OaFormItemExtraFieldMapper extraFields,
       U9BomQuantityBasis quantityBasis, MonthlyBomSnapshotDetailService snapshots,
-      BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices, PriceLinkedItemMapper linkedItems) {
+      BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices, PriceLinkedItemMapper linkedItems,
+      ElectronicDrawingU9UsageMapper drawingUsage) {
+    this.drawingUsage = drawingUsage;
     this.preparations = preparations;
     this.nodes = nodes;
     this.workspaces = workspaces;
@@ -71,6 +76,9 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         ? List.of() : nodes.selectList(Wrappers.<QuoteEffectiveBomNode>lambdaQuery()
             .eq(QuoteEffectiveBomNode::getBuildBatchId, workspace.getCurrentBomBuildBatchId()));
     var quantityRevision = quantityBasis.revision(original, snapshots::load);
+    var drawingRevision = DrawingPurchaseUsage.revision(drawingUsage, original, CostPricingPeriodUtils.currentPricingDate());
+    if (drawingRevision != null)
+      quantityRevision = quantityRevision == null ? drawingRevision : quantityRevision + "\n" + drawingRevision;
     if (prepared.isEmpty()) return unprepared(quantityRevision);
     var byPath = new HashMap<String, QuoteEffectiveBomNode>();
     original.forEach(node -> byPath.put(MonthlyBomPricingScope.pathKey(node.getNodePath()), node));
@@ -111,6 +119,9 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
       canonical.add(MonthlyAdoptionRetryPolicy.Failure.OUTSOURCE_FEE_CONFIRMATION_REQUIRED.name());
     }
     var customer = CustomerMaterialPrices.fromQuotation(form);
+    var linkage = new ManufacturingPriceLinkage(codec);
+    if (prepared.stream().anyMatch(row -> rows.get(row) != null && linkage.affectsSavedPreparation(row, customer)))
+      canonical.add(ManufacturingPriceLinkage.REVISION);
     var boardRequest = observedRequests.stream().filter(request ->
         BoardLinkedQuotationFactors.isBoard(request.family().businessUnitType(), request.priceOrgCode())
             && !request.materialCode().isBlank()).findFirst();

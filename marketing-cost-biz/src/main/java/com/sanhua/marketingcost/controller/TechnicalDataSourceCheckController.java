@@ -22,10 +22,11 @@ public class TechnicalDataSourceCheckController {
       String name,
       String position,
       String department,
-      String targetDepartment) {
+      String targetDepartment,
+      List<String> departmentIds) {
     static Assignee from(OaPersonDirectoryOption person) {
       return new Assignee(person.userId(), person.employeeNo(), person.name(), person.position(),
-          person.department(), person.targetDepartment());
+          person.department(), person.targetDepartment(), person.departmentIds());
     }
   }
   private final TechnicalDataQuoteSourceReader sources;
@@ -53,7 +54,8 @@ public class TechnicalDataSourceCheckController {
   @GetMapping("/assignees")
   public CommonResult<List<Assignee>> assignees(
       @RequestParam(defaultValue = "") String keyword,
-      @RequestParam(defaultValue = "50") int limit) {
+      @RequestParam(defaultValue = "50") int limit,
+      @RequestParam(defaultValue = "0") int offset) {
     if (actors.current().oaSession()
         || !"COMMERCIAL".equals(BusinessUnitContext.getCurrentBusinessUnitType())) {
       return CommonResult.error(403, "请选择业务单元后分派补录");
@@ -61,6 +63,6 @@ public class TechnicalDataSourceCheckController {
     if (keyword != null && keyword.length() > 100) {
       return CommonResult.error(400, "人员搜索内容不能超过100个字符");
     }
-    return CommonResult.success(people.search(keyword, limit).stream().map(Assignee::from).toList());
+    return CommonResult.success(people.search(keyword, limit, offset).stream().map(Assignee::from).toList());
   }
 }

@@ -1287,6 +1287,30 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     });
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"千克,,0.000728", "克,,0.728", "米,0.125,0.25",
+      "升,0.03,0.06", "毫升,0.4,0.8", "平方米,0.0123,0.0246"})
+  void unlistedDrawingPurchasesUseOnePieceBasisAndKeepTheOriginalCount(String unit, BigDecimal perPiece, String actual) {
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=2,reference_weight=0.364,reference_weight_unit='g' WHERE supplement_version_id=? AND source_sequence='4'", sourceId);
+    sqlSession.clearCache();
+    var before = service.read(productId, null, WANG);
+    var target = before.source().nodes().stream().filter(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED).findFirst().orElseThrow();
+    var input = new TechnicalDataManufacturingApplicationService.SupplyRequest(before.expectedVersion(), sourceId,
+        before.source().fingerprint(), target.sourceNodeId(), "PURCHASE", key + "-NEW", null, null, unit, perPiece);
+    var classified = service.saveSupply(productId, input, WANG);
+    var saved = saveAndCheck(productId, request(classified,true), WANG);
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.bomComposed()).isTrue();
+    assertThat(service.read(productId, null, WANG).saved().supplies()).singleElement().satisfies(supply -> {
+      assertThat(supply.unit()).isEqualTo(unit);
+      assertThat(supply.quantityPerParent()).isEqualByComparingTo(actual);
+    });
+    assertThat(jdbc.queryForObject("SELECT qty_per_parent FROM lp_quote_bom_supplement_detail WHERE supplement_version_id=? AND source_electronic_node_id=? AND unit=?",
+        BigDecimal.class, sourceId,target.sourceNodeId(),unit)).isEqualByComparingTo(actual);
+    assertThat(jdbc.queryForObject("SELECT qty FROM lp_electronic_drawing_source_node WHERE id=? AND quantity_unit IS NULL",
+        BigDecimal.class,target.sourceNodeId())).isEqualByComparingTo("2");
+  }
+
   @Test void oldDrawingRecipeSavesExactPurchasesAndExplicitModelUnitsAsTwoIndependentInputs() {
     String first = key.toUpperCase(java.util.Locale.ROOT) + "-B";
     String second = key.toUpperCase(java.util.Locale.ROOT) + "-X";

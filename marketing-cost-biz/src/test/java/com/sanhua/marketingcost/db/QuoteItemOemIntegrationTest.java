@@ -9,11 +9,17 @@ import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.service.CostRunCostItemService;
 import com.sanhua.marketingcost.service.costing.OemCompressorRates;
+import com.sanhua.marketingcost.service.costing.OemProductDefaults;
+import com.sanhua.marketingcost.service.ingest.QuoteIngestService;
+import com.sanhua.marketingcost.dto.ingest.QuoteIngestRequest;
+import com.sanhua.marketingcost.dto.ingest.QuoteIngestItemRequest;
+import com.sanhua.marketingcost.dto.ingest.QuoteIngestHeaderRequest;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,6 +38,9 @@ class QuoteItemOemIntegrationTest extends OriginalPricingIntegrationTestBase {
   @Autowired QuoteItemOemController controller;
   @Autowired CostRunCostItemService costing;
   @Autowired OemCompressorRates rates;
+  @Autowired OemProductDefaults defaults;
+  @Autowired QuoteIngestService ingest;
+  @Autowired com.sanhua.marketingcost.mapper.OaFormMapper forms;
 
   @Test void dedicatedRateIsIsolatedVersionedAndCannotOverwritePreviousProductRows() {
     var original = jdbc.queryForList("SELECT * FROM lp_oem_product_config ORDER BY id");
@@ -85,14 +94,14 @@ class QuoteItemOemIntegrationTest extends OriginalPricingIntegrationTestBase {
     context.setAuthentication(user);
     SecurityContextHolder.setContext(context);
     try {
-      var enable = new Selection(true, false, false, false);
+      var enable = new Selection(true, false, false, false, null, null, null);
       assertThat(controller.change(quote, model, enable).getData()).isTrue();
       assertThat(selections.forForm(formId)).containsOnlyKeys(model);
       assertThat(controller.change(quote, spec, enable).getData()).isTrue();
-      controller.change(quote, model, new Selection(true, true, true, false));
+      controller.change(quote, model, new Selection(true, true, true, false, null, null, null));
       assertThat(selections.forForm(formId)).containsEntry(model, new QuoteItemOem(true, true))
           .containsEntry(spec, new QuoteItemOem(true, false));
-      assertThat(controller.change(quote, model, new Selection(false, true, false, true)).getData()).isFalse();
+      assertThat(controller.change(quote, model, new Selection(false, true, false, true, null, null, null)).getData()).isFalse();
       assertThat(selections.forForm(formId)).containsOnlyKeys(spec);
       assertThat(jdbc.queryForObject("SELECT COUNT(material_no) FROM oa_form_item WHERE oa_form_id=?",
           Integer.class, formId)).isZero();
@@ -173,7 +182,192 @@ class QuoteItemOemIntegrationTest extends OriginalPricingIntegrationTestBase {
     assertThat(selections.forItem(selected.getId())).isEqualTo(QuoteItemOem.ORDINARY);
     assertThat(jdbc.queryForObject("SELECT oem_rate FROM lp_oem_product_config WHERE product_code=? AND business_unit_type='COMMERCIAL'",
         BigDecimal.class, product)).isEqualByComparingTo("0.06");
-    assertThat(jdbc.queryForObject("SELECT status FROM sys_menu WHERE menu_id=40568", String.class)).isEqualTo("1");
+    assertThat(jdbc.queryForObject("SELECT status FROM sys_menu WHERE menu_id=40568", String.class)).isEqualTo("0");
+  }
+
+  @Test void changingOneFlagOnAnOlderQuotePreservesTheOtherProductDefaultAndChecksBothRevisions() {
+    String quote = "QUOTATION-OLD-431";
+    String code = "TEST-OLD-431";
+    var result = ingest.ingest(request(quote, code));
+    var lines = jdbc.queryForList("SELECT id FROM oa_form_item WHERE oa_form_id=? ORDER BY seq",
+        Long.class, result.getOaFormId());
+    var id = lines.getFirst();
+    var user = new UsernamePasswordAuthenticationToken("test-quoter", null, List.of(
+        new SimpleGrantedAuthority("ROLE_BU_STAFF"), new SimpleGrantedAuthority("ingest:quote:list")));
+    user.setDetails(Map.of("businessUnitType", "COMMERCIAL"));
+    var previous = SecurityContextHolder.getContext();
+    var context = SecurityContextHolder.createEmptyContext();
+    context.setAuthentication(user);
+    SecurityContextHolder.setContext(context);
+    try {
+      controller.change(quote, id, new Selection(true, false, null, false, null, true, 0L));
+      var entry = defaults.page("COMMERCIAL", code, 1, 10).getList().getFirst();
+      assertThat(entry.choice()).isEqualTo(new QuoteItemOem(true, false, true));
+      defaults.update("COMMERCIAL", entry.id(), entry.revision(), entry.choice());
+      var excluded = new QuoteItemOem(true, false, false);
+      defaults.update("COMMERCIAL", entry.id(), entry.revision(), excluded);
+      assertThatThrownBy(() -> controller.change(quote, id,
+          new Selection(true, true, true, false, null, true, entry.revision())))
+          .isInstanceOf(org.springframework.dao.OptimisticLockingFailureException.class);
+      assertThat(selections.forItem(id)).isEqualTo(entry.choice());
+      // Older clients send only the auxiliary choice. This row still includes overhaul, future quotes do not.
+      controller.change(quote, id, new Selection(true, true, true, false, null, null, null));
+      assertThat(selections.forItem(id)).isEqualTo(new QuoteItemOem(true, true, true));
+      var changed = defaults.page("COMMERCIAL", code, 1, 10).getList().getFirst();
+      assertThat(changed.choice()).isEqualTo(new QuoteItemOem(true, true, false));
+      assertThatThrownBy(() -> controller.change(quote, id,
+          new Selection(true, true, null, true, false, false, changed.revision())))
+          .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("刷新");
+      assertThat(selections.forItem(id)).isEqualTo(new QuoteItemOem(true, true, true));
+      assertThat(selections.forItem(lines.get(1))).isEqualTo(QuoteItemOem.ORDINARY);
+      controller.change(quote, lines.get(1), new Selection(true, false, null, false, null, true, changed.revision()));
+      assertThat(selections.forItem(lines.get(1))).isEqualTo(changed.choice());
+      controller.change(quote, lines.get(1), new Selection(true, true, false, true, null, null, null));
+      assertThat(selections.forItem(lines.get(1))).isEqualTo(excluded);
+    } finally {
+      SecurityContextHolder.setContext(previous);
+    }
+  }
+
+  @Test void defaultsAreCopiedOnlyAtIntakeAndCannotRewriteAnotherQuoteOrCompressorRate() {
+    String code = "OEM-PRODUCT-431";
+    var form = new OaForm();
+    form.setBusinessUnitType("COMMERCIAL");
+    form.setId(91200L);
+    var source = item(91201L, code);
+    source.setProductName("零件");
+    source.setSunlModel("OEM-MODEL");
+    jdbc.update("INSERT INTO lp_oem_product_config(business_unit_type,product_code,oem_rate) VALUES('COMMERCIAL',?,0.06)", code);
+    var product = OemProductDefaults.Product.from(form, source);
+    assertThat(defaults.forItems(form, List.of(source))).isEmpty();
+    assertThat(defaults.page("COMMERCIAL", code, 1, 20).getList()).isEmpty();
+    var compressor = rates.save("COMMERCIAL", new BigDecimal("0.05"), 0);
+    var choice = new QuoteItemOem(true, true, false);
+    defaults.remember(product, defaults.lock(product), choice, 0L);
+    assertThat(jdbc.queryForObject("SELECT oem_rate FROM lp_oem_product_config WHERE business_unit_type='COMMERCIAL' AND product_code=?",
+        BigDecimal.class, code)).isEqualByComparingTo("0.06");
+    var applied = defaults.page("COMMERCIAL", "OEM-MODEL", 1, 20).getList().getFirst();
+    assertThat(applied.choice()).isEqualTo(choice);
+    var first = ingest.ingest(request("QUOTATION-OEM-431-01", code));
+    assertThat(first.isAccepted()).isTrue();
+    var ids = jdbc.queryForList("SELECT id FROM oa_form_item WHERE oa_form_id=? ORDER BY seq", Long.class, first.getOaFormId());
+    assertThat(selections.forForm(first.getOaFormId())).containsOnlyKeys(ids.get(0), ids.get(1))
+        .containsEntry(ids.get(0), choice).containsEntry(ids.get(1), choice);
+    var changed = new QuoteItemOem(true, false, true);
+    defaults.update("COMMERCIAL", applied.id(), applied.revision(), changed);
+    assertThatThrownBy(() -> defaults.update("COMMERCIAL", applied.id(), applied.revision(), choice))
+        .isInstanceOf(org.springframework.dao.OptimisticLockingFailureException.class);
+    assertThatThrownBy(() -> defaults.remember(product, defaults.lock(product), choice, applied.revision()))
+        .isInstanceOf(org.springframework.dao.OptimisticLockingFailureException.class);
+    assertThat(selections.forItem(ids.get(0))).isEqualTo(choice);
+    assertThat(ingest.ingest(request("QUOTATION-OEM-431-01", code)).isAccepted()).isTrue();
+    assertThat(selections.forItem(ids.get(1))).isEqualTo(choice);
+    var second = ingest.ingest(request("QUOTATION-OEM-431-02", code));
+    assertThat(selections.forForm(second.getOaFormId())).hasSize(2).allSatisfy((id, value) -> assertThat(value).isEqualTo(changed));
+    var otherUnit = item(91203L, code);
+    otherUnit.setBusinessUnitType("HOUSEHOLD");
+    assertThat(defaults.forItems(form, List.of(otherUnit))).isEmpty();
+    assertThat(defaults.page("HOUSEHOLD", code, 1, 20).getTotal()).isZero();
+    assertThatThrownBy(() -> defaults.update("HOUSEHOLD", applied.id(), applied.revision() + 1, choice))
+        .isInstanceOf(org.springframework.dao.OptimisticLockingFailureException.class);
+    assertThat(defaults.page("COMMERCIAL", "@RATE:", 1, 20).getTotal()).isZero();
+    assertThatThrownBy(() -> defaults.update("COMMERCIAL", compressor.id(), compressor.revision(), choice))
+        .isInstanceOf(org.springframework.dao.OptimisticLockingFailureException.class);
+    defaults.remember(OemProductDefaults.Product.from(form, item(91204L, "@RATE:OEM_COMPRESSOR")), null, choice, 0L);
+    assertThat(rates.current("COMMERCIAL")).isEqualTo(compressor);
+    defaults.update("COMMERCIAL", applied.id(), applied.revision() + 1, QuoteItemOem.ORDINARY);
+    var third = ingest.ingest(request("QUOTATION-OEM-431-03", code));
+    assertThat(selections.forForm(third.getOaFormId())).isEmpty();
+    assertThat(selections.forItem(ids.get(0))).isEqualTo(choice);
+  }
+
+  @Test void oaUpdatesPreserveExistingChoicesButReplaceThemForChangedMaterialAndApplyToAddedLines() {
+    String no = "OA-431-REVISED";
+    String code = "TEST-OA-431";
+    var product = new OemProductDefaults.Product("COMMERCIAL", code, null, null, null);
+    var choice = new QuoteItemOem(true, true, false);
+    defaults.remember(product, null, choice, 0L);
+    var first = request(no, code);
+    first.setSourceType("OA");
+    var received = ingest.ingestFromOa(first);
+    assertThat(received.isAccepted()).isTrue();
+    var form = forms.selectById(received.getOaFormId());
+    var ids = jdbc.queryForList("SELECT id FROM oa_form_item WHERE oa_form_id=? ORDER BY seq",
+        Long.class, form.getId());
+    var prior = defaults.lock(product);
+    var later = new QuoteItemOem(true, false, true);
+    defaults.update(product.unit(), prior.id(), prior.revision(), later);
+    var next = request(no, code);
+    next.setSourceType("OA");
+    next.getItems().get(0).setSpec("仅修改规格");
+    next.getItems().get(1).setMaterialNo("NOT-CONFIGURED");
+    next.getItems().get(2).setMaterialNo(code);
+    var added = request(no, code).getItems().get(0);
+    added.setSeq(4);
+    added.setExternalLineId("4");
+    next.getItems().add(added);
+    assertThat(ingest.updateFromOa(next, form, false, Set.of("1", "2", "3", "4")).isAccepted()).isTrue();
+    var current = jdbc.queryForList("SELECT id FROM oa_form_item WHERE oa_form_id=? AND deleted=0 ORDER BY seq",
+        Long.class, form.getId());
+    assertThat(current).hasSize(4).startsWith(ids.get(0), ids.get(1), ids.get(2));
+    assertThat(selections.forForm(form.getId())).containsOnlyKeys(ids.get(0), ids.get(2), current.getLast())
+        .containsEntry(ids.get(0), choice).containsEntry(ids.get(2), later).containsEntry(current.getLast(), later);
+    assertThat(defaults.lock(product).choice()).isEqualTo(later);
+  }
+
+  @Test void fullMaterialCodeIsolatedAndNoModelOrPlaceholderDefaults() {
+    var form = new OaForm();
+    form.setBusinessUnitType("COMMERCIAL");
+    form.setId(91300L);
+    var code = "A".repeat(81);
+    var selected = item(91301L, code);
+    var choice = new QuoteItemOem(true, false, false);
+    var product = OemProductDefaults.Product.from(form, selected);
+    defaults.remember(product, null, choice, 0L);
+    for (String placeholder : List.of("", "/", "　／　", "-", "－", "—", "＼", "@RATE:OEM_COMPRESSOR")) {
+      var placeholderProduct = OemProductDefaults.Product.from(form, item(91302L, placeholder));
+      assertThat(placeholderProduct.reusable()).isFalse();
+      defaults.remember(placeholderProduct, null, choice, 0L);
+    }
+    var pending = item(91305L, code);
+    pending.setBusinessUnitType("UNKNOWN");
+    assertThat(OemProductDefaults.Product.from(form, pending).reusable()).isFalse();
+    var modelOnly = item(91303L, null);
+    modelOnly.setSunlModel(code);
+    var samePrefix = item(91304L, code.substring(0, 80) + "B");
+    defaults.applyToNewItems(form, List.of(selected, modelOnly, samePrefix));
+    assertThat(selections.forForm(form.getId())).containsOnlyKeys(91301L).containsEntry(91301L, choice);
+    defaults.replaceProduct(form, item(91301L, "DIFFERENT-431"));
+    assertThat(selections.forItem(91301L)).isEqualTo(QuoteItemOem.ORDINARY);
+    defaults.replaceProduct(form, selected);
+    assertThat(selections.forItem(91301L)).isEqualTo(choice);
+  }
+
+  private static QuoteIngestRequest request(String no, String code) {
+    var request = new QuoteIngestRequest();
+    request.setSourceType("EXCEL");
+    request.setExternalFormNo(no);
+    request.setOaNo(no);
+    var header = new QuoteIngestHeaderRequest();
+    header.setProcessCode("FI-SC-006");
+    header.setApplyDate("2026-12-16");
+    header.setCustomer("测试客户");
+    header.setApplicantUnit("商用");
+    header.setSourceCompany("测试公司");
+    header.setSourceBusinessDivision("商用事业部");
+    header.setExpenseProductCategory("商用直销产品");
+    request.setHeader(header);
+    for (int seq = 1; seq <= 3; seq++) {
+      var line = new QuoteIngestItemRequest();
+      line.setSeq(seq);
+      line.setExternalLineId(String.valueOf(seq));
+      line.setProductName("测试产品");
+      line.setMaterialNo(seq < 3 ? code : code + "-OTHER");
+      line.setSunlModel("OEM-MODEL");
+      line.setBusinessType("批量品");
+      request.getItems().add(line);
+    }
+    return request;
   }
 
   private static OaFormItem item(long id, String product) {

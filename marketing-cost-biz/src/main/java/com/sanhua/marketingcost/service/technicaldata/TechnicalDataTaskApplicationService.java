@@ -33,6 +33,9 @@ public interface TechnicalDataTaskApplicationService {
   TechnicalDataWorkbenchPageResponse workbench(int current,int size,String taskStatus,String accountingMonth,
       String keyword,String oaNo,Long itemId,TechnicalDataActor actor);
 
+  TechnicalDataWorkbenchPageResponse workbenchFromCosting(int current, int size, String taskStatus,
+      String accountingMonth, String keyword, String oaNo, long returnItemId, TechnicalDataActor actor);
+
   TechnicalDataTaskResponse detail(Long taskId, TechnicalDataActor actor);
   TechnicalDataTaskResponse submittedDetail(com.sanhua.marketingcost.entity.QuoteTechSubmission submission,
       TechnicalDataActor actor);

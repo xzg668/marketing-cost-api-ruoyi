@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
@@ -470,6 +472,9 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
   }
 
   private String costSourceType(CostRunCostItem cost) {
+    if (cost != null && QuoteItemOem.isSavedExclusion(cost.getCostCode(), cost.getSourceTable())) {
+      return "QUOTE_ITEM_OEM";
+    }
     if (cost != null
         && StringUtils.hasText(cost.getSourceTable())
         && cost.getSourceTable().trim().startsWith("lp_quote_tech_")) {
@@ -1597,7 +1602,8 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "sourceTable", cost.getSourceTable(),
         "sourceId", cost.getSourceId(),
         "sourceType", costSourceType(cost),
-        "sourceDescription", costSourceDescription(costCode),
+        "sourceDescription", QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())
+            ? "本次报价行 OEM 工装大修费选择" : costSourceDescription(costCode),
         "category", cost.getCategory(),
         "remark", cost.getRemark());
   }
@@ -1607,7 +1613,10 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     boolean technical = "QUOTE_TECH_EFFECTIVE_VERSION".equals(costSourceType(cost));
     String formula;
     String display;
-    if (technical && isProductFee(costCode)) {
+    if (cost != null && QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())) {
+      formula = "0";
+      display = QuoteItemOem.EXCLUSION_NOTE;
+    } else if (technical && isProductFee(costCode)) {
       formula = "effectiveProfile.unitFee";
       display = "单件费用 = 本次有效产品资料单件金额（不乘除数量或属性系数）";
     } else if (technical && costCode != null && costCode.startsWith("AUX_TECH_")) {
@@ -1695,7 +1704,8 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "amount", costTraceAmount(cost),
         "sourceTable", cost.getSourceTable(),
         "sourceId", cost.getSourceId(),
-        "sourceDescription", costSourceDescription(costCode),
+        "sourceDescription", QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())
+            ? "本次报价行 OEM 工装大修费选择" : costSourceDescription(costCode),
         "remark", cost.getRemark()));
   }
 

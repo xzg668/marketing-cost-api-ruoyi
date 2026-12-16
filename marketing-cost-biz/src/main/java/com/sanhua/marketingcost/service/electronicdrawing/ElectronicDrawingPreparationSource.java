@@ -2,6 +2,8 @@ package com.sanhua.marketingcost.service.electronicdrawing;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
+import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse.DrawingUsage;
+import java.util.Map;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomMonthlySnapshot;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
@@ -180,28 +182,75 @@ public class ElectronicDrawingPreparationSource {
   public List<BomRawHierarchy> projectCostingRows(
       List<BomRawHierarchy> rows, String organization, LocalDate pricingDate) {
     var resolved = resolvePurchaseMaterials(rows, organization);
-    var occurrences = resolved.stream().map(ElectronicDrawingPreparationSource::drawingOccurrence)
+    var currentNodes = DrawingPurchaseUsage.currentNodes(usage, resolved.stream().map(BomRawHierarchy::getSourceLineKey).toList());
+    var occurrences = resolved.stream().map(row -> drawingOccurrence(row, currentNodes))
         .filter(Objects::nonNull).distinct().toList();
     if (occurrences.isEmpty()) return resolved;
-    var quantities = usage.reelUsage(occurrences, pricingDate).stream().collect(
+    // 金丝卷的已有规则允许没有最新档案的冻结料号，继续按其原发料关系处理。
+    var reels = usage.reelUsage(occurrences, pricingDate).stream().collect(
         java.util.stream.Collectors.toMap(ElectronicDrawingU9UsageMapper.ReelUsage::nodeId,
             ElectronicDrawingU9UsageMapper.ReelUsage::quantity));
-    if (quantities.isEmpty()) return resolved;
-    return resolved.stream().map(row -> {
-      var occurrence = drawingOccurrence(row);
-      var quantity = occurrence == null ? null : quantities.get(occurrence.nodeId());
-      if (quantity == null) return row;
+    var nodes = usage.drawingRows(occurrences.stream().map(o -> o.nodeId()).toList()).stream()
+        .collect(java.util.stream.Collectors.toMap(node -> node.getId(), node -> node));
+    var parents = occurrences.stream().collect(java.util.stream.Collectors.groupingBy(
+        ElectronicDrawingU9UsageMapper.DrawingOccurrence::priceOrg,
+        java.util.stream.Collectors.mapping(ElectronicDrawingU9UsageMapper.DrawingOccurrence::parentCode,
+            java.util.stream.Collectors.toSet())));
+    var byOrg = new LinkedHashMap<String, java.util.Map<String, List<ElectronicDrawingU9UsageMapper.DirectIssue>>>();
+    parents.forEach((org, codes) -> byOrg.put(org, DrawingPurchaseUsage.issues(usage, codes, org, organization, pricingDate)));
+    var projectedRows = new java.util.ArrayList<BomRawHierarchy>();
+    for (var row : resolved) {
+      var occurrence = drawingOccurrence(row, currentNodes);
+      if (occurrence == null) {
+        projectedRows.add(row);
+        continue;
+      }
+      var match = DrawingPurchaseUsage.match(nodes.get(occurrence.nodeId()), row.getMaterialCode(),
+          byOrg.get(occurrence.priceOrg()).get(row.getParentCode()));
+      var actual = match == null ? reels.get(occurrence.nodeId()) : match.actual();
+      if (actual == null) {
+        projectedRows.add(row);
+        continue;
+      }
       var projected = new BomRawHierarchy();
       org.springframework.beans.BeanUtils.copyProperties(row, projected);
-      var perParent = quantity.setScale(16, RoundingMode.HALF_UP);
+      if (match != null) {
+        projected.setMaterialCode(match.issue().materialCode());
+        projected.setMaterialSpec(match.issue().specification());
+        projected.setFrozenPricingUnit(match.issue().unit());
+      }
+      var perParent = actual.setScale(16, RoundingMode.HALF_UP);
       projected.setQtyPerParent(perParent);
       projected.setQtyPerTop(row.getQtyPerTop().multiply(perParent)
           .divide(row.getQtyPerParent(), 16, RoundingMode.HALF_UP));
-      return projected;
-    }).toList();
+      projectedRows.add(projected);
+    }
+    return List.copyOf(projectedRows);
   }
 
-  private static ElectronicDrawingU9UsageMapper.DrawingOccurrence drawingOccurrence(BomRawHierarchy row) {
+  /** 树上拆出图库件数和单件用量。使用已经算好的计价行，不再次取价或换算。 */
+  public Map<String, DrawingUsage> drawingUsage(List<BomRawHierarchy> rows) {
+    var currentNodes = DrawingPurchaseUsage.currentNodes(usage, rows.stream().map(BomRawHierarchy::getSourceLineKey).toList());
+    Map<Long, BomRawHierarchy> byId = new LinkedHashMap<>();
+    for (var row : rows) {
+      if (DrawingPurchaseUsage.unit(row.getFrozenPricingUnit()) == null && !"卷".equals(row.getFrozenPricingUnit()))
+        continue;
+      var occurrence = drawingOccurrence(row, currentNodes);
+      if (occurrence != null) byId.put(occurrence.nodeId(), row);
+    }
+    if (byId.isEmpty()) return Map.of();
+    var result = new LinkedHashMap<String, DrawingUsage>();
+    for (var node : usage.drawingRows(byId.keySet())) {
+      if (node.getQuantityUnit() != null || node.getQty() == null || node.getQty().signum() <= 0) continue;
+      var row = byId.get(node.getId());
+      var perPiece = row.getQtyPerParent().divide(node.getQty(), 16, RoundingMode.HALF_UP);
+      result.put(row.getPath(), new DrawingUsage(node.getQty(), perPiece, row.getFrozenPricingUnit()));
+    }
+    return result;
+  }
+
+  private static ElectronicDrawingU9UsageMapper.DrawingOccurrence drawingOccurrence(
+      BomRawHierarchy row, Map<Long, Map<String, Long>> currentNodes) {
     String key = row.getSourceLineKey();
     String path = row.getPath();
     if (key == null || !key.startsWith("E_DRAWING|") || path == null
@@ -210,10 +259,9 @@ public class ElectronicDrawingPreparationSource {
         || row.getQtyPerParent() == null || row.getQtyPerParent().signum() <= 0 || row.getQtyPerTop() == null) {
       return null;
     }
-    int end = path.endsWith("/") ? path.length() - 1 : path.length();
-    String node = path.substring(path.lastIndexOf('/', end - 1) + 1, end);
-    if (!node.matches("ED:[0-9]+")) return null;
-    return new ElectronicDrawingU9UsageMapper.DrawingOccurrence(Long.parseLong(node.substring(3)),
+    Long id = DrawingPurchaseUsage.nodeId(currentNodes, key, path);
+    if (id == null) return null;
+    return new ElectronicDrawingU9UsageMapper.DrawingOccurrence(id,
         row.getParentCode(), row.getMaterialCode(), row.getPriceOrgCode());
   }
 

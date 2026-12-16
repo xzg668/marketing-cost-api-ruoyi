@@ -14,6 +14,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class ElectronicDrawingBomReuseTest {
@@ -31,8 +33,10 @@ class ElectronicDrawingBomReuseTest {
   void unchangedOriginalDrawingRetainsCorrectedQuantityAndAdditionalRawMaterial() {
     var raw = row(1L, "R1", null, "P-DRAW", "2");
     var corrected = row(11L, "R1", null, "P-DRAW", "2.5");
+    corrected.setSourceRowNo(1);
     var supplemental = row(12L, "FIN1", "R1", "RAW-DRAW", "0.25");
     var latest = row(null, "R9", null, "P-DRAW", "2.000");
+    latest.setSourceRowNo(9);
     var plan = plan(List.of(raw), List.of(corrected, supplemental), List.of(latest));
 
     assertThat(plan.unchanged()).isTrue();
@@ -40,9 +44,11 @@ class ElectronicDrawingBomReuseTest {
     assertThat(retained).hasSize(2);
     assertThat(retained.getFirst().getQty()).isEqualByComparingTo("2.5");
     assertThat(retained.getFirst().getSourceSequence()).isEqualTo("R9");
+    assertThat(retained.getFirst().getSourceRowNo()).isEqualTo(9);
     assertThat(retained.get(1).getParentSourceSequence()).isEqualTo("R9");
     assertThat(retained.get(1).getCorrectedFromSourceNodeId()).isEqualTo(12L);
     assertThat(corrected.getSourceSequence()).isEqualTo("R1");
+    assertThat(corrected.getSourceRowNo()).isEqualTo(1);
     assertThat(supplemental.getParentSourceSequence()).isEqualTo("R1");
   }
 
@@ -56,6 +62,30 @@ class ElectronicDrawingBomReuseTest {
     var copies = reuse.retainedRows(plan(incoming, rows, incoming), incoming);
     assertThat(copies).extracting(ElectronicDrawingSourceNode::getSourceSequence).containsExactly("R1", "RECIPE:1:1", "RECIPE:1:2");
     assertThat(copies).extracting(ElectronicDrawingSourceNode::getCorrectedFromSourceNodeId).containsExactly(1L, 2L, 3L);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1", "2"})
+  void recipeComponentsFollowTheOriginalDrawingLineAfterSkippingAnUncodedRow(String quantity) {
+    var parent = row(1L, "G1:R30", null, "/", "1");
+    var latest = row(null, "G1:R31", null, "/", quantity);
+    for (var recipe : List.of(parent, latest)) {
+      recipe.setSourceName("环氧");
+      recipe.setMaterial("EP119-B:EP119-A=25%");
+    }
+    var b = row(2L, "RECIPE:1:1", "G1:R30", "EP119-B", "0.03");
+    var a = row(3L, "RECIPE:1:2", "G1:R30", "EP119-A", "0.08");
+    var saved = List.of(parent, b, a);
+    saved.forEach(row -> row.setSourceRowNo(30));
+    latest.setSourceRowNo(31);
+    var incoming = List.of(latest);
+    var copies = reuse.retainedRows(plan(List.of(parent), saved, incoming), incoming);
+    assertThat(copies).extracting(ElectronicDrawingSourceNode::getSourceRowNo).containsExactly(31, 31, 31);
+    assertThat(copies).extracting(ElectronicDrawingSourceNode::getParentSourceSequence)
+        .containsExactly(null, "G1:R31", "G1:R31");
+    assertThat(copies.get(1).getQty()).isEqualByComparingTo("0.03");
+    assertThat(copies.get(2).getQty()).isEqualByComparingTo("0.08");
+    assertThat(saved).allSatisfy(row -> assertThat(row.getSourceRowNo()).isEqualTo(30));
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -104,13 +134,17 @@ class ElectronicDrawingBomReuseTest {
   void quantityChangeKeepsUnaffectedRawRelationButUsesNewQuantity() {
     var original = row(1L, "R1", null, "PART", "2");
     var saved = row(11L, "R1", null, "PART", "2.5");
+    saved.setSourceRowNo(1);
     var raw = row(12L, "FIN1", "R1", "RAW", "0.25");
-    var latest = row(null, "R1", null, "PART", "3");
+    var latest = row(null, "R2", null, "PART", "3");
+    latest.setSourceRowNo(2);
     var plan = plan(List.of(original), List.of(saved, raw), List.of(latest));
     var retained = reuse.retainedRows(plan, List.of(latest));
     assertThat(plan.unchanged()).isFalse();
     assertThat(retained).hasSize(2);
     assertThat(retained.getFirst().getQty()).isEqualByComparingTo("3");
+    assertThat(retained.getFirst().getSourceRowNo()).isEqualTo(2);
+    assertThat(retained.get(1).getParentSourceSequence()).isEqualTo("R2");
     assertThat(retained.get(1).getQty()).isEqualByComparingTo("0.25");
     assertThat(plan.reuseCompleteTree()).isTrue();
     verifyNoInteractions(details, publisher);

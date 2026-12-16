@@ -82,14 +82,18 @@ final class TechnicalDataSavedModuleInput {
     if (saved.size() != 2 || !input.getUnknownFields().isEmpty()) return false;
     var direct = saved.stream().filter(row -> "DIRECT".equals(row.getLaborType())).map(codec::salaryEvidence).filter(Objects::nonNull).findFirst().orElse(null);
     var indirect = saved.stream().filter(row -> "INDIRECT".equals(row.getLaborType())).map(codec::salaryEvidence).filter(Objects::nonNull).findFirst().orElse(null);
-    if ("MANUAL".equals(input.getEntryMode()) || input.getManual()!=null) return false;
-    if (direct == null || indirect == null || !Objects.equals(input.getDirectAdjustment(),direct.directAdjustment())) return false;
-    var reference = indirect.reference();
-    boolean upload = direct.upload() != null;
-    if (!upload && input.getHasIndirectSalary() != null) return false;
-    if (reference == null && !(upload && Boolean.TRUE.equals(indirect.noIndirectSalary()))) return false;
-    return Objects.equals(input.getEntryMode(), upload ? "UPLOAD" : "REFERENCE")
-        && (reference == null) == Boolean.FALSE.equals(input.getHasIndirectSalary())
+    if (direct == null || indirect == null || !Objects.equals(input.getDirectAdjustment(), direct.directAdjustment())
+        || !Objects.equals(input.getManual(), direct.manual())
+        || !Objects.equals(input.getIndirectManual(), indirect.manual())) return false;
+    boolean directReference = direct.reference() != null;
+    var reference = directReference ? direct.reference() : indirect.reference();
+    String mode = directReference ? "REFERENCE" : direct.upload() != null ? "UPLOAD" : "MANUAL";
+    if (directReference) {
+      if (input.getHasIndirectSalary() != null) return false;
+    } else if (!Objects.equals(input.getHasIndirectSalary(), !Boolean.TRUE.equals(indirect.noIndirectSalary()))) {
+      return false;
+    }
+    return Objects.equals(input.getEntryMode(), mode)
         && Objects.equals(input.getReferenceMaterialNo(), reference == null ? null : reference.materialNo())
         && Objects.equals(input.getReferenceFingerprint(), reference == null ? null : reference.fingerprint())
         && Objects.equals(input.getFileSha256(), direct.upload() == null ? null : direct.upload().fileSha256());

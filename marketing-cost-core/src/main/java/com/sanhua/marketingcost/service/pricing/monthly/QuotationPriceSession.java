@@ -44,6 +44,11 @@ public interface QuotationPriceSession {
 
   MonthlyMaterialPrices.Context context();
 
+  /** 同一次报价使用的客户基价，未指定时不推断客户行情。 */
+  default com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices customerPrices() {
+    return com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.copperAndZinc(null, null);
+  }
+
   NonCuConditions conditions(String organization);
 
   /** Bind the original BOM's selected pricing paths to this preparation attempt. */

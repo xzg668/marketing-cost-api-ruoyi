@@ -158,10 +158,15 @@ class QuoteCostingPreparationIntegrationTest extends BomMapperTestBase {
     jdbc.update("INSERT INTO lp_quote_tech_module(product_id,module_type,required_flag,requirement_reason_code,requirement_reason,module_status) VALUES(?,'SALARY',1,'SALARY_SOURCE_MISSING','缺工资','PENDING')",product);
     assertThat(service.state(oaNo,items.getFirst()).hasSupplement()).isTrue();
     assertThat(service.state(oaNo).hasSupplement()).isTrue();
-    assertThat(service.state(oaNo,items.getLast()).hasSupplement()).isFalse();
+    var sibling = service.state(oaNo, items.getLast());
+    assertThat(sibling.hasSupplement()).isFalse();
+    assertThat(sibling.supplements()).isEmpty();
+    assertThat(sibling.canCost()).isTrue();
+    assertThat(sibling.hasOrderSupplement()).isTrue();
     jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='NOT_REQUIRED' WHERE product_id=?",product);
     assertThat(service.state(oaNo,items.getFirst()).hasSupplement()).isFalse();
     assertThat(service.state(oaNo).hasSupplement()).isFalse();
+    assertThat(service.state(oaNo, items.getLast()).hasOrderSupplement()).isFalse();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_module WHERE product_id=?",Integer.class,product)).isEqualTo(1);
     jdbc.update("UPDATE lp_quote_tech_module SET required_flag=1,module_status='PENDING' WHERE product_id=?",product);
     jdbc.update("UPDATE lp_quote_tech_task SET active_flag=0,active_lock_key=NULL WHERE id=?",task);

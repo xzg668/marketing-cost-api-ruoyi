@@ -140,6 +140,40 @@ class CostInputRevisionServiceImplTest {
         .containsEntry(11L, after).containsEntry(12L, otherBefore);
   }
 
+  @Test void unclassifiedImportOnlyRevisesTheSelectedOemLineWithoutAnotherClassification() {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope("saved", java.util.Set.of(), java.util.Set.of(), true));
+    var masters = mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class);
+    var selections = mock(QuoteItemOemStore.class);
+    ReflectionTestUtils.setField(service, "propertyMaterials", masters);
+    ReflectionTestUtils.setField(service, "quoteItemOem", selections);
+    when(selections.forItem(11L)).thenReturn(new QuoteItemOem(true, false));
+    when(selections.forItem(12L)).thenReturn(QuoteItemOem.ORDINARY);
+    var quote = form();
+    var affected = item(11L, "P-1");
+    var ordinary = item(12L, "P-1");
+    var items = List.of(affected, ordinary);
+    int year = java.time.Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+    when(masters.selectActiveBareCode("P-1", "COMMERCIAL")).thenReturn("BARE");
+    var row = new java.util.HashMap<String, Object>();
+    row.put("priority", 0);
+    row.put("product_attr", "标准品");
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.PROPERTY_FALLBACK_SQL, "COMMERCIAL", year, "BARE",
+        "COMMERCIAL", year, "P-1", "COMMERCIAL", year, null)).thenReturn(List.of(row));
+    var before = service.currentRevisions(quote, items, "2026-12");
+    row.put("product_attr", "OEM");
+    String after = service.currentRevision(quote, affected, "2026-12");
+    assertThat(after).isNotEqualTo(before.get(11L));
+    assertThat(service.currentRevisions(quote, items, "2026-12"))
+        .containsEntry(11L, after).containsEntry(12L, before.get(12L));
+    when(masters.selectActiveProductAttr("P-1", "COMMERCIAL")).thenReturn("102");
+    var withU9 = service.currentRevision(quote, affected, "2026-12");
+    row.put("product_attr", "标准品");
+    assertThat(service.currentRevision(quote, affected, "2026-12")).isEqualTo(withU9);
+  }
+
   @Test void changingCompressorRateInvalidatesOnlyAffectedOemQuotes() {
     var jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
@@ -187,8 +221,13 @@ class CostInputRevisionServiceImplTest {
     assertThat(service.currentRevisions(quote, List.of(configured, other), "2026-11"))
         .containsEntry(11L, updated).containsEntry(12L, otherOriginal);
 
+    when(selections.forItem(11L)).thenReturn(new QuoteItemOem(true, false, false));
+    String noRepair = service.currentRevision(quote, configured, "2026-11");
+    assertThat(noRepair).isNotEqualTo(updated);
+    assertThat(service.currentRevisions(quote, List.of(configured, other), "2026-11"))
+        .containsEntry(11L, noRepair).containsEntry(12L, otherOriginal);
     when(selections.forItem(11L)).thenReturn(new QuoteItemOem(true, true));
-    assertThat(service.currentRevision(quote, configured, "2026-11")).isNotEqualTo(updated);
+    assertThat(service.currentRevision(quote, configured, "2026-11")).isNotIn(updated, noRepair);
     when(selections.forItem(11L)).thenReturn(new QuoteItemOem(true, false));
     assertThat(service.currentRevision(quote, configured, "2026-11")).isEqualTo(updated);
     when(selections.forItem(11L)).thenReturn(QuoteItemOem.ORDINARY);

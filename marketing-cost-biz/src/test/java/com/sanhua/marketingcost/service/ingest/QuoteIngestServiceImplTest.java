@@ -67,6 +67,7 @@ class QuoteIngestServiceImplTest {
         new QuoteIngestServiceImpl(
             new QuoteNormalizeService(new QuoteIngestRequestValidator(), new QuoteClassifyService()),
             quoteIngestLogService,
+            mock(com.sanhua.marketingcost.service.costing.OemProductDefaults.class),
             oaFormMapper,
             oaFormItemMapper,
             oaFormExtraFeeMapper,

@@ -165,6 +165,18 @@ public class TechnicalDataPendingProductQuery {
     return readPage(accessMode, businessUnit, month, keyword, oaNo, 0, 0).total();
   }
 
+  /** 旧地址中的返回产品必须属于当前报价单和核算月，不能拿其他产品的编号取消筛选。 */
+  public boolean matchesCostingItem(String oaNo, long itemId, String month) {
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS (SELECT 1 FROM lp_quote_costing_workspace w
+          JOIN oa_form_item i ON i.id=w.oa_form_item_id AND i.deleted=0
+          JOIN oa_form f ON f.id=i.oa_form_id AND f.deleted=0
+          WHERE i.id=? AND f.oa_no=? AND BINARY w.oa_no=BINARY f.oa_no
+            AND BINARY w.business_unit_type=BINARY f.business_unit_type AND w.period_month=?
+            AND %s)
+        """.formatted(QuoteVisibilityContext.formCondition("f")), Boolean.class, itemId, oaNo, month));
+  }
+
   public boolean hasPendingItem(String oaNo, long itemId) {
     return hasPendingItem(oaNo, itemId, null);
   }

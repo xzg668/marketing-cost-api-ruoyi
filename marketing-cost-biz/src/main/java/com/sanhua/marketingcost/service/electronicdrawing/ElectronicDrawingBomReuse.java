@@ -113,7 +113,19 @@ public class ElectronicDrawingBomReuse {
   public List<ElectronicDrawingSourceNode> retainedRows(Plan plan,
       List<ElectronicDrawingSourceNode> incoming) {
     if (plan == null) return incoming;
-    if (plan.unchanged()) return unchangedRows(plan);
+    var current = bySequence(incoming);
+    var retained = plan.unchanged() ? unchangedRows(plan) : changedRows(plan, current);
+    // 复用时按本次原图定位。配方组分来自配方所在行，独立补录行保留自己的位置。
+    for (var row : retained) {
+      var source = current.get(ElectronicDrawingRecipe.componentRow(row)
+          ? row.getParentSourceSequence() : row.getSourceSequence());
+      if (source != null) row.setSourceRowNo(source.getSourceRowNo());
+    }
+    return retained;
+  }
+
+  private List<ElectronicDrawingSourceNode> changedRows(Plan plan,
+      Map<String, ElectronicDrawingSourceNode> incoming) {
     var original = bySequence(plan.originalRows());
     var saved = bySequence(plan.savedRows());
     var matches = new LinkedHashMap<String, DrawingDetailComparison.Match>();
@@ -122,7 +134,7 @@ public class ElectronicDrawingBomReuse {
       matches.put(match.current().getSourceSequence(), match);
       oldToNew.put(match.previous().getSourceSequence(), match.current().getSourceSequence());
     }
-    var occupied = new java.util.HashSet<>(bySequence(incoming).keySet());
+    var occupied = new java.util.HashSet<>(incoming.keySet());
     for (var row : plan.savedRows()) {
       if (original.containsKey(row.getSourceSequence())) continue;
       String sequence = supplementSequence(row);
@@ -130,7 +142,7 @@ public class ElectronicDrawingBomReuse {
       oldToNew.put(row.getSourceSequence(), sequence);
     }
     var output = new LinkedHashMap<String, ElectronicDrawingSourceNode>();
-    for (var row : incoming) {
+    for (var row : incoming.values()) {
       var match = matches.get(row.getSourceSequence());
       boolean retain = match != null && !match.contentChanged();
       var previous = retain ? saved.get(match.previous().getSourceSequence()) : null;

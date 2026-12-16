@@ -28,6 +28,8 @@ class LinkedImportRefreshBrowserSession extends CuBandMaterialBrowserSession {
       row.createCell(8).setCellValue("杭州华光焊接新材料股份有限公司");row.createCell(10).setCellValue("件");
       // Both explicit codes and missing-code fallback must traverse the actual import path.
       row.createCell(11).setCellValue(imported++==0?"S000332":"");
+      header.createCell(14).setCellValue("来源");
+      row.createCell(14).setCellValue("加工费审批补价");
       String[] labels={"CU","Zn","美国柜装黄铜","H65黄铜边料","Ag","Sn"};
       String[] variables={"cu","zn","brass","h65","ag","sn"};
       for(int i=0;i<labels.length;i++) {

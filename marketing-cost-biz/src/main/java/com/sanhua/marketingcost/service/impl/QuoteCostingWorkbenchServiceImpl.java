@@ -371,13 +371,17 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     QuoteCostingWorkbenchResponse response = new QuoteCostingWorkbenchResponse();
     response.setHeader(toHeader(form, periodMonth));
     response.setItem(toItem(item));
-    response.getItem().setOemCompressor(oem != null && oem.directPurchase(form, item, oem.forItem(item.getId())));
+    var option = oem == null ? null : oem.forItem(item.getId());
+    response.getItem().setOemCompressor(option != null && oem.directPurchase(form, item, option));
     response.setBomStatus(toBomStatus(item, status, periodMonth));
     response.setPeriodMonth(periodMonth);
     response.setWorkflowStatus(workflowStatus);
     response.setSnapshotGenerated(generated);
     response.setBuildBatchId(firstText(buildBatchId, latestBuildBatchId(rows)));
     response.setCostingWorkspace(toWorkspaceResponse(workspace));
+    if (option != null && option.enabled()) {
+      QuoteCostingWorkspaceResponse.projectOemProfile(workspace, response.getCostingWorkspace());
+    }
     if (response.getItem().isOemCompressor()) {
       QuoteCostingWorkspaceResponse.projectCompressor(response.getBomStatus(), response.getCostingWorkspace());
       if (workspace != null && "WAIT_BOM".equals(workspace.getWorkspaceStatus())) {

@@ -182,6 +182,93 @@ class OriginalLinkedImportIntegrationTest {
   }
 
   @Test
+  void financeUploadRejectsTheMissingSourceOnItsOwnRowBeforePublishingAnything() throws Exception {
+    var command = command(workbookWithSources("* 来源", "017报价单补价", " 　\t"));
+    var preview = service.preview(command);
+
+    assertThat(preview.isCanConfirm()).isFalse();
+    assertThat(preview.getErrors()).singleElement().satisfies(issue -> {
+      assertThat(issue.getSourceSheetName()).isEqualTo("ImportData");
+      assertThat(issue.getRowNumber()).isEqualTo(3);
+      assertThat(issue.getMaterialCode()).isEqualTo("M2");
+      assertThat(issue.getMessage()).contains("来源", "必填");
+    });
+    assertThatThrownBy(() -> service.confirm(confirmed(command, preview)))
+        .hasMessageContaining("来源").hasMessageContaining("整批未发布");
+    assertThat(count("lp_price_linked_item")).isZero();
+    assertThat(count("lp_factor_upload_batch")).isOne();
+  }
+
+  @Test
+  void financeUploadKeepsEachMaterialSourceAndReusesAnIdenticalUpload() throws Exception {
+    for (String header : List.of("来源", "* 来源")) {
+      var command = command(workbookWithSources(header, "  017报价单补价  ", "新品报价"));
+      var preview = service.preview(command);
+      assertThat(preview.getErrors()).isEmpty();
+      assertThat(preview.getRows())
+          .extracting(PriceLinkedType2ImportPreviewResponse.RowPreview::getSourceName)
+          .containsExactly("017报价单补价", "新品报价");
+      var upload = confirmed(command, preview);
+      var result = service.confirm(upload);
+      assertThat(items.selectList(null))
+          .filteredOn(item -> result.getFactorUploadBatchId().equals(item.getSourceUploadBatchId()))
+          .extracting(PriceLinkedItem::getMaterialCode, PriceLinkedItem::getSourceName)
+          .containsExactlyInAnyOrder(tuple("M1", "017报价单补价"), tuple("M2", "新品报价"));
+      assertThat(service.confirm(upload).getLinkedUnchangedSkippedCount()).isEqualTo(2);
+    }
+  }
+
+  @Test
+  void combinedIdenticalRulesKeepAllPurposesAndOldPlaceholdersDoNotHideTheirCorrection()
+      throws Exception {
+    try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(workbook("因素!E2", "因素!E2")));
+        var out = new ByteArrayOutputStream()) {
+      var sheet = book.getSheet("ImportData");
+      sheet.getRow(2).getCell(1).setCellValue("M1");
+      sheet.getRow(1).getCell(9).setCellValue("甲".repeat(32));
+      sheet.getRow(2).getCell(9).setCellValue("乙".repeat(32));
+      book.write(out);
+      var oversized = service.preview(command(out.toByteArray()));
+      assertThat(oversized.isCanConfirm()).isFalse();
+      assertThat(oversized.getErrors()).singleElement().satisfies(error ->
+          assertThat(error.getMessage()).contains("合并", "64"));
+      out.reset();
+      sheet.getRow(1).getCell(9).setCellValue("017补价");
+      sheet.getRow(2).getCell(9).setCellValue("新品报价");
+      book.write(out);
+      var command = command(out.toByteArray());
+      service.confirm(confirmed(command, service.preview(command)));
+      var current = items.selectList(null);
+      assertThat(current).singleElement().extracting(PriceLinkedItem::getSourceName)
+          .isEqualTo("017补价；新品报价");
+
+      // 同一原件以前按供管部原稿保存过，单独上传必须能保存逐行用途并保留旧记录。
+      execute("UPDATE lp_price_linked_item SET source_name='供管部原稿'");
+      var next = service.preview(command);
+      assertThat(next.getRows()).allMatch(row -> "REVISION".equals(row.getAction()));
+      var upload = confirmed(command, next);
+      assertThat(service.confirm(upload).getLinkedVersionCreatedCount()).isOne();
+      assertThat(service.confirm(upload).getLinkedUnchangedSkippedCount()).isOne();
+      assertThat(items.selectList(null)).extracting(PriceLinkedItem::getSourceName)
+          .containsExactlyInAnyOrder("供管部原稿", "017补价；新品报价");
+    }
+  }
+
+  @Test
+  void financeUploadRejectsMissingHeaderAndValuesThatCannotFitTheExistingColumn() throws Exception {
+    var missing = command(workbookWithSources("备注", "甲", "乙"));
+    var missingPreview = service.preview(missing);
+    assertThat(missingPreview.getErrors()).extracting(e -> e.getMaterialCode()).containsExactly("M1", "M2");
+    var tooLong = command(workbookWithSources("来源", "甲".repeat(64), "乙".repeat(65)));
+    var preview = service.preview(tooLong);
+    assertThat(preview.getErrors()).singleElement().satisfies(issue -> {
+      assertThat(issue.getMaterialCode()).isEqualTo("M2");
+      assertThat(issue.getMessage()).contains("64");
+    });
+    assertThat(count("lp_price_linked_item")).isZero();
+  }
+
+  @Test
   void previewHasNoWritesAndPublishingPreservesLongFormulaAndOriginalInputs() throws Exception {
     String formula = String.join("+", java.util.Collections.nCopies(150, "因素!E2")) + "+因素!E3";
     var command = command(workbook(formula, "因素!E2/1.13"));
@@ -629,7 +716,14 @@ class OriginalLinkedImportIntegrationTest {
   void approvalSheetsPublishTogetherReplayAndUseSavedUnitsOnFinancialRevision() throws Exception {
     var fixture = new LinkedApprovalWorkbookParserTest();
     byte[] bytes;
-    try (var book = fixture.workbook()) { bytes = fixture.bytes(book); }
+    try (var book = fixture.workbook()) {
+      for (var sheet : book) {
+        sheet.getRow(1).createCell(30).setCellValue("来源");
+        for (int row = 2; row < 4; row++)
+          sheet.getRow(row).createCell(30).setCellValue(sheet.getSheetName() + "补价");
+      }
+      bytes = fixture.bytes(book);
+    }
     var materials = mock(MaterialMasterRawMapper.class);
     var unitRows = new java.util.ArrayList<com.sanhua.marketingcost.entity.MaterialMasterRaw>();
     for (String material : List.of("M1", "M2")) {
@@ -645,6 +739,8 @@ class OriginalLinkedImportIntegrationTest {
     var preview = approvalService.preview(command);
     assertThat(preview.getErrors()).isEmpty();
     assertThat(preview.getBusinessRowCount()).isEqualTo(4);
+    assertThat(preview.getRows()).allMatch(row ->
+        row.getSourceName().equals(row.getSourceSheetName() + "补价"));
     assertThat(count("lp_price_linked_item")).isZero();
     var confirmed = confirmed(command, preview).withPriceOrgCode("210");
     var response = approvalService.confirm(confirmed);
@@ -788,6 +884,19 @@ class OriginalLinkedImportIntegrationTest {
         .withPreviewFingerprint(preview.getPreviewFingerprint());
   }
 
+  private static byte[] workbookWithSources(String heading, String first, String second)
+      throws Exception {
+    try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(workbook("因素!E2", "因素!E3")));
+        var out = new ByteArrayOutputStream()) {
+      var sheet = book.getSheet("ImportData");
+      sheet.getRow(0).getCell(9).setCellValue(heading);
+      sheet.getRow(1).getCell(9).setCellValue(first);
+      sheet.getRow(2).getCell(9).setCellValue(second);
+      book.write(out);
+      return out.toByteArray();
+    }
+  }
+
   private static byte[] workbook(String formula1, String formula2) throws Exception {
     try (var book = new XSSFWorkbook();
         var out = new ByteArrayOutputStream()) {
@@ -807,7 +916,7 @@ class OriginalLinkedImportIntegrationTest {
       }
       var main = book.createSheet("ImportData");
       var mainHeader = main.createRow(0);
-      String[] headers = {"组织", "物料代码", "供应商名称", "供应商代码", "规格型号", "单位", "单价", "是否含税", "联动公式"};
+      String[] headers = {"组织", "物料代码", "供应商名称", "供应商代码", "规格型号", "单位", "单价", "是否含税", "联动公式", "来源"};
       for (int i = 0; i < headers.length; i++) mainHeader.createCell(i).setCellValue(headers[i]);
       for (int i = 1; i <= 2; i++) {
         var row = main.createRow(i);
@@ -816,6 +925,7 @@ class OriginalLinkedImportIntegrationTest {
         row.createCell(6).setCellFormula(i == 1 ? formula1 : formula2);
         row.createCell(7).setCellValue(false);
         row.createCell(8).setCellValue("铜价×用量＋加工费\n按原稿含税口径");
+        row.createCell(9).setCellValue("财务补价");
       }
       book.getCreationHelper().createFormulaEvaluator().evaluateAll();
       book.write(out);

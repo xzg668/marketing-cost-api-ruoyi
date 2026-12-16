@@ -15,6 +15,7 @@ import com.sanhua.marketingcost.security.QuoteVisibilityContext;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.service.costing.CostingPriceSourceReview;
 import com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation;
+import com.sanhua.marketingcost.service.pricing.monthly.ManufacturingPriceLinkage;
 import java.util.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
@@ -91,7 +92,9 @@ public class QuoteItemGapMaterialsController {
       String code = code(gap), org = organizations.get(gap);
       var archive = archives.getOrDefault(org, Collections.emptyMap()).get(key(code));
       String category = "其他缺项", reason = Objects.toString(gap.getMessage(), gap.getDisplayGapType());
-      if ("SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getDisplayReasonCode()) || "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getReasonCode())) {
+      if (ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode())) {
+        category = "未采用联动价";
+      } else if ("SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getDisplayReasonCode()) || "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(gap.getReasonCode())) {
         category = "缺供货比率";
         reason = gap.getDisplayMessage();
       } else if ("lp_material_scrap_ref".equals(gap.getSourceTable()) || "MISSING_SCRAP_MAPPING".equals(gap.getGapType())) {

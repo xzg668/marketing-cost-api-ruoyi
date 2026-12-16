@@ -88,6 +88,42 @@ class TechnicalDataSourceCheckServiceTest {
         .isEqualTo(TechnicalDataAvailability.MISSING);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"bare", "product", "model"})
+  void selectedOemWithOemPropertyStillRequiresOnlyMissingSalary(String match) {
+    var selection = mock(com.sanhua.marketingcost.service.costing.QuoteItemOemStore.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(publicSources, "quoteItemOem", selection);
+    var option = new com.sanhua.marketingcost.service.costing.QuoteItemOem(true, false);
+    when(selection.forItem(context.oaFormItemId())).thenReturn(option);
+    when(masters.selectActiveBareCode("PRODUCT", "211")).thenReturn("BODY");
+    var row = new ProductProperty();
+    row.setProductAttr("OEM");
+    row.setCoefficient(new BigDecimal("1.06"));
+    when(propertyTable.findProductPropertyCoefficient(eq("OEM"), anyInt(), eq("COMMERCIAL")))
+        .thenReturn(row.getCoefficient());
+    if ("model".equals(match)) {
+      when(propertyTable.findProductPropertiesByModel(eq("MODEL"), anyInt(), eq("COMMERCIAL")))
+          .thenReturn(List.of(row));
+    } else {
+      when(propertyTable.findProductProperty(eq("bare".equals(match) ? "BODY" : "PRODUCT"),
+          anyInt(), eq("COMMERCIAL"))).thenReturn(row);
+    }
+    var selected = java.util.Set.of(TechnicalDataModuleType.PROFILE, TechnicalDataModuleType.SALARY);
+    var facts = publicSources.checkDataSources(context, selected);
+    assertThat(new TechnicalDataModuleRequirementEvaluator().evaluate(facts))
+        .filteredOn(TechnicalDataModuleRequirement::required)
+        .extracting(TechnicalDataModuleRequirement::reasonCode).containsExactly("SALARY_SOURCE_MISSING");
+    assertThat(facts).filteredOn(f -> f.moduleType() == TechnicalDataModuleType.PROFILE)
+        .singleElement().satisfies(f -> {
+          assertThat(f.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+          assertThat(f.reason()).contains("OEM", "标准品");
+        });
+    when(selection.forItem(context.oaFormItemId())).thenReturn(com.sanhua.marketingcost.service.costing.QuoteItemOem.ORDINARY);
+    assertThat(publicSources.checkDataSources(context, selected))
+        .filteredOn(f -> f.moduleType() == TechnicalDataModuleType.PROFILE)
+        .singleElement().extracting(TechnicalDataSourceFact::reasonCode).isEqualTo("PRODUCT_PROPERTY_MISSING");
+  }
+
   @Test void plateDoesNotRequireAClassificationToDetermineItsCoefficient() {
     var plate = new QuoteBomReadContext(1L, 2L, "OA-1", "2026-09", "COMMERCIAL",
         "PRODUCT", "板换", "SPEC", "MODEL", "220", "PLATE", LocalDate.of(2026,9,15), LocalDateTime.of(2026,9,15,12,0));

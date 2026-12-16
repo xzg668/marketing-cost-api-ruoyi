@@ -69,7 +69,7 @@ public class TechnicalDataProductMaterialCheck {
       }
       String source = result.reference();
       String reason;
-      if (source.startsWith("OEM_DEFAULT:")) reason = "未查到产品属性，OEM 按标准品核算，系数 1.0";
+      if (ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(source)) reason = ProductPropertyResolver.OEM_STANDARD_REASON;
       else if (source.startsWith("PRODUCT_PROPERTY:PLATE:")) reason = "板换产品统一按标准品核算，系数 1.0";
       else if (source.startsWith("U9:")) reason = "U9 料品档案按" + (source.contains(":型号=")
           ? "型号 " + model : "料号 " + context.productCode()) + " 匹配，按" + result.attribute() + "核算";

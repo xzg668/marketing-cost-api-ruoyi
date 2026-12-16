@@ -27,6 +27,10 @@ final class CmsCostPeriodPreview {
     amounts.add(selected);
     for (var fee : inputs.details()) {
       if (savedAuxiliary != null || !DEPARTMENT_CODES.contains(fee.costCode()) || fee.amount() == null) continue;
+      if (QuoteItemOem.isSavedExclusion(fee.costCode(), fee.sourceTable())) {
+        amounts.add(row(fee.costCode(), fee.costName(), fee.amount(), BigDecimal.ZERO));
+        continue;
+      }
       var parameters = fee.composition() == null ? null : fee.composition().rows().stream()
           .filter(value -> "lp_department_fund_rate".equals(value.get("sourceTable")))
           .findFirst().orElse(null);

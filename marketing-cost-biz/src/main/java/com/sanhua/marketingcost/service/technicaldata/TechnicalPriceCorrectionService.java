@@ -43,6 +43,7 @@ public class TechnicalPriceCorrectionService {
   private final TechnicalDataActorProvider actors;
   private final OaWorkflowAccessPolicy quotationAccess;
   private final TechnicalDataPricePublication publications;
+  private final BomCostingRowMapper costingRows;
 
   public TechnicalPriceCorrectionService(
       QuoteTechnicalDataRepository technical,
@@ -55,7 +56,9 @@ public class TechnicalPriceCorrectionService {
       MakePartMaterialPriceResolveService prices,
       TechnicalDataSpecificationPrices specificationPrices,
       TechnicalDataActorProvider actors,
-      OaWorkflowAccessPolicy quotationAccess, TechnicalDataPricePublication publications) {
+      OaWorkflowAccessPolicy quotationAccess, TechnicalDataPricePublication publications,
+      BomCostingRowMapper costingRows) {
+    this.costingRows = costingRows;
     this.technical = technical;
     this.modules = modules;
     this.forms = forms;
@@ -246,6 +249,12 @@ public class TechnicalPriceCorrectionService {
             ? List.of()
             : content.items().stream()
                 .filter(row -> Set.of("MANUAL", "REFERENCE").contains(row.entryMode())).toList();
+    // 老补录按件发布失败，重算已改为真实 U9 料号。只有本次所有出现位置都采用
+    // 同一参考料号和单位时才退出旧公式；正式料号仍须通过原价格准备和缺价检查。
+    if (formulas.stream().anyMatch(TechnicalPriceCorrectionService::drawingReference)) {
+      var used = costingRows.currentDrawingPurchases(oaNo, itemId, month, task.getApplicableOrgCode());
+      formulas = formulas.stream().filter(row -> !restoredReference(row, used)).toList();
+    }
     for (var row : formulas) {
       var owner = ownership.personal(product.getId(),row,businessUnit);
       if (owner == null
@@ -254,5 +263,20 @@ public class TechnicalPriceCorrectionService {
         throw new IllegalArgumentException("料号原补录来源已变化：" + row.materialNo());
     }
     return new Scope(oaNo, itemId, month, businessUnit, task, product, version, formulas);
+  }
+
+  private static boolean drawingReference(PriceItem row) {
+    return "REFERENCE".equals(row.entryMode()) && row.reference() != null && row.materialNo() != null
+        && row.materialNo().startsWith("DRAW-P") && row.reference().materialNo() != null
+        && !row.reference().materialNo().isBlank() && !row.reference().materialNo().equals(row.materialNo());
+  }
+
+  static boolean restoredReference(PriceItem row, List<BomCostingRowMapper.DrawingPurchase> used) {
+    if (!drawingReference(row)) return false;
+    var occurrences = used.stream().filter(r -> row.materialNo().equals(r.declaredCode())).toList();
+    return !occurrences.isEmpty() && occurrences.stream().allMatch(r ->
+        row.reference().materialNo().equals(r.materialCode()) && r.unit() != null
+            && com.sanhua.marketingcost.service.electronicdrawing.DrawingPurchaseUsage.unit(r.unit()) != null
+            && TechnicalDataPricePublication.compatibleReferenceUnit(r.unit(), row.reference().unit()));
   }
 }

@@ -16,6 +16,9 @@ import org.springframework.util.StringUtils;
 
 /** 预览和核算共用同一分类。批量核算时所有数据只从该行已冻结的资料读取。 */
 public final class ProductPropertyResolver {
+  public static final String OEM_STANDARD_REFERENCE = "OEM_DEFAULT:标准品";
+  public static final String OEM_STANDARD_REASON = "未取得标准品或非标品分类，OEM 按标准品核算，系数 1.0";
+
   private final CostRunCacheLookupService properties;
   private final MaterialMasterRawMapper materials;
   private final CostRunPreparedInputs.Catalog prepared;
@@ -32,11 +35,14 @@ public final class ProductPropertyResolver {
   }
 
   public record Decision(String attribute, BigDecimal coefficient, String remark, String reference, String problem) {
-    /** 财务配置、U9、导入表及已有技术分类均未给出属性时，才允许 OEM 缺省。 */
+    /** 对照表可能有记录但属性仅标记为 OEM。已选 OEM 的行同样无需再补标准或非标分类。 */
     public Decision withOemDefault(QuoteItemOem option) {
-      if (!option.enabled() || !ProductPropertyCoefficients.MISSING_MESSAGE.equals(problem)) return this;
-      return new Decision("标准品", BigDecimal.ONE, "未查到产品属性，OEM 按标准品核算，系数 1.0；属性=标准品",
-          "OEM_DEFAULT:标准品", null);
+      if (!option.enabled() || classified()) return this;
+      // 查询冲突、规则异常仍需核实，不能用默认值消除。
+      if (problem != null && !ProductPropertyCoefficients.MISSING_MESSAGE.equals(problem)) return this;
+      String source = reference == null ? "" : "；原属性来源=" + reference;
+      return new Decision("标准品", BigDecimal.ONE, OEM_STANDARD_REASON + "；属性=标准品" + source,
+          OEM_STANDARD_REFERENCE, null);
     }
 
     public boolean classified() {

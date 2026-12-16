@@ -261,7 +261,7 @@ public class OriginalLinkedImportService {
                   replay.stream()
                       .map(FactorUploadBatch::getId)
                       .collect(java.util.stream.Collectors.toSet());
-              if (replay.size() == scope.orgs().size()
+              if (checked.replay() && replay.size() == scope.orgs().size()
                   && checked.rules().stream()
                       .allMatch(
                           rule -> {
@@ -269,16 +269,7 @@ public class OriginalLinkedImportService {
                             return prior != null && !VOIDED.equals(prior.getRuleStatus())
                                 && replayIds.contains(prior.getSourceUploadBatchId());
                           }))
-                return complete(
-                    response(
-                        replay,
-                        true,
-                        (int)
-                            checked.rules().stream()
-                                .map(r -> r.identity().identityKey())
-                                .distinct()
-                                .count()),
-                    scope);
+                return complete(response(replay, true, checked.groups().size()), scope);
               if (!checked
                   .preview()
                   .getPreviewFingerprint()
@@ -353,7 +344,8 @@ public class OriginalLinkedImportService {
             keysByOrg::get,
             approvalContext == null
                 ? new OriginalLinkedWorkbookParser.ImportContext(command.getPriceOrgCode(), Map.of())
-                : approvalContext.read(command.getFileBytes(), command.getPriceOrgCode()), scope.month());
+                : approvalContext.read(command.getFileBytes(), command.getPriceOrgCode()),
+            scope.month(), selectedRows == null);
     if (selectedRows != null) parsed = new OriginalLinkedWorkbookParser.ParsedWorkbook(
         parsed.rules().stream().filter(r -> selectedRows.contains(r.sheet() + "!" + r.row())).toList(),
         parsed.errors().stream().filter(e -> e.row() == null || selectedRows.contains(e.sheet() + "!" + e.row())).toList());
@@ -361,7 +353,9 @@ public class OriginalLinkedImportService {
     var weights = com.sanhua.marketingcost.formula.workbook.OriginalQuoteWeightColumns.index(command.getFileBytes());
     for (var issue : parsed.errors())
       error(preview, command, issue.sheet(), issue.row(), issue.materialCode(), issue.message());
-    var previous = latest(scope, selectedRows != null);
+    var versions = versions(scope, selectedRows != null);
+    Map<String, PriceLinkedItem> previous = new LinkedHashMap<>();
+    versions.forEach(item -> previous.putIfAbsent(item.getRuleIdentityKey(), item));
     Map<String, Long> previousIds = new LinkedHashMap<>();
     Map<String, Rule> seen = new LinkedHashMap<>();
     var factorCells = new LinkedHashSet<String>();
@@ -390,6 +384,16 @@ public class OriginalLinkedImportService {
               : rule.originalPrice());
       row.setMatchStatus("MATCHED");
       preview.getRows().add(row);
+      // 月度调价按文件夹选择行，沿用供管部原稿。只有联动价格表单独上传要逐行填写用途。
+      String source = selectedRows == null ? parsed.sourceName(rule) : "供管部原稿";
+      row.setSourceName(source);
+      String sourceError = sourceError(source);
+      if (sourceError != null) {
+        error(preview, command, rule.sheet(), rule.row(), key.materialCode(), sourceError);
+        row.setMatchStatus("INVALID");
+        row.setMessage(sourceError);
+        continue;
+      }
       rule.factors().values().forEach(factor -> factorCells.add(factor.address().toString()));
       var prior = previous.get(key.identityKey());
       previousIds.put(key.identityKey(), prior == null ? 0L : prior.getId());
@@ -452,7 +456,9 @@ public class OriginalLinkedImportService {
     preview.setFormulaConvertedCount(parsed.rules().size());
     preview.setFormulaMismatchCount(parsed.errors().size());
     preview.setFactorRowCount(factorCells.size());
-    preview.setCanConfirm(!parsed.rules().isEmpty() && preview.getErrors().isEmpty());
+    List<PriceGroup> groups = preview.getErrors().isEmpty()
+        ? groupSources(parsed, selectedRows != null, command, preview) : List.of();
+    preview.setCanConfirm(!groups.isEmpty() && preview.getErrors().isEmpty());
     if (!parsed.rules().isEmpty()) {
       preview.setImportDataSheetName(parsed.rules().getFirst().sheet());
       preview.setBusinessSheetName(parsed.rules().getFirst().sheet());
@@ -497,11 +503,55 @@ public class OriginalLinkedImportService {
                       return prior != null
                           && sameFileBatches.contains(prior.getSourceUploadBatchId());
                     });
+    if (replay && selectedRows == null) {
+      // 同一原件曾经由旧版或月调价导入时，来源可能还是统一的“供管部原稿”。
+      record Origin(Long batch, String sheet, Integer row, String source) {}
+      var stored = versions.stream().filter(item -> sameFileBatches.contains(item.getSourceUploadBatchId()))
+          .map(item -> new Origin(item.getSourceUploadBatchId(), item.getSourceSheetName(),
+              item.getSourceRowNumber(), item.getSourceName()))
+          .collect(java.util.stream.Collectors.toSet());
+      replay = preview.isCanConfirm() && groups.stream().allMatch(group -> {
+        Rule rule = group.rows().getFirst();
+        var batch = previous.get(rule.identity().identityKey()).getSourceUploadBatchId();
+        return stored.contains(new Origin(batch, rule.sheet(), rule.row(), group.sourceName()));
+      });
+    }
     for (var row : preview.getRows()) {
       row.setAction(
           replay ? "UNCHANGED" : previous.containsKey(row.getRuleIdentity()) ? "REVISION" : "NEW");
     }
-    return new Prepared(preview, parsed.rules(), previous, inputVersionFingerprint, weights);
+    return new Prepared(preview, parsed.rules(), groups, replay, previous, inputVersionFingerprint, weights);
+  }
+
+  private List<PriceGroup> groupSources(OriginalLinkedWorkbookParser.ParsedWorkbook parsed, boolean folder,
+      PriceLinkedImportCommand command, PriceLinkedType2ImportPreviewResponse preview) {
+    var signatures = new com.sanhua.marketingcost.service.pricing.OriginalRuleSignature(json, new OriginalRangeRuleCalculator());
+    Map<String, List<Rule>> sourceGroups = new LinkedHashMap<>();
+    for (var rule : parsed.rules()) {
+      String key = rule.identity().identityKey() + ":" + signatures.linked(rule);
+      sourceGroups.computeIfAbsent(key, ignored -> new java.util.ArrayList<>()).add(rule);
+    }
+    var groups = new java.util.ArrayList<PriceGroup>();
+    for (var rows : sourceGroups.values()) {
+      String source = folder ? "供管部原稿" : rows.stream().map(parsed::sourceName).distinct()
+          .collect(java.util.stream.Collectors.joining("；"));
+      if (source.length() > 64) {
+        var rule = rows.getLast();
+        error(preview, command, rule.sheet(), rule.row(), rule.identity().materialCode(),
+            "同料号同一价格规则的来源合并后超过64个字，请精简用途");
+      }
+      groups.add(new PriceGroup(rows, source));
+    }
+    return groups;
+  }
+
+  private static String sourceError(String source) {
+    if (source == null) return "缺少必填的「来源」列，请在物料主表增加该列并逐行填写用途";
+    if (source.isBlank()) return "来源必填，请说明本行料号的用途";
+    if (source.length() > 64) return "来源最多填写64个字，请精简本行用途";
+    if (source.codePoints().anyMatch(Character::isSupplementaryCodePoint))
+      return "来源包含当前价表无法保存的特殊字符，请使用普通文字";
+    return null;
   }
 
   /** 只合并表达式、动态因素绑定和税价口径相同的重复来源，不能按当前价格相等判定。 */
@@ -512,8 +562,8 @@ public class OriginalLinkedImportService {
         && first.originalPrice().compareTo(second.originalPrice()) == 0;
   }
 
-  private Map<String, PriceLinkedItem> latest(Scope scope, boolean includeStaged) {
-    var versions =
+  private List<PriceLinkedItem> versions(Scope scope, boolean includeStaged) {
+    return
         items.selectList(
             Wrappers.lambdaQuery(PriceLinkedItem.class)
                 .eq(PriceLinkedItem::getBusinessUnitType, scope.businessUnit())
@@ -523,9 +573,6 @@ public class OriginalLinkedImportService {
                 .in(PriceLinkedItem::getRuleStatus, includeStaged ? List.of("PUBLISHED", "STAGED","VOIDED") : List.of("PUBLISHED","VOIDED"))
                 .isNotNull(PriceLinkedItem::getRuleIdentityKey)
                 .orderByDesc(PriceLinkedItem::getRuleRevision));
-    Map<String, PriceLinkedItem> result = new LinkedHashMap<>();
-    versions.forEach(item -> result.putIfAbsent(item.getRuleIdentityKey(), item));
-    return result;
   }
 
   private PriceItemImportResponse save(
@@ -538,7 +585,6 @@ public class OriginalLinkedImportService {
     var now = LocalDateTime.now();
     var revisions = com.sanhua.marketingcost.service.pricing.OriginalRuleRevisions.linked(items, scope.businessUnit(), scope.month());
     var groupRevisions = new java.util.HashMap<String, Integer>();
-    var signatures = new com.sanhua.marketingcost.service.pricing.OriginalRuleSignature(json, new OriginalRangeRuleCalculator());
     Map<String, FactorUploadBatch> saved = new LinkedHashMap<>();
     for (String org : scope.orgs()) {
       var batch = new FactorUploadBatch();
@@ -571,16 +617,8 @@ public class OriginalLinkedImportService {
       batches.insert(batch);
       saved.put(org, batch);
     }
-    Map<String, List<Rule>> sourceGroups = new LinkedHashMap<>();
-    checked
-        .rules()
-        .forEach(
-            rule ->
-                sourceGroups
-                    .computeIfAbsent(
-                        rule.identity().identityKey() + ":" + signatures.linked(rule), key -> new java.util.ArrayList<>())
-                    .add(rule));
-    for (List<Rule> sourceRows : sourceGroups.values()) {
+    for (var group : checked.groups()) {
+      var sourceRows = group.rows();
       Rule rule = sourceRows.getFirst();
       var key = rule.identity();
       var batch = saved.get(key.orgCode());
@@ -605,7 +643,7 @@ public class OriginalLinkedImportService {
       item.setFormulaExpr(rule.compiled().expression());
       item.setTaxIncluded(rule.taxIncluded() ? 1 : 0);
       item.setSourceUploadBatchId(batch.getId());
-      item.setSourceName("供管部原稿");
+      item.setSourceName(group.sourceName());
       item.setEffectiveFrom(java.time.YearMonth.parse(scope.month()).atDay(1));
       item.setSourceSheetName(rule.sheet());
       item.setSourceRowNumber(rule.row());
@@ -629,7 +667,7 @@ public class OriginalLinkedImportService {
       item.setUpdatedAt(now);
       items.insert(item);
     }
-    return response(List.copyOf(saved.values()), false, sourceGroups.size());
+    return response(List.copyOf(saved.values()), false, checked.groups().size());
   }
 
   private PriceItemImportResponse response(
@@ -718,9 +756,13 @@ public class OriginalLinkedImportService {
 
   private record Scope(String businessUnit, List<String> orgs, String month) {}
 
+  private record PriceGroup(List<Rule> rows, String sourceName) {}
+
   private record Prepared(
       PriceLinkedType2ImportPreviewResponse preview,
       List<Rule> rules,
+      List<PriceGroup> groups,
+      boolean replay,
       Map<String, PriceLinkedItem> previous,
       String inputVersionFingerprint,
       com.sanhua.marketingcost.formula.workbook.OriginalQuoteWeightColumns.Index weights) {}

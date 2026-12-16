@@ -66,6 +66,7 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
   }
 
   @Override public MonthlyMaterialPrices.Context context() { return context; }
+  @Override public CustomerMaterialPrices customerPrices() { return customerPrices; }
 
   @Override public Optional<MonthlyBomPricingScope.Scope> bomScope() { return Optional.ofNullable(bomScope); }
 

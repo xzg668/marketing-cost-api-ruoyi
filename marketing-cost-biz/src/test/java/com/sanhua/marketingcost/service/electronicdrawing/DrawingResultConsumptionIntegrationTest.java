@@ -405,6 +405,59 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   }
 
   @Test
+  void retrySkipsUncodedDetailWithoutRenumberingOrReacquiringTheDrawing() {
+    doAnswer(call -> {
+      var body = payload("missing-code-" + UUID.randomUUID());
+      var rows = (com.fasterxml.jackson.databind.node.ArrayNode)
+          body.path("data").path(key + "-DRAW-MX").path("params").path("items");
+      var skipped = (com.fasterxml.jackson.databind.node.ObjectNode) rows.get(0).deepCopy();
+      rows.insert(1, skipped.put("no", "001.1").putNull("code").put("name", "焊料").put("qty", ""));
+      return codec.parse(body.toString());
+    }).when(client).verify(any());
+    var task = start();
+    var resultId = task.getCurrentResultId();
+    var raw = results.findById(resultId).getRawSummaryJson();
+    tasks.failConsumption(task.getId(), resultId, "图号 " + task.getDrawingNo() + " 第 2 行图号未填写",
+        java.time.LocalDateTime.now());
+
+    var outcome = consumer.consume(task.getId());
+
+    assertThat(outcome.consumptionState()).isEqualTo("COMPLETE");
+    assertThat(outcome.workflowStage()).isEqualTo(ElectronicDrawingWorkflowStage.COMPOSED);
+    assertThat(tasks.selectById(task.getId()).getErrorMessage()).isNull();
+    var source = contexts.load(itemId, "COMMERCIAL", "210", month).sourceVersionId();
+    assertThat(sourceNodes.findByVersionId(source)).extracting(n -> n.getSourceSequence())
+        .containsExactly("G1:R1", "G1:R3");
+    assertThat(jdbc.queryForList("""
+        SELECT qty_per_top FROM lp_quote_bom_supplement_detail
+        WHERE supplement_version_id=? AND material_code=? ORDER BY line_no
+        """, BigDecimal.class, source, key + "-PART"))
+        .usingElementComparator(BigDecimal::compareTo).containsExactly(new BigDecimal("2"), new BigDecimal(".125"));
+    assertThat(results.findById(resultId).getRawSummaryJson()).isEqualTo(raw);
+    assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("SKIPPED");
+    assertThat(sourceCount()).isOne();
+    verify(client, times(1)).verify(any());
+  }
+
+  @Test
+  void onlyUncodedDetailsKeepTheReceiptButNeverSaveAnEmptySource() {
+    doAnswer(call -> {
+      var body = payload("no-codes-" + UUID.randomUUID());
+      body.path("data").path(key + "-DRAW-MX").path("params").path("items").forEach(
+          row -> ((com.fasterxml.jackson.databind.node.ObjectNode) row).put("code", "　"));
+      return codec.parse(body.toString());
+    }).when(client).verify(any());
+    var task = start();
+
+    assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("FAILED");
+    var saved = tasks.selectById(task.getId());
+    assertThat(saved.getTaskState()).isEqualTo("RECEIVED");
+    assertThat(saved.getErrorMessage()).contains("均无图号");
+    assertThat(results.findById(saved.getCurrentResultId()).getDataJson()).contains("2.0000", "0.1250");
+    assertThat(sourceCount()).isZero();
+  }
+
+  @Test
   void zeroDifferencesImportMatchAndComposeFromStoredJsonWithoutSecondPost() {
     var task = start();
     var outcome = consumer.consume(task.getId());

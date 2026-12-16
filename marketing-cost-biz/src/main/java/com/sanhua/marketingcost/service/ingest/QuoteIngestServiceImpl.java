@@ -12,6 +12,7 @@ import com.sanhua.marketingcost.dto.ingest.QuoteNormalizedHeader;
 import com.sanhua.marketingcost.dto.ingest.QuoteNormalizedItem;
 import com.sanhua.marketingcost.dto.ingest.QuoteValidationError;
 import com.sanhua.marketingcost.entity.OaForm;
+import com.sanhua.marketingcost.service.costing.OemProductDefaults;
 import com.sanhua.marketingcost.entity.OaFormExtraFee;
 import com.sanhua.marketingcost.entity.OaFormHeaderExtraField;
 import com.sanhua.marketingcost.entity.OaFormItem;
@@ -53,6 +54,7 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
 
   private final QuoteNormalizeService quoteNormalizeService;
   private final QuoteIngestLogService quoteIngestLogService;
+  private final OemProductDefaults oemDefaults;
   private final OaFormMapper oaFormMapper;
   private final OaFormItemMapper oaFormItemMapper;
   private final OaFormExtraFeeMapper oaFormExtraFeeMapper;
@@ -67,6 +69,7 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
   public QuoteIngestServiceImpl(
       QuoteNormalizeService quoteNormalizeService,
       QuoteIngestLogService quoteIngestLogService,
+      OemProductDefaults oemDefaults,
       OaFormMapper oaFormMapper,
       OaFormItemMapper oaFormItemMapper,
       OaFormExtraFeeMapper oaFormExtraFeeMapper,
@@ -79,6 +82,7 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
       JdbcTemplate jdbc) {
     this.quoteNormalizeService = quoteNormalizeService;
     this.quoteIngestLogService = quoteIngestLogService;
+    this.oemDefaults = oemDefaults;
     this.oaFormMapper = oaFormMapper;
     this.oaFormItemMapper = oaFormItemMapper;
     this.oaFormExtraFeeMapper = oaFormExtraFeeMapper;
@@ -274,6 +278,7 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
 
   private void applyOaRevision(OaRevision revision, QuoteNormalizedDocument document, Long logId) {
     OaForm form = revision.form();
+    String previousFormUnit = form.getBusinessUnitType();
     String previousCustomer = quoteBomContextResolver.resolveCustomer(form, null).value();
     if (revision.headerChanged()) {
       applySourceHeader(form, document.getHeader(), logId);
@@ -290,6 +295,7 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
       prior.put(row.getExternalLineId(), row);
     }
     Map<String, Long> itemIds = new HashMap<>();
+    List<OaFormItem> added = new ArrayList<>();
     boolean needsCosting = revision.headerChanged();
     for (var source : document.getItems()) {
       var item = prior.remove(source.getExternalLineId());
@@ -299,13 +305,15 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
         applySourceItem(item, source);
         item.setCreatedAt(LocalDateTime.now());
         oaFormItemMapper.insert(item);
+        added.add(item);
         insertBomStatus(form, source, item.getId());
         needsCosting = true;
       } else {
-        needsCosting |= reviseOaItem(form, item, source, revision, customerChanged);
+        needsCosting |= reviseOaItem(form, item, source, revision, customerChanged, previousFormUnit);
       }
       itemIds.put(itemKey(source.getExternalLineId(), source.getSeq()), item.getId());
     }
+    oemDefaults.applyToNewItems(form, added);
     for (var removed : prior.values()) {
       if (Integer.valueOf(1).equals(removed.getDeleted())) continue;
       markOaInputChanged(removed.getId(), null);
@@ -323,9 +331,10 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
   }
 
   private boolean reviseOaItem(OaForm form, OaFormItem item, QuoteNormalizedItem source,
-      OaRevision revision, boolean customerChanged) {
+      OaRevision revision, boolean customerChanged, String previousFormUnit) {
     boolean restored = Integer.valueOf(1).equals(item.getDeleted());
     String previousCode = QuoteProductIdentityUtils.resolveCostingCode(item);
+    String previousUnit = OemProductDefaults.Product.unitOf(previousFormUnit, item);
     String previousMethod = quoteBomContextResolver.normalizePackageMethod(item.getPackageMethod());
     boolean sourceChanged = restored || revision.changedLines().contains(source.getExternalLineId());
     if (sourceChanged || revision.headerChanged()) {
@@ -338,6 +347,10 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
     }
     String code = QuoteProductIdentityUtils.resolveCostingCode(item);
     boolean identityChanged = !Objects.equals(previousCode, code);
+    // 同一外部行更换产品后，不能把上一产品的 OEM 免收选择带到新料号。
+    if (identityChanged || !Objects.equals(previousUnit, OemProductDefaults.Product.unitOf(form.getBusinessUnitType(), item))) {
+      oemDefaults.replaceProduct(form, item);
+    }
     if (identityChanged) retireTechnicalTask(item.getId());
     if (restored || identityChanged || customerChanged
         || !Objects.equals(previousMethod, quoteBomContextResolver.normalizePackageMethod(item.getPackageMethod()))) {
@@ -381,6 +394,7 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
   private ItemInsertResult insertItems(OaForm form, QuoteNormalizedDocument normalized) {
     Map<String, Long> itemIdMap = new HashMap<>();
     List<Long> itemIdsByPosition = new ArrayList<>();
+    List<OaFormItem> inserted = new ArrayList<>();
     for (QuoteNormalizedItem source : normalized.getItems()) {
       OaFormItem item = new OaFormItem();
       item.setOaFormId(form.getId());
@@ -389,7 +403,9 @@ public class QuoteIngestServiceImpl implements QuoteIngestService {
       oaFormItemMapper.insert(item);
       itemIdMap.put(itemKey(source.getExternalLineId(), source.getSeq()), item.getId());
       itemIdsByPosition.add(item.getId());
+      inserted.add(item);
     }
+    oemDefaults.applyToNewItems(form, inserted);
     return new ItemInsertResult(itemIdMap, itemIdsByPosition);
   }
 

@@ -107,6 +107,8 @@ public class TechnicalDataPackageApplicationService {
     var prepared=previewInput(scope.task(),scope.product(),request);
     var packaging=prepared.content();var items=prepared.items();var issues=prepared.issues();
     if (adjustment) requireSameUpload(scope, prepared);
+    var priceIssues = priceRequirements.validatePackagePrices(scope.task(), scope.product(), packaging, items);
+    if (!priceIssues.isEmpty()) throw conflict(String.join("；", priceIssues));
     var evidence=packaging.source();
     // 草稿可缺母件底数或尚未选子件；已填写的行必须真实完整，提交另做完整性校验。
     if (issues.stream().anyMatch(message -> message.startsWith("第 "))) throw invalid(String.join("；", issues));
@@ -236,6 +238,9 @@ public class TechnicalDataPackageApplicationService {
     var issues = new ArrayList<>(TechnicalDataPackageRules.validate(packaging, items));
     if (!issues.isEmpty() || TechnicalDataPackageRules.isDirectAmount(packaging)) return issues;
     var task = repository.findTask(product.getTaskId()).orElseThrow();
+    if ("DRAFT".equals(version.getVersionStatus())) {
+      issues.addAll(priceRequirements.validatePackagePrices(task, product, packaging, items));
+    }
     var currentByReferenceProduct = new HashMap<String, List<Source>>();
     if (reuse.unchanged(product, version, "PACKAGE")) return List.copyOf(issues);
     try {

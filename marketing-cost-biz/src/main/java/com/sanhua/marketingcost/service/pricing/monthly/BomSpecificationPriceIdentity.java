@@ -80,6 +80,38 @@ public final class BomSpecificationPriceIdentity {
     return result;
   }
 
+  record PurchaseTerms(String drawing, String model, String specification, boolean designated) {}
+
+  /** Only the active master in the BOM organization can provide additional drawing identifiers. */
+  Map<String, PurchaseTerms> purchaseTerms(MonthlyMaterialPrices.Context context, String org, Collection<String> codes) {
+    var result = new HashMap<String, PurchaseTerms>();
+    var all = List.copyOf(codes);
+    for (int start = 0; start < all.size(); start += 256) {
+      var chunk = all.subList(start, Math.min(start + 256, all.size()));
+      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+      var args = new ArrayList<Object>();
+      args.add(com.sanhua.marketingcost.enums.MaterialOrganization.fromPriceOrgCode(org).getCode());
+      args.addAll(chunk);
+      jdbc.query("SELECT material_code,drawing_no,material_model,material_spec FROM lp_material_master_raw"
+          + " WHERE organization_code=? AND active_flag=1 AND material_code IN (" + placeholders + ")", row -> {
+        var terms = new PurchaseTerms(row.getString("drawing_no"), row.getString("material_model"),
+            row.getString("material_spec"), false);
+        result.merge(row.getString("material_code"), terms,
+            (a, b) -> a.equals(b) ? a : new PurchaseTerms(null, null, null, true));
+      }, args.toArray());
+      // A missing explicitly designated source cannot be replaced by an unrestricted drawing price.
+      args.clear();
+      args.addAll(List.of(context.businessUnitType(), org, context.month().toString()));
+      args.addAll(chunk);
+      jdbc.query("SELECT DISTINCT material_code FROM lp_material_price_type WHERE business_unit_type=?"
+          + " AND price_org_code=? AND period=? AND manual_priority IS NOT NULL AND material_code IN ("
+          + placeholders + ")", row -> {
+        result.put(row.getString("material_code"), new PurchaseTerms(null, null, null, true));
+      }, args.toArray());
+    }
+    return result;
+  }
+
   boolean hasHouseholdDrawing(MonthlyMaterialPrices.Context context, String drawing) {
     return Boolean.TRUE.equals(jdbc.queryForObject("""
         SELECT EXISTS(SELECT 1 FROM lp_household_inquiry_price p

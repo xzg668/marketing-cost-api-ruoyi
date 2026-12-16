@@ -127,6 +127,10 @@ class MonthlyPriceFolderIntegrationTest {
     assertThat(report.status()).isEqualTo("COMPLETE");
     assertThat(json.valueToTree(report.completion()).path("carried")).hasSize(2);
     assertPrice("NEW", "2026-11", "23"); assertPrice("OLD", "2026-11", "12");
+    assertThat(count("lp_price_linked_item",
+        "pricing_month='2026-11' AND material_code='NEW' AND source_name='供管部原稿'")).isOne();
+    assertThat(count("lp_price_linked_item",
+        "pricing_month='2026-11' AND material_code='OLD' AND source_name='财务补价'")).isOne();
     assertPrice("OLD_RANGE", "2026-11", "3"); assertPrice("NEW_RANGE", "2026-11", "12");
     assertThat(jdbc.queryForList("SELECT * FROM lp_price_linked_item WHERE pricing_month='2026-10'")).isEqualTo(beforeLinked);
     assertThat(jdbc.queryForList("SELECT * FROM lp_price_range_factor_rule WHERE pricing_month='2026-10'")).isEqualTo(beforeRange);
@@ -347,7 +351,15 @@ class MonthlyPriceFolderIntegrationTest {
     var preview = publications.preview(bytes, "财务.xlsx", context);
     publications.publish(bytes, "财务.xlsx", context, preview.previewFingerprint(), "folder-test");
   }
-  private void publishLinked(byte[] bytes, String month) {
+  private void publishLinked(byte[] bytes, String month) throws Exception {
+    // 只有模拟联动价格表单独上传的原稿带来源。文件夹的样本继续保留无该列的原格式。
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(bytes));
+         var out = new ByteArrayOutputStream()) {
+      for (var row : book.getSheet("ImportData"))
+        row.createCell(8).setCellValue(row.getRowNum() == 0 ? "来源" : "财务补价");
+      book.write(out);
+      bytes = out.toByteArray();
+    }
     var command = new PriceLinkedImportCommand(bytes, "原稿.xlsx", month, "COMMERCIAL", false, null, null, null, null);
     var preview = linked.preview(command); assertThat(preview.getErrors()).isEmpty();
     linked.confirm(new PriceLinkedImportCommand(bytes, "原稿.xlsx", month, "COMMERCIAL", false, null, null, null,

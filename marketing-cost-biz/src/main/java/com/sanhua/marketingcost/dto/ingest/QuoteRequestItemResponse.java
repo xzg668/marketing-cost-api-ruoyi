@@ -15,6 +15,9 @@ public class QuoteRequestItemResponse {
   private String materialNo;
   private boolean oem;
   private boolean oemAuxiliaryRequired;
+  private boolean oemToolingOverhaulIncluded = true;
+  private boolean oemProductReusable;
+  private long oemProductRevision;
   private String sunlModel;
   private String customerCode;
   private String customerDrawing;

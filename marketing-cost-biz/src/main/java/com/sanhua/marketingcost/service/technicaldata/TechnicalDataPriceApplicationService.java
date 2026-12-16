@@ -257,6 +257,9 @@ public class TechnicalDataPriceApplicationService {
         parameters = input.getParameters();
         if ("REFERENCE".equals(mode) && input.getReferenceId() != null) {
           reference = references.require(task, input.getReferenceId(), input.getReferenceFingerprint());
+          if (demand.materialNo() != null && demand.materialNo().startsWith("DRAW-P")
+              && !TechnicalDataPricePublication.compatibleReferenceUnit(demand.unit(), reference.unit()))
+            throw invalid("参考公式单位与本次采购单位不一致，请选用按" + demand.unit() + "计价的公式，或回到 BOM 补录核对用量");
           formula = reference.formula();
           if (input.getFormula() != null && !Objects.equals(input.getFormula(), formula)) throw invalid("参考方式只修改本次参数；修改公式请切换自行填写");
         } else if ("MANUAL".equals(mode)) {

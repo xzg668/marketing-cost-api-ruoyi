@@ -12,7 +12,12 @@ import org.junit.jupiter.api.*;
 /** Real MySQL adoption, shared P0, quote-local P1 and final cost persistence. */
 @Tag("integration")
 class MonthlyMaterialDifferenceIntegrationTest {
-  @BeforeAll static void start() throws Exception { database(); }
+  @BeforeAll static void start() throws Exception {
+    database();
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_invoice_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+  }
   @AfterAll static void close() { stop(); }
 
   @Test void boardCustomerPricesDoNotEnterMonthlyP0AndTheDifferenceIsSavedExactlyOnce() {

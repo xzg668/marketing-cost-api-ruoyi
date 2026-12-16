@@ -105,7 +105,7 @@ public class TechnicalAmountReferenceReader {
   private Reference expenseReference(JsonNode evidence, boolean wage,String code,String adopted,String unit) {
     if (evidence.path("noIndirectSalary").asBoolean() && code.equals("INDIRECT_LABOR"))
       return new Reference("技术确认无辅助工资","","","","","0",adopted,"",List.of());
-    if (wage && code.equals("DIRECT_LABOR") && evidence.path("manual").isObject()) {
+    if (wage && evidence.path("manual").isObject()) {
       var manual=evidence.path("manual");
       return new Reference("技术直接填写","","","","",value(manual,"amount"),adopted,value(manual,"note"),List.of());
     }

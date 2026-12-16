@@ -113,7 +113,7 @@ class JjbReadServiceManufacturingNetWeightTest {
     var quantity = PIPE.equals(code) ? new BigDecimal("0.15701682") : BigDecimal.ONE;
     return new QuoteEffectiveBomNodeResponse(key, parent, null, null, path, code, null, null, quantity, null,
         shape, shape, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-        "210", false, List.of(), 0, "MANUFACTURE".equals(shape));
+        "210", false, List.of(), 0, "MANUFACTURE".equals(shape), null);
   }
 
   private static MaterialMasterRaw weight(String code, String org, String grams) {

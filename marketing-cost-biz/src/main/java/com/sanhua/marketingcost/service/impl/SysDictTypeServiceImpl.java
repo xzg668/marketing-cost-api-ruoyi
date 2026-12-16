@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.sanhua.marketingcost.integration.oa.directory.OaPersonScopeRepository;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -33,6 +34,7 @@ public class SysDictTypeServiceImpl implements SysDictTypeService {
     public IPage<SysDictType> listPage(int pageNum, int pageSize, String dictName, String dictType, String status) {
         // 构建分页查询条件
         LambdaQueryWrapper<SysDictType> wrapper = Wrappers.lambdaQuery(SysDictType.class);
+        wrapper.ne(SysDictType::getDictType, OaPersonScopeRepository.DICT_TYPE);
         if (StringUtils.hasText(dictName)) {
             wrapper.like(SysDictType::getDictName, dictName);
         }
@@ -51,6 +53,7 @@ public class SysDictTypeServiceImpl implements SysDictTypeService {
         // 查询所有正常状态的字典类型
         return sysDictTypeMapper.selectList(
                 Wrappers.lambdaQuery(SysDictType.class)
+                        .ne(SysDictType::getDictType, OaPersonScopeRepository.DICT_TYPE)
                         .eq(SysDictType::getStatus, "0")
                         .orderByAsc(SysDictType::getDictId)
         );
@@ -58,7 +61,8 @@ public class SysDictTypeServiceImpl implements SysDictTypeService {
 
     @Override
     public SysDictType getById(Long dictId) {
-        return sysDictTypeMapper.selectById(dictId);
+        SysDictType item = sysDictTypeMapper.selectById(dictId);
+        return item != null && OaPersonScopeRepository.isScopeType(item.getDictType()) ? null : item;
     }
 
     @Override
@@ -90,6 +94,7 @@ public class SysDictTypeServiceImpl implements SysDictTypeService {
 
     @Override
     public boolean isDictTypeUnique(String dictType, Long excludeId) {
+        if (OaPersonScopeRepository.isScopeType(dictType)) return false;
         // 校验字典类型编码唯一性
         LambdaQueryWrapper<SysDictType> wrapper = Wrappers.lambdaQuery(SysDictType.class)
                 .eq(SysDictType::getDictType, dictType);

@@ -65,9 +65,17 @@ public final class OriginalLinkedWorkbookParser {
   public ParsedWorkbook parseWithCatalog(
       byte[] bytes, String fileName, String businessUnit,
       java.util.function.Function<String, Set<String>> catalog, ImportContext context, String pricingMonth) {
+    return parseWithCatalog(bytes, fileName, businessUnit, catalog, context, pricingMonth, false);
+  }
+
+  ParsedWorkbook parseWithCatalog(
+      byte[] bytes, String fileName, String businessUnit,
+      java.util.function.Function<String, Set<String>> catalog, ImportContext context,
+      String pricingMonth, boolean readUploadSources) {
     List<Rule> rules = new ArrayList<>();
     List<RowError> errors = new ArrayList<>();
     List<RowNotice> notices = new ArrayList<>();
+    Map<SourceRow, String> sources = new LinkedHashMap<>();
     try (Workbook workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
       var layouts = LinkedApprovalTable.layouts(workbook);
       Map<SourceRow, String> factorProblems = new LinkedHashMap<>();
@@ -77,6 +85,7 @@ public final class OriginalLinkedWorkbookParser {
       Map<String, Bindings> byOrganization = new LinkedHashMap<>();
       for (var layout : layouts) {
         Header main = layout.header();
+        Integer sourceColumn = readUploadSources ? sourceColumn(main) : null;
         for (int index = main.row() + 1; index <= main.sheet().getLastRowNum(); index++) {
           Row row = main.sheet().getRow(index);
           String material = null;
@@ -160,6 +169,10 @@ public final class OriginalLinkedWorkbookParser {
                     compiled,
                     Map.copyOf(required),
                     original);
+            if (sourceColumn != null) {
+              String source = text(row.getCell(sourceColumn)).replace('\u00a0', ' ').strip();
+              sources.put(new SourceRow(rule.sheet(), index), source);
+            }
             rules.add(OriginalLinkedFactorPeriod.forMonth(rule, pricingMonth));
             if (!layout.approval()) {
               if (!identity.orgCode().equals(text(at(row, main, "组织"))))
@@ -180,7 +193,21 @@ public final class OriginalLinkedWorkbookParser {
     } catch (Exception error) {
       errors.add(new RowError(null, null, null, fileName + "：" + error.getMessage()));
     }
-    return new ParsedWorkbook(List.copyOf(rules), List.copyOf(errors), List.copyOf(notices));
+    return new ParsedWorkbook(List.copyOf(rules), List.copyOf(errors), List.copyOf(notices),
+        Map.copyOf(sources));
+  }
+
+  // 只识别主表的「来源」，不把因素表的「取价来源」或其它列当作用途。
+  private static Integer sourceColumn(Header header) {
+    Integer index = null;
+    for (Cell cell : header.sheet().getRow(header.row())) {
+      String label = text(cell).replaceAll("[\\s\\p{Z}]+", "");
+      if (!label.matches("[*＊]?来源[*＊]?")) continue;
+      if (index != null)
+        throw new IllegalArgumentException(header.sheet().getSheetName() + " 有多个来源列，请只保留一列");
+      index = cell.getColumnIndex();
+    }
+    return index;
   }
 
   /** 只读取主表组织，确保财务目录按原稿实际组织隔离。 */
@@ -465,7 +492,15 @@ public final class OriginalLinkedWorkbookParser {
 
   public record RowError(String sheet, Integer row, String materialCode, String message) {}
 
-  public record ParsedWorkbook(List<Rule> rules, List<RowError> errors, List<RowNotice> notices) {
-    public ParsedWorkbook(List<Rule> rules, List<RowError> errors) { this(rules, errors, List.of()); }
+  public record ParsedWorkbook(List<Rule> rules, List<RowError> errors, List<RowNotice> notices,
+      Map<SourceRow, String> sources) {
+    public ParsedWorkbook(List<Rule> rules, List<RowError> errors) {
+      this(rules, errors, List.of(), Map.of());
+    }
+
+    // 原稿用途只随本次导入传递，不进入计算规则、历史快照或月度调价的规则判重。
+    String sourceName(Rule rule) {
+      return sources.get(new SourceRow(rule.sheet(), rule.row() - 1));
+    }
   }
 }

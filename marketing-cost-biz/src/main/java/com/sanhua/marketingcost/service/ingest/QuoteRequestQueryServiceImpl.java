@@ -22,6 +22,7 @@ import com.sanhua.marketingcost.dto.ingest.QuoteRequestIngestSummaryResponse;
 import com.sanhua.marketingcost.dto.ingest.QuoteRequestItemResponse;
 import com.sanhua.marketingcost.dto.ingest.QuoteRequestListItemResponse;
 import com.sanhua.marketingcost.entity.OaForm;
+import com.sanhua.marketingcost.service.costing.OemProductDefaults;
 import com.sanhua.marketingcost.entity.OaFormExtraFee;
 import com.sanhua.marketingcost.entity.OaFormHeaderExtraField;
 import com.sanhua.marketingcost.entity.OaFormItem;
@@ -78,6 +79,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
   private static final String PACKAGING_TYPE_BARE = "NAKED_PRODUCT";
   private static final String PACKAGING_TYPE_NON_BARE = "PACKAGED_PRODUCT";
 
+  private final OemProductDefaults oemDefaults;
   private final OaFormMapper oaFormMapper;
   private final OaFormItemMapper oaFormItemMapper;
   private final OaFormExtraFeeMapper oaFormExtraFeeMapper;
@@ -91,6 +93,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
   private final QuoteCostingWorkspaceService quoteCostingWorkspaceService;
 
   public QuoteRequestQueryServiceImpl(
+      OemProductDefaults oemDefaults,
       OaFormMapper oaFormMapper,
       OaFormItemMapper oaFormItemMapper,
       OaFormExtraFeeMapper oaFormExtraFeeMapper,
@@ -104,6 +107,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
       QuoteCostingWorkspaceService quoteCostingWorkspaceService,
       QuotePricingPeriod pricingPeriods) {
     this.pricingPeriods = pricingPeriods;
+    this.oemDefaults = oemDefaults;
     this.oaFormMapper = oaFormMapper;
     this.oaFormItemMapper = oaFormItemMapper;
     this.oaFormExtraFeeMapper = oaFormExtraFeeMapper;
@@ -297,6 +301,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
   private QuoteRequestDetailResponse buildDetail(OaForm form) {
     String activeMonth = pricingPeriods.currentMonth(form.getBusinessUnitType());
     List<OaFormItem> items = listItems(form.getId());
+    var productDefaults = oemDefaults.forItems(form, items);
     Map<Long, QuoteItemOem> oemItems = quoteItemOem == null ? Map.of() : quoteItemOem.forForm(form.getId());
     List<QuoteBomStatus> statuses = listBomStatus(form.getOaNo());
     Map<Long, QuoteBomStatus> statusByItemId = toStatusMap(statuses);
@@ -317,8 +322,15 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
           workspaceByItemId.get(item.getId()), preparationByItemId.get(item.getId()), activeMonth);
       var oem = oemItems.getOrDefault(item.getId(), QuoteItemOem.ORDINARY);
       row.setOem(oem.enabled());
+      if (oem.enabled()) {
+        QuoteCostingWorkspaceResponse.projectOemProfile(workspaceByItemId.get(item.getId()), row.getCostingWorkspace());
+      }
       row.setOemCompressor(quoteItemOem != null && quoteItemOem.directPurchase(form, item, oem));
       row.setOemAuxiliaryRequired(oem.auxiliaryRequired());
+      row.setOemToolingOverhaulIncluded(oem.toolingOverhaulIncluded());
+      row.setOemProductReusable(OemProductDefaults.Product.from(form, item).reusable());
+      var productDefault = productDefaults.get(item.getId());
+      if (productDefault != null) row.setOemProductRevision(productDefault.revision());
       if (row.isOemCompressor()) {
         QuoteCostingWorkspaceResponse.projectCompressor(row.getBomStatus(), row.getCostingWorkspace());
         row.setElectronicDrawingAccountingMonth(null);

@@ -14,6 +14,32 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 class TechnicalAmountReferenceReaderTest {
+  @Test void manualIndirectWageShowsSavedAmountAndNoteWithoutReadingCms() {
+    var jdbc = mock(JdbcTemplate.class);
+    var effective = mock(CmsCostSourceEffectiveMapper.class);
+    var reader = new TechnicalAmountReferenceReader(jdbc, new ObjectMapper(), effective, new CmsCompositionReader(jdbc));
+    String snapshot = """
+        {"laborType":"INDIRECT","manual":{"amount":"0.123456","note":"试制辅助工时"}}
+        """;
+    when(jdbc.queryForList(contains("lp_quote_tech_salary_item"), any(Object[].class))).thenReturn(List.of(
+        Map.of("id", 8L, "amount", new BigDecimal("0.123456"), "source_snapshot_json", snapshot)));
+    var v = new QuoteCostRunVersion();
+    v.setBusinessUnitType("COMMERCIAL");
+    var fee = new CostRunCostItem();
+    fee.setSourceTable("lp_quote_tech_data_version");
+    fee.setSourceId(12L);
+    fee.setCostCode("INDIRECT_LABOR");
+    fee.setAmount(new BigDecimal("0.123456"));
+    var saved = new MonthlyCostVersionService.Stored(v, null, List.of(), List.of(fee));
+    var ref = reader.forCost(saved, fee, new CostAmountComposition("SAVED_ROWS", "", "", null, "", List.of(), List.of())).getFirst();
+    assertThat(ref.source()).isEqualTo("技术直接填写");
+    assertThat(ref.referenceAmount()).isEqualTo("0.123456");
+    assertThat(ref.adoptedAmount()).isEqualTo("0.123456");
+    assertThat(ref.note()).isEqualTo("试制辅助工时");
+    assertThat(ref.materialNo()).isEmpty();
+    verifyNoInteractions(effective);
+  }
+
   @Test void frozenSalaryRowsTakePriorityOverAnyRefreshedEffectiveRecord() {
     var jdbc=mock(JdbcTemplate.class);
     var effective=mock(CmsCostSourceEffectiveMapper.class);

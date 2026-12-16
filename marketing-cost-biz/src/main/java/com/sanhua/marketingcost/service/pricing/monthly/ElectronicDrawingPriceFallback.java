@@ -21,7 +21,6 @@ final class ElectronicDrawingPriceFallback {
           && (item.purpose() == Purpose.MATERIAL || item.purpose() == Purpose.OUTSOURCE_PROCESS_FEE))
         missing.computeIfAbsent(item.organization(), key -> new LinkedHashSet<>()).add(item.materialCode());
     });
-    if (missing.isEmpty()) return direct;
     var drawings = new HashMap<String, Map<String, Set<String>>>();
     missing.forEach((org, codes) -> drawings.put(org, identities.drawingNumbers(context, org, codes)));
     var issues = new LinkedHashMap<>(direct.problems());
@@ -39,6 +38,9 @@ final class ElectronicDrawingPriceFallback {
       if (shapeScopes.containsKey(item)) conditions = conditions.withMaterialShapeScope(shapeScopes.get(item));
       var alternatives = new ArrayList<Item>();
       for (var code : identities.drawingPriceCodes(context, item.organization(), drawing, item.unit())) {
+        // Whole purchases have their own exact lookup. A fee can never supply a material price.
+        if (com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.isPriceCode(code)
+            && (item.purpose() == Purpose.MATERIAL || code.startsWith("DRAW-P"))) continue;
         var probe = new Item(code, item.organization(), item.unit(), drawing, item.taxBasis(),
             item.supplier(), conditions, item.basisQuantity(), item.purpose());
         if (!probe.equals(item)) alternatives.add(probe);
@@ -80,6 +82,7 @@ final class ElectronicDrawingPriceFallback {
         }
       });
     }
-    return new Batch(values, issues, candidates);
+    return DrawingPurchasePriceFallback.resolve(context, new Batch(values, issues, candidates),
+        identities, drawings, shapeScopes, readSources);
   }
 }

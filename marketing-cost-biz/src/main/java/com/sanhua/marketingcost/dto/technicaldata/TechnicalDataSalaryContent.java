@@ -13,7 +13,7 @@ public final class TechnicalDataSalaryContent {
   public record Manual(@JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal amount, String note) {
     public Manual {
       if (amount==null || amount.signum()<0 || amount.scale()>6 || amount.compareTo(BigDecimal.TEN.pow(12))>=0)
-        throw new IllegalArgumentException("请填写有效的直接工资金额，最多六位小数");
+        throw new IllegalArgumentException("请填写有效的工资金额，最多六位小数");
       if (note==null || note.strip().isBlank() || note.strip().length()>500)
         throw new IllegalArgumentException("直接填写工资必须说明原因，最多500字");
       amount=amount.setScale(6);

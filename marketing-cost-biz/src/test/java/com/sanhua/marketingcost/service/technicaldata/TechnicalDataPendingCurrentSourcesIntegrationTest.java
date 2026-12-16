@@ -70,6 +70,65 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
     SecurityContextHolder.clearContext();
   }
 
+  @Test void oldCostingEntryChecksTheOriginButDoesNotFilterByTheOriginProduct() {
+    long formId = jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?", Long.class, oaNo);
+    jdbc.update("INSERT INTO oa_form_item(oa_form_id,material_no,product_name,business_unit_type) VALUES(?,?,?,?)",
+        formId, "SIBLING", "已齐产品", "COMMERCIAL");
+    long sibling = jdbc.queryForObject("SELECT MAX(id) FROM oa_form_item WHERE oa_form_id=?", Long.class, formId);
+    jdbc.update("""
+        INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,
+          workspace_status,gap_count,last_checked_at) VALUES(?,?,'SIBLING','2026-11','COMMERCIAL','SUCCESS',0,NOW())
+        """, oaNo, sibling);
+    var page = tasks.workbenchFromCosting(1, 20, null, "2026-11", null, oaNo, sibling, ADMIN);
+    assertThat(page.returnItemId()).isEqualTo(sibling);
+    assertThat(page.summary().unassigned()).isEqualTo(1);
+    assertThat(page.records()).extracting(row -> row.product().oaFormItemId()).containsExactly(itemId);
+    assertThat(tasks.workbench(1, 20, null, "2026-11", null, oaNo, sibling, ADMIN).records()).isEmpty();
+    assertThat(tasks.workbenchFromCosting(1, 20, null, "2026-11", null, oaNo, Long.MAX_VALUE, ADMIN).total()).isZero();
+    assertThat(tasks.workbenchFromCosting(1, 20, null, "2026-10", null, oaNo, sibling, ADMIN).returnItemId()).isNull();
+    assertThat(tasks.workbenchFromCosting(1, 20, null, "2026-11", "未匹配", oaNo, sibling, ADMIN).records()).isEmpty();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_task WHERE oa_form_id=?", Long.class, formId)).isZero();
+  }
+
+  @Test void onlyUnassignedOemRechecksOldProfileGapAndKeepsSalaryAndOriginalCheck() throws Exception {
+    var now = LocalDateTime.now();
+    var profile = new TechnicalDataModuleRequirement("PROFILE", true, "PRODUCT_PROPERTY_MISSING",
+        "请补录产品属性对照表", TechnicalDataAvailability.MISSING, "COMMERCIAL:2026:MODEL", now);
+    var salary = new TechnicalDataModuleRequirement("SALARY", true, "SALARY_SOURCE_MISSING",
+        "本成品没有生效的直接人工工资，请补录并送审", TechnicalDataAvailability.MISSING, null, now);
+    var old = new TechnicalDataSourceCheckResponse(itemId, "2026-11", "old-check", now,
+        List.of(profile, salary), null, List.of());
+    jdbc.update("""
+        UPDATE lp_quote_costing_workspace SET workspace_status='WAIT_TECH_DATA',
+          last_error_code='TECH_DATA_EFFECTIVE_VERSION_MISSING',last_error_message=?,technical_check_json=?
+        WHERE oa_form_item_id=?
+        """, profile.reason() + "；" + salary.reason(),
+        json.writeValueAsString(Map.of("check", old, "pending", Map.of("check", old))), itemId);
+    var original = jdbc.queryForObject("SELECT technical_check_json->'$.check' FROM lp_quote_costing_workspace WHERE oa_form_item_id=?",
+        String.class, itemId);
+    pendingState.initializeLegacy();
+    assertThat(pendingState.waiting(100)).extracting(TechnicalDataPendingState.Work::itemId).doesNotContain(itemId);
+    jdbc.update("INSERT INTO lp_quote_item_oem(oa_form_id,oa_form_item_id,auxiliary_required) SELECT oa_form_id,id,0 FROM oa_form_item WHERE id=?", itemId);
+    try {
+      when(sources.check(any(),any())).thenReturn(new TechnicalDataSourceCheckService.Check(List.of(
+          new TechnicalDataSourceFact(TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.AVAILABLE,
+              "PRODUCT_PROPERTY_AVAILABLE", "OEM 按标准品核算", "OEM_DEFAULT:标准品", now),
+          new TechnicalDataSourceFact(TechnicalDataModuleType.SALARY, TechnicalDataAvailability.MISSING,
+              salary.reasonCode(), salary.reason(), null, now)), Map.of()));
+      pendingState.initializeLegacy();
+      assertThat(pendingState.waiting(100)).extracting(TechnicalDataPendingState.Work::itemId).contains(itemId);
+      pendingRefresh.runBatch();
+      var row = tasks.workbench(1, 20, null, "2026-11", null, oaNo, ADMIN).records().getFirst();
+      assertThat(row.sourceCheck().modules()).filteredOn(TechnicalDataModuleRequirement::required)
+          .extracting(TechnicalDataModuleRequirement::moduleType).containsExactly("SALARY");
+      assertThat(jdbc.queryForObject("SELECT technical_check_json->'$.check' FROM lp_quote_costing_workspace WHERE oa_form_item_id=?",
+          String.class, itemId)).isEqualTo(original);
+      assertThat(pendingState.initializeLegacy()).isZero();
+    } finally {
+      jdbc.update("DELETE FROM lp_quote_item_oem WHERE oa_form_item_id=?", itemId);
+    }
+  }
+
   @Test void batchInitializationFindsIndirectOnlySalaryAfterAnUnrelatedWorkspace() throws Exception {
     Long form = jdbc.queryForObject("SELECT oa_form_id FROM oa_form_item WHERE id=?", Long.class, itemId);
     jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,product_name,business_unit_type) VALUES(?,2,?,'工资参考测试产品','COMMERCIAL')",

@@ -389,6 +389,11 @@ public class ElectronicDrawingMaterialResolutionService {
     var technical = showTechnical ? publishedChildren(version) : Map.<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>>of();
     Map<Long, PricingUsage> usageByNode = new LinkedHashMap<>();
     for (var node : plan.nodes()) {
+      var direct = plan.purchaseUsage().get(node.sourceNodeId());
+      if (direct != null) {
+        usageByNode.put(node.sourceNodeId(), new PricingUsage(direct.actual(), direct.unit(), null));
+        continue;
+      }
       String unit = node.material().unit();
       try {
         var quantity = ElectronicDrawingHybridBomAssembler.electronicQuantity(node);

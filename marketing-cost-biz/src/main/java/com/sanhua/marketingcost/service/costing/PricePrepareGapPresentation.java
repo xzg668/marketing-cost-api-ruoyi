@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareWorkbenchRespo
 import com.sanhua.marketingcost.entity.PricePrepareGap;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceSelectionService;
+import com.sanhua.marketingcost.service.pricing.monthly.ManufacturingPriceLinkage;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -17,6 +18,7 @@ public final class PricePrepareGapPresentation {
   public static final String INQUIRY_RANGE_MISSING = "INQUIRY_RANGE_MISSING";
   private static final String FEE_CONFIRMATION_REQUIRED = "OUTSOURCE_FEE_CONFIRMATION_REQUIRED";
   private static final String FEE_CONFIRMATION_LABEL = "委外加工费待财务确认";
+  private static final String LINKAGE_LABEL = "未采用联动价";
   private PricePrepareGapPresentation() {}
 
   public static void enrich(QuotePricePrepareWorkbenchResponse response) {
@@ -28,7 +30,9 @@ public final class PricePrepareGapPresentation {
           && Objects.equals(code, r.scope().materialCode())
           && Set.of("PENDING", "WAIT_IMPORT").contains(text(r.status()))).findFirst().orElse(null);
       boolean priceGap = Set.of("MISSING_PRICE", "PRICE_SOURCE_ERROR").contains(text(gap.getGapType()));
-      if (FEE_CONFIRMATION_REQUIRED.equals(gap.getReasonCode())) {
+      if (ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode())) {
+        view(gap, ManufacturingPriceLinkage.REQUIRED, LINKAGE_LABEL, gap.getMessage(), "补录联动价格表");
+      } else if (FEE_CONFIRMATION_REQUIRED.equals(gap.getReasonCode())) {
         view(gap, FEE_CONFIRMATION_REQUIRED, FEE_CONFIRMATION_LABEL, gap.getMessage(), "在「取价来源」确认加工费来源");
       } else if (review != null && SupplierPriceSelectionService.SRM_PURCHASE.equals(review.scope().priceType())) {
         view(gap, "SUPPLIER_RATIO_REVIEW_REQUIRED", "待补供货比率", review.message(),
@@ -66,10 +70,20 @@ public final class PricePrepareGapPresentation {
     enrich(response);
     if (response == null || response.getGaps() == null || response.getGaps().getRecords() == null || response.getGaps().getRecords().isEmpty()) return fallback;
     Map<String, LinkedHashSet<String>> groups = new LinkedHashMap<>();
-    for (var gap : response.getGaps().getRecords()) groups.computeIfAbsent(gap.getDisplayGapType(), ignored -> new LinkedHashSet<>()).add(material(gap));
-    String message = groups.entrySet().stream().map(entry -> entry.getKey() + "："
-        + entry.getValue().stream().limit(8).collect(Collectors.joining("、"))
-        + (entry.getValue().size() > 8 ? "等" + entry.getValue().size() + "种物料" : ""))
+    var linkedNames = new LinkedHashMap<String, String>();
+    for (var gap : response.getGaps().getRecords()) {
+      String code = material(gap);
+      groups.computeIfAbsent(gap.getDisplayGapType(), ignored -> new LinkedHashSet<>()).add(code);
+      if (LINKAGE_LABEL.equals(gap.getDisplayGapType()) && !text(gap.getMaterialName()).isBlank())
+        linkedNames.putIfAbsent(code, gap.getMaterialName() + "（" + code + "）");
+    }
+    String message = groups.entrySet().stream().map(entry -> {
+      boolean linkage = LINKAGE_LABEL.equals(entry.getKey());
+      String materials = entry.getValue().stream().limit(8)
+          .map(code -> linkage ? linkedNames.getOrDefault(code, code) : code).collect(Collectors.joining("、"))
+          + (entry.getValue().size() > 8 ? "等" + entry.getValue().size() + "种物料" : "");
+      return linkage ? materials + ManufacturingPriceLinkage.INSTRUCTION : entry.getKey() + "：" + materials;
+    })
         .collect(Collectors.joining("；"));
     if (groups.containsKey("缺少供货比率") || groups.containsKey("供货比率不足")) message += "；供货比率请财务维护或确认取价方式";
     if (groups.containsKey("待补供货比率")) message += canChoose(response, null)

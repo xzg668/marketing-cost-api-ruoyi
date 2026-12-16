@@ -7,7 +7,7 @@ import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient;
 import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
-import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
+import com.sanhua.marketingcost.db.OriginalPricingIntegrationTestBase;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -21,7 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Tag("integration")
 @Transactional
-class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
+class TechnicalDataPackageApplicationIntegrationTest extends OriginalPricingIntegrationTestBase {
   @org.springframework.boot.test.mock.mockito.MockBean
   private TechnicalDataPreviewService externalCurrentInspection;
   @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
@@ -379,7 +379,47 @@ class TechnicalDataPackageApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(repository.findPackageItems(complete.draftVersionId()).getFirst().getQuantity()).isEqualByComparingTo("2");
   }
 
+  private void quoteForPackagePricing() {
+    jdbc.update("INSERT INTO oa_form(oa_no,business_unit_type) VALUES(?,'COMMERCIAL')", key);
+    long itemId = repository.findProduct(productId).orElseThrow().getOaFormItemId();
+    jdbc.update("""
+        INSERT INTO oa_form_item(id,oa_form_id,material_no,product_name,business_unit_type)
+        SELECT ?,id,?,'包装试算','COMMERCIAL' FROM oa_form WHERE oa_no=?
+        """, itemId, key, key);
+  }
+
+  @Test void uploadCannotReplaceAnAvailableSystemPriceEvenWhenAnOlderWindowSendsIt() {
+    quoteForPackagePricing();
+    var input = manual(key + "-BOX", "10");
+    input.setEntryMode("UPLOAD");
+    var child = input.getItems().getFirst();
+    child.setConfirmedUnitPrice(new BigDecimal("12"));
+    var saved = service.save(productId, input, WANG);
+    input.setExpectedVersion(saved.expectedVersion());
+    jdbc.update("""
+        INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,
+          supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at)
+        VALUES('210',?,'纸箱','张',10,0,'TEST','2026-01-01','2099-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())
+        """, key + "-BOX");
+    child.setConfirmedUnitPrice(new BigDecimal("13"));
+    assertThatThrownBy(() -> service.save(productId, input, WANG))
+        .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("系统价").hasMessageContaining(key + "-BOX");
+    var original = service.get(productId, null, WANG);
+    assertThat(original.expectedVersion()).isEqualTo(saved.expectedVersion());
+    assertThat(original.items().getFirst().evidence().confirmedUnitPrice()).isEqualByComparingTo("12");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.draftVersionId()).orElseThrow())).anyMatch(s -> s.contains("系统价"));
+    child.setConfirmedUnitPrice(null);
+    child.setQuantity(new BigDecimal("3"));
+    var corrected = service.save(productId, input, WANG).items().getFirst();
+    assertThat(corrected.quantityPerProduct()).isEqualByComparingTo("0.3");
+    assertThat(corrected.evidence().confirmedUnitPrice()).isNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?",
+        Integer.class, key + "-BOX")).isZero();
+  }
+
   @Test void uploadedPriceSurvivesReopenAndCanBeClearedWithoutChangingTheChildOrTheBase() {
+    quoteForPackagePricing();
     var input = manual("BOX-MODEL", "10");
     input.setEntryMode("UPLOAD");
     var child = input.getItems().getFirst();

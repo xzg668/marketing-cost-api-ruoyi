@@ -190,6 +190,66 @@ class HttpOaPersonDirectoryGatewayTest {
   }
 
   @Test
+  void equalLabelsKeepBothDepartmentIdsInPathOrderAndDuplicatesStayUnique() {
+    server.removeContext("/openserver/api/hrm/restful/queryOrg");
+    server.createContext("/openserver/api/hrm/restful/queryOrg", exchange -> respond(exchange, """
+        {"message":{"errcode":0},"data":{"total":5,"data":[
+          {"id":"2","name":"商用制冷业务单元","parent":"1"},
+          {"id":"3","name":"商用四通阀事业部","parent":"2"},
+          {"id":"41","name":"市场部","parent":"3"},
+          {"id":"42","name":"市场部","parent":"3"},
+          {"id":"50","name":"A部","parent":"3"}
+        ]}}
+        """));
+    replaceEmployees("""
+        {"message":{"errcode":0},"data":{"total":1,"data":[
+          {"id":"U1","department":["42","41","42","50"],"username":"张三","job_num":"E001"}
+        ]}}
+        """);
+    var person = gateway().load().people().getFirst();
+    assertThat(person.actualDepartmentPaths()).hasSize(3);
+    assertThat(person.actualDepartmentPaths().getFirst()).endsWith("A部");
+    assertThat(person.oaDepartmentIds()).containsExactly("50", "41", "42");
+    assertThat(detailRequests.get()).isEqualTo(1);
+  }
+
+  @Test
+  void selectsOneOfTwoIdenticallyNamedBranchesByIdWithItsChildrenOnly() {
+    server.removeContext("/openserver/api/hrm/restful/queryOrg");
+    server.createContext("/openserver/api/hrm/restful/queryOrg", exchange -> respond(exchange, """
+        {"message":{"errcode":0},"data":{"total":6,"data":[
+          {"id":"2","name":"商用制冷业务单元","parent":"1"},
+          {"id":"3","name":"商用四通阀事业部","parent":"2"},
+          {"id":"41","name":"市场部","parent":"2"},
+          {"id":"42","name":"市场部","parent":"2"},
+          {"id":"50","name":"研发组","parent":"41"},
+          {"id":"51","name":"已停用","parent":"2","status":false}
+        ]}}
+        """));
+    replaceEmployees("""
+        {"message":{"errcode":0},"data":{"total":3,"data":[
+          {"id":"U1","department":"50","username":"张三","job_num":"E001"},
+          {"id":"U2","department":"42","username":"范围外","job_num":"E002"},
+          {"id":"U3","department":"3","username":"已有部门","job_num":"E003"}
+        ]}}
+        """);
+    var gateway = gateway();
+    var tree = gateway.organizations();
+    assertThat(tree.departments()).extracting(OaOrganizationTree.Department::id)
+        .containsExactly("2", "3", "41", "42", "50");
+    assertThat(tree.newRoots(List.of("41", "50", "41", "3"), List.of())).containsExactly("41");
+    assertThatThrownBy(() -> tree.newRoots(List.of("51"), List.of())).isInstanceOf(OaPersonDirectoryException.class);
+    assertThatThrownBy(() -> tree.newRoots(List.of("99"), List.of())).isInstanceOf(OaPersonDirectoryException.class);
+    var result = gateway.load(tree, List.of("41"), false, (done, total) -> {});
+    assertThat(result.people()).singleElement().satisfies(person -> {
+      assertThat(person.employeeNo()).isEqualTo("E001");
+      assertThat(person.oaDepartmentIds()).containsExactly("50");
+      assertThat(person.targetDepartmentIds()).containsExactly("41");
+    });
+    assertThat(detailRequests.get()).isEqualTo(1);
+  }
+
+  @Test
   void mergesRepeatedEmployeeAcrossDepartmentsBeforeLoadingDetails() {
     replaceEmployees("""
         {"message":{"errcode":0},"data":{"total":3,"data":[

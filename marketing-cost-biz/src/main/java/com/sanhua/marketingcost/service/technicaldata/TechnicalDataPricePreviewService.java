@@ -111,8 +111,8 @@ public class TechnicalDataPricePreviewService {
     for(int index=0;index<demands.size();index++) {
       var demand=demands.get(index);
       if(!Set.of("MISSING","WAIT_APPROVAL").contains(demand.status())) continue;
-      var owner=requirements.inspectOwnerForProduct(scope.identity().productId(),demand.input().materialCode(),demand.input().specification(),demand.input().organization(),scope.identity().businessUnit(),demand.input().unit());
-      if(owner==null || Objects.equals(owner.owner().productId(),scope.identity().productId())) continue;
+      if (!requirements.otherProductOwnsPrice(scope.identity().productId(), scope.identity().businessUnit(),
+          demand.input())) continue;
       demands.set(index,new Demand(demand.demandKey(),demand.entryKey(),demand.input(),"MISSING",true,null,null,null,
           "MISSING","尚无适用的生效价，本单可独立补价",List.of(),null));
     }
@@ -174,7 +174,9 @@ public class TechnicalDataPricePreviewService {
     if(content!=null && content.items()!=null) content.items().forEach(row->entries.put(row.itemKey(),row));
     var filled=new ArrayList<Demand>();
     for(var d:demands) {
-      var entry=entries.get(d.entryKey());String status=d.status();boolean required=d.requiresEntry();
+      // 已在包装中补齐的行不再校验价格页上轮未填完的草稿。同料号的其他用途照常检查。
+      var entry = "PACKAGE_PRICE_ENTERED".equals(d.reason()) ? null : entries.get(d.entryKey());
+      String status=d.status();boolean required=d.requiresEntry();
       var inputIssues=entry==null?List.<String>of():inputs.validateInput(entry, compressor);
       String message=d.message();
       BigDecimal unitPrice=d.unitPrice();

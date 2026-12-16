@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,6 +32,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -83,28 +83,26 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
   }
 
   @Override
-  public OaDirectorySnapshot load() {
-    if (!properties.isEnabled()) {
-      throw new OaPersonDirectoryException("OA 人员目录同步未启用");
-    }
-    List<JsonNode> organizations = fetchAll("ORGANIZATIONS", QUERY_ORG, Map.of());
-    Map<String, List<String>> organizationPaths = buildOrganizationPaths(organizations);
-    TargetResolution targets = resolveTargets(organizationPaths);
-    if (targets.resolved().isEmpty()) {
-      throw new OaPersonDirectoryException("目标大部门在 OA 组织树中均未找到");
-    }
+  public OaOrganizationTree organizations() {
+    if (!properties.isEnabled()) throw new OaPersonDirectoryException("OA 人员目录同步未启用");
+    return new OaOrganizationTree(fetchAll("ORGANIZATIONS", QUERY_ORG, Map.of()), properties.getTargetDepartments());
+  }
 
-    List<JsonNode> employees = fetchAll("EMPLOYEES", QUERY_EMPLOYEE,
+  @Override
+  public OaDirectorySnapshot load(OaOrganizationTree tree, List<String> extra, boolean includeDefaults,
+      BiConsumer<Integer, Integer> progress) {
+    var targets = tree.targets(extra, includeDefaults);
+    var employees = fetchAll("EMPLOYEES", QUERY_EMPLOYEE,
         Map.of("returnFieldList", List.of("id", "department", "username", "job_num")));
-    Map<PersonKey, MutablePerson> selected = selectPeople(employees, organizationPaths, targets.resolved());
-    addPersonDetails(selected);
+    var selected = selectPeople(employees, tree, targets);
+    addPersonDetails(selected, progress);
     List<OaDirectoryPerson> people = selected.values().stream()
         .map(MutablePerson::toDirectoryPerson)
         .sorted(Comparator.comparing(OaDirectoryPerson::name)
             .thenComparing(OaDirectoryPerson::employeeNo))
         .toList();
     return new OaDirectorySnapshot(
-        organizations.size(), employees.size(), people, targets.missing());
+        tree.organizationCount(), employees.size(), people, tree.missingDefaults());
   }
 
   private List<JsonNode> fetchAll(String stage, String endpoint, Map<String, Object> extra) {
@@ -164,65 +162,8 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
     return new Page(data.path("total").asInt(), rows);
   }
 
-  private Map<String, List<String>> buildOrganizationPaths(List<JsonNode> organizations) {
-    Map<String, JsonNode> byId = new LinkedHashMap<>();
-    for (JsonNode organization : organizations) {
-      String id = text(organization, "id");
-      if (!StringUtils.hasText(id)) {
-        throw new OaPersonDirectoryException("OA 组织记录缺少 ID");
-      }
-      if (byId.putIfAbsent(id, organization) != null) {
-        throw new OaPersonDirectoryException("OA 组织 ID 重复：" + id);
-      }
-    }
-    Map<String, List<String>> paths = new LinkedHashMap<>();
-    for (String id : byId.keySet()) {
-      List<String> reversed = new ArrayList<>();
-      Set<String> seen = new HashSet<>();
-      String current = id;
-      while (byId.containsKey(current)) {
-        if (!seen.add(current)) {
-          throw new OaPersonDirectoryException("OA 组织层级存在循环");
-        }
-        JsonNode organization = byId.get(current);
-        String name = text(organization, "name");
-        if (!StringUtils.hasText(name)) {
-          throw new OaPersonDirectoryException("OA 组织名称为空：" + current);
-        }
-        reversed.add(name);
-        current = text(organization, "parent");
-      }
-      List<String> path = new ArrayList<>(reversed.size());
-      for (int index = reversed.size() - 1; index >= 0; index--) {
-        path.add(reversed.get(index));
-      }
-      paths.put(id, List.copyOf(path));
-    }
-    return paths;
-  }
-
-  private TargetResolution resolveTargets(Map<String, List<String>> paths) {
-    Map<String, ResolvedTarget> resolved = new LinkedHashMap<>();
-    List<String> missing = new ArrayList<>();
-    for (String target : properties.getTargetDepartments()) {
-      List<String> segments = List.of(target.split("/"));
-      List<Map.Entry<String, List<String>>> matches = paths.entrySet().stream()
-          .filter(entry -> endsWith(entry.getValue(), segments))
-          .toList();
-      if (matches.size() == 1) {
-        var match = matches.getFirst();
-        resolved.put(target, new ResolvedTarget(match.getKey(), match.getValue()));
-      } else {
-        missing.add(target);
-      }
-    }
-    return new TargetResolution(resolved, List.copyOf(missing));
-  }
-
   private Map<PersonKey, MutablePerson> selectPeople(
-      List<JsonNode> employees,
-      Map<String, List<String>> organizationPaths,
-      Map<String, ResolvedTarget> targets) {
+      List<JsonNode> employees, OaOrganizationTree tree, Map<String, String> targets) {
     Map<PersonKey, MutablePerson> selected = new LinkedHashMap<>();
     for (JsonNode employee : employees) {
       if (!employee.isObject()) {
@@ -232,15 +173,10 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
       String employeeNo = text(employee, "job_num");
       String name = text(employee, "username");
       for (String departmentId : stringValues(employee.get("department"))) {
-        List<String> personPath = organizationPaths.get(departmentId);
-        if (personPath == null) {
-          continue;
-        }
-        for (var targetEntry : targets.entrySet()) {
-          ResolvedTarget target = targetEntry.getValue();
-          if (!startsWith(personPath, target.path())) {
-            continue;
-          }
+        var actual = tree.department(departmentId);
+        for (var node = actual; node != null; node = tree.department(node.parentId())) {
+          String targetPath = targets.get(node.id());
+          if (targetPath == null) continue;
           if (!StringUtils.hasText(personId) || !StringUtils.hasText(employeeNo)
               || !StringUtils.hasText(name)) {
             throw new OaPersonDirectoryException("目标部门人员缺少 OA 人员 ID、工号或姓名");
@@ -251,11 +187,10 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
           if (!person.name.equals(name)) {
             throw new OaPersonDirectoryException("同一 OA 人员返回了不同姓名：" + employeeNo);
           }
-          person.targetDepartmentPaths.add(targetEntry.getKey());
-          person.actualDepartmentPaths.add(String.join("/", personPath));
-          person.oaDepartmentIds.add(departmentId);
-          person.targetDepartmentIds.add(target.id());
-          person.matchTypes.add(departmentId.equals(target.id()) ? "本部门" : "下级部门");
+          person.targetDepartmentPaths.add(targetPath);
+          person.departments.put(departmentId, actual.path());
+          person.targetDepartmentIds.add(node.id());
+          person.matchTypes.add(departmentId.equals(node.id()) ? "本部门" : "下级部门");
         }
       }
     }
@@ -269,9 +204,10 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
     return selected;
   }
 
-  private void addPersonDetails(Map<PersonKey, MutablePerson> selected) {
+  private void addPersonDetails(Map<PersonKey, MutablePerson> selected, BiConsumer<Integer, Integer> report) {
     long started = System.nanoTime();
     progress("DETAILS", 0, selected.size(), started);
+    report.accept(0, selected.size());
     if (selected.isEmpty()) return;
     ExecutorService executor = Executors.newFixedThreadPool(properties.getDetailConcurrency());
     Map<String, String> context = MDC.getCopyOfContextMap();
@@ -305,6 +241,7 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
         person.positionName = detail.positionName();
         person.positionId = detail.positionId();
         person.employmentStatus = detail.employmentStatus();
+        report.accept(index, selected.size());
         // 已成功读取并应用的详情才计入进度；最后不足 100 人也汇总一次。
         if (index % PROGRESS_INTERVAL == 0 || index == selected.size()) {
           progress("DETAILS", index, selected.size(), started);
@@ -452,15 +389,6 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
     }
   }
 
-  private static boolean startsWith(List<String> path, List<String> prefix) {
-    return path.size() >= prefix.size() && path.subList(0, prefix.size()).equals(prefix);
-  }
-
-  private static boolean endsWith(List<String> path, List<String> suffix) {
-    return path.size() >= suffix.size()
-        && path.subList(path.size() - suffix.size(), path.size()).equals(suffix);
-  }
-
   private static List<String> stringValues(JsonNode value) {
     if (value == null || value.isNull()) {
       return List.of();
@@ -487,9 +415,6 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
 
   private record Page(int total, List<JsonNode> rows) {}
   private record OaResponse(int status, JsonNode body) {}
-  private record ResolvedTarget(String id, List<String> path) {}
-  private record TargetResolution(
-      Map<String, ResolvedTarget> resolved, List<String> missing) {}
   private record PersonKey(String employeeNo, String personId) {}
   private record PersonDetail(String positionName, String positionId, String employmentStatus) {}
 
@@ -498,8 +423,7 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
     private final String employeeNo;
     private final String name;
     private final Set<String> targetDepartmentPaths = new LinkedHashSet<>();
-    private final Set<String> actualDepartmentPaths = new LinkedHashSet<>();
-    private final Set<String> oaDepartmentIds = new LinkedHashSet<>();
+    private final Map<String, String> departments = new LinkedHashMap<>();
     private final Set<String> targetDepartmentIds = new LinkedHashSet<>();
     private final Set<String> matchTypes = new LinkedHashSet<>();
     private String positionName = "";
@@ -513,9 +437,12 @@ public class HttpOaPersonDirectoryGateway implements OaPersonDirectoryGateway {
     }
 
     private OaDirectoryPerson toDirectoryPerson() {
+      // 工号确定办理身份，实际部门 ID 确定选人项。两列必须按同一顺序写入，重名部门也要保留。
+      var ids = departments.keySet().stream()
+          .sorted(Comparator.comparing((String id) -> departments.get(id)).thenComparing(id -> id)).toList();
       return new OaDirectoryPerson(
           oaUserId, employeeNo, name, positionName, positionId, employmentStatus,
-          sorted(targetDepartmentPaths), sorted(actualDepartmentPaths), sorted(oaDepartmentIds),
+          sorted(targetDepartmentPaths), ids.stream().map(departments::get).toList(), ids,
           sorted(targetDepartmentIds), sorted(matchTypes));
     }
 

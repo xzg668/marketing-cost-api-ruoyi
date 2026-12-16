@@ -13,6 +13,9 @@ public class TechnicalDataSalarySaveRequest {
   private String referenceFingerprint;
   private String fileSha256;
   private Boolean hasIndirectSalary;
+  private TechnicalDataSalaryContent.Manual indirectManual;
+  public TechnicalDataSalaryContent.Manual getIndirectManual() { return indirectManual; }
+  public void setIndirectManual(TechnicalDataSalaryContent.Manual value) { indirectManual = value; }
   private TechnicalDataSalaryContent.Manual manual;
   public TechnicalDataSalaryContent.Manual getManual() { return manual; }
   public void setManual(TechnicalDataSalaryContent.Manual value) { manual=value; }

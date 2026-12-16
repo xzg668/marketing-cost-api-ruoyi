@@ -36,6 +36,13 @@ class MonthlyScrapPriceSourceIntegrationTest {
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")){
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/scrap-monthly.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_scrap_source_test < /tmp/scrap-monthly.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_invoice_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_scrap_price ADD COLUMN voided TINYINT NOT NULL DEFAULT 0");
+    // 依赖废料月价的旧联动公式在采用时也要锁定真实有效的来源行。
+    jdbc.execute("CREATE TABLE lp_price_linked_item(id BIGINT PRIMARY KEY, business_unit_type VARCHAR(32), deleted TINYINT, rule_status VARCHAR(32))");
+    jdbc.update("INSERT INTO lp_price_linked_item VALUES(1,'COMMERCIAL',0,'LEGACY')");
     var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);configuration.addMapper(MonthlyScrapSourceMapper.class);for(var mapper:List.of(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class,com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class,com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class,com.sanhua.marketingcost.mapper.FactorRowRefMapper.class))configuration.addMapper(mapper);configuration.addMapper(MonthlySupplierInputMapper.class);configuration.addMapper(MonthlyPriceStorageMapper.class);configuration.addMapper(MonthlyPriceLinkMapper.class);var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(configuration);
     var sql=new SqlSessionTemplate(factory.getObject());codec=new MonthlyPriceDocumentCodec(new ObjectMapper());
     var finance=new com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader(sql.getMapper(com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorRowRefMapper.class));
@@ -116,7 +123,9 @@ class MonthlyScrapPriceSourceIntegrationTest {
     var ready=operation.resolveCandidates(c,Set.of(request));assertThat(ready.problems()).isEmpty();var selected=ready.values().get(request).selection();assertThat(selected.fact().price()).isEqualByComparingTo("86.902654867256637168");var saved=operation.adopt(c,plan(request,selected));long id=saved.plan().selections().get(request).monthlyPriceId();String snapshot=saved.plan().selections().get(request).fact().evidence().json();assertThat(snapshot).contains("finance-original.xlsx","商用财务基价","D3","100","[Cu]*0.982/1.13");
     jdbc.update("DELETE FROM lp_scrap_price WHERE id=?",ruleId);jdbc.update("DELETE FROM lp_factor_row_ref WHERE factor_upload_batch_id=?",batch);jdbc.update("DELETE FROM lp_factor_monthly_price WHERE source_upload_batch_id=?",batch);jdbc.update("DELETE FROM lp_factor_upload_batch WHERE id=?",batch);int calls=sourceCalls.get();var other=request(code,"COMMERCIAL",month,"220");var reused=operation.resolveCandidates(context("COMMERCIAL",month,"220"),Set.of(other)).values().get(other).selection();
     assertThat(reused.monthlyPriceId()).isEqualTo(id);assertThat(reused.fact().evidence().json()).isEqualTo(snapshot);assertThat(sourceCalls.get()).isEqualTo(calls);assertThat(operation.readByIds("COMMERCIAL",Set.of(id)).get(id).fact()).isEqualTo(reused.fact());
-    var pair=MonthlyScenarioTestSupport.create(null).calculate(Map.of(request,reused),new BigDecimal("80000")).get(id);
+    var customer = new com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices(
+        new BigDecimal("80000"), null, null, null, null, null, "联动");
+    var pair=MonthlyScenarioTestSupport.create(null).calculateMaterials(Map.of(request,reused),customer, Map.of()).get(id);
     assertThat(pair.financialPrice()).isEqualByComparingTo("86.902654867256637168");assertThat(pair.customerPrice()).isEqualByComparingTo("69.522123893805309735");
 
   }

@@ -78,6 +78,7 @@ class QuoteRequestQueryServiceImplTest {
     when(quoteBomPreparationRecordMapper.selectList(any())).thenReturn(List.of());
     service =
         new QuoteRequestQueryServiceImpl(
+            mock(com.sanhua.marketingcost.service.costing.OemProductDefaults.class),
             oaFormMapper,
             oaFormItemMapper,
             oaFormExtraFeeMapper,

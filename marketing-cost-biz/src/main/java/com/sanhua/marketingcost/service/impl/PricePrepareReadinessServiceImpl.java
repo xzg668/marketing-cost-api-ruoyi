@@ -20,6 +20,7 @@ import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
 import com.sanhua.marketingcost.service.PricePrepareQueryService;
 import com.sanhua.marketingcost.service.PricePrepareReadinessService;
 import com.sanhua.marketingcost.service.QuoteCostingWorkspaceService;
+import com.sanhua.marketingcost.service.pricing.monthly.ManufacturingPriceLinkage;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -242,9 +243,12 @@ public class PricePrepareReadinessServiceImpl implements PricePrepareReadinessSe
         || "PRICE_BLOCKED".equals(workspace.getWorkspaceStatus())
         || "PRICE_ERROR".equals(workspace.getWorkspaceStatus())) {
       List<String> summaries = scopedGapSummaries(currentGaps);
+      boolean singleLinkage = summaries.size() == 1 && !currentGaps.isEmpty()
+          && currentGaps.stream().allMatch(gap -> ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode())
+              && summaries.getFirst().equals(gap.getMessage()));
       return blocked(
           "PRICE_ERROR".equals(workspace.getWorkspaceStatus()) ? STATUS_FAILED : STATUS_PARTIAL,
-          "产品行 "
+          singleLinkage ? summaries.getFirst() : "产品行 "
               + topProductCode
               + " 最终价格未生成：当前有 "
               + Math.max(workspaceGapCount, currentGaps.size())
@@ -481,8 +485,13 @@ public class PricePrepareReadinessServiceImpl implements PricePrepareReadinessSe
       return List.of();
     }
     List<String> summaries = new ArrayList<>();
-    for (PricePrepareGap gap : gaps.stream().limit(5).toList()) {
+    for (PricePrepareGap gap : gaps) {
+      if (summaries.size() == 5) break;
       if (gap == null) {
+        continue;
+      }
+      if (ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode()) && StringUtils.hasText(gap.getMessage())) {
+        if (!summaries.contains(gap.getMessage())) summaries.add(gap.getMessage());
         continue;
       }
       String code =

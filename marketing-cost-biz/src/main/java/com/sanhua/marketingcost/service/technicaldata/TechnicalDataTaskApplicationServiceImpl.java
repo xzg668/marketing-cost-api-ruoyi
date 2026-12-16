@@ -323,6 +323,20 @@ public class TechnicalDataTaskApplicationServiceImpl
     return workbench(current,size,taskStatus,accountingMonth,keyword,oaNo,null,actor);
   }
 
+  @Override
+  @Transactional(readOnly = true)
+  public TechnicalDataWorkbenchPageResponse workbenchFromCosting(int current, int size, String taskStatus,
+      String accountingMonth, String keyword, String oaNo, long returnItemId, TechnicalDataActor actor) {
+    requireActor(actor);
+    if (!actor.canViewSupplementOverview() || !StringUtils.hasText(oaNo) || !StringUtils.hasText(accountingMonth)
+        || !pendingProducts.matchesCostingItem(oaNo, returnItemId, accountingMonth)) {
+      return workbench(current, size, taskStatus, accountingMonth, keyword, oaNo, returnItemId, actor);
+    }
+    var page = workbench(current, size, taskStatus, accountingMonth, keyword, oaNo, actor);
+    return new TechnicalDataWorkbenchPageResponse(page.total(), page.current(), page.size(),
+        page.canViewSupplementOverview(), page.summary(), page.records(), returnItemId);
+  }
+
   @Override @Transactional(readOnly=true)
   public TechnicalDataWorkbenchPageResponse workbench(int current,int size,String taskStatus,String accountingMonth,
       String keyword,String oaNo,Long itemId,TechnicalDataActor actor) {
@@ -391,7 +405,7 @@ public class TechnicalDataTaskApplicationServiceImpl
     long submitted = countWorkbenchProducts(accessMode, actor.userId(), businessUnitType, "SUBMITTED", month, search, oaNo, itemId);
     var summary = new TechnicalDataWorkbenchPageResponse.Summary(
         allTasks + unassigned, pending, submitting, submitted, unassigned + unassignedTasks);
-    return new TechnicalDataWorkbenchPageResponse(total, current, size, actor.canViewSupplementOverview(), summary, records);
+    return new TechnicalDataWorkbenchPageResponse(total, current, size, actor.canViewSupplementOverview(), summary, records, null);
   }
 
   private long countWorkbenchProducts(String mode,Long actor,String unit,String status,String month,String search,String oaNo,Long itemId) {

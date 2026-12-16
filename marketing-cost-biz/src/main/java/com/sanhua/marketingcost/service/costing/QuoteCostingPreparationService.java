@@ -36,6 +36,7 @@ public class QuoteCostingPreparationService {
       String oaState,
       boolean canCost,
       boolean hasSupplement,
+      boolean hasOrderSupplement,
       boolean canRecheckSupplement,
       int totalProducts,
       String message,
@@ -114,12 +115,17 @@ public class QuoteCostingPreparationService {
         || (itemId == null
             ? pendingProducts.count("ALL", null, month, null, oaNo) > 0
             : pendingProducts.hasPendingItem(oaNo, itemId, month));
+    // 顶部入口面向整单。其他产品的缺项不能影响本产品的审批、费用或核算状态。
+    boolean orderSupplement = supplement || itemId != null && items.size() > 1
+        && (pendingProducts.count("ALL", null, month, null, oaNo) > 0
+            || !gaps.forForm(formId, null, month).isEmpty());
     return new State(
         formId,
         allowed ? "AVAILABLE" : "WAITING",
         view == null ? null : view.state(),
         allowed,
         supplement,
+        orderSupplement,
         retry,
         itemId == null ? items.size() : 1,
         message,
@@ -204,13 +210,15 @@ public class QuoteCostingPreparationService {
     String message = failed ? "1 个产品检查发生系统错误，请重试核算；具体原因见产品检查结果"
         : "本产品资料尚未齐全，请处理缺口；需补录时可到补录工作台分派";
     var technical = checkResult.getTechnicalDataCheck();
+    boolean needsEntry = technical != null && technical.modules().stream().anyMatch(module -> module.required());
     return new Outcome(
         new State(
             formId,
             failed ? "FAILED" : "WAITING_INPUT",
             current.oaState(),
             current.canCost(),
-            current.hasSupplement() || (technical != null && technical.modules().stream().anyMatch(module -> module.required())),
+            current.hasSupplement() || needsEntry,
+            current.hasOrderSupplement() || needsEntry,
             current.canRecheckSupplement(),
             1,
             message, current.supplements()),

@@ -154,6 +154,53 @@ class DrawingJsonNodesTest {
   }
 
   @Test
+  void skipUnnumberedPartsBeforeValidatingCellsAndLinkingOnlyRetainedRows() {
+    var rows = List.of(
+        item("001.01", null, "无效数量"),
+        item("001.01", "PART\\n-A", "2.5000"),
+        item("001", "\u00a0　\t\\n\r\n", null),
+        item("001", "ASSEMBLY", "3"),
+        item("001.01.01", "", "0"),
+        item("001.01.01", "PART B", "4"));
+    var nodes = productNodes(rows);
+
+    assertThat(nodes).extracting(n -> n.getDrawingCode()).containsExactly("PART-A", "ASSEMBLY", "PART B");
+    assertThat(nodes).extracting(n -> n.getSourceRowNo()).containsExactly(2, 4, 6);
+    assertThat(nodes).extracting(n -> n.getSourceSequence()).containsExactly("G1:R2", "G1:R4", "G1:R6");
+    assertThat(nodes).extracting(n -> n.getParentSourceSequence()).containsExactly("G1:R4", null, "G1:R2");
+    assertThat(nodes).extracting(n -> n.getQty().toPlainString()).containsExactly("2.5000", "3", "4");
+  }
+
+  @Test
+  void skippedHierarchyDoesNotTurnIndependentPartsOrARecipeIntoAHierarchy() {
+    var nodes = productNodes(List.of(item("1", "PART", "1"), item("1.1", "", ""),
+        item("1", "PART", "2"), item(null, "/", "1")));
+    assertThat(nodes).extracting(n -> n.getDrawingCode()).containsExactly("PART", "PART", "/");
+    assertThat(nodes).allSatisfy(n -> assertThat(n.getParentSourceSequence()).isNull());
+  }
+
+  @Test
+  void noCodedPartsCannotCreateAnEmptyBomOrPromoteTheirOrphans() {
+    assertThatThrownBy(() -> productNodes(List.of(item("1", " ", "1"), item("2", null, null))))
+        .isInstanceOf(ElectronicDrawingSourceImportException.class)
+        .hasMessageContaining("DRAW-MX", "均无图号");
+    assertThatThrownBy(() -> productNodes(List.of(item("1", "", "1"), item("1.1", "CHILD", "2"))))
+        .hasMessageContaining("1.1", "缺少父项 1");
+  }
+
+  @Test
+  void validPartsStillReportInvalidDataAtTheOriginalPosition() {
+    var skipped = item("1", "", "0");
+    var part = item("1", "PART", "1");
+    assertThatThrownBy(() -> productNodes(List.of(skipped, item("2", "PART", "0"))))
+        .hasMessageContaining("第 2 行数量必须大于零");
+    assertThatThrownBy(() -> productNodes(List.of(skipped, part, item("", "B", "1"), item("1.1", "C", "1"))))
+        .hasMessageContaining("第 3 行缺少有效层级序号");
+    assertThatThrownBy(() -> productNodes(List.of(skipped, part, part, item("1.1", "C", "1"))))
+        .hasMessageContaining("层级序号重复：1");
+  }
+
+  @Test
   void dottedNumbersRestoreParentsIncludingPdfLineWrappingWithoutChangingRowIdentity() {
     var rows = nodes("1", "1.1", "1.2", "2", "2.1", "2.1.1", "2.1.1\\n.1", "2.1.1\n.2");
     assertThat(rows).extracting(n -> n.getSourceSequence())
@@ -186,8 +233,15 @@ class DrawingJsonNodesTest {
   }
 
   private List<com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode> nodes(String... numbers) {
-    var items = java.util.Arrays.stream(numbers).map(no -> new DrawingVerificationSummary.Item(
-        no, "PART", "部件", "1", null, null, null, null, null)).toList();
+    return productNodes(java.util.Arrays.stream(numbers).map(no -> item(no, "PART", "1")).toList());
+  }
+
+  private DrawingVerificationSummary.Item item(String no, String code, String qty) {
+    return new DrawingVerificationSummary.Item(no, code, "部件", qty, null, null, null, null, null);
+  }
+
+  private List<com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode> productNodes(
+      List<DrawingVerificationSummary.Item> items) {
     var json = new ObjectMapper();
     var summary = new DrawingVerificationSummary("saved", "done", 0,
         Map.of("DRAW-MX", new DrawingVerificationSummary.Drawing(null, new DrawingVerificationSummary.Parameters(items))),

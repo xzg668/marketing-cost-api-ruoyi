@@ -3,7 +3,9 @@ package com.sanhua.marketingcost.integration.oa.directory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mysql.cj.jdbc.MysqlDataSource;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
@@ -23,7 +25,7 @@ import org.testcontainers.containers.MySQLContainer;
 @Tag("integration")
 class OaPersonDirectoryRepositoryIntegrationTest {
 
-  private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+  private static final MySQLContainer<?> MYSQL = new MySQLContainer<>(System.getProperty("mpp.mysql.image", "mysql:8.4"))
       .withCommand("--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci");
   private JdbcTemplate jdbc;
   private OaPersonDirectoryRepository repository;
@@ -47,10 +49,15 @@ class OaPersonDirectoryRepositoryIntegrationTest {
     dataSource.setPassword(MYSQL.getPassword());
     jdbc = new JdbcTemplate(dataSource);
     for (String table : List.of("lp_oa_person_directory", "sys_user_role", "sys_role_menu",
-        "sys_menu", "sys_user", "sys_role")) {
+        "sys_menu", "sys_user", "sys_role", "sys_dict_type", "sys_dict_data")) {
       jdbc.execute("DROP TABLE IF EXISTS " + table);
     }
     createIdentityTables(jdbc);
+    String ddl = new ClassPathResource("db/V4__ruoyi_permission_tables.sql").getContentAsString(StandardCharsets.UTF_8);
+    for (String name : List.of("sys_dict_type", "sys_dict_data")) {
+      int start = ddl.indexOf("CREATE TABLE IF NOT EXISTS `" + name + "`");
+      jdbc.execute(ddl.substring(start, ddl.indexOf(';', start)));
+    }
     try (Connection connection = dataSource.getConnection()) {
       ScriptUtils.executeSqlScript(connection,
           new ClassPathResource("db/V289__oa_person_directory.sql"));
@@ -64,6 +71,76 @@ class OaPersonDirectoryRepositoryIntegrationTest {
     repository = new OaPersonDirectoryRepository(
         jdbc, new BCryptPasswordEncoder(), new OaPersonDirectoryProperties());
     transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+  }
+
+  @Test
+  void loadingMoreKeepsTheOriginalPageAndSearchCanFindAnEmployeeBeyondIt() {
+    synchronize(employee("U1", "001", "技术甲"), employee("U2", "002", "技术甲"),
+        employee("U3", "003", "技术甲"));
+    var first = repository.search("技术甲", 2);
+    assertThat(first).extracting(OaPersonDirectoryOption::employeeNo).containsExactly("001", "002");
+    assertThat(repository.search("技术甲", 2, 2)).extracting(OaPersonDirectoryOption::employeeNo)
+        .containsExactly("003");
+    assertThat(repository.search("003", 2, 0)).hasSize(1);
+    assertThat(repository.search("技术甲", 2, 3)).isEmpty();
+  }
+
+  @Test
+  void savedScopeAndPeopleCommitTogetherAndStaleDailySnapshotCannotDropNewDepartment() {
+    var settings = new OaPersonDirectoryProperties();
+    var scope = new OaPersonScopeRepository(jdbc, settings, repository);
+    var json = new ObjectMapper();
+    var tree = new OaOrganizationTree(List.of(
+        json.createObjectNode().put("id", "T1").put("name", "技术中心"),
+        json.createObjectNode().put("id", "T2").put("name", "市场部"),
+        json.createObjectNode().put("id", "T3").put("name", "动力装备部")), List.of("技术中心", "旧配置"));
+    var old = employee("U1", "0001", "张三");
+    var added = new OaDirectoryPerson("U2", "0002", "李四", "技术员", "P2", "normal",
+        List.of("市场部"), List.of("市场部"), List.of("T2"), List.of("T2"), List.of("本部门"));
+    synchronize(old);
+    var before = scope.saved();
+    assertThat(before).isEmpty();
+    transaction.executeWithoutResult(tx -> scope.append(before, List.of(tree.require("T2")), snapshot(added)));
+    var saved = scope.saved();
+    assertThat(saved).extracting(OaPersonScopeRepository.Saved::id).containsExactly("T2");
+    assertThat(repository.search("", 50)).hasSize(2);
+    assertThatThrownBy(() -> transaction.executeWithoutResult(tx ->
+        scope.replace(before, snapshot(old)))).isInstanceOf(OaPersonDirectoryException.class);
+    assertThatThrownBy(() -> transaction.executeWithoutResult(tx ->
+        scope.replace(saved, snapshot(added)))).isInstanceOf(OaPersonDirectoryException.class);
+    var oversized = person("U3", "0003", "王五", "动力装备部", "长".repeat(2100));
+    assertThatThrownBy(() -> transaction.executeWithoutResult(tx -> scope.append(saved, List.of(tree.require("T3")),
+        new OaDirectorySnapshot(3, 2, List.of(employee("U4", "0004", "赵六"), oversized), List.of()))))
+        .isInstanceOf(OaPersonDirectoryException.class);
+    assertThat(scope.saved()).isEqualTo(saved);
+    assertThat(repository.search("", 50)).extracting(OaPersonDirectoryOption::employeeNo)
+        .containsExactlyInAnyOrder("0001", "0002");
+    transaction.executeWithoutResult(tx -> scope.replace(saved,
+        new OaDirectorySnapshot(3, 2, List.of(old, added), tree.missingDefaults())));
+    assertThat(repository.search("", 50)).hasSize(2);
+    settings.setEnvironment("OTHER");
+    assertThat(scope.saved()).isEmpty();
+  }
+
+  @Test
+  void addingOneDepartmentKeepsOldUsersAndBothMembershipsWhenAnEmployeeAppearsInBoth() {
+    synchronize(employee("U1", "0001", "张三"), employee("U2", "0002", "李四"));
+    long responsible = repository.findActiveByEmployeeNo("0001").userId();
+    long other = repository.findActiveByEmployeeNo("0002").userId();
+    var extra = new OaDirectoryPerson("U1", "0001", "张三", "技术员", "P1", "normal",
+        List.of("商用制冷业务单元/市场部"), List.of("集团/商用制冷业务单元/市场部"),
+        List.of("D2"), List.of("T2"), List.of("本部门"));
+    for (int i = 0; i < 2; i++)
+      transaction.executeWithoutResult(tx -> repository.append(snapshot(extra)));
+    assertThat(repository.findActiveByEmployeeNo("0002").userId()).isEqualTo(other);
+    assertThat(repository.findActiveByEmployeeNo("0001").userId()).isEqualTo(responsible);
+    assertThat(repository.search("市场部", 50)).singleElement().satisfies(selected -> {
+      assertThat(selected.userId()).isEqualTo(responsible);
+      assertThat(selected.departmentIds()).containsExactlyInAnyOrder("D1", "D2");
+      assertThat(selected.department()).contains("市场部", "技术中心");
+    });
+    assertThat(repository.search("技术中心", 50)).hasSize(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sys_user", Integer.class)).isEqualTo(2);
   }
 
   @Test

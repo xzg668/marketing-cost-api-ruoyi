@@ -120,6 +120,104 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> new TechnicalDataSalaryContent.Manual(BigDecimal.ZERO,"   ")).hasMessageContaining("说明");
   }
 
+  @Test void manualIndirectKeepsTheAdjustedDirectReferenceAndCanReturnToItsDefault() {
+    var input = request(0);
+    input.setDirectAdjustment(new TechnicalDataSalaryContent.DirectAdjustment("FACTOR", new BigDecimal("1.1")));
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("0.123456"), "  试制辅助工时  "));
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.entryMode()).isEqualTo("REFERENCE");
+    assertThat(saved.items().getFirst().source().reference().materialNo()).isEqualTo(input.getReferenceMaterialNo());
+    assertThat(saved.items().getFirst().amount()).isEqualByComparingTo("4.455965");
+    assertThat(saved.items().getLast().source().reference()).isNull();
+    assertThat(saved.items().getLast().source().manual().note()).isEqualTo("试制辅助工时");
+    assertThat(saved.totalAmount()).isEqualByComparingTo("4.579421");
+    assertThat(validation.validate(taskId, WANG.userId(), WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), WANG.userId());
+    assertThat(service.get(productId, frozen.getId(), WANG).totalAmount()).isEqualByComparingTo("4.579421");
+    var original = content(frozen);
+    versions.restore(repository.lockProduct(productId).orElseThrow(), recipient(), frozen.getId(), WANG.userId());
+    input.setExpectedVersion(service.get(productId, null, WANG).expectedVersion());
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(BigDecimal.ZERO, "单独确认为零"));
+    var zero = service.save(productId, input, WANG);
+    assertThat(zero.totalAmount()).isEqualByComparingTo("4.455965");
+    assertThat(zero.items().getLast().source().noIndirectSalary()).isNull();
+    input.setExpectedVersion(zero.expectedVersion());
+    input.setIndirectManual(null);
+    var follow = service.save(productId, input, WANG);
+    assertThat(follow.items().getLast().amount()).isEqualByComparingTo("0.099600");
+    assertThat(follow.items().getLast().source().manual()).isNull();
+    assertThat(follow.totalAmount()).isEqualByComparingTo("4.555565");
+    assertThat(content(repository.findVersion(frozen.getId()).orElseThrow())).isEqualTo(original);
+  }
+
+  @Test void manualIndirectDoesNotTurnATimeSheetIntoManualDirectAndDoesNotChangeTheFile() throws Exception {
+    byte[] original = TechnicalDataSalaryUploadParserTest.original();
+    var upload = service.preview(productId, "工时.xlsx", original, WANG);
+    var input = new TechnicalDataSalarySaveRequest();
+    input.setExpectedVersion(0);
+    input.setEntryMode("UPLOAD");
+    input.setFileSha256(upload.fileSha256());
+    input.setHasIndirectSalary(true);
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("0.2"), "辅助装配"));
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.entryMode()).isEqualTo("UPLOAD");
+    assertThat(saved.totalAmount()).isEqualByComparingTo("0.726034");
+    assertThat(validation.validate(taskId, WANG.userId(), WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), WANG.userId());
+    assertThat(service.file(productId, frozen.getId(), WANG).bytes()).isEqualTo(original);
+    var history = service.get(productId, frozen.getId(), WANG);
+    assertThat(history.entryMode()).isEqualTo("UPLOAD");
+    assertThat(history.items().getLast().source().manual()).isEqualTo(input.getIndirectManual());
+  }
+
+  @Test void bothManualWagesHaveIndependentNotesAndCannotMixWithAnIndirectReferenceOrNoSalary() {
+    var input = new TechnicalDataSalarySaveRequest();
+    input.setEntryMode("MANUAL");
+    input.setExpectedVersion(0);
+    input.setManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("2.50"), "直接工时"));
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("0.01"), "辅助工时"));
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("请选择有辅助人员工资");
+    input.setHasIndirectSalary(false);
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("请选择有辅助人员工资");
+    input.setHasIndirectSalary(true);
+    input.setReferenceMaterialNo(key + "-REF");
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("同时手填");
+    input.setReferenceMaterialNo(null);
+    assertThatThrownBy(() -> service.save(productId, input, LI)).hasMessageContaining("未分派");
+    assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.entryMode()).isEqualTo("MANUAL");
+    assertThat(saved.totalAmount()).isEqualByComparingTo("2.51");
+    assertThat(repository.findSalaryItems(saved.draftVersionId())).extracting(QuoteTechSalaryItem::getRemark)
+        .containsExactly("直接工时", "辅助工时");
+    assertThat(validation.validate(taskId, WANG.userId(), WANG).issues()).isEmpty();
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("其他会话");
+  }
+
+  @Test void manualIndirectCannotBypassTheDirectReferenceFingerprintOrPermissions() {
+    var input = request(0);
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("0.12"), "辅助检验"));
+    input.setReferenceFingerprint("stale");
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("工资来源已变化");
+    var viewer = new TechnicalDataActor(WANG.userId(), "只读", Set.of("technical:data:task:list"));
+    assertThatThrownBy(() -> service.checkManualRequest(input, viewer)).hasMessageContaining("未开放");
+    assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
+  }
+
+  @Test void manualWageTotalMustFitTheDraftBeforeAnyWrite() {
+    var input = new TechnicalDataSalarySaveRequest();
+    input.setEntryMode("MANUAL");
+    input.setExpectedVersion(0);
+    input.setManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("999999999999.999999"), "合计上限"));
+    input.setHasIndirectSalary(true);
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(new BigDecimal("0.000001"), "超出整数位数"));
+    assertThatThrownBy(() -> service.save(productId, input, WANG))
+        .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("工资合计超出范围");
+    assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
+    input.setIndirectManual(new TechnicalDataSalaryContent.Manual(BigDecimal.ZERO, "仍在上限内"));
+    assertThat(service.save(productId, input, WANG).totalAmount()).isEqualByComparingTo("999999999999.999999");
+  }
+
   @Test void adjustedDirectSalaryIsRecomputedValidatedAndFrozenWithoutPublishingTheDraft() {
     var req = request(0);
     req.setDirectAdjustment(new TechnicalDataSalaryContent.DirectAdjustment("FACTOR",new BigDecimal("1.10")));

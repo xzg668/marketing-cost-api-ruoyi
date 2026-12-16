@@ -930,6 +930,8 @@ public class PricePrepareServiceImpl implements PricePrepareService {
                   : null));
       gap.setGapType(makePartGap.getGapType());
       gap.setReasonCode(makePartGap.getReasonCode());
+      if (ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode()))
+        gap.setPriceType("LINKED");
       gap.setItemType(planItem.getItemType());
       gap.setSourceTable(makePartGap.getSourceTable());
       gap.setMessage(makePartGap.getMessage());

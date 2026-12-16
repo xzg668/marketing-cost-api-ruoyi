@@ -1,11 +1,17 @@
 package com.sanhua.marketingcost.dto.ingest;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.entity.QuoteCostingWorkspace;
+import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
+import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
 import java.time.LocalDateTime;
 import lombok.Data;
 
 /** 详情页使用的轻量核算状态；不包含 BOM 行和价格明细。 */
 @Data
 public class QuoteCostingWorkspaceResponse {
+  private static final ObjectMapper JSON = new ObjectMapper();
   private String productCode;
   private String periodMonth;
   private String workspaceStatus;
@@ -24,6 +30,43 @@ public class QuoteCostingWorkspaceResponse {
   private Long lastTaskId;
   private Integer lockVersion;
   private LocalDateTime lastCheckedAt;
+
+  /** 已选 OEM 的旧记录仅在同一轮待办复核确认标准品后消项。原始检查、其他缺口和历史成本保留。 */
+  public static void projectOemProfile(QuoteCostingWorkspace workspace, QuoteCostingWorkspaceResponse current) {
+    if (workspace == null || current == null || !"WAIT_TECH_DATA".equals(current.workspaceStatus)
+        || !"TECH_DATA_EFFECTIVE_VERSION_MISSING".equals(current.lastErrorCode)
+        || current.lastErrorMessage == null || current.gapCount == null || current.gapCount < 1
+        || workspace.getTechnicalCheckJson() == null || workspace.getTechnicalCheckFingerprint() == null) return;
+    var reasons = new java.util.ArrayList<>(java.util.Arrays.asList(current.lastErrorMessage.split("；", -1)));
+    if (!reasons.remove(ProductPropertyCoefficients.MISSING_MESSAGE)) return;
+    try {
+      var pending = JSON.readTree(workspace.getTechnicalCheckJson()).path("pending");
+      var check = pending.path("check");
+      if (pending.hasNonNull("dirty") || workspace.getOaFormItemId() == null || current.periodMonth == null
+          || workspace.getOaFormItemId() != check.path("oaFormItemId").asLong()
+          || !current.periodMonth.equals(check.path("accountingMonth").asText())
+          || !workspace.getTechnicalCheckFingerprint().equals(check.path("fingerprint").asText())) return;
+      for (var module : check.path("modules")) {
+        if (!"PROFILE".equals(module.path("moduleType").asText()) || module.path("required").asBoolean(true)
+            || !"AVAILABLE".equals(module.path("availability").asText())
+            || !ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(module.path("sourceReference").asText())) continue;
+        current.gapCount--;
+        current.lastErrorMessage = String.join("；", reasons);
+        if (current.gapCount == 0 && reasons.isEmpty()) {
+          current.workspaceStatus = "STALE";
+          current.inputChanged = true;
+          current.attentionCode = "INPUT_CHANGED";
+          current.staleReasonCode = "SOURCE_CHANGED";
+          current.lastErrorStep = null;
+          current.lastErrorCode = null;
+          current.lastErrorMessage = null;
+        }
+        return;
+      }
+    } catch (JsonProcessingException invalid) {
+      // 无法核实旧记录时保留原提示，不能把复核失败当作已补齐。
+    }
+  }
 
   /** 旧的无 BOM / 取图失败仅留在原记录，当前整机取价只提示重新核算。 */
   public static void projectCompressor(QuoteBomStatusItemResponse bom, QuoteCostingWorkspaceResponse current) {

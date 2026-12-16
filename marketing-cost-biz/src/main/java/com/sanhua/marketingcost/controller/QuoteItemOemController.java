@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.annotation.OperationLog;
 import com.sanhua.marketingcost.annotation.OperationType;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.service.costing.OemProductDefaults;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import com.sanhua.marketingcost.service.reprice.QuotationWrite;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class QuoteItemOemController {
   private final JdbcTemplate jdbc;
   private final QuoteItemOemStore store;
+  private final OemProductDefaults defaults;
   private final OaWorkflowAccessPolicy workflow;
 
   private final com.sanhua.marketingcost.service.QuotePricingPeriod periods;
@@ -32,7 +34,8 @@ public class QuoteItemOemController {
 
   public QuoteItemOemController(JdbcTemplate jdbc, QuoteItemOemStore store, OaWorkflowAccessPolicy workflow,
       com.sanhua.marketingcost.service.QuotePricingPeriod periods,
-      com.sanhua.marketingcost.service.QuoteCostingWorkspaceService workspaces) {
+      com.sanhua.marketingcost.service.QuoteCostingWorkspaceService workspaces, OemProductDefaults defaults) {
+    this.defaults = defaults;
     this.periods = periods;
     this.workspaces = workspaces;
     this.jdbc = jdbc;
@@ -41,8 +44,15 @@ public class QuoteItemOemController {
   }
 
   public record Selection(@NotNull Boolean oem, @NotNull Boolean expectedOem,
-      Boolean auxiliaryRequired, Boolean expectedAuxiliaryRequired) {}
-  private record Item(long formId, String unit) {}
+      Boolean auxiliaryRequired, Boolean expectedAuxiliaryRequired, Boolean toolingOverhaulIncluded,
+      Boolean expectedToolingOverhaulIncluded, Long expectedProductRevision) {
+    QuoteItemOem requested(QuoteItemOem prior) {
+      return new QuoteItemOem(oem, auxiliaryRequired == null ? prior.auxiliaryRequired() : auxiliaryRequired,
+          toolingOverhaulIncluded == null ? prior.toolingOverhaulIncluded() : toolingOverhaulIncluded);
+    }
+  }
+
+  private record Item(long formId, OemProductDefaults.Product product) {}
 
   @PutMapping
   @PreAuthorize("@ss.hasPermi('ingest:quote:list') and @ss.hasAnyRole('admin','bu_director','bu_staff')")
@@ -52,27 +62,43 @@ public class QuoteItemOemController {
   public CommonResult<Boolean> change(@PathVariable String oaNo, @PathVariable long itemId,
       @Valid @RequestBody Selection selection) {
     Item item = jdbc.query("""
-        SELECT f.id,COALESCE(NULLIF(TRIM(i.business_unit_type),''),f.business_unit_type)
+        SELECT f.id,COALESCE(NULLIF(TRIM(i.business_unit_type),''),f.business_unit_type) AS unit,
+               i.material_no,i.sunl_model,i.spec,i.product_name
         FROM oa_form f JOIN oa_form_item i ON i.oa_form_id=f.id
         WHERE f.oa_no=? AND i.id=? AND f.deleted=0 AND i.deleted=0
         FOR UPDATE
-        """, (row, index) -> new Item(row.getLong(1), row.getString(2)),
+        """, (row, index) -> new Item(row.getLong("id"), new OemProductDefaults.Product(
+            row.getString("unit"), row.getString("material_no"), row.getString("sunl_model"),
+            row.getString("spec"), row.getString("product_name"))),
         oaNo, itemId).stream().findFirst().orElseThrow(() -> new IllegalArgumentException("报价产品行不存在"));
-    if (item.unit() == null || !Objects.equals(item.unit(), BusinessUnitContext.getCurrentBusinessUnitType())) {
+    var product = item.product();
+    if (product.unit() == null || !Objects.equals(product.unit(), BusinessUnitContext.getCurrentBusinessUnitType())) {
       throw new IllegalArgumentException("报价产品行不属于当前业务单元");
     }
     workflow.requireCosting(item.formId());
     var current = store.forItem(itemId);
-    boolean auxiliary = selection.oem() && (selection.auxiliaryRequired() == null
-        ? current.auxiliaryRequired() : selection.auxiliaryRequired());
-    var requested = new QuoteItemOem(selection.oem(), auxiliary);
+    var savedDefault = defaults.lock(product);
+    // 老窗口只改辅料时保留本行工装选择。未选行第一次开启时才参考产品默认值。
+    var requested = selection.requested(current.enabled() || savedDefault == null ? current : savedDefault.choice());
     if (!current.equals(requested)) {
       if (current.enabled() != selection.expectedOem()
-          || current.auxiliaryRequired() != Boolean.TRUE.equals(selection.expectedAuxiliaryRequired())) {
-        throw new IllegalArgumentException("OEM 或辅料选择已变化，请刷新后重试");
+          || current.auxiliaryRequired() != Boolean.TRUE.equals(selection.expectedAuxiliaryRequired())
+          || (selection.expectedToolingOverhaulIncluded() != null
+              && current.toolingOverhaulIncluded() != selection.expectedToolingOverhaulIncluded())) {
+        throw new IllegalArgumentException("OEM、辅料或工装大修费选择已变化，请刷新后重试");
       }
+      // 本行保留原快照。只改辅料或工装时，不用旧报价中未修改的值覆盖产品的新默认值。
+      var nextDefault = requested;
+      if (current.enabled() && requested.enabled() && savedDefault != null && savedDefault.oem()) {
+        nextDefault = new QuoteItemOem(true,
+            current.auxiliaryRequired() == requested.auxiliaryRequired()
+                ? savedDefault.auxiliaryRequired() : requested.auxiliaryRequired(),
+            current.toolingOverhaulIncluded() == requested.toolingOverhaulIncluded()
+                ? savedDefault.toolingOverhaulIncluded() : requested.toolingOverhaulIncluded());
+      }
+      defaults.remember(product, savedDefault, nextDefault, selection.expectedProductRevision());
       store.save(item.formId(), itemId, requested);
-      workspaces.markItemStale(itemId, periods.currentMonth(item.unit()), "OEM_SELECTION_CHANGED");
+      workspaces.markItemStale(itemId, periods.currentMonth(product.unit()), "OEM_SELECTION_CHANGED");
     }
     return CommonResult.success(selection.oem());
   }

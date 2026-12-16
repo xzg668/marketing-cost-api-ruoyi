@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.sanhua.marketingcost.integration.oa.directory.OaPersonScopeRepository;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -27,6 +28,7 @@ public class SysDictDataServiceImpl implements SysDictDataService {
     public IPage<SysDictData> listPage(int pageNum, int pageSize, String dictType, String dictLabel, String status) {
         // 构建分页查询条件：dictType 精确匹配，dictLabel 模糊匹配
         LambdaQueryWrapper<SysDictData> wrapper = Wrappers.lambdaQuery(SysDictData.class);
+        wrapper.ne(SysDictData::getDictType, OaPersonScopeRepository.DICT_TYPE);
         if (StringUtils.hasText(dictType)) {
             wrapper.eq(SysDictData::getDictType, dictType);
         }
@@ -42,7 +44,8 @@ public class SysDictDataServiceImpl implements SysDictDataService {
 
     @Override
     public SysDictData getById(Long dictCode) {
-        return sysDictDataMapper.selectById(dictCode);
+        SysDictData item = sysDictDataMapper.selectById(dictCode);
+        return item != null && OaPersonScopeRepository.isScopeType(item.getDictType()) ? null : item;
     }
 
     @Override

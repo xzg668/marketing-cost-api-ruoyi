@@ -333,7 +333,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "makePartWeightPolicy", "U9_BOM_WEIGHT_SINGLE_OR_CMS_MATCH_V6");
     append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
-    appendPropertyRevisions(canonical, form, item);
+    appendPropertyRevisions(canonical, form, item, oem != null && oem.enabled());
     if (!direct) appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
@@ -379,6 +379,8 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
         append(canonical, "compressorRate", compressor.rate().toPlainString());
       }
       if (!direct) append(canonical, "oemAuxiliaryRequired", oem.auxiliaryRequired());
+      // 默认计费沿用原修订，只有实际免收的报价行需要重新核算。
+      if (oem.excludesToolingOverhaul()) append(canonical, "oemToolingOverhaulIncluded", false);
     }
     if (!jdbcTemplate.queryForList(PROCESS_FEE_SHAPE_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "processingFeeShapePolicy", "ACTUAL_OUTSOURCE_ONLY_V1");
@@ -461,19 +463,19 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
   // 与核算一致，先裸品、后成品，只有两个料号都缺行时才读取同型号记录。
   static final String PROPERTY_FALLBACK_SQL = """
       WITH by_code AS (
-        SELECT 0 AS priority, business_division, product_name, product_model, product_code
+        SELECT 0 AS priority, business_division, product_name, product_model, product_code, product_attr
           FROM lp_product_property WHERE business_unit_type=? AND property_year=? AND product_code=?
         UNION ALL
-        SELECT 1, business_division, product_name, product_model, product_code
+        SELECT 1, business_division, product_name, product_model, product_code, product_attr
           FROM lp_product_property WHERE business_unit_type=? AND property_year=? AND product_code=?
       )
       SELECT * FROM by_code WHERE priority=(SELECT MIN(priority) FROM by_code)
       UNION ALL
-      SELECT 2, business_division, product_name, product_model, product_code FROM lp_product_property
+      SELECT 2, business_division, product_name, product_model, product_code, product_attr FROM lp_product_property
         WHERE business_unit_type=? AND property_year=? AND product_model=? AND NOT EXISTS (SELECT 1 FROM by_code)
       """;
 
-  private void appendPropertyRevisions(StringBuilder canonical, OaForm form, OaFormItem item) {
+  private void appendPropertyRevisions(StringBuilder canonical, OaForm form, OaFormItem item, boolean oem) {
     String model = StringUtils.hasText(item.getSunlModel()) ? item.getSunlModel().trim() : null;
     boolean modelOnly = !com.sanhua.marketingcost.util.QuoteProductIdentityUtils.hasFormalMaterialNo(item) && model != null;
     if (modelOnly) append(canonical, "productPropertyModelPolicy", "ANNUAL_MODEL_COEFFICIENT_V1");
@@ -527,6 +529,10 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
               current.conflicting() ? "CONFLICT" : current.rawValue()));
         } else if (matches.isEmpty()) {
           append(canonical, "missingProductProperty", "CHECK_SUPPLEMENT_V1");
+        } else if (oem && matches.stream().noneMatch(row -> ProductPropertyCoefficients.isStandardClassification(
+            (String) valueIgnoreCase(row, "product_attr")))) {
+          // 只让有记录却未给出标准或非标分类的 OEM 行在下次核算时重新校验。
+          append(canonical, "oemPropertyPolicy", "UNCLASSIFIED_STANDARD_V1");
         }
         if (facts != null && facts.annualVolume() != null && !"标准品".equals(current.attribute())) {
           append(canonical, "quotePropertyUsage", List.of(year, facts.annualVolume(),

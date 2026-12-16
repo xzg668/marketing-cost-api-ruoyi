@@ -543,6 +543,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
                     (first, ignored) -> first,
                     LinkedHashMap::new));
     var priceShapeCatalog = shapeCatalog(context);
+    var drawingUsage = drawing ? drawingPreparation.drawingUsage(rawSnapshot.rows())
+        : Map.<String, QuoteEffectiveBomNodeResponse.DrawingUsage>of();
     var sourceParentPaths = rawSnapshot.rows().stream().map(row -> sourcePathKey(row.getPath()))
         .filter(path -> !path.isEmpty()).map(path -> path.substring(0, Math.max(0, path.lastIndexOf('/'))))
         .collect(Collectors.toSet());
@@ -551,7 +553,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
         built.nodes().stream()
             .map(node -> {
               boolean hasChildren=sourceParentPaths.contains(sourcePathKey(node.sourceNodePath()));
-              return toNode(node, selectionByGroup.get(node.alternativeGroupKey()), priceShapeCatalog,hasChildren);
+              return toNode(node, selectionByGroup.get(node.alternativeGroupKey()), priceShapeCatalog,
+                  hasChildren, drawing && node.sourceNodePath() != null ? drawingUsage.get(node.sourceNodePath()) : null);
             })
             .toList();
     if (built.blocked()) {
@@ -1276,7 +1279,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
   private QuoteEffectiveBomNodeResponse toNode(
       EffectiveBomNodeDraft node, QuoteEffectiveBomAlternativeResponse selection,
       com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs.Catalog catalog,
-      boolean sourceHasChildren) {
+      boolean sourceHasChildren, QuoteEffectiveBomNodeResponse.DrawingUsage drawingUsage) {
     var choice = catalog.choice(node.priceOrgCode(),node.materialCode());
     return new QuoteEffectiveBomNodeResponse(
         node.nodeKey(),
@@ -1310,7 +1313,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
         catalog.multiple(node.priceOrgCode(),node.materialCode())
             && node.shapeResolutionSource()!=MaterialQuoteShapeSource.STRUCTURE_ROOT,
         catalog.shapes(node.priceOrgCode(),node.materialCode()).stream().sorted().toList(),
-        choice==null ? 0 : choice.version(),sourceHasChildren);
+        choice==null ? 0 : choice.version(),sourceHasChildren, drawingUsage);
   }
 
   private static String sourcePathKey(String path) {

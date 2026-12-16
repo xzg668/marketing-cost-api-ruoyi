@@ -32,12 +32,15 @@ public final class DrawingJsonNodes {
     int position = 0;
     for (var row : drawing.params().items()) {
       int line = ++position;
+      // 无图号行只留在原始回包中，不参与字段校验、层级判断和计价。
+      String code = drawingCode(row.code());
+      if (code == null || code.isBlank()) continue;
       String location = "图号 " + drawingNo + " 第 " + line + " 行";
       var node = new ElectronicDrawingSourceNode();
       node.setSourceRowNo(line);
       // 行身份保持稳定；层级序号另行解析，不能改变原始结果或已有节点身份。
       node.setSourceSequence("G" + group + ":R" + line);
-      node.setDrawingCode(required(drawingCode(row.code()), 128, location + "图号"));
+      node.setDrawingCode(bounded(code, 128, location + "图号"));
       node.setSourceName(required(displayText(row.name()), 180, location + "名称"));
       node.setQty(decimal(compactNumber(row.qty()), true, location + "数量"));
       node.setMaterial(bounded(displayText(row.mat()), 255, location + "材料"));
@@ -53,6 +56,7 @@ public final class DrawingJsonNodes {
       node.setMatchStatus(ElectronicDrawingSourceNode.MATCH_UNMATCHED);
       nodes.add(node);
     }
+    if (nodes.isEmpty()) throw invalid("图号 " + drawingNo + " 的明细均无图号，无法生成计价树");
     restoreParents(drawing.params().items(), nodes, drawingNo);
     return List.copyOf(nodes);
   }
@@ -61,12 +65,14 @@ public final class DrawingJsonNodes {
       List<DrawingVerificationSummary.Item> rows,
       List<ElectronicDrawingSourceNode> nodes,
       String drawingNo) {
-    List<String> numbers = rows.stream().map(row -> hierarchyNumber(row.no())).toList();
+    List<String> numbers = nodes.stream()
+        .map(node -> hierarchyNumber(rows.get(node.getSourceRowNo() - 1).no())).toList();
     if (numbers.stream().noneMatch(no -> no != null && no.contains("."))) return;
     Map<String, Integer> positions = new LinkedHashMap<>();
     for (int i = 0; i < numbers.size(); i++) {
       String number = numbers.get(i);
-      if (number == null) throw invalid("图号 " + drawingNo + " 第 " + (i + 1) + " 行缺少有效层级序号");
+      if (number == null)
+        throw invalid("图号 " + drawingNo + " 第 " + nodes.get(i).getSourceRowNo() + " 行缺少有效层级序号");
       if (positions.putIfAbsent(number, i) != null)
         throw invalid("图号 " + drawingNo + " 的层级序号重复：" + number);
     }

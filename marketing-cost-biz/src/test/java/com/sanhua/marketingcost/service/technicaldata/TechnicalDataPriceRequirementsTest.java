@@ -11,9 +11,16 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.ElectronicDrawingSourceNodeMapper;
+import com.sanhua.marketingcost.mapper.BomCostingRowMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService;
 import com.sanhua.marketingcost.service.PricePrepareService;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceScope;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.Problem;
+import com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession;
+import com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSessions;
 import java.math.BigDecimal;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,8 +37,9 @@ class TechnicalDataPriceRequirementsTest {
   private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
   private final TechnicalDataPriceOwnership ownership = mock(TechnicalDataPriceOwnership.class);
   private final ElectronicDrawingSourceNodeMapper drawingNodes = mock(ElectronicDrawingSourceNodeMapper.class);
+  private final BomCostingRowMapper costingRows = mock(BomCostingRowMapper.class);
   private final TechnicalDataPriceRequirements service = new TechnicalDataPriceRequirements(preparation, prices, materials,
-      repository, tasks, content, new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), jdbc, ownership, drawingNodes);
+      repository, tasks, content, new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), jdbc, ownership, drawingNodes, costingRows);
   private final QuoteTechTask task = new QuoteTechTask();
   private final QuoteTechProduct product = new QuoteTechProduct();
   private final QuoteTechDataVersion draft = new QuoteTechDataVersion();
@@ -71,6 +79,24 @@ class TechnicalDataPriceRequirementsTest {
     }
     assertThat(saved.supplies()).hasSize(2);
     verify(prices, never()).calculateDrawingUnitPrice(eq("DRAW-P:TF34H-815001"),any(),any(),any(),any(),any(),any(),any(),any());
+  }
+
+  @Test void requiresSupplementUntilEveryOccurrenceOfTheSameDrawingWasRecovered() {
+    product.setOaFormItemId(1187L);
+    when(tasks.findModules(2L)).thenReturn(List.of(module("MANUFACTURING")));
+    when(content.manufacturing(draft)).thenReturn(new Manufacturing(List.of(),
+        new ManufacturingEvidence(1187L, "2026-09", 189L, "abc", null), List.of(
+            new DrawingSupply(11L, "R", "焊环", "PURCHASE", "件", "R", false),
+            new DrawingSupply(12L, "R", "焊环", "PURCHASE", "件", "R", false))));
+    when(prices.calculateDrawingUnitPrice(anyString(),anyString(),nullable(String.class),anyString(),any(),any(),any(),any(),any()))
+        .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
+    var first = new BomCostingRowMapper.DrawingPurchase(11L, "DRAW-P:R", "301", "千克");
+    when(costingRows.currentDrawingPurchases("OA",1187L,"2026-09","210")).thenReturn(List.of(first));
+    assertThat(service.checkModuleReferences(task,product).items()).extracting(TechnicalDataPriceRequirement::materialNo)
+        .containsExactly("DRAW-P:R");
+    when(costingRows.currentDrawingPurchases("OA",1187L,"2026-09","210")).thenReturn(List.of(first,
+        new BomCostingRowMapper.DrawingPurchase(12L, "DRAW-P:R", "301", "千克")));
+    assertThat(service.checkModuleReferences(task,product).items()).isEmpty();
   }
 
   @Test void aSecondOccurrenceKeepsItsOwnUnitAndCatalogDemand() {
@@ -169,6 +195,103 @@ class TechnicalDataPriceRequirementsTest {
     assertThat(service.checkManufacturingReferences(task, product).items())
         .filteredOn(row -> "DRAW-F:TECH-123".equals(row.materialNo())).singleElement()
         .satisfies(row -> { assertThat(row.status()).isEqualTo("WAIT_FINANCE_SOURCE"); assertThat(row.requiresEntry()).isFalse(); assertThat(row.message()).contains("财务确认"); });
+  }
+
+  @Test void onlyActualPackageGapsCanBeFilledUsingOneReadWithoutAdoption() {
+    product.setOaFormItemId(42L);
+    var sessions = mock(QuotationPriceSessions.class);
+    var session = mock(QuotationPriceSession.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "sessions", sessions);
+    when(sessions.open(any())).thenAnswer(call -> {
+      var request = call.getArgument(0, QuotationPriceSessions.Request.class);
+      assertThat(request.scope().inspection()).isTrue();
+      assertThat(request.supplierReviews().oaFormItemId()).isEqualTo(42L);
+      var scope = new SupplierPriceScope("COMMERCIAL", "OA", 42L, "2026-09",
+          java.time.LocalDate.of(2026, 9, 1), "210", "RATIO", "SRM_PURCHASE");
+      request.supplierReviews().add(new SupplierPriceReview(
+          "RATIO", "fingerprint", scope, List.of(), "PENDING", null, null, "待选供"));
+      return session;
+    });
+    var pack = new Packaging(null, null, null, null, null, null, "UPLOAD", null, BigDecimal.TEN,
+        TechnicalDataPackageRules.QUANTITY_BASIS);
+    var rows = new ArrayList<QuoteTechPackageItem>();
+    for (var code : List.of("BOX", "RATIO", "APPROVAL", "FAILURE", "UNTOUCHED")) {
+      var row = new QuoteTechPackageItem();
+      row.setLineNo(rows.size() + 1);
+      row.setComponentMaterialNo(code);
+      row.setOriginalUnit("只");
+      row.setQuantity(new BigDecimal("2"));
+      rows.add(row);
+      var evidence = new PackageItemEvidence("MODEL_CODE", code, null, null, null, null, null, null, null, null);
+      when(content.packageEvidence(row)).thenReturn("UNTOUCHED".equals(code) ? evidence : evidence.withPrice(BigDecimal.ONE));
+    }
+    when(session.read(anyCollection())).thenAnswer(call -> {
+      List<QuotationPriceSession.Input> inputs = call.getArgument(0);
+      assertThat(inputs).extracting(QuotationPriceSession.Input::materialCode)
+          .containsExactly("BOX", "RATIO", "APPROVAL", "FAILURE");
+      assertThat(inputs).allSatisfy(input -> {
+        assertThat(input.purpose()).isEqualTo(QuotationPriceSession.Purpose.PACKAGE);
+        assertThat(input.basisQuantity()).isEqualByComparingTo("0.2");
+      });
+      return new QuotationPriceSession.Read(Map.of(), Map.of(
+          inputs.get(0), new Problem(Failure.MISSING, "缺价"),
+          inputs.get(1), new Problem(Failure.MISSING, "待选供"),
+          inputs.get(2), new Problem(Failure.WAITING, "审批中"),
+          inputs.get(3), new Problem(Failure.EVIDENCE_UNAVAILABLE, "查价失败")));
+    });
+    assertThat(service.validatePackagePrices(task, product, pack, rows))
+        .hasSize(3).satisfiesExactly(r -> assertThat(r).contains("RATIO", "待选供"),
+            r -> assertThat(r).contains("APPROVAL", "审批中"), r -> assertThat(r).contains("FAILURE", "查价失败"));
+    verify(session).read(anyCollection());
+  }
+
+  @Test void returnedPackagePriceReplacesOnlyItsOwnPriceRevisionWithoutRequiringAMaster() {
+    var price = module("PRICE");
+    price.setId(4L);
+    price.setModuleStatus("RETURNED");
+    price.setSourceReference("""
+        {"kind":"CURRENT_BOM_PRICE_DEMANDS","items":[
+          {"materialNo":"BOX","roles":["PACKAGE","SOURCE_REVISION"]}]}
+        """.strip());
+    product.setLatestSubmittedVersionId(3L);
+    when(tasks.findModules(2L)).thenReturn(List.of(module("PACKAGE"), price));
+    String key = new OaMessageCodec(new ObjectMapper()).canonicalHash(List.of("BOX", "210", "COMMERCIAL", "只", "CNY"));
+    when(content.prices(draft)).thenReturn(new Prices(List.of(new PriceItem(key, "BOX", "210", "只", "CNY",
+        "FIXED", BigDecimal.TEN, null, null, null, null, null, null))));
+    when(jdbc.queryForObject(anyString(), eq(Integer.class), eq("BOX"), anyString(), anyString(), eq(4L),
+        eq("210"), eq("COMMERCIAL"), eq("只"), eq("CNY"))).thenReturn(1);
+    var line = new QuoteTechPackageItem();
+    line.setComponentMaterialNo("BOX");
+    line.setOriginalUnit("只");
+    var evidence = new PackageItemEvidence("MODEL_CODE", "BOX", null, null, null, null, null, null, null, null);
+    when(repository.findPackageItems(3L)).thenReturn(List.of(line));
+    when(content.packageEvidence(line)).thenReturn(evidence.withPrice(BigDecimal.ONE));
+
+    for (var checked : List.of(service.check(task, product), service.checkComposedBom(task, product),
+        service.checkModuleReferences(task, product))) {
+      assertThat(checked.issues()).isEmpty();
+      assertThat(checked.items()).isEmpty();
+    }
+    assertThat(service.checkAfterBomFailure(task, product, "BOM待核实").issues()).containsExactly("BOM待核实");
+    verifyNoInteractions(materials, prices);
+
+    // 清空该项后原价格仍可办理。其他用途、另一单位不能被包装补价消掉。
+    when(content.packageEvidence(line)).thenReturn(evidence);
+    when(prices.calculateDrawingUnitPrice(eq("BOX"), eq("只"), isNull(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(MakePartMaterialPriceResolveResult.miss("BOX", "MISSING_PRICE", "缺价", null));
+    assertThat(service.check(task, product).items()).singleElement()
+        .satisfies(row -> assertThat(row.status()).isEqualTo("REVISION"));
+    when(content.packageEvidence(line)).thenReturn(evidence.withPrice(BigDecimal.ONE));
+    line.setOriginalUnit("张");
+    assertThat(service.check(task, product).items()).singleElement()
+        .satisfies(row -> assertThat(row.roles()).containsExactly("SOURCE_REVISION"));
+    line.setOriginalUnit("只");
+    when(tasks.findModules(2L)).thenReturn(List.of(module("PACKAGE"), price, module("SOLDER")));
+    when(content.solder(draft)).thenReturn(solder("BOX"));
+    assertThat(service.check(task, product).items()).singleElement().satisfies(row -> {
+      assertThat(row.requiresEntry()).isTrue();
+      assertThat(row.roles()).contains("SOLDER").doesNotContain("PACKAGE");
+    });
   }
 
   @Test void packageModelsWithoutMasterAreDistinctCodedPriceDemandsEvenWithTheSameSpecification() {

@@ -417,6 +417,7 @@ class OriginalPriceBatchPerformanceIntegrationTest extends OriginalPricingIntegr
       String[] headers = {"组织", "物料代码", "物料名称", "供应商名称", "供应商代码", "规格型号", "单位", "单价", "是否含税"};
       var header = main.createRow(0);
       for (int i = 0; i < headers.length; i++) header.createCell(i).setCellValue(headers[i]);
+      if (!range) header.createCell(9).setCellValue("来源");
       var source = book.createSheet(range ? "铜价矩阵" : "因素");
       if (range) {
         source.createRow(0).createCell(0).setCellValue("铜价区间原稿");
@@ -458,7 +459,10 @@ class OriginalPriceBatchPerformanceIntegrationTest extends OriginalPricingIntegr
             matrix.createCell(3 + c * 2).setCellValue(price);
             matrix.createCell(4 + c * 2).setCellValue(price * 1.13);
           }
-        } else row.createCell(7).setCellFormula("ROUND(因素!$E$2+5+" + (i % 7) + ",4)/1.13");
+        } else {
+          row.createCell(7).setCellFormula("ROUND(因素!$E$2+5+" + (i % 7) + ",4)/1.13");
+          row.createCell(9).setCellValue("批量联动价验收");
+        }
       }
       book.getCreationHelper().createFormulaEvaluator().evaluateAll();
       book.write(bytes);

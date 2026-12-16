@@ -41,8 +41,8 @@ public class QuoteItemOemStore {
 
   public QuoteItemOem forItem(Long itemId) {
     if (itemId == null) return QuoteItemOem.ORDINARY;
-    return jdbc.query("SELECT auxiliary_required FROM lp_quote_item_oem WHERE oa_form_item_id=?",
-        rows -> rows.next() ? new QuoteItemOem(true, rows.getBoolean(1)) : QuoteItemOem.ORDINARY, itemId);
+    return jdbc.query("SELECT auxiliary_required, tooling_overhaul_included FROM lp_quote_item_oem WHERE oa_form_item_id=?",
+        rows -> rows.next() ? new QuoteItemOem(true, rows.getBoolean(1), rows.getBoolean(2)) : QuoteItemOem.ORDINARY, itemId);
   }
 
   /** 费用跟随本次已生成的一件整机，不能只凭名称、报价产品类型或历史无 BOM 状态免计。 */
@@ -62,10 +62,10 @@ public class QuoteItemOemStore {
   }
 
   public Map<Long, QuoteItemOem> forForm(long formId) {
-    return jdbc.query("SELECT oa_form_item_id, auxiliary_required FROM lp_quote_item_oem WHERE oa_form_id=?",
+    return jdbc.query("SELECT oa_form_item_id, auxiliary_required, tooling_overhaul_included FROM lp_quote_item_oem WHERE oa_form_id=?",
         rows -> {
           var result = new HashMap<Long, QuoteItemOem>();
-          while (rows.next()) result.put(rows.getLong(1), new QuoteItemOem(true, rows.getBoolean(2)));
+          while (rows.next()) result.put(rows.getLong(1), new QuoteItemOem(true, rows.getBoolean(2), rows.getBoolean(3)));
           return result;
         }, formId);
   }
@@ -73,9 +73,10 @@ public class QuoteItemOemStore {
   public void save(long formId, long itemId, QuoteItemOem choice) {
     if (choice.enabled()) {
       jdbc.update("""
-          INSERT INTO lp_quote_item_oem (oa_form_item_id, oa_form_id, auxiliary_required)
-          VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE auxiliary_required=?
-          """, itemId, formId, choice.auxiliaryRequired(), choice.auxiliaryRequired());
+          INSERT INTO lp_quote_item_oem (oa_form_item_id, oa_form_id, auxiliary_required, tooling_overhaul_included)
+          VALUES (?, ?, ?, ?) AS incoming ON DUPLICATE KEY UPDATE
+              auxiliary_required=incoming.auxiliary_required, tooling_overhaul_included=incoming.tooling_overhaul_included
+          """, itemId, formId, choice.auxiliaryRequired(), choice.toolingOverhaulIncluded());
     } else {
       jdbc.update("DELETE FROM lp_quote_item_oem WHERE oa_form_id=? AND oa_form_item_id=?", formId, itemId);
     }

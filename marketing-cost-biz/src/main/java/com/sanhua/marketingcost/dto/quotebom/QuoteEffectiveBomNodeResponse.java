@@ -35,4 +35,8 @@ public record QuoteEffectiveBomNodeResponse(
     boolean multiPriceSource,
     java.util.List<String> availableMaterialShapes,
     long shapeSelectionVersion,
-    boolean sourceHasChildren) {}
+    boolean sourceHasChildren,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    DrawingUsage drawingUsage) {
+  public record DrawingUsage(BigDecimal count, BigDecimal perPiece, String unit) {}
+}

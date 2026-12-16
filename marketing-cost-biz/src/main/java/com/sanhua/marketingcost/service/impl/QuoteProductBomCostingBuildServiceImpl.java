@@ -309,7 +309,8 @@ public class QuoteProductBomCostingBuildServiceImpl
             row.getMaterialCode(), row.getMaterialSpec()) != null)) {
       var organization = firstText(record.getMaterialOrganizationCode(),
           materialOrganizationForPriceOrg(record.getPriceOrgCode(), record.getQuoteProductCode()));
-      for (var row : drawingPreparation.resolvePurchaseMaterials(sourceRows, organization)) {
+      for (var row : drawingPreparation.projectCostingRows(sourceRows, organization,
+          com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingDate())) {
         projectedPurchases.put(row.getPath(), row);
       }
     }

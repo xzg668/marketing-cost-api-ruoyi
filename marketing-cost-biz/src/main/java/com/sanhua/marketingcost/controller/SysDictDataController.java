@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.controller;
 import cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.sanhua.marketingcost.integration.oa.directory.OaPersonScopeRepository;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.sanhua.marketingcost.annotation.OperationLog;
 import com.sanhua.marketingcost.annotation.OperationType;
@@ -48,6 +49,7 @@ public class SysDictDataController {
     @GetMapping("/type/{dictType}")
     public CommonResult<List<DictDataSimpleVO>> listByType(@PathVariable("dictType") String dictType) {
         LambdaQueryWrapper<SysDictData> wrapper = new LambdaQueryWrapper<SysDictData>()
+                .ne(SysDictData::getDictType, OaPersonScopeRepository.DICT_TYPE)
                 .eq(SysDictData::getDictType, dictType)
                 .eq(SysDictData::getStatus, STATUS_NORMAL)
                 .orderByAsc(SysDictData::getDictSort);
@@ -94,6 +96,9 @@ public class SysDictDataController {
     // 字典数据新增
     @OperationLog(module = "字典数据管理", operationType = OperationType.INSERT, recordDiff = true)
     public CommonResult<Void> create(@Valid @RequestBody SysDictDataRequest req) {
+        if (OaPersonScopeRepository.isScopeType(req.getDictType())) {
+            return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), "请在 OA 人员同步范围配置中维护部门");
+        }
         SysDictData entity = toEntity(req);
         sysDictDataService.create(entity);
         return CommonResult.success(null);
@@ -112,6 +117,9 @@ public class SysDictDataController {
         SysDictData existing = sysDictDataService.getById(id);
         if (existing == null) {
             return CommonResult.error(GlobalErrorCodeConstants.NOT_FOUND.getCode(), "字典数据不存在");
+        }
+        if (OaPersonScopeRepository.isScopeType(req.getDictType())) {
+            return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), "请在 OA 人员同步范围配置中维护部门");
         }
         SysDictData entity = toEntity(req);
         entity.setDictCode(id);

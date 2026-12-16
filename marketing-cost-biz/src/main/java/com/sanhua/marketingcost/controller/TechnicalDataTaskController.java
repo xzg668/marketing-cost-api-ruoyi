@@ -11,16 +11,22 @@ import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActorProvider
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskApplicationService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskException;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataWorkflowService;
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.util.UriComponentsBuilder;
 
 @RestController
 @RequestMapping("/api/v2/technical-data")
@@ -104,10 +110,36 @@ public class TechnicalDataTaskController {
       @RequestParam(required = false) String accountingMonth,
       @RequestParam(required = false) String keyword,
       @RequestParam(required = false) String oaNo,
-      @RequestParam(required = false) Long oaFormItemId) {
-    return execute(() -> oaFormItemId==null
-        ? applicationService.workbench(current,size,taskStatus,accountingMonth,keyword,oaNo,actorProvider.current())
-        : applicationService.workbench(current,size,taskStatus,accountingMonth,keyword,oaNo,oaFormItemId,actorProvider.current()));
+      @RequestParam(required = false) Long oaFormItemId,
+      @RequestParam(defaultValue = "false") boolean fromCosting,
+      @RequestHeader(value = HttpHeaders.REFERER, required = false) String referer) {
+    return execute(() -> {
+      var actor = actorProvider.current();
+      if (oaFormItemId == null) {
+        return applicationService.workbench(current, size, taskStatus, accountingMonth, keyword, oaNo, actor);
+      }
+      if (actor.canViewSupplementOverview()
+          && (fromCosting || legacyCostingEntry(referer, oaNo, accountingMonth, oaFormItemId))) {
+        return applicationService.workbenchFromCosting(
+            current, size, taskStatus, accountingMonth, keyword, oaNo, oaFormItemId, actor);
+      }
+      return applicationService.workbench(current, size, taskStatus, accountingMonth, keyword, oaNo, oaFormItemId, actor);
+    });
+  }
+
+  // 发布前已打开的页面仍会传产品过滤条件。仅识别旧页头的三个参数，来源地址不作为授权依据。
+  private static boolean legacyCostingEntry(String referer, String oaNo, String month, long itemId) {
+    if (referer == null || oaNo == null || month == null || itemId <= 0) return false;
+    try {
+      var uri = URI.create(referer);
+      if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())) return false;
+      return uri.getHost() != null && "/collaboration/tasks".equals(uri.getRawPath())
+          && UriComponentsBuilder.fromUri(uri).build(true).getQueryParams().equals(Map.of(
+              "oaNo", List.of(oaNo), "accountingMonth", List.of(month),
+              "oaFormItemId", List.of(Long.toString(itemId))));
+    } catch (IllegalArgumentException invalidAddress) {
+      return false;
+    }
   }
 
   @PreAuthorize(READ_PERMISSION)

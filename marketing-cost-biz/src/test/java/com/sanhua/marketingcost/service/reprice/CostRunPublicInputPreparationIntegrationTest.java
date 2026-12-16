@@ -451,6 +451,99 @@ class CostRunPublicInputPreparationIntegrationTest {
     }
   }
 
+  @Test void selectedOemUsesStandardWithBareOemAttributeForSingleAndPreparedCosts() {
+    var f = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    String bare = f.product() + "-BARE";
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL, bare_code=? WHERE material_code=?", bare, f.product());
+    insert("lp_product_property", Map.of("property_year", year, "business_unit_type", "COMMERCIAL",
+        "product_code", bare, "product_attr", "OEM"));
+    jdbc.update("DELETE FROM lp_product_property_rule WHERE property_year=? AND product_attr='OEM' AND business_unit_type='COMMERCIAL'", year);
+    insert("lp_product_property_rule", Map.of("property_year", year, "product_attr", "OEM",
+        "business_unit_type", "COMMERCIAL", "uplift_rate", "0.06"));
+    insert("lp_quality_loss_rate", Map.of("rate_year", year, "bare_product_code", bare,
+        "business_unit_type", "COMMERCIAL", "loss_rate", "0.01"));
+    jdbc.update("UPDATE lp_three_expense_rate SET oem_expense_rate=0.12 WHERE applicant_department=?",
+        f.product() + "0-直销");
+    var selections = mock(QuoteItemOemStore.class);
+    when(selections.forItem(1000L)).thenReturn(new QuoteItemOem(true, false));
+    when(selections.forItem(1001L)).thenReturn(QuoteItemOem.ORDINARY);
+    org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", selections);
+    try {
+      var requests = requests(f, 2);
+      var single = requests.stream().map(r -> adjustment(r.context())).toList();
+      assertThat(single.getFirst().getRate()).isEqualByComparingTo("1");
+      assertThat(single.getFirst().getRemark()).contains("属性=标准品", "OEM");
+      assertThat(single.getLast().getRate()).isEqualByComparingTo("1.06");
+      assertThat(single.getLast().getRemark()).contains("属性=OEM");
+      var prepared = preparation.prepare(requests);
+      for (int i = 0; i < requests.size(); i++) {
+        var context = requests.get(i).context();
+        context.setPreparedInputs(prepared.get(i));
+        assertThat(adjustment(context)).usingRecursiveComparison().isEqualTo(single.get(i));
+      }
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", null);
+    }
+  }
+
+  @Test void oemRepairOptOutIsPerLineInBothSingleAndPreparedCostsAndNeedsNoRepairRates() {
+    var fixture = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    var choices = mock(QuoteItemOemStore.class);
+    when(choices.forItem(1000L)).thenReturn(new QuoteItemOem(true, false, false));
+    when(choices.forItem(1001L)).thenReturn(new QuoteItemOem(true, false));
+    when(choices.forItem(1002L)).thenReturn(QuoteItemOem.ORDINARY);
+    org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", choices);
+    try {
+      for (int index = 0; index < 2; index++) {
+        jdbc.update("UPDATE lp_three_expense_rate SET oem_expense_rate=0.12 WHERE applicant_department=?",
+            fixture.product() + index + "-直销");
+      }
+      var requests = requests(fixture, 3);
+      var single = requests.stream().map(r -> calculate(r.context())).toList();
+      var prepared = preparation.prepare(requests);
+      for (int i = 0; i < requests.size(); i++) {
+        var context = requests.get(i).context();
+        context.setPreparedInputs(prepared.get(i));
+        var rows = calculate(context);
+        assertThat(rows).usingRecursiveComparison().isEqualTo(single.get(i));
+        assertThat(amount(rows, "WATER_POWER")).isPositive().isEqualByComparingTo(amount(single.getFirst(), "WATER_POWER"));
+        for (String code : List.of("OVERHAUL", "TOOLING_REPAIR")) {
+          var item = rows.stream().filter(r -> code.equals(r.getCostCode())).findFirst().orElseThrow();
+          if (i == 0) {
+            assertThat(item.getAmount()).isZero();
+            assertThat(item.getBaseAmount()).isZero();
+            assertThat(item.getRate()).isZero();
+            assertThat(item.getSourceTable()).isEqualTo("lp_quote_item_oem");
+            assertThat(item.getSourceId()).isEqualTo(1000L);
+            assertThat(item.getComposition().formula()).contains("不含工装大修费");
+            assertThat(item.getComposition().sources()).isEmpty();
+          } else {
+            assertThat(item.getAmount()).isPositive();
+          }
+        }
+      }
+      var included = single.get(1);
+      assertThat(amount(included, "MATERIAL").subtract(amount(single.getFirst(), "MATERIAL")))
+          .isEqualByComparingTo(amount(included, "OVERHAUL").add(amount(included, "TOOLING_REPAIR")));
+      assertThat(amount(included, "LOSS")).isGreaterThan(amount(single.getFirst(), "LOSS"));
+      assertThat(amount(included, "SALES_EXP")).isGreaterThan(amount(single.getFirst(), "SALES_EXP"));
+
+      jdbc.update("""
+          DELETE FROM lp_department_fund_rate WHERE business_division=? AND expense_subject IN ('大修费用','工装零星费用')
+          """, fixture.division());
+      var one = requests(fixture, 1);
+      var context = one.getFirst().context();
+      var noRepairRates = preparation.prepare(one).getFirst();
+      assertThat(noRepairRates.resolvedFacts().get("fees").toString()).doesNotContain("大修费用", "工装零星费用");
+      context.setPreparedInputs(noRepairRates);
+      assertThat(calculate(context)).usingRecursiveComparison().isEqualTo(single.getFirst());
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", null);
+    }
+  }
+
   @Test void oemTakesTheSelectedDepartmentsColumnInSingleAndPreparedCalculations() {
     var f = fixture();
     var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;

@@ -2,19 +2,21 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.entity.QuoteTechSalaryItem;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-/** 工资补录的金额及来源校验，包括参考成品或上传人确认的零辅助工资。 */
+/** 核对两条工资各自的来源，区分手填零元、明确无辅助工资和参考成品缺辅助工资。 */
 public final class TechnicalDataSalaryRules {
   private TechnicalDataSalaryRules() {}
 
   public static List<String> validate(List<QuoteTechSalaryItem> rows, TechnicalDataVersionContentCodec codec) {
     var issues = new ArrayList<String>();
     var types = new HashSet<String>();
+    BigDecimal total = BigDecimal.ZERO;
     String reference = null;
     var direct = rows.stream().filter(row -> "DIRECT".equals(row.getLaborType()))
         .findFirst().map(codec::salaryEvidence).orElse(null);
@@ -23,6 +25,7 @@ public final class TechnicalDataSalaryRules {
         issues.add("工资人工类型无效或重复");
       }
       if (row.getAmount() == null || row.getAmount().signum() < 0) issues.add("工资金额不能为空或小于零");
+      else total = total.add(row.getAmount());
       var evidence = codec.salaryEvidence(row);
       if (evidence == null || !Objects.equals(evidence.laborType(), row.getLaborType())
           || evidence.sourceAmount() == null || row.getAmount() == null
@@ -31,8 +34,9 @@ public final class TechnicalDataSalaryRules {
         continue;
       }
       if (evidence.manual()!=null) {
-        if (!"DIRECT".equals(row.getLaborType()) || evidence.reference()!=null || evidence.upload()!=null
+        if (evidence.reference()!=null || evidence.upload()!=null || evidence.noIndirectSalary()!=null
             || evidence.directAdjustment()!=null || !TechnicalDataSalaryContent.MANUAL_SOURCE.equals(row.getSourceReferenceId())
+            || !"1".equals(row.getSourceReferenceVersion())
             || !evidence.manual().note().equals(row.getRemark())) issues.add("手填工资的金额或说明不完整");
         continue;
       }
@@ -70,6 +74,7 @@ public final class TechnicalDataSalaryRules {
       reference = evidence.reference().fingerprint();
     }
     if (!types.equals(Set.of("DIRECT", "INDIRECT"))) issues.add("工资必须同时取得直接人工和辅助人员两项");
+    if (total.compareTo(BigDecimal.TEN.pow(12)) >= 0) issues.add("工资合计超出范围，整数部分最多 12 位");
     return issues.stream().distinct().toList();
   }
 }

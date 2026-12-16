@@ -116,6 +116,7 @@ class FinanceEffectivePriceIntegrationTest {
         List.of(
             "lp_finance_effective_price",
             "lp_price_linked_item",
+            "lp_price_range_item",
             "lp_price_range_factor_rule",
             "lp_factor_row_ref",
             "lp_factor_monthly_price",
@@ -227,6 +228,12 @@ class FinanceEffectivePriceIntegrationTest {
     assertThat(results.selectCount(null)).isOne();
   }
 
+  private long linkedCalculationCount() {
+    return mockingDetails(calculator).getInvocations().stream()
+        .filter(call -> call.getMethod().getName().equals("calculate")
+            && call.getMethod().getParameterCount() == 3).count();
+  }
+
   @Test
   @Tag("slow")
   void measureBatchGenerationAndReadReuse() throws Exception {
@@ -260,8 +267,8 @@ class FinanceEffectivePriceIntegrationTest {
               () -> {
                 assertThat(generate().generated()).isEqualTo(count);
               });
-          assertThat(org.mockito.Mockito.mockingDetails(calculator).getInvocations())
-              .hasSize(count);
+          // 两参数入口会调用三参数实现，每条公式只执行一次。
+          assertThat(linkedCalculationCount()).isEqualTo(count);
           measure(
               measurements,
               "idempotentGeneration",
@@ -410,8 +417,7 @@ class FinanceEffectivePriceIntegrationTest {
             "sqlWrites",
             SQL_METER.writes,
             "calculations",
-            mockingDetails(calculator).getInvocations().size()
-                + mockingDetails(rangeCalculator).getInvocations().size()));
+            linkedCalculationCount() + mockingDetails(rangeCalculator).getInvocations().size()));
   }
 
   @org.apache.ibatis.plugin.Intercepts({
@@ -491,6 +497,13 @@ class FinanceEffectivePriceIntegrationTest {
       throws Exception {
     var original = linked("MAT", "A", "2026-10", "[cu]*0.1+1");
     var range = range("RANGE", "2026-10", "12");
+    // 列表和详情只展示仍在使用的区间明细，测试保留原稿实际命中的区间 D2。
+    jdbc.update("""
+        INSERT INTO lp_price_range_item
+          (business_unit_type,org_code,material_code,range_basis,factor_rule_id,range_low,range_high,
+           source_sheet_name,source_cell_ref,created_at,updated_at)
+        VALUES ('COMMERCIAL','210','RANGE','FACTOR',?,80000,100000,'区间','D2',NOW(),NOW())
+        """, range.getId());
     var views =
         new OriginalPriceTrialService(
             linked,
@@ -1018,12 +1031,12 @@ class FinanceEffectivePriceIntegrationTest {
             runtime.previewSaved(original, "2026-10", null, null, linkedPrice, saved).getResult())
         .isEqualByComparingTo(expected);
     verifyNoInteractions(calculator, rangeCalculator);
-    assertThat(
-            runtime
-                .previewSaved(
-                    original, "2026-10", new BigDecimal("100000"), null, linkedPrice, saved)
-                .getResult())
-        .isEqualByComparingTo(expected.add(BigDecimal.ONE));
+    // 客户铜价切到 10 万档后，未指定的锌价也要取同档数据。
+    var copper = new BigDecimal("100000");
+    var customer = basis.withCustomerCopperPerTon(copper);
+    var customerZinc = customer.requiredPrice("AVG|1#ZN", FactorPriceUnit.CNY_KG, true);
+    assertThat(runtime.previewSaved(original, "2026-10", copper, null, linkedPrice, saved).getResult())
+        .isEqualByComparingTo(new BigDecimal("10").add(customerZinc));
     verify(calculator, times(1)).calculate(any(), any());
   }
 
@@ -1198,13 +1211,14 @@ class FinanceEffectivePriceIntegrationTest {
       }
       var main = book.createSheet("ImportData");
       var h = main.createRow(0);
-      String[] headers = {"组织", "物料代码", "供应商名称", "供应商代码", "规格型号", "单位", "单价", "是否含税"};
+      String[] headers = {"组织", "物料代码", "供应商名称", "供应商代码", "规格型号", "单位", "单价", "是否含税", "来源"};
       for (int i = 0; i < headers.length; i++) h.createCell(i).setCellValue(headers[i]);
       var row = main.createRow(1);
       String[] values = {"210", "M1", "供应商", "S1", "SPEC", "只"};
       for (int i = 0; i < values.length; i++) row.createCell(i).setCellValue(values[i]);
       row.createCell(6).setCellFormula("因素!E2*0.1+因素!E3");
       row.createCell(7).setCellValue(false);
+      row.createCell(8).setCellValue("新品报价");
       book.getCreationHelper().createFormulaEvaluator().evaluateAll();
       book.write(out);
       return out.toByteArray();

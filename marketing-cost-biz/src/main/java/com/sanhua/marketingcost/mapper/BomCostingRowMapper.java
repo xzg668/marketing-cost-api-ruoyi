@@ -16,6 +16,24 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface BomCostingRowMapper extends BaseMapper<BomCostingRow> {
+  record DrawingPurchase(Long sourceNodeId, String declaredCode, String materialCode, String unit) {}
+
+  /** 检查当前计价批次的每个图库采购位置，不能因一处还原就忽略同图号的其他用料。 */
+  @Select("""
+      SELECT CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(TRIM(TRAILING '/' FROM h.path),'/',-1),'ED:',-1)
+                  AS UNSIGNED) AS sourceNodeId, h.material_code AS declaredCode, b.material_code AS materialCode, b.unit AS unit
+      FROM lp_quote_costing_workspace w
+      JOIN lp_bom_costing_row b ON b.oa_form_item_id=w.oa_form_item_id
+        AND BINARY b.build_batch_id=BINARY w.current_bom_build_batch_id
+      JOIN lp_bom_costing_row_source_ref r ON r.costing_row_id=b.id
+      JOIN lp_bom_raw_hierarchy h ON h.id=r.source_raw_hierarchy_id
+      WHERE w.oa_form_item_id=#{itemId} AND w.period_month=#{month}
+        AND b.oa_no=#{oaNo} AND b.period_month=#{month} AND b.price_org_code=#{org}
+        AND h.source_line_key LIKE 'E_DRAWING|%' AND h.path REGEXP '/ED:[0-9]+/$' AND h.material_code LIKE 'DRAW-P%'
+        AND b.is_costing_row=1
+      """)
+  List<DrawingPurchase> currentDrawingPurchases(@Param("oaNo") String oaNo, @Param("itemId") Long itemId,
+      @Param("month") String month, @Param("org") String org);
 
   /**
    * 批量 upsert 拍平后的结算行。

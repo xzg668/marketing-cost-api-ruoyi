@@ -308,6 +308,12 @@ public final class PriceLinkedType2ImportPreviewResponse {
 
   public static final class RowPreview {
 
+    private String sourceName;
+
+    public String getSourceName() { return sourceName; }
+
+    public void setSourceName(String sourceName) { this.sourceName = sourceName; }
+
     private String quoteWeightBasis;
 
     public String getQuoteWeightBasis() { return quoteWeightBasis; }

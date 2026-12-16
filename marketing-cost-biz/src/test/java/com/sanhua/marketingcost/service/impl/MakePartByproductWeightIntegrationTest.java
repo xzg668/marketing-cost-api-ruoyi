@@ -181,7 +181,7 @@ class MakePartByproductWeightIntegrationTest extends OriginalPricingIntegrationT
   void uniqueManufacturingByproductSuppliesWeightIndependentlyOfCmsPriceCode(
       String process, String unit, String output, boolean parentWeightMissing) {
     String key = fixture();
-    jdbc.update("UPDATE lp_material_scrap_ref SET scrap_code=? WHERE material_code=?", key + "-CMS", key + "-C");
+    jdbc.update("UPDATE lp_material_scrap_effective_ref SET scrap_code=? WHERE material_code=?", key + "-CMS", key + "-C");
     if (parentWeightMissing)
       jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight='' WHERE material_code=?", key);
     byproduct(key, "210", "F007", "主制造", "已核准", "2026-08-05", "9999-12-31", output, unit);
@@ -202,7 +202,7 @@ class MakePartByproductWeightIntegrationTest extends OriginalPricingIntegrationT
     var matched = resolve(key, "原材料加工", true);
     assertThat(matched.getNetWeightG()).isEqualByComparingTo("19.699");
     assertThat(matched.getRemark()).contains("byproduct_selection=CMS_MATCH");
-    jdbc.update("UPDATE lp_material_scrap_ref SET scrap_code=? WHERE material_code=?", key + "-MISSING", key + "-C");
+    jdbc.update("UPDATE lp_material_scrap_effective_ref SET scrap_code=? WHERE material_code=?", key + "-MISSING", key + "-C");
     var missing = resolve(key, "原材料加工", true);
     assertThat(missing.getStatus()).isEqualTo("MISSING_WEIGHT");
     assertThat(missing.getNetWeightG()).isNull();
@@ -212,7 +212,7 @@ class MakePartByproductWeightIntegrationTest extends OriginalPricingIntegrationT
     String key = "BPW-" + UUID.randomUUID().toString().substring(0, 12);
     for (String code : List.of(key, key + "-C"))
       jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,organization_code,import_batch_id,active_flag,global_seg_3_theoretical_net_weight) VALUES(?,?,'COMMERCIAL',?,1,?)", code, code, key, code.equals(key) ? "20.016" : "22.20653");
-    jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,?,'KG',1,'COMMERCIAL')", key + "-C", key + "-S");
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(origin,effective_month,material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES('CMS','2026-11',?,?,'KG',1,'COMMERCIAL')", key + "-C", key + "-S");
     return key;
   }
 

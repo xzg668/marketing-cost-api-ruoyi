@@ -42,26 +42,55 @@ public class OaPersonDirectoryRepository {
     if (snapshot == null || snapshot.people() == null || snapshot.people().isEmpty()) {
       throw new OaPersonDirectoryException("OA 人员目录快照为空，拒绝覆盖上次数据");
     }
+    return write(snapshot, false);
+  }
+
+  /** 手工扩范围仅更新新范围命中的工号，不执行旧批次清退。 */
+  @Transactional
+  public SyncResult append(OaDirectorySnapshot snapshot) {
+    if (snapshot.employeeCount() == 0) throw new OaPersonDirectoryException("OA 人员清单为空，未保存范围");
+    return write(snapshot, true);
+  }
+
+  private SyncResult write(OaDirectorySnapshot snapshot, boolean append) {
     String batchId = UUID.randomUUID().toString();
     LocalDateTime now = LocalDateTime.now();
     long collaboratorRoleId = collaboratorRoleId();
     int selectable = 0;
-    for (OaDirectoryPerson person : snapshot.people()) {
+    for (OaDirectoryPerson incoming : snapshot.people()) {
+      var person = append ? withExistingDepartments(incoming) : incoming;
       validatePerson(person);
       UserLink link = resolveSystemUser(person, collaboratorRoleId, now);
       boolean canSelect = "normal".equalsIgnoreCase(person.employmentStatus()) && link.active();
       upsert(person, link.userId(), canSelect, batchId, now);
-      if (canSelect) {
-        selectable++;
-      }
+      if (canSelect) selectable++;
     }
-    jdbc.update("""
-        UPDATE lp_oa_person_directory
-           SET active_flag=0,selectable_flag=0,updated_at=?
-         WHERE source_system=? AND environment=? AND sync_batch_id<>? AND active_flag=1
-        """, Timestamp.valueOf(now), properties.getSourceSystem(), properties.getEnvironment(), batchId);
-    disableStaleManagedUsers(now);
+    if (!append) {
+      jdbc.update("""
+          UPDATE lp_oa_person_directory
+             SET active_flag=0,selectable_flag=0,updated_at=?
+           WHERE source_system=? AND environment=? AND sync_batch_id<>? AND active_flag=1
+          """, Timestamp.valueOf(now), properties.getSourceSystem(), properties.getEnvironment(), batchId);
+      disableStaleManagedUsers(now);
+    }
     return new SyncResult(batchId, snapshot.people().size(), selectable, snapshot.missingDepartments());
+  }
+
+  private OaDirectoryPerson withExistingDepartments(OaDirectoryPerson incoming) {
+    var rows = jdbc.query("""
+        SELECT target_department_paths,actual_department_paths,oa_department_ids,target_department_ids,match_types
+          FROM lp_oa_person_directory
+         WHERE source_system=? AND environment=? AND employee_no=? AND active_flag=1
+         FOR UPDATE
+        """, (r, index) -> incoming.withPreviousDepartments(
+            parts(r.getString(1)), parts(r.getString(2)), parts(r.getString(3)),
+            parts(r.getString(4)), parts(r.getString(5))),
+        properties.getSourceSystem(), properties.getEnvironment(), incoming.employeeNo());
+    return rows.isEmpty() ? incoming : rows.getFirst();
+  }
+
+  private static List<String> parts(String value) {
+    return StringUtils.hasText(value) ? List.of(value.split(JOINER)) : List.of();
   }
 
   // 即使仍有旧的人员目录映射，报价岗位也不能成为技术办理人。
@@ -73,6 +102,10 @@ public class OaPersonDirectoryRepository {
       """;
 
   public List<OaPersonDirectoryOption> search(String keyword, int requestedLimit) {
+    return search(keyword, requestedLimit, 0);
+  }
+
+  public List<OaPersonDirectoryOption> search(String keyword, int requestedLimit, int offset) {
     int limit = Math.max(1, Math.min(requestedLimit, 100));
     String normalized = keyword == null ? "" : keyword.trim();
     List<Object> parameters = new ArrayList<>();
@@ -93,23 +126,25 @@ public class OaPersonDirectoryRepository {
       }
     }
     parameters.add(limit);
+    parameters.add(Math.max(0, offset));
     return jdbc.query("""
         SELECT d.system_user_id,d.employee_no,d.person_name,d.position_name,
-               d.actual_department_paths,d.target_department_paths
+               d.actual_department_paths,d.target_department_paths,d.oa_department_ids
           FROM lp_oa_person_directory d
           JOIN sys_user u ON u.user_id=d.system_user_id AND u.status='0' AND u.del_flag='0'
          WHERE d.source_system=? AND d.environment=?
            AND d.active_flag=1 AND d.selectable_flag=1
         """ + EXCLUDE_QUOTATION_ROLES + keywordClause + """
          ORDER BY d.target_department_paths,d.person_name,d.employee_no
-         LIMIT ?
+         LIMIT ? OFFSET ?
         """, (row, rowNum) -> new OaPersonDirectoryOption(
             row.getLong("system_user_id"),
             row.getString("employee_no"),
             row.getString("person_name"),
             row.getString("position_name"),
             row.getString("actual_department_paths"),
-            row.getString("target_department_paths")), parameters.toArray());
+            row.getString("target_department_paths"),
+            parts(row.getString("oa_department_ids"))), parameters.toArray());
   }
 
   public OaPersonDirectoryIdentity findActiveBySystemUserId(long userId) {

@@ -158,7 +158,9 @@ public class CostAmountCompositionService {
           .subtract(decimal(evidence.excludedAmount())).setScale(6,RoundingMode.HALF_UP);
     }
     String calculation="";
-    if (Set.of("OTHER_EXP_PACKAGE","BOM_BUCKET_PACKAGE").contains(code)) {
+    if (QuoteItemOem.isSavedExclusion(code, evidence.rows().isEmpty() ? null : evidence.rows().getFirst().get("sourceTable"))) {
+      calculation = QuoteItemOem.EXCLUSION_NOTE;
+    } else if (Set.of("OTHER_EXP_PACKAGE","BOM_BUCKET_PACKAGE").contains(code)) {
       calculation=String.join("；",evidence.rows().stream()
           .filter(row->Set.of("PACKAGE_PARENT","PACKAGE_TOTAL").contains(row.getOrDefault("kind","")))
           .map(row->row.get("calculation")).filter(Objects::nonNull).toList());

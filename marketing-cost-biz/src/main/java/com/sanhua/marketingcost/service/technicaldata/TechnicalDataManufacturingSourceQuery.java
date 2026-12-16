@@ -14,6 +14,7 @@ import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceNodeRepository;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingBomScope;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingPurchaseUsage;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.U9Node;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkContext;
 import java.math.BigDecimal;
@@ -68,7 +69,13 @@ public class TechnicalDataManufacturingSourceQuery {
   }
 
   public record Assessment(Long sourceVersionId, String accountingMonth, String fingerprint,
-      List<Node> nodes, String unavailableReason) {
+      List<Node> nodes, String unavailableReason,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+      Map<Long, DrawingPurchaseUsage.Basis> purchaseUsage) {
+    public Assessment(Long sourceVersionId, String accountingMonth, String fingerprint,
+        List<Node> nodes, String unavailableReason) {
+      this(sourceVersionId, accountingMonth, fingerprint, nodes, unavailableReason, Map.of());
+    }
     public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW || node.state() == State.SUPPLY_NEEDED || node.state() == State.RECIPE_NEEDED); }
     public boolean hasUnresolved() {
       return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.SUPPLY_NEEDED || node.state() == State.RECIPE_NEEDED || node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
@@ -142,7 +149,11 @@ public class TechnicalDataManufacturingSourceQuery {
     if (rows.isEmpty()) return assessment(context, List.of(), "当前图库来源版本没有明细，请重新检查");
     try {
       var adopted = adoptedBom.read(context, version, rows, draft);
-      if (adopted != null) return assessment(context, withRecipes(context, adopted, rows), null);
+      if (adopted != null) {
+        var current = assessment(context, withRecipes(context, adopted, rows), null);
+        return new Assessment(current.sourceVersionId(), current.accountingMonth(), current.fingerprint(),
+            current.nodes(), current.unavailableReason(), scope.adoptedPurchases(context, rows));
+      }
       if (!context.published() && "DRAFT".equals(version.getVersionStatus())) {
         rows = ElectronicDrawingMaterialMatcher.project(
             rows, matcher.changedAutomaticMatches(context.materialOrgCode(), rows));
@@ -182,7 +193,10 @@ public class TechnicalDataManufacturingSourceQuery {
             effectiveShapes.get(source.getId()),
             source.getResolvedMaterialCode() != null && branch.material() != null ? branch.material().shapeAttr() : null));
       }
-      return assessment(context, withRecipes(context, result, rows), null);
+      var current = assessment(context, withRecipes(context, result, rows), null);
+      // 发料依据取当前 U9，不写回已冻结的图库来源指纹。
+      return new Assessment(current.sourceVersionId(), current.accountingMonth(), current.fingerprint(),
+          current.nodes(), current.unavailableReason(), plan.purchaseUsage());
     } catch (IllegalArgumentException | IllegalStateException exception) {
       return assessment(context, List.of(), exception.getMessage());
     }

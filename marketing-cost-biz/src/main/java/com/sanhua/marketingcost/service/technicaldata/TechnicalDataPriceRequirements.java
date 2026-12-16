@@ -11,11 +11,13 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceRequirement;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceRequirementsResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.DrawingSupply;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Packaging;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.enums.QuotePriceScenarioType;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.ElectronicDrawingSourceNodeMapper;
+import com.sanhua.marketingcost.mapper.BomCostingRowMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService;
 import com.sanhua.marketingcost.service.PackageMaterialMasterQuery;
@@ -47,6 +49,7 @@ public class TechnicalDataPriceRequirements {
   private final ElectronicDrawingSourceNodeMapper drawingNodes;
   @org.springframework.beans.factory.annotation.Autowired
   private TechnicalDataSpecificationPrices specificationPrices;
+  private final BomCostingRowMapper costingRows;
   @org.springframework.beans.factory.annotation.Autowired
   private OemCompressorPricing compressors;
   @org.springframework.beans.factory.annotation.Autowired
@@ -57,7 +60,8 @@ public class TechnicalDataPriceRequirements {
   public TechnicalDataPriceRequirements(PricePrepareService preparation, MakePartMaterialPriceResolveService prices,
       MaterialMasterRawMapper materials, QuoteTechnicalDataRepository versions, TechnicalDataTaskRepository tasks,
       TechnicalDataVersionContentCodec content, OaMessageCodec json, JdbcTemplate jdbc, TechnicalDataPriceOwnership ownership,
-      ElectronicDrawingSourceNodeMapper drawingNodes) {
+      ElectronicDrawingSourceNodeMapper drawingNodes, BomCostingRowMapper costingRows) {
+    this.costingRows = costingRows;
     this.preparation = preparation; this.prices = prices; this.materials = materials; this.versions = versions;
     this.tasks = tasks; this.content = content; this.json = json; this.jdbc = jdbc;
     this.ownership = ownership;
@@ -199,6 +203,46 @@ public class TechnicalDataPriceRequirements {
     return resolve(task, product, demands, new ArrayList<>(), Set.of(), List.of());
   }
 
+  /** 按实际包装用量批量复查手填行。查价只读，不能用手填单价替代系统价或绕过待选供。 */
+  List<String> validatePackagePrices(QuoteTechTask task, QuoteTechProduct product, Packaging packaging,
+      List<QuoteTechPackageItem> items) {
+    if (!"UPLOAD".equals(packaging.entryMode())) return List.of();
+    var entered = items.stream().filter(line -> {
+      var evidence = content.packageEvidence(line);
+      return evidence != null && evidence.confirmedUnitPrice() != null;
+    }).toList();
+    if (entered.isEmpty()) return List.of();
+
+    String org = task.getApplicableOrgCode();
+    var scenario = PricePrepareScenarioContext.oaLocked(product.getOaFormItemId(), org);
+    scenario.monthlyPrices().enableInspection();
+    var session = sessions.open(new QuotationPriceSessions.Request(task.getOaNo(), task.getBusinessUnitType(), null,
+        product.getAccountingMonth(), LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),
+        scenario.supplierReviews(), scenario.monthlyPrices()));
+    var inputs = entered.stream().map(line -> new QuotationPriceSession.Input(line.getComponentMaterialNo(), org,
+        line.getOriginalUnit(), line.getComponentSpec(), null, null, session.conditions(org),
+        TechnicalDataPackageRules.perProduct(packaging, line), QuotationPriceSession.Purpose.PACKAGE)).toList();
+    var read = session.read(inputs);
+    var issues = new ArrayList<String>();
+    for (int i = 0; i < inputs.size(); i++) {
+      var input = inputs.get(i);
+      String label = "第 " + entered.get(i).getLineNo() + " 行 " + input.materialCode();
+      if (read.values().containsKey(input)) {
+        issues.add(label + " 已有系统价，不能手填。请刷新包装后保存");
+        continue;
+      }
+      var problem = read.problems().get(input);
+      if (pendingSupplierChoice(scenario, task, product, input.materialCode())) {
+        issues.add(label + " 待选供，不能手填单价");
+        continue;
+      }
+      if (problem.reason() == Failure.MISSING || problem.reason() == Failure.WAITING
+          && otherProductOwnsPrice(product.getId(), task.getBusinessUnitType(), input)) continue;
+      issues.add(label + " 尚未确认缺价，不能手填。" + problem.message());
+    }
+    return List.copyOf(issues);
+  }
+
   public TechnicalDataPriceRequirementsResponse checkModuleReferences(QuoteTechTask task, QuoteTechProduct product) {
     var demands = new TreeMap<String, Set<String>>();
     addModules(product, demands);
@@ -285,24 +329,27 @@ public class TechnicalDataPriceRequirements {
     // Recheck saved price demands too. Only the packaging use is covered by a hand-entered package price.
     var declared = new ArrayList<>(applyDrawingScope(task, product, demands));
     if (demands.values().stream().anyMatch(roles -> roles.contains("PACKAGE"))) {
-      addPackageModels(product, declared, demands);
+      addPackageModels(task, product, declared, demands, revisionKeys);
     }
     return resolve(task, product, demands, issues, revisionKeys, declared);
   }
 
   /** 无档案的包装子件也有明确的型号和单位，可直接查价，缺价时按型号生成补价行。 */
-  private void addPackageModels(QuoteTechProduct product, List<TechnicalDataDrawingPriceInputs> declared,
-      Map<String, Set<String>> demands) {
+  private void addPackageModels(QuoteTechTask task, QuoteTechProduct product,
+      List<TechnicalDataDrawingPriceInputs> declared, Map<String, Set<String>> demands, Set<String> revisionKeys) {
     for (var module : tasks.findModules(product.getId())) {
       if (!"PACKAGE".equals(module.getModuleType()) || module.getCurrentVersionId() == null) continue;
       var version = versions.findVersion(module.getCurrentVersionId()).orElseThrow();
       if (!Objects.equals(version.getProductId(), product.getId())) throw new IllegalStateException("包装版本不属于本产品");
       var entered = new HashSet<String>();
+      var replacedRevisions = new HashSet<String>();
       var automatic = new HashSet<String>();
       for (var line : versions.findPackageItems(version.getId())) {
         var evidence = content.packageEvidence(line);
         if (evidence != null && evidence.confirmedUnitPrice() != null) {
-          entered.add(line.getComponentMaterialNo());
+          String code = line.getComponentMaterialNo();
+          entered.add(code);
+          if (revisionKeys.contains(priceKey(task, code, line.getOriginalUnit()))) replacedRevisions.add(code);
           continue;
         }
         automatic.add(line.getComponentMaterialNo());
@@ -314,6 +361,8 @@ public class TechnicalDataPriceRequirements {
       entered.removeAll(automatic);
       entered.forEach(code -> demands.computeIfPresent(code, (key, roles) -> {
         roles.remove("PACKAGE");
+        // 退回会重新开放原补价。只有本次包装已覆盖同一价格，且没有其他用途时才撤销该项。
+        if (replacedRevisions.contains(code) && roles.equals(Set.of("SOURCE_REVISION"))) return null;
         return roles.isEmpty() ? null : roles;
       }));
     }
@@ -342,7 +391,11 @@ public class TechnicalDataPriceRequirements {
         || saved.supplies().stream().noneMatch(row -> "PURCHASE".equals(row.mode()))) return saved;
     var removed = drawingNodes.removedPurchaseNodes(product.getOaFormItemId(), task.getOaNo(),
         product.getAccountingMonth(), task.getApplicableOrgCode(), saved.evidence().drawingSourceVersionId());
-    if (removed.isEmpty()) return saved;
+    // 已发布的旧图库可能仍写着按件补录。逐行核对本次有效 BOM，其他位置的同图号仍须补价。
+    var adopted = saved.supplies().stream().anyMatch(r -> !r.catalogMatched() && "PURCHASE".equals(r.mode()))
+        ? costingRows.currentDrawingPurchases(task.getOaNo(), product.getOaFormItemId(),
+            product.getAccountingMonth(), task.getApplicableOrgCode()) : List.<BomCostingRowMapper.DrawingPurchase>of();
+    if (removed.isEmpty() && adopted.isEmpty()) return saved;
     var visible = new ArrayList<DrawingSupply>();
     var deletedCodes = new HashSet<String>();
     var keptCodes = new HashSet<String>();
@@ -350,7 +403,11 @@ public class TechnicalDataPriceRequirements {
       if ("PURCHASE".equals(row.mode())) {
         String number = row.itemNo() == null || row.itemNo().isBlank() ? row.drawingNo() : row.itemNo();
         String code = row.catalogMatched() ? number.trim() : ElectronicDrawingSupplyMode.costingCode(row.mode(), number);
-        if (row.sourceNodeId() != null && removed.contains(row.sourceNodeId())) {
+        if (row.sourceNodeId() != null && (removed.contains(row.sourceNodeId())
+            || adopted.stream().anyMatch(used -> row.sourceNodeId().equals(used.sourceNodeId())
+                && code.equals(used.declaredCode()) && used.materialCode() != null
+                && com.sanhua.marketingcost.service.electronicdrawing.DrawingPurchaseUsage.unit(used.unit()) != null
+                && !ElectronicDrawingSupplyMode.isPriceCode(used.materialCode())))) {
           deletedCodes.add(code);
           continue;
         }
@@ -364,6 +421,10 @@ public class TechnicalDataPriceRequirements {
       if (roles != null && roles.remove("DRAWING_PURCHASE") && roles.isEmpty()) demands.remove(code);
     }
     return new Manufacturing(saved.items(), saved.evidence(), visible);
+  }
+
+  private String priceKey(QuoteTechTask task, String code, String unit) {
+    return json.canonicalHash(List.of(code, task.getApplicableOrgCode(), task.getBusinessUnitType(), unit, "CNY"));
   }
 
   private TechnicalDataPriceRequirementsResponse resolve(QuoteTechTask task, QuoteTechProduct product,
@@ -391,9 +452,7 @@ public class TechnicalDataPriceRequirements {
       }
       var master = masters.isEmpty() ? null : masters.getFirst();
       String unit = drawing == null ? master.getUnit().trim() : drawing.unit();
-      String key =
-          json.canonicalHash(
-              List.of(code, task.getApplicableOrgCode(), task.getBusinessUnitType(), unit, "CNY"));
+      String key = priceKey(task, code, unit);
       String status, message;
       BigDecimal price = null;
       boolean waiting = false;
@@ -556,6 +615,13 @@ public class TechnicalDataPriceRequirements {
   OwnerInput inspectOwner(String code,String specification,String organization,String businessUnit,String unit) {
     return inspectOwnerForProduct(null,code,specification,organization,businessUnit,unit);
   }
+  /** 其他报价尚未生效的补价不占用本产品，允许在本单独立补填。 */
+  boolean otherProductOwnsPrice(Long productId, String businessUnit, QuotationPriceSession.Input input) {
+    var owner = inspectOwnerForProduct(productId, input.materialCode(), input.specification(),
+        input.organization(), businessUnit, input.unit());
+    return owner != null && !Objects.equals(owner.owner().productId(), productId);
+  }
+
   OwnerInput inspectOwnerForProduct(Long product,String code,String specification,String organization,String businessUnit,String unit) {
     var key=com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.claim(code,specification,organization,businessUnit,unit,"CNY");
     var owner=product==null?null:ownership.find(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceIdentity.personal(product,key,organization,businessUnit,unit,"CNY"));

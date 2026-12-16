@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceNodeRepository;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowContextPort;
@@ -114,7 +115,7 @@ public class TechnicalDataPublicSourceCheck {
 
   private TechnicalDataSourceFact profile(QuoteBomReadContext context, QuoteItemOem option) {
     var result = productMaterials.profile(context, true, option);
-    if (option.enabled() && "OEM_DEFAULT:标准品".equals(result.sourceReference())) {
+    if (option.enabled() && ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(result.sourceReference())) {
       // 公共资料缺失时，仍优先按已提交的技术属性校验并取数。未提交草稿不覆盖 OEM 缺省值。
       var source = shared.find(TechnicalDataSharedModules.Scope.of(context), "PROFILE");
       if (source != null && TechnicalDataSubmissionState.submitted(source.versionStatus())) {
