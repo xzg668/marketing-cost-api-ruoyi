@@ -15,7 +15,7 @@ class InquiryRangePricingTest {
       var header=sheet.createRow(0);for(int i=0;i<columns.size();i++)header.createCell(i).setCellValue(columns.get(i));
       for(int i=0;i<2;i++) {
         var row=sheet.createRow(i+1);
-        var values=List.of("",spec,"","区间价","","","件","","AVG|1#CU","元/吨",i==0?"89999.99":"100000",i==0?"100000":"",i==0?first:second);
+        var values=List.of(spec,spec,"","区间价","","","件","","AVG|1#CU","元/吨",i==0?"89999.99":"100000",i==0?"100000":"",i==0?first:second);
         for(int j=0;j<values.size();j++)row.createCell(j).setCellValue(values.get(j));
       }
       book.write(bytes);return bytes.toByteArray();
@@ -48,11 +48,15 @@ class InquiryRangePricingTest {
     assertThatThrownBy(() -> irregular.price(BigDecimal.valueOf(125000))).isInstanceOf(InquiryRangePricing.MissingBand.class);
   }
 
-  @Test void mergedBandsReadWeightsFromTheirOwnArchivedRows() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"", "原稿型号"})
+  void mergedBandsReadWeightsFromTheirOwnArchivedRows(String material) throws Exception {
     var bytes = workbook("原稿型号", "2", "3");
     try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(bytes));
          var out = new ByteArrayOutputStream()) {
       var sheet = book.getSheetAt(0);
+      sheet.getRow(1).getCell(0).setCellValue(material);
+      sheet.getRow(2).getCell(0).setCellValue(material);
       sheet.getRow(0).createCell(13).setCellValue("毛重（克）");
       sheet.getRow(0).createCell(14).setCellValue("净重（克）");
       sheet.getRow(1).createCell(13).setCellValue(10.4);
@@ -60,7 +64,7 @@ class InquiryRangePricingTest {
       sheet.getRow(2).createCell(14).setCellValue(8.75);
       book.write(out);
       var weights = InquiryWorkbookParser.originalRangeWeights(out.toByteArray());
-      var key = InquiryWorkbookParser.identity("", "原稿型号", "", "");
+      var key = InquiryWorkbookParser.identity(material, "原稿型号", "", "");
       assertThat(weights).hasSize(2)
           .containsEntry(new InquiryWorkbookParser.RangeRow(key, new BigDecimal("89999.99"), 2),
               new InquiryWorkbookParser.Weight("10.4", "0"))

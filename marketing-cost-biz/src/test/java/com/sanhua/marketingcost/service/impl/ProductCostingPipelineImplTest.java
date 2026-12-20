@@ -112,6 +112,7 @@ class ProductCostingPipelineImplTest {
             new ProductCostingContextResolver(formMapper, itemMapper, revisionService, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth()),
             new ProductCostingSuccessLookup(
                 workspaceService, itemMapper, versionMapper, algorithmVersion()),
+            mock(com.sanhua.marketingcost.service.electronicdrawing.DrawingVerificationService.class),
             new ProductCostingFailurePolicy(),
             technicalSources,
             effectiveData,

@@ -333,7 +333,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "makePartWeightPolicy", "U9_BOM_WEIGHT_SINGLE_OR_CMS_MATCH_V6");
     append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
-    appendPropertyRevisions(canonical, form, item, oem != null && oem.enabled());
+    appendProductRevisions(canonical, form, item, oem != null && oem.enabled());
     if (!direct) appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
@@ -475,7 +475,19 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
         WHERE business_unit_type=? AND property_year=? AND product_model=? AND NOT EXISTS (SELECT 1 FROM by_code)
       """;
 
-  private void appendPropertyRevisions(StringBuilder canonical, OaForm form, OaFormItem item, boolean oem) {
+  private void appendManufactureModel(StringBuilder canonical, String code, String model, String org, String division) {
+    if (code != null && !propertyMaterials.selectByLatestBatchAndCodes(List.of(code), null, org).isEmpty()) return;
+    var query = ManufactureRateProduct.query(code, model, org, division, null);
+    var product = ManufactureRateProduct.resolve(code, null, division, query,
+        key -> ManufactureRateProduct.read(List.of(key), propertyMaterials).getFirst());
+    if (product.byModel()) {
+      var row = product.master();
+      append(canonical, "manufactureModel", java.util.Arrays.asList(org, product.code(), row.getMaterialModel(),
+          row.getProductionDivision(), row.getMaterialName(), row.getProductionCategory()));
+    }
+  }
+
+  private void appendProductRevisions(StringBuilder canonical, OaForm form, OaFormItem item, boolean oem) {
     String model = StringUtils.hasText(item.getSunlModel()) ? item.getSunlModel().trim() : null;
     boolean modelOnly = !com.sanhua.marketingcost.util.QuoteProductIdentityUtils.hasFormalMaterialNo(item) && model != null;
     if (modelOnly) append(canonical, "productPropertyModelPolicy", "ANNUAL_MODEL_COEFFICIENT_V1");
@@ -488,6 +500,9 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     } catch (IllegalArgumentException missingOrganization) {
       // 缺失组织时交由核算入口校验。
       return;
+    }
+    if (!oem && propertyMaterials != null && StringUtils.hasText(form.getSourceBusinessDivision())) {
+      appendManufactureModel(canonical, product, model, org, form.getSourceBusinessDivision());
     }
     boolean plate = ProductPropertyCoefficients.isPlateOrganization(org);
     if (!plate && propertyMaterials != null && StringUtils.hasText(unit) && (product != null || model != null)) {

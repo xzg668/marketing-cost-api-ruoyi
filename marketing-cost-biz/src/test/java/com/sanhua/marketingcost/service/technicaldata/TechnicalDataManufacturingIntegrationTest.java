@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+import com.sanhua.marketingcost.dto.MakePartWeightResult;
 import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingBomCorrectionRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataDrawingRecheckRequest;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingResponse;
@@ -12,6 +13,8 @@ import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient;
 import com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper;
 import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
+import com.sanhua.marketingcost.service.MakePartPriceCalculator;
+import com.sanhua.marketingcost.service.MakePartWeightService;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9SubBomPort.*;
 import java.io.ByteArrayOutputStream;
@@ -67,6 +70,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
   @Autowired private com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository oaRecipients;
 
   @Autowired private TechnicalDataManufacturingSourceQuery manufacturingSourceQuery;
+  @Autowired private MakePartWeightService partWeights;
   @Autowired private com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingBomCorrectionService corrections;
 
   private <T> T httpBoundary(java.util.function.Supplier<T> call) {
@@ -796,6 +800,69 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?",Integer.class,taskId)).isZero();
   }
 
+  private BigDecimal materialCost(MakePartWeightResult weight) {
+    var row = new MakePartPriceCalcRow();
+    row.setParentMaterialNo(weight.getParentMaterialNo());
+    row.setItemProcessType("原材料加工");
+    row.setGrossWeightG(weight.getGrossWeightG());
+    row.setNetWeightG(weight.getNetWeightG());
+    row.setRecoveredScrapWeightG(weight.getRecoveredScrapWeightG());
+    row.setRawUnitPrice(BigDecimal.TEN);
+    row.setScrapCode(key + "-SCRAP");
+    row.setScrapUnitPrice(new BigDecimal("2"));
+    return new MakePartPriceCalculator().calculate(List.of(row)).getFirst().getCostPrice();
+  }
+
+  @Test void newCalculationsUseOnlyPublishedCorrectionsForTheSamePartAndOrganization() {
+    jdbc.update("UPDATE lp_quote_tech_task SET assignee_user_id=NULL,assignee_name=NULL,task_status='UNASSIGNED' WHERE id=?", taskId);
+    jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?", productId);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,module_status='NOT_REQUIRED',source_availability='AVAILABLE' WHERE product_id=? AND module_type='PROFILE'", productId);
+    confirmC();
+    String part = key + "-B";
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET reference_weight=NULL,reference_weight_unit=NULL WHERE supplement_version_id=? AND resolved_material_code=?", sourceId, part);
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight='10.5' WHERE organization_code='COMMERCIAL' AND material_code=?", part);
+    var current = service.read(productId, null, ADMIN);
+    var changes = request(current, true);
+    var id = current.source().nodes().stream().filter(n -> part.equals(n.parentMaterialNo())).findFirst().orElseThrow().sourceNodeId();
+    changes.getItems().stream().filter(row -> id.equals(row.getParentSourceNodeId())).findFirst().orElseThrow()
+        .setNetWeightG(new BigDecimal("9.25"));
+    var saved = saveAndCheck(productId, changes, ADMIN);
+    assertThat(saved.issues()).isEmpty();
+    var input = new BomU9Source();
+    input.setParentMaterialNo(part);
+    input.setChildMaterialNo(key + "-RAW");
+    input.setPriceOrgCode("210");
+    input.setQtyPerParent(new BigDecimal("0.012"));
+    input.setStockUnit("kg");
+    java.util.function.Supplier<MakePartWeightResult> nextMonth =
+        () -> partWeights.resolveWeights(part, input, "原材料加工", "2026-10",
+            java.time.LocalDate.of(2026,10,1), "COMMERCIAL", false);
+    var draftOnly = nextMonth.get();
+    assertThat(draftOnly.getNetWeightG()).isEqualByComparingTo("10.5");
+    assertThat(materialCost(draftOnly)).isEqualByComparingTo("0.117");
+    completePrice(ADMIN);
+    var published = adminDirect.save(taskId, new TechnicalDataAdminDirectSave.Request(
+        repository.findProduct(productId).orElseThrow().getRowVersion()), ADMIN);
+    assertThat(published.effectiveVersionId()).isNotNull();
+    var used = nextMonth.get();
+    assertThat(used.getNetWeightG()).isEqualByComparingTo("9.25");
+    assertThat(used.getOriginalNetWeightG()).isEqualByComparingTo("10.5");
+    assertThat(used.getGrossWeightG()).isEqualByComparingTo("12");
+    assertThat(used.getStatus()).isEqualTo("OK");
+    assertThat(materialCost(used)).isEqualByComparingTo("0.1145");
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight='11.75' WHERE organization_code='COMMERCIAL' AND material_code=?", part);
+    sqlSession.clearCache(); // 模拟下一次请求。上面的 JDBC 更新不会清理 MyBatis 当前会话缓存。
+    var refreshed = nextMonth.get();
+    assertThat(refreshed.getNetWeightG()).isEqualByComparingTo("9.25");
+    assertThat(materialCost(refreshed)).isEqualByComparingTo("0.1145");
+    assertThat(partWeights.resolveWeights(part, input, "原材料加工", "2026-10",
+        java.time.LocalDate.of(2026,10,1), "HOUSEHOLD", false).getNetWeightG()).isEqualByComparingTo("11.75");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_business_change_log WHERE biz_type='PART_NET_WEIGHT' AND task_id=? AND field_name=? AND changed_by=1",
+        Integer.class, taskId, "net_weight_g:" + part)).isEqualTo(1);
+    input.setPriceOrgCode("220");
+    assertThat(nextMonth.get().getNetWeightG()).isNull();
+  }
+
   @Test void adminDirectSaveValidatesFreezesAndSuppliesCostingWithoutOa() {
     jdbc.update("UPDATE lp_quote_tech_task SET assignee_user_id=NULL,assignee_name=NULL,task_status='UNASSIGNED' WHERE id=?", taskId);
     jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=NULL,assignee_name=NULL WHERE product_id=?", productId);
@@ -903,6 +970,34 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     completePrice(WANG);
     assertThat(validation.validate(taskId, 101L, WANG).valid()).isTrue();
     assertThat(saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG).bomComposed()).isTrue();
+  }
+
+  @Test void technicianCanCorrectMatchedU9WeightWithoutOverwritingItsSource() {
+    confirmC();
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET reference_weight=NULL,reference_weight_unit=NULL WHERE supplement_version_id=? AND resolved_material_code=?", sourceId, key + "-B");
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight='10.5' WHERE organization_code='COMMERCIAL' AND material_code=?", key + "-B");
+    var current = service.read(productId, null, WANG);
+    var request = request(current, true);
+    var target = current.source().nodes().stream().filter(n -> (key + "-B").equals(n.parentMaterialNo())).findFirst().orElseThrow();
+    assertThat(target.sourceNetWeight()).isEqualByComparingTo("10.5");
+    request.getItems().stream().filter(row -> target.sourceNodeId().equals(row.getParentSourceNodeId())).findFirst()
+        .orElseThrow().setNetWeightG(new BigDecimal("9.125"));
+    var saved = saveAndCheck(productId, request, WANG);
+    assertThat(saved.issues()).isEmpty();
+    var reread = service.read(productId, null, WANG);
+    var line = reread.saved().items().stream().filter(r -> target.sourceNodeId().toString().equals(r.parentSourceNodeId())).findFirst().orElseThrow();
+    assertThat(line.evidence().sourceNetWeight()).isEqualByComparingTo("10.5");
+    assertThat(line.netWeightKg()).isEqualByComparingTo("0.009125");
+    assertThat(TechnicalDataManufacturingRules.calculationInput(line).netWeightG()).isEqualByComparingTo("9.125");
+    var change = line.evidence().netWeightChange();
+    assertThat(change.beforeG()).isEqualByComparingTo("10.5");
+    assertThat(change.afterG()).isEqualByComparingTo("9.125");
+    assertThat(change.changedBy()).isEqualTo(101L);
+    assertThat(change.changedByName()).isEqualTo("王工");
+    var again = saveAndCheck(productId, request(reread, true), WANG);
+    assertThat(again.saved().items()).filteredOn(r -> r.parentSourceNodeId().equals(line.parentSourceNodeId()))
+        .singleElement().satisfies(r -> assertThat(r.evidence().netWeightChange()).isEqualTo(change));
+    assertThat(jdbc.queryForObject("SELECT global_seg_3_theoretical_net_weight FROM lp_material_master_raw WHERE organization_code='COMMERCIAL' AND material_code=?", String.class, key + "-B")).isEqualTo("10.5");
   }
 
   @Test void missingDrawingNetWeightUsesMatchedU9WeightForDisplaySavingAndHistoricalVersion() {

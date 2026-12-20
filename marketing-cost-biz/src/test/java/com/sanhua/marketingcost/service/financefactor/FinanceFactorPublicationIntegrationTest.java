@@ -131,10 +131,10 @@ class FinanceFactorPublicationIntegrationTest {
     script("/tmp/V341__settlement_effective_price.sql");
     script("/tmp/V356__inquiry_price_sources.sql");
     script("/tmp/V394__inquiry_import_void.sql");
-    // FactorUploadBatch includes V398's field; this scoped fixture has no invoice table.
+    // Only the relevant V398 fields are needed here. This fixture has no invoice table.
     try (var connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
         var statement = connection.createStatement()) {
-      statement.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
+      statement.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL, ADD COLUMN voided_at DATETIME(6) NULL");
       statement.execute("ALTER TABLE lp_inquiry_rule ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
       statement.execute("ALTER TABLE lp_scrap_price ADD COLUMN voided TINYINT NOT NULL DEFAULT 0");
     }
@@ -417,6 +417,41 @@ class FinanceFactorPublicationIntegrationTest {
                 "SELECT COUNT(*) FROM lp_factor_row_ref WHERE original_price=20000 AND price=20 AND"
                     + " conversion_basis='BOARD_FIXED_SUS_VALUE_DIVIDE_1000'"))
         .isEqualTo(2);
+  }
+
+  @Test
+  void archivedBoardHeaderUsesTheSavedBatchOrThePublicationAtCostingTime() throws Exception {
+    var board = new FinanceFactorImportContext("COMMERCIAL", "220", "2026-10", null, "BOARD");
+    var original = FinanceFactorWorkbookParserTest.fixture("plate");
+    var preview = service.preview(original, "板换.xlsx", board);
+    var first = service.publish(original, "板换.xlsx", board, preview.previewFingerprint(), "finance");
+    var atFirst = batches.selectById(first.batchId()).getPublishedAt();
+    String key = "AVG|304/2B/1219";
+    var exported = monthlyExport("COMMERCIAL", "220", "2026-10");
+    var cell = service.preview(exported.bytes(), exported.fileName(), board).workbook().values().stream()
+        .filter(v -> key.equals(v.canonicalKey())
+        && v.condition() == Condition.NON_TENDER).findFirst().orElseThrow();
+    byte[] edited = changeExportedPrice(exported.bytes(), cell, "23");
+    var updated = service.preview(edited, "更正.xlsx", board);
+    var second = service.publish(edited, "更正.xlsx", board, updated.previewFingerprint(), "finance");
+    var atSecond = batches.selectById(second.batchId()).getPublishedAt();
+
+    assertThat(batches.archivedBoardFactors("2026-10", Condition.NON_TENDER, first.batchId(), atSecond))
+        .filteredOn(row -> key.equals(row.canonicalKey())).singleElement().satisfies(row -> {
+          assertThat(row.price()).isEqualByComparingTo("20");
+          assertThat(row.unit()).isEqualTo("CNY/KG");
+        });
+    assertThat(batches.archivedBoardFactors("2026-10", Condition.NON_TENDER, null, atFirst))
+        .filteredOn(row -> key.equals(row.canonicalKey())).singleElement()
+        .satisfies(row -> assertThat(row.price()).isEqualByComparingTo("20"));
+    assertThat(batches.archivedBoardFactors("2026-10", Condition.TENDER, null, atFirst))
+        .filteredOn(row -> key.equals(row.canonicalKey())).singleElement()
+        .satisfies(row -> assertThat(row.price()).isEqualByComparingTo("15"));
+    assertThat(batches.archivedBoardFactors("2026-10", Condition.NON_TENDER, null, atSecond))
+        .filteredOn(row -> key.equals(row.canonicalKey())).singleElement()
+        .satisfies(row -> assertThat(row.price()).isEqualByComparingTo("23"));
+    assertThat(batches.archivedBoardFactors("2026-10", Condition.NON_TENDER, null, atFirst.minusSeconds(1))).isEmpty();
+    assertThat(batches.archivedBoardFactors("2026-11", Condition.NON_TENDER, first.batchId(), atSecond)).isEmpty();
   }
 
   @Test

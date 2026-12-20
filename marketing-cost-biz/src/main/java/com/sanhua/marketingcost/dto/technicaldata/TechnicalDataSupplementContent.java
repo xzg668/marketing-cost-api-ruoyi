@@ -75,6 +75,17 @@ public final class TechnicalDataSupplementContent {
   public record ManufacturingEvidence(Long oaFormItemId, String accountingMonth,
       Long drawingSourceVersionId, String sourceFingerprint, LocalDateTime checkedAt) {}
 
+  /** 原始单重仍在来源证据中。更正值和实际操作人随本行冻结，不由客户端声明。 */
+  public record NetWeightChange(BigDecimal beforeG, BigDecimal afterG, Long changedBy,
+      String changedByName, LocalDateTime changedAt,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+      boolean inherited) {
+    public NetWeightChange(BigDecimal beforeG, BigDecimal afterG, Long changedBy, String changedByName,
+        LocalDateTime changedAt) {
+      this(beforeG, afterG, changedBy, changedByName, changedAt, false);
+    }
+  }
+
   public record ManufacturingNodeEvidence(String parentName, String parentDrawingNo,
       BigDecimal parentQuantity, BigDecimal sourceNetWeight, String sourceNetWeightUnit,
       String rawMaterialName, String rawMaterialSpec, String scrapStatus,
@@ -86,13 +97,14 @@ public final class TechnicalDataSupplementContent {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String rawMaterialModel,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualDrawingNo,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean manualModel,
-      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String materialBasis) {
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String materialBasis,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) NetWeightChange netWeightChange) {
     public ManufacturingNodeEvidence(String name, String drawing, BigDecimal quantity, BigDecimal weight,
         String weightUnit, String rawName, String spec, String status, List<ManufacturingScrap> mappings,
         boolean manualRaw, boolean manualNetWeight, boolean manualScrap, String processType,
         String rawMaterialModel, boolean manualDrawingNo, boolean manualModel) {
       this(name, drawing, quantity, weight, weightUnit, rawName, spec, status, mappings, manualRaw,
-          manualNetWeight, manualScrap, processType, rawMaterialModel, manualDrawingNo, manualModel, null);
+          manualNetWeight, manualScrap, processType, rawMaterialModel, manualDrawingNo, manualModel, null, null);
     }
     public ManufacturingNodeEvidence(String name, String drawing, BigDecimal quantity, BigDecimal weight,
         String weightUnit, String rawName, String spec, String status, List<ManufacturingScrap> mappings,
@@ -112,6 +124,12 @@ public final class TechnicalDataSupplementContent {
           rawMaterialSpec, scrapStatus, scrapMappings, false, false, false);
     }
     public ManufacturingNodeEvidence { scrapMappings = immutable(scrapMappings); }
+    public ManufacturingNodeEvidence withNetWeightChange(NetWeightChange change) {
+      return new ManufacturingNodeEvidence(parentName, parentDrawingNo, parentQuantity, sourceNetWeight,
+          sourceNetWeightUnit, rawMaterialName, rawMaterialSpec, scrapStatus, scrapMappings, manualRaw,
+          manualNetWeight, manualScrap, processType, rawMaterialModel, manualDrawingNo, manualModel,
+          materialBasis, change);
+    }
   }
 
   public record ManufacturingScrap(String materialNo, String name, String unit) {}
@@ -126,7 +144,13 @@ public final class TechnicalDataSupplementContent {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       BigDecimal netLengthMm,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      ManufacturingNodeEvidence evidence) {}
+      ManufacturingNodeEvidence evidence) {
+    public RawMaterial withNetWeightChange(NetWeightChange change) {
+      return new RawMaterial(itemKey, parentSourceNodeId, sourceVersionId, parentMaterialNo,
+          rawMaterialNo, rawMaterialDrawingNo, change.afterG().movePointLeft(3), quantityPerParent,
+          unit, sourceReference, grossWeightKg, netLengthMm, evidence.withNetWeightChange(change));
+    }
+  }
 
   public record Packaging(
       String referenceMaterialNo, String parentMaterialNo,

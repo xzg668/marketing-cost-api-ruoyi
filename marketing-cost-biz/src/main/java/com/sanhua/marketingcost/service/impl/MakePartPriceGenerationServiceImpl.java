@@ -593,6 +593,8 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
                   + input.netLengthMm()
                   + ", purchasing_unit="
                   + input.purchasingUnit());
+      var change = technical.material().evidence().netWeightChange();
+      if (change != null) weight.setOriginalNetWeightG(change.beforeG());
     } else {
       weight = null;
     }
@@ -783,6 +785,7 @@ public class MakePartPriceGenerationServiceImpl implements MakePartPriceGenerati
     row.setQtyPerParent(child.getQtyPerParent());
     row.setGrossWeightG(weight.getGrossWeightG());
     row.setNetWeightG(weight.getNetWeightG());
+    row.setOriginalNetWeightG(weight.getOriginalNetWeightG());
     row.setRecoveredScrapWeightG(weight.getRecoveredScrapWeightG());
     row.setRawPriceType(rawPrice == null ? null : rawPrice.getPriceType());
     row.setRawUnitPrice(rawPrice == null ? null : rawPrice.getUnitPrice());

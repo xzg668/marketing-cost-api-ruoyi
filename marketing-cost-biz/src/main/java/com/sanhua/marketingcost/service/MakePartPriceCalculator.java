@@ -185,6 +185,7 @@ public class MakePartPriceCalculator {
     row.setQtyPerParent(source.getQtyPerParent());
     row.setGrossWeightG(source.getGrossWeightG());
     row.setNetWeightG(source.getNetWeightG());
+    row.setOriginalNetWeightG(source.getOriginalNetWeightG());
     row.setRecoveredScrapWeightG(source.getRecoveredScrapWeightG());
     row.setRawPriceType(source.getRawPriceType());
     row.setRawUnitPrice(source.getRawUnitPrice());

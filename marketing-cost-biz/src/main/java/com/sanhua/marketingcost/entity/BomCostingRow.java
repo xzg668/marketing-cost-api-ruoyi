@@ -38,6 +38,13 @@ public class BomCostingRow {
   public boolean isSupplementalPackaging() { return supplementalPackaging; }
   public void setSupplementalPackaging(boolean value) { supplementalPackaging = value; }
 
+  @TableField(exist = false)
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  private com.sanhua.marketingcost.dto.PackageBomSelection packageSelection;
+
+  public com.sanhua.marketingcost.dto.PackageBomSelection getPackageSelection() { return packageSelection; }
+  public void setPackageSelection(com.sanhua.marketingcost.dto.PackageBomSelection value) { packageSelection = value; }
+
   /** Current immutable-tree preview provenance. Null means this row was loaded without a preview. */
   @TableField(exist = false)
   @com.fasterxml.jackson.annotation.JsonIgnore

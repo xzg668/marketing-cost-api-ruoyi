@@ -293,6 +293,38 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(frozen.getVersionStatus()).isEqualTo("FROZEN");
     assertThatThrownBy(()->service.save(productId,upload(preview.upload().sha256(),saved.rowVersion()),ADMIN)).isInstanceOf(TechnicalDataTaskException.class);
   }
+  @Test void numericIdentifiersSurvivePreviewSaveAndRecheckWithoutOverwritingOnConflict() throws Exception {
+    String code = "9990000055118";
+    jdbc.update("UPDATE lp_material_master_raw SET material_code=? WHERE material_code=?", code, raw);
+    byte[] bytes;
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(workbook("250"))); var out = new ByteArrayOutputStream()) {
+      var sheet = book.getSheet(TechnicalBomWorkbook.ENTRY);
+      sheet.getRow(1).getCell(0).setCellValue(1);
+      sheet.getRow(2).getCell(0).setCellValue(1.1);
+      sheet.getRow(2).getCell(1).setCellValue(Long.parseLong(code));
+      sheet.getRow(3).getCell(1).setCellValue(code);
+      book.write(out);
+      bytes = out.toByteArray();
+    }
+    var preview = service.preview(productId, "BOM填写模板.xlsx", bytes, ADMIN);
+    assertThat(preview.issues()).isEmpty();
+    var saved = service.save(productId, upload(preview.upload().sha256(), 0), ADMIN);
+    var child = saved.bom().nodes().get(1);
+    assertThat(child.input().hierarchy()).isEqualTo("1.1");
+    assertThat(child.resolvedMaterialCode()).isEqualTo(code);
+    assertThat(child.quantityPerTop()).isEqualByComparingTo("0.5");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(bytes)); var out = new ByteArrayOutputStream()) {
+      book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(3).getCell(0).setCellValue(1.1);
+      book.write(out);
+      var invalid = service.preview(productId, "重复序号.xlsx", out.toByteArray(), ADMIN);
+      assertThat(invalid.issues()).singleElement().satisfies(issue -> assertThat(issue.message()).contains("重复", "第3行"));
+      assertThat(invalid.upload()).isNull();
+    }
+    assertThat(service.read(productId, null, ADMIN).bom()).isEqualTo(saved.bom());
+    assertThat(service.file(productId, null, ADMIN).bytes()).isEqualTo(bytes);
+  }
   @Test void invalidWorkbookAndStaleVersionCannotReplaceSavedTree() throws Exception {
     var parsed=service.preview(productId,"BOM.xlsx",workbook("250"),ADMIN);
     var first=service.save(productId,upload(parsed.upload().sha256(),0),ADMIN);

@@ -63,20 +63,48 @@ public class SettlementPriceController {
     return CommonResult.success(query.history(new SettlementScope(unit(), priceMonth), id));
   }
 
+  @GetMapping("/template")
+  @PreAuthorize("@ss.hasPermi('price:settlement:import')")
+  public ResponseEntity<byte[]> template() throws IOException {
+    return workbook("template", "家用结算价简版模板.xlsx", SettlementSimpleWorkbook.template());
+  }
+
+  /** 页面按点击时的归档状态下载。只请求原件的调用方仍能严格校验原始文件。 */
+  @GetMapping("/{id}/download")
+  @PreAuthorize("@ss.hasPermi('price:settlement:list')")
+  public ResponseEntity<byte[]> download(@PathVariable long id) throws IOException {
+    try {
+      return original(id);
+    } catch (SettlementWorkbookStore.MissingOriginal missing) {
+      return reference(id);
+    }
+  }
+
+  @GetMapping("/{id}/reference")
+  @PreAuthorize("@ss.hasPermi('price:settlement:list')")
+  public ResponseEntity<byte[]> reference(@PathVariable long id) throws IOException {
+    return workbook("reference", "结算价参考稿-" + id + ".xlsx", imports.reference(unit(), id));
+  }
+
   @GetMapping("/{id}/original")
   @PreAuthorize("@ss.hasPermi('price:settlement:list')")
   public ResponseEntity<byte[]> original(@PathVariable long id) {
     var original = imports.original(unit(), id);
+    return workbook("original", original.fileName(), original.bytes());
+  }
+
+  private ResponseEntity<byte[]> workbook(String kind, String name, byte[] bytes) {
     return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
-        .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(original.fileName(), StandardCharsets.UTF_8).build().toString())
-        .body(original.bytes());
+        .header("X-Settlement-Workbook", kind)
+        .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString())
+        .body(bytes);
   }
 
   @GetMapping("/imports")
   @PreAuthorize("@ss.hasPermi('price:settlement:import')")
   public CommonResult<SettlementPriceRepository.ImportPage> imports(@RequestParam(defaultValue="1") int page,
-      @RequestParam(defaultValue="20") int size) {
-    return CommonResult.success(imports.imports(unit(), page, size));
+      @RequestParam(defaultValue="20") int size, @RequestParam(defaultValue="") String keyword) {
+    return CommonResult.success(imports.imports(unit(), page, size, keyword));
   }
 
   @PostMapping("/rows/{id}/void")
@@ -109,6 +137,11 @@ public class SettlementPriceController {
       @RequestParam String priceMonth, @RequestParam String previewFingerprint, Principal principal) throws IOException {
     return CommonResult.success(imports.confirm(file.getBytes(), file.getOriginalFilename(),
         new SettlementScope(unit(), priceMonth), previewFingerprint, actor(principal)));
+  }
+
+  @ExceptionHandler(SettlementWorkbookStore.MissingOriginal.class)
+  public ResponseEntity<CommonResult<Void>> missingOriginal(SettlementWorkbookStore.MissingOriginal missing) {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(CommonResult.error(404, missing.getMessage()));
   }
 
   @ExceptionHandler(OptimisticLockingFailureException.class)

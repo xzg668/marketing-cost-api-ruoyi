@@ -15,6 +15,13 @@ class InquiryImportRefreshIntegrationTest {
   @BeforeAll
   static void start() throws Exception {
     db.start();
+    // 这里仅验来源发布事务。完整月价、选供和历史表在 MonthlyInquiryPriceIntegrationTest 中验收。
+    db.jdbc.execute("""
+        CREATE TABLE lp_material_monthly_price (
+          id BIGINT PRIMARY KEY, business_unit_type VARCHAR(32), pricing_month CHAR(7), material_code VARCHAR(64),
+          source_type VARCHAR(32), disabled TINYINT, superseded_by_finance_batch_id BIGINT, source_evidence_json JSON,
+          KEY idx_monthly_price_query (business_unit_type,pricing_month,material_code,id))
+        """);
     db.publishFinance("2026-09", "CU_90000");
   }
 
@@ -91,6 +98,28 @@ class InquiryImportRefreshIntegrationTest {
   }
 
   @Test
+  void retryOfAcceptedLegacyFileOnlyReturnsItsOwnReceipt() throws Exception {
+    String id = UUID.randomUUID().toString(), month = "2027-04";
+    byte[] original;
+    try (var in = getClass().getResourceAsStream("/inquiry-pricing/采购件询价录入格式1031.xls")) {
+      original = in.readAllBytes();
+    }
+    db.jdbc.update("""
+        INSERT INTO lp_inquiry_import_batch
+          (business_unit_type,price_month,request_id,file_name,file_hash,original_file,row_count,created_by)
+        VALUES ('COMMERCIAL', ?, ?, '原表.xls', SHA2(?,256), ?, 2, 'fixture')
+        """, month, id, original, original);
+    var receipt = db.service.publish("COMMERCIAL", month, "fixture", id, "原表.xls", original);
+    assertThat(receipt.rows()).isEqualTo(2);
+    assertThat(receipt.refresh()).isNull();
+    assertThatThrownBy(() -> db.service.publish("COMMERCIAL", month, "other", id, "原表.xls", original))
+        .hasMessageContaining("账号");
+    assertThatThrownBy(() -> db.importFile(month, original)).hasMessageContaining("料号必填");
+    assertThat(count("lp_inquiry_import_batch")).isOne();
+    assertThat(count("lp_inquiry_rule")).isZero();
+  }
+
+  @Test
   void sameMonthImportUpdatesOnlyMatchingIdentityAndExactRequestRetryIsIdempotent()
       throws Exception {
     String month = "2027-04";
@@ -157,7 +186,7 @@ class InquiryImportRefreshIntegrationTest {
     when(broken.refreshInTransaction(anyString(), anyString(), anyString(), anyString()))
         .thenThrow(new IllegalStateException("controlled failure"));
     var service =
-        new InquiryPriceService(db.repository, new InquiryWorkbookParser(), broken, db.manager);
+        new InquiryPriceService(db.repository, new InquiryWorkbookParser(), broken, db.reimport, db.manager);
     assertThatThrownBy(
             () ->
                 service.publish(

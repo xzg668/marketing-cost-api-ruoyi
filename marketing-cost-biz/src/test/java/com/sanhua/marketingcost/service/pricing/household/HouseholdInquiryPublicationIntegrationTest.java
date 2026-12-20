@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.mapper.monthly.HouseholdInquiryStorageMapper;
 import com.sanhua.marketingcost.mapper.household.HouseholdInquiryQueryMapper;
 import com.sanhua.marketingcost.service.pricing.monthly.HouseholdInquiryStorage;
+import com.sanhua.marketingcost.service.pricing.monthly.HouseholdReimportPrices;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec;
 import com.sanhua.marketingcost.service.pricing.monthly.TaxBasis;
 import com.sanhua.marketingcost.service.pricing.monthly.VoidedSourceMonthlyPrices;
@@ -24,6 +25,7 @@ import org.testcontainers.utility.*;
 
 @Tag("integration")
 class HouseholdInquiryPublicationIntegrationTest {
+  private static final HouseholdReimportPrices monthly = org.mockito.Mockito.mock(HouseholdReimportPrices.class);
   static final PriceContext CONTEXT=new PriceContext("件","CNY",TaxBasis.EXCLUDED);
   static final MySQLContainer<?> MYSQL=new MySQLContainer<>(DockerImageName.parse(System.getProperty("mpp.mysql.image","mysql:8.4")).asCompatibleSubstituteFor("mysql"))
       .withDatabaseName("mpp_source_test").withUsername("root").withPassword("mpp-source-test-only").withConfigurationOverride("monthly-pricing/mysql");
@@ -57,7 +59,7 @@ class HouseholdInquiryPublicationIntegrationTest {
     var json=new ObjectMapper();var codec=new MonthlyPriceDocumentCodec(json);queries=sql.getMapper(HouseholdInquiryQueryMapper.class);
     storage=new HouseholdInquiryStorage(sql.getMapper(HouseholdInquiryStorageMapper.class),codec);transactions=new DataSourceTransactionManager(ds);
     archive=Files.createTempDirectory("mpp03-archive-");files=new HouseholdInquiryFiles(archive.toString());
-    service=new HouseholdInquiryService(queries,storage,new HouseholdInquiryWorkbookParser(),files,codec,transactions,json,clock);
+    service=new HouseholdInquiryService(queries,storage,new HouseholdInquiryWorkbookParser(),files,codec,transactions,json,clock,monthly);
     org.springframework.test.util.ReflectionTestUtils.setField(service,"voidedMonthlyPrices",
         new VoidedSourceMonthlyPrices(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc),codec));
   }
@@ -172,8 +174,12 @@ class HouseholdInquiryPublicationIntegrationTest {
     assertThat(service.current("COMMERCIAL",code,"2026-12",1,20).rows()).extracting(PriceView::unitPrice).containsExactly("18");
   }
 
-  @Test void completeNovemberOriginalPublishesMissingCodesAndReimportsIdempotently() throws Exception {
-    byte[] original=getClass().getResourceAsStream("/household-inquiry/real-20261107.xlsx").readAllBytes();
+  @Test void novemberFileNeedsMaterialCellsThenPublishesAndReimportsIdempotently() throws Exception {
+    byte[] oldFile=getClass().getResourceAsStream("/household-inquiry/real-20261107.xlsx").readAllBytes();
+    var invalid=service.preview("HOUSEHOLD","finance",oldFile,"未填料号.xlsx","2026-11");
+    assertThat(invalid.content().workbook().errors()).hasSize(9);
+    failure(()->service.publish("HOUSEHOLD","finance",request(invalid)),"PREVIEW_HAS_ERRORS");
+    byte[] original=com.sanhua.marketingcost.InquiryWorkbookFixtures.household();
     var preview=service.preview("HOUSEHOLD","finance",original,"家用询价单2026.11.7.xlsx","2026-11");
     assertThat(preview.content().workbook().errors()).isEmpty();assertThat(preview.content().rows()).hasSize(125);
     var saved=service.publish("HOUSEHOLD","finance",request(preview));assertThat(saved.newVersions()).isEqualTo(125);assertThat(saved.mergedDuplicateRows()).isEqualTo(1);
@@ -182,7 +188,7 @@ class HouseholdInquiryPublicationIntegrationTest {
       assertThat(service.price("HOUSEHOLD",row.versionId()).materialCode()).isNull();
       assertThat(service.historyById("HOUSEHOLD",row.versionId(),1,20).total()).isEqualTo(1);
       assertThat(service.current("HOUSEHOLD",row.specification(),"2026-12",1,20).rows()).anyMatch(value->value.id()==row.versionId());
-      assertThat(service.financial("HOUSEHOLD",row.versionId()).evidence().source().cells()).anyMatch(cell->cell.type().equals("ERROR") && cell.value().equals("#N/A"));
+      assertThat(service.financial("HOUSEHOLD",row.versionId()).evidence().source().cells()).anyMatch(cell->cell.cell().startsWith("A") && row.specification().equals(cell.value()));
     }
     var repeated=service.preview("HOUSEHOLD","finance",original,"家用询价单2026.11.7.xlsx","2026-11");
     assertThat(service.publish("HOUSEHOLD","finance",request(repeated)).newVersions()).isZero();
@@ -339,7 +345,7 @@ class HouseholdInquiryPublicationIntegrationTest {
       public void commit(org.springframework.transaction.TransactionStatus status){transactions.commit(status);throw new org.springframework.transaction.TransactionSystemException("controlled-lost-commit-acknowledgement");}
       public void rollback(org.springframework.transaction.TransactionStatus status){transactions.rollback(status);}
     };
-    var uncertain=new HouseholdInquiryService(queries,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),acknowledgementLoss,new ObjectMapper(),clock);
+    var uncertain=new HouseholdInquiryService(queries,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),acknowledgementLoss,new ObjectMapper(),clock,monthly);
     var recovered=uncertain.publish("COMMERCIAL","finance",request(p));assertThat(publish(p)).isEqualTo(recovered);
     assertThat(service.history("COMMERCIAL",m,1,100).rows()).hasSize(1);
   }
@@ -363,8 +369,8 @@ class HouseholdInquiryPublicationIntegrationTest {
       }
       return value;
     });
-    var firstService=new HouseholdInquiryService(queries,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),gatedCommit,new ObjectMapper(),clock);
-    var retryService=new HouseholdInquiryService(staleObservation,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),transactions,new ObjectMapper(),clock);
+    var firstService=new HouseholdInquiryService(queries,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),gatedCommit,new ObjectMapper(),clock,monthly);
+    var retryService=new HouseholdInquiryService(staleObservation,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),transactions,new ObjectMapper(),clock,monthly);
     try(var pool=Executors.newFixedThreadPool(2)) {
       clock.time=p.expiresAt().minusSeconds(1);
       var first=pool.submit(()->firstService.publish("COMMERCIAL","finance",request(p)));
@@ -384,7 +390,7 @@ class HouseholdInquiryPublicationIntegrationTest {
       if(method.getName().equals("lockBatch"))throw new org.springframework.dao.CannotAcquireLockException("controlled-expired-recovery-lock-failure");
       try{return method.invoke(queries,args);}catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
     });
-    var recovery=new HouseholdInquiryService(unavailableLock,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),transactions,new ObjectMapper(),clock);
+    var recovery=new HouseholdInquiryService(unavailableLock,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),transactions,new ObjectMapper(),clock,monthly);
     try {
       clock.time=p.expiresAt();
       assertThatThrownBy(()->recovery.publish("COMMERCIAL","finance",request(p))).isInstanceOfSatisfying(HouseholdInquiryFailure.class,error->{
@@ -410,7 +416,7 @@ class HouseholdInquiryPublicationIntegrationTest {
       public void commit(org.springframework.transaction.TransactionStatus status){transactions.commit(status);committed.set(true);throw new org.springframework.transaction.TransactionSystemException("controlled-lost-commit-acknowledgement");}
       public void rollback(org.springframework.transaction.TransactionStatus status){transactions.rollback(status);}
     };
-    var uncertain=new HouseholdInquiryService(unavailableQueries,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),acknowledgementLoss,new ObjectMapper(),clock);
+    var uncertain=new HouseholdInquiryService(unavailableQueries,storage,new HouseholdInquiryWorkbookParser(),files,new MonthlyPriceDocumentCodec(new ObjectMapper()),acknowledgementLoss,new ObjectMapper(),clock,monthly);
     assertThatThrownBy(()->uncertain.publish("COMMERCIAL","finance",request(p))).isInstanceOfSatisfying(HouseholdInquiryFailure.class,e->{
       assertThat(e.code()).isEqualTo("PUBLICATION_UNCERTAIN");assertThat(e.status()).isEqualTo(503);assertThat(e.getCause()).isInstanceOf(org.springframework.transaction.TransactionSystemException.class);
       assertThat(e.getSuppressed()).singleElement().isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);

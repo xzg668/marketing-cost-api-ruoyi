@@ -433,8 +433,15 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     var requests = new ArrayList<CostRunFeeQuery.Manufacture>();
     requests.add(new CostRunFeeQuery.Manufacture(scope.year(), MANUFACTURE_MATCH_LEVEL_MATERIAL_CODE,
         productCode.trim(), scope.unit()));
+    if (scope.oemSelection() != null) return List.of();
+    var original = preparedMaterial(productCode, scope.organization(), sources);
+    var query = ManufactureRateProduct.query(productCode, scope.model(), scope.organization(), scope.sourceDivision(), original);
+    var product = ManufactureRateProduct.resolve(productCode, original, scope.sourceDivision(), query,
+        key -> sources.require(key, MaterialMasterRaw.class));
+    if (product.byModel()) requests.add(new CostRunFeeQuery.Manufacture(scope.year(),
+        MANUFACTURE_MATCH_LEVEL_MATERIAL_CODE, product.code(), scope.unit()));
     for (String code : normalizeCostMaterialCodes(materialCodes, productCode)) {
-      var raw = preparedMaterial(code, scope.organization(), sources);
+      var raw = code.equals(productCode) ? product.master() : preparedMaterial(code, scope.organization(), sources);
       if (raw == null) continue;
       String division = trimToNull(raw.getProductionDivision());
       String model = trimToNull(raw.getMaterialModel());
@@ -444,7 +451,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       if (division != null && name != null) requests.add(new CostRunFeeQuery.Manufacture(scope.year(),
           MANUFACTURE_MATCH_LEVEL_DIVISION_PRODUCT_NAME, buildManufactureDivisionProductKey(division, name), scope.unit()));
     }
-    var finished = preparedMaterial(productCode, scope.organization(), sources);
+    var finished = product.master();
     String division = trimToNull(finished == null ? scope.sourceDivision() : finished.getProductionDivision());
     String category = finished == null ? null : ManufactureRateMatchSupport.categoryPrefix(trimToNull(finished.getProductionCategory()));
     if (division != null && category != null) requests.add(new CostRunFeeQuery.Manufacture(scope.year(),
@@ -1566,8 +1573,28 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       missReasons.add("成品料号为空，无法做料号级和事业部级匹配");
     }
 
-    for (String costCodeValue : normalizeCostMaterialCodes(costMaterialCodes, finishedCode)) {
-      MaterialMasterRaw raw = lookupMaterialByCode(costCodeValue, costSourceContext);
+    var original = lookupMaterialByCode(finishedCode, costSourceContext);
+    var query = ManufactureRateProduct.query(finishedCode, costSourceContext.productModel,
+        costSourceContext.materialOrganizationCode, costSourceContext.sourceBusinessDivision, original);
+    var product = ManufactureRateProduct.resolve(finishedCode, original, costSourceContext.sourceBusinessDivision,
+        query, key -> costSourceContext.prepared == null
+            ? ManufactureRateProduct.read(List.of(key), materialMasterRawMapper).getFirst()
+            : costSourceContext.prepared.fees().require(key, MaterialMasterRaw.class));
+    var result = matchManufactureMaster(product, costMaterialCodes, costSourceContext, rateYear, businessUnitType, missReasons);
+    return product.byModel() ? new RateLookup(result.rate(), joinRemarks(product.source(), result.remark())) : result;
+  }
+
+  private RateLookup matchManufactureMaster(ManufactureRateProduct product, Set<String> costMaterialCodes,
+      CostSourceContext costSourceContext, Integer rateYear, String businessUnitType, List<String> missReasons) {
+    String finishedCode = product.code();
+    if (product.byModel()) {
+      var byCode = toManufactureLookup(findManufactureRateByMatch(MANUFACTURE_MATCH_LEVEL_MATERIAL_CODE,
+          finishedCode, rateYear, businessUnitType, costSourceContext));
+      if (byCode != null) return byCode;
+    }
+    for (String costCodeValue : normalizeCostMaterialCodes(costMaterialCodes, product.quotedCode())) {
+      MaterialMasterRaw raw = costCodeValue.equals(product.quotedCode())
+          ? product.master() : lookupMaterialByCode(costCodeValue, costSourceContext);
       if (raw == null) {
         missReasons.add("成本料号 " + costCodeValue + " 未找到 U9 主档");
         continue;
@@ -1620,7 +1647,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     }
 
     if (finishedCode != null) {
-      MaterialMasterRaw finishedRaw = lookupMaterialByCode(finishedCode, costSourceContext);
+      MaterialMasterRaw finishedRaw = product.master();
       String finishedDivision =
           trimToNull(finishedRaw == null ? null : finishedRaw.getProductionDivision());
       String finishedCategory =

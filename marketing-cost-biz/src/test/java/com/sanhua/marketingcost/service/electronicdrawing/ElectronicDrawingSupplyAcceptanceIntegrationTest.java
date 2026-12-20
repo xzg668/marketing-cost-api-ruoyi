@@ -35,6 +35,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
           + "importance_class VARCHAR(16),hsf_risk_class VARCHAR(16),reference_weight DECIMAL(15,8),reference_weight_unit VARCHAR(16),source_remark VARCHAR(100))",
       "lp_quote_bom_supplement_version(id BIGINT PRIMARY KEY,reused_from_version_id BIGINT,oa_form_item_id BIGINT,period_month CHAR(7),preparation_id BIGINT,"
           + "material_org_code VARCHAR(30),quote_product_code VARCHAR(64),electronic_drawing_no VARCHAR(64),version_status VARCHAR(16),active_flag INT,drawing_result_id BIGINT,composition_fingerprint VARCHAR(64))",
+      "lp_quote_bom_supplement_detail(supplement_version_id BIGINT,source_electronic_node_id BIGINT,node_source_type VARCHAR(20),path VARCHAR(150),qty_per_top DECIMAL(18,8),qty_per_parent DECIMAL(18,8))",
       "oa_form(id BIGINT,business_unit_type VARCHAR(32))",
       "lp_quote_bom_preparation_record(oa_form_id BIGINT,oa_form_item_id BIGINT,cost_period_month CHAR(7),electronic_source_version_id BIGINT,active_flag INT)",
       "lp_quote_tech_task(id BIGINT,oa_form_id BIGINT,oa_form_item_id BIGINT,accounting_month CHAR(7),active_flag INT,task_status VARCHAR(32),source_system VARCHAR(40),assignee_user_id BIGINT,oa_flow_id BIGINT,oa_dispatch_message_id BIGINT,oa_assignment_version INT,external_task_id VARCHAR(30),external_task_status VARCHAR(20),created_at DATETIME,applicable_org_code VARCHAR(12), business_unit_type VARCHAR(32))",
@@ -63,7 +64,8 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     var modules = mock(TechnicalModuleAcceptance.class);
     gaps = new TechnicalDataGapStatusQuery(jdbc,json,modules);
     ReflectionTestUtils.setField(gaps,"supplyAcceptance",approval);
-    costing = new QuoteCostingSubmissionService(jdbc,mock(TechnicalDataOaWorkflowRepository.class),codec,approval,modules);
+    costing = new QuoteCostingSubmissionService(jdbc,mock(TechnicalDataOaWorkflowRepository.class),codec,approval,modules,
+        mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
   }
   @AfterAll static void stop() { db.stop(); }
   @BeforeEach void fixture() {
@@ -160,7 +162,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     assertThat(top().status()).isEqualTo("PENDING");
     assertThatThrownBy(()->approval.requireForPublication(1L,2L)).hasMessageContaining("尚未提交生效");
   }
-  @Test void identicalRechecksKeepTheSubmittedSourceOnlyAcrossCompleteCopiesOfThisProduct() {
+  private void acceptedCopies() {
     jdbc.update("UPDATE lp_quote_tech_task SET source_system='QUOTE_ADMIN_DIRECT',oa_flow_id=NULL,oa_dispatch_message_id=NULL,"
         + "oa_assignment_version=0,external_task_id=NULL,external_task_status=NULL");
     jdbc.update("DELETE FROM lp_quote_tech_oa_recipient");
@@ -176,6 +178,41 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
         (id,supplement_version_id,match_status,technical_item_no,drawing_code,qty,source_sequence,corrected_from_source_node_id)
         VALUES(91,90,'TECH_OUTSOURCE','OLD-P','PRINT',1,'S1',81),(101,100,'TECH_OUTSOURCE','OLD-P','PRINT',1,'S1',91)
         """);
+  }
+
+  @Test void unrelatedAutomaticQuantityDoesNotInvalidateApprovedSupplies() {
+    acceptedCopies();
+    jdbc.update("""
+        INSERT INTO lp_electronic_drawing_source_node
+        (id,supplement_version_id,match_status,drawing_code,qty,source_sequence,corrected_from_source_node_id)
+        VALUES(82,80,'AUTO_MATCHED','PART2',1,'S2',NULL),(92,90,'AUTO_MATCHED','PART2',3,'S2',82),
+              (102,100,'AUTO_MATCHED','PART2',3,'S2',92)
+        """);
+    jdbc.update("""
+        INSERT INTO lp_quote_bom_supplement_detail VALUES
+        (80,81,'E_DRAWING','/root/tech/',1,1),(90,91,'E_DRAWING','/root/tech/',1,1),
+        (80,82,'E_DRAWING','/root/auto/',1,1),(90,92,'E_DRAWING','/root/auto/',3,3)
+        """);
+    // 未按用量变更生成完整树，不能只看技术行相同就复用。
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("EDITING");
+    jdbc.update("""
+        UPDATE lp_quote_bom_supplement_version
+        SET composition_fingerprint=SHA2('composition:{/root/auto/=3.0000000000000000}',256)
+        WHERE id IN (90,100)
+        """);
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("ACCEPTED");
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=4 WHERE id IN (92,102)");
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("EDITING");
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=3 WHERE id IN (92,102)");
+    jdbc.update("UPDATE lp_quote_bom_supplement_detail SET path='/root/auto/tech/' WHERE source_electronic_node_id IN (81,91)");
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("EDITING");
+    jdbc.update("UPDATE lp_quote_bom_supplement_detail SET path='/root/tech/' WHERE source_electronic_node_id IN (81,91)");
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=2 WHERE id IN (91,101)");
+    assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("EDITING");
+  }
+
+  @Test void identicalRechecksKeepTheSubmittedSourceOnlyAcrossCompleteCopiesOfThisProduct() {
+    acceptedCopies();
     assertThat(approval.status(2L, MONTH, 100L)).isEqualTo("ACCEPTED");
     for (String change : List.of("qty=2","technical_item_no='CHANGED'","match_status='TECH_PURCHASE'",
         "corrected_from_source_node_id=NULL")) {

@@ -1,7 +1,5 @@
 -- Read-only captured scope table DDL; no business data.
--- 当前单价来源映射会读取这两列，仅补齐 JJB 与月价查询共用的精简测试库。
-ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL;
-ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0;
+-- 共用的 MonthlyCostVersionIntegrationTest.database() 已建好取价范围和作废字段。
 
 CREATE TABLE `oa_form` (
   `id` bigint NOT NULL AUTO_INCREMENT,

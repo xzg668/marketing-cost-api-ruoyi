@@ -15,7 +15,13 @@ public interface MonthlyPriceQueryMapper {
 FROM lp_material_monthly_price FORCE INDEX (idx_monthly_price_query)
 WHERE business_unit_type=#{bu} AND pricing_month=#{q.month}
 """ + " AND " + MonthlyPriceStorageMapper.CURRENT + "\n" + """
-<if test="q.materialCode != null">AND material_code=#{q.materialCode} AND BINARY material_code=BINARY #{q.materialCode}</if>
+<if test="q.materialCode != null">
+  AND ((material_code=#{q.materialCode} AND BINARY material_code=BINARY #{q.materialCode})
+    OR (source_type='HOUSEHOLD_INQUIRY' AND material_code='' AND BINARY specification=BINARY #{q.materialCode})
+    OR (source_type='INQUIRY' AND BINARY specification=BINARY #{q.materialCode}
+      AND BINARY JSON_UNQUOTE(JSON_EXTRACT(JSON_UNQUOTE(JSON_EXTRACT(source_evidence_json,'$.document')),
+          '$.source.selected.original.rule.originalFields."料号"'))=BINARY #{q.materialCode}))
+</if>
 <if test="q.organization != null">AND (organization_mask &amp; #{q.organizationMask}) != 0</if>
 <if test="q.pricingType != null">AND pricing_type=#{q.pricingType}</if>
 <if test="q.model != null">AND LOCATE(#{q.model},LOWER(COALESCE(specification,''))) &gt; 0</if>

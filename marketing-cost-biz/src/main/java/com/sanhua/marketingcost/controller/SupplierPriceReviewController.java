@@ -46,7 +46,7 @@ public class SupplierPriceReviewController {
     try {
       var decision = workflow.confirm(oaNo, itemId, request, authentication.getName());
       return CommonResult.success(workflow.repriceConfirmed(decision));
-    } catch (IllegalArgumentException error) {
+    } catch (IllegalArgumentException | com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked error) {
       return CommonResult.error(400, error.getMessage());
     }
   }
@@ -58,7 +58,7 @@ public class SupplierPriceReviewController {
       Authentication authentication) {
     try {
       return CommonResult.success(workflow.saveReviews(oaNo, itemId, requests, authentication.getName()));
-    } catch (IllegalArgumentException error) {
+    } catch (IllegalArgumentException | com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked error) {
       return CommonResult.error(400, error.getMessage());
     }
   }
@@ -87,6 +87,7 @@ public class SupplierPriceReviewController {
   public CommonResult<SupplierPriceConfirmationResponse> repriceSaved(@PathVariable String oaNo,
       @PathVariable Long itemId, @RequestBody List<Long> decisions) {
     try {
+      workflow.restorePendingHighest(oaNo, itemId, decisions);
       return CommonResult.success(workflow.repriceSaved(oaNo, itemId, decisions));
     } catch (org.springframework.security.access.AccessDeniedException denied) {
       throw denied;

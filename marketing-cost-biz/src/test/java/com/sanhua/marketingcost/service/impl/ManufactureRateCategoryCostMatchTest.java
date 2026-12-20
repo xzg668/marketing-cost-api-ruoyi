@@ -203,6 +203,61 @@ class ManufactureRateCategoryCostMatchTest {
         .isEqualByComparingTo("0.000000");
   }
 
+  @Test
+  void modelOnlyUsesTheOnlyActiveMasterInItsOrganizationAndDivisionForManufacture() {
+    var master = raw("S60BH-126HZ-04", "S60");
+    master.setMaterialCode("1053100052698");
+    master.setOrganizationCode("PLATE");
+    var rates = mock(ManufactureRateMapper.class);
+    when(rates.selectOne(any())).thenAnswer(invocation -> {
+      AbstractWrapper<ManufactureRate, ?, ?> query = invocation.getArgument(0);
+      query.getSqlSegment();
+      return query.getParamNameValuePairs().containsValue("板换事业部::S") ? manufactureRate("0.16") : null;
+    });
+    var rows = List.of(master);
+    var amount = findManufacture(calculate(rates, null, "板换事业部", rows));
+    assertThat(amount.getRate()).isEqualByComparingTo("0.16");
+    assertThat(amount.getRemark()).contains("1053100052698", "S60BH-126HZ-04");
+    assertThat(findManufacture(calculate(rates, null, "电子产品事业部", rows)).getRate()).isNull();
+    assertThat(findManufacture(calculate(rates, null, null, rows)).getRate()).isNull();
+    assertThat(findManufacture(calculate(rates, null, "板换事业部", rows, "S60BH-126HZ-04", null)).getRate())
+        .isEqualByComparingTo("0.16");
+    var realCode = raw("OTHER", "J60");
+    realCode.setMaterialCode("S60BH-126HZ-04");
+    assertThat(findManufacture(calculate(rates, realCode, "板换事业部", rows, "S60BH-126HZ-04",
+        "S60BH-126HZ-04")).getRate()).isNull();
+    var second = raw("S60BH-126HZ-04", "J60", "电子产品事业部");
+    second.setOrganizationCode("PLATE");
+    assertThat(findManufacture(calculate(rates, null, "板换事业部", List.of(master, second))).getRate()).isNull();
+    master.setOrganizationCode("COMMERCIAL");
+    assertThat(findManufacture(calculate(rates, null, "板换事业部", rows)).getRate()).isNull();
+    master.setOrganizationCode("PLATE");
+    master.setMaterialModel("S60BH-126HZ-04A");
+    assertThat(findManufacture(calculate(rates, null, "板换事业部", rows)).getRate()).isNull();
+  }
+
+  @Test
+  void modelOnlyRetainsMaterialCodeAndExactModelPriorityAndExistingOaFallback() {
+    var master = raw("S60BH-126HZ-04", "S60");
+    master.setMaterialCode("1053100052698");
+    master.setOrganizationCode("PLATE");
+    for (var target : List.of("1053100052698", "板换事业部::S60BH-126HZ-04")) {
+      var rates = mock(ManufactureRateMapper.class);
+      when(rates.selectOne(any())).thenAnswer(invocation -> {
+        AbstractWrapper<ManufactureRate, ?, ?> query = invocation.getArgument(0);
+        query.getSqlSegment();
+        var keys = query.getParamNameValuePairs().values();
+        if (keys.contains(target)) return manufactureRate("0.15");
+        return keys.contains("板换事业部::S") ? manufactureRate("0.16") : null;
+      });
+      assertThat(findManufacture(calculate(rates, null, "板换事业部", List.of(master))).getRate())
+          .isEqualByComparingTo("0.15");
+    }
+    var fallback = mock(ManufactureRateMapper.class);
+    stubDivisionRate(fallback, "板换事业部", "0");
+    assertThat(findManufacture(calculate(fallback, null, "板换事业部", List.of())).getRate()).isZero();
+  }
+
   private static void stubDivisionRate(
       ManufactureRateMapper rateMapper, String division, String value) {
     when(rateMapper.selectOne(any())).thenAnswer(invocation -> {
@@ -217,6 +272,16 @@ class ManufactureRateCategoryCostMatchTest {
 
   private List<CostRunCostItemDto> calculate(
       ManufactureRateMapper rateMapper, MaterialMasterRaw raw, String oaDivision) {
+    return calculate(rateMapper, raw, oaDivision, null);
+  }
+
+  private List<CostRunCostItemDto> calculate(ManufactureRateMapper rateMapper, MaterialMasterRaw raw,
+      String oaDivision, List<MaterialMasterRaw> byModel) {
+    return calculate(rateMapper, raw, oaDivision, byModel, null, "S60BH-126HZ-04");
+  }
+
+  private List<CostRunCostItemDto> calculate(ManufactureRateMapper rateMapper, MaterialMasterRaw raw,
+      String oaDivision, List<MaterialMasterRaw> byModel, String inputCode, String inputModel) {
     OaFormMapper formMapper = mock(OaFormMapper.class);
     OaFormItemMapper formItemMapper = mock(OaFormItemMapper.class);
     MaterialMasterRawMapper rawMapper = mock(MaterialMasterRawMapper.class);
@@ -228,11 +293,19 @@ class ManufactureRateCategoryCostMatchTest {
     String materialCode = raw == null ? "FINISHED-PLATE" : raw.getMaterialCode();
     OaFormItem item = new OaFormItem();
     item.setOaFormId(1L);
-    item.setMaterialNo(materialCode);
+    if (byModel == null) {
+      item.setMaterialNo(materialCode);
+    } else {
+      item.setSunlModel(inputModel);
+      item.setMaterialNo(inputCode);
+      materialCode = inputCode == null ? "MODEL:" + inputModel : inputCode;
+      when(rawMapper.selectManufactureModels(any())).thenReturn(byModel);
+    }
     item.setBusinessUnitType("COMMERCIAL");
     when(formMapper.selectOne(any())).thenReturn(form);
     when(formItemMapper.selectList(any())).thenReturn(List.of(item));
-    when(rawMapper.selectByLatestBatchAndCodes(any(), any(), eq("COMMERCIAL")))
+    String org = byModel == null ? "COMMERCIAL" : "PLATE";
+    when(rawMapper.selectByLatestBatchAndCodes(any(), any(), eq(org)))
         .thenReturn(raw == null ? List.of() : List.of(raw));
 
     var lookup = mock(CostRunCacheLookupService.class);
@@ -260,8 +333,8 @@ class ManufactureRateCategoryCostMatchTest {
     CostRunContext context =
         CostRunContext.quote(
             form.getOaNo(), 1L, materialCode, null, null, "COMMERCIAL", "2026-08", "TEST");
-    context.setPriceOrgCode("210");
-    context.setMaterialOrganizationCode("COMMERCIAL");
+    context.setPriceOrgCode(byModel == null ? "210" : "220");
+    context.setMaterialOrganizationCode(org);
     return service.listByMaterialCodes(
         form.getOaNo(),
         materialCode,

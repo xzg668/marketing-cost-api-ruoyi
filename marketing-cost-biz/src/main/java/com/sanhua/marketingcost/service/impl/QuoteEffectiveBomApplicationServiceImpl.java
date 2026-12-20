@@ -55,6 +55,7 @@ import com.sanhua.marketingcost.service.effectivebom.EffectiveBomVariantInput;
 import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomBuilder;
 import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomCostingCandidate;
 import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomQueryException;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingHierarchy;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingPreparationSource;
 import com.sanhua.marketingcost.service.ingest.QuoteBomContext;
 import com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver;
@@ -121,6 +122,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
   private final SupplierRatioShapeResolver supplierRatioShapeResolver;
   private final QuoteEffectiveBomBuilder effectiveBomBuilder;
   private final U9BomQuantityBasis quantityBasis;
+  private final com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights netWeights;
   private final EffectiveBomVariantHasher effectiveBomVariantHasher;
   private final QuoteBomContextResolver contextResolver;
   private final QuoteBomStatusService quoteBomStatusService;
@@ -152,7 +154,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
       com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope repriceBom,
       QuotePricingPeriod pricingPeriods,
       com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource completeBom,
-      U9BomQuantityBasis quantityBasis) {
+      U9BomQuantityBasis quantityBasis, com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.quantityBasis = quantityBasis;
     this.completeBom = completeBom;
     this.pricingPeriods = pricingPeriods;
@@ -725,7 +728,9 @@ public class QuoteEffectiveBomApplicationServiceImpl
       }
       return draftResponse(context,snapshot);
     } catch (QuoteEffectiveBomQueryException failure) {
-      if (!"U9_BOM_CHECK_FAILED".equals(failure.getCode())) throw failure;
+      if (!"U9_BOM_CHECK_FAILED".equals(failure.getCode())
+          && !"DRAWING_VERIFICATION_REQUIRED".equals(failure.getCode())
+          && !DrawingHierarchy.ERROR.equals(failure.getCode())) throw failure;
       var issue = new QuoteEffectiveBomIssueResponse(failure.getCode(), context.topProductCode(),
           null, failure.getMessage());
       return blockedResponse(context, null, List.of(issue), baseWarnings(context));
@@ -822,18 +827,21 @@ public class QuoteEffectiveBomApplicationServiceImpl
       if (technical != null) return technical;
       if (snapshot != null && TechnicalBomPreparationSource.isTechnical(snapshot.getBomSource())) return null;
     }
-    if (snapshot != null && !"U9".equals(snapshot.getBomSource())) {
-      var blocked = drawingPreparation.currentBlockReason(context.oaFormItemId(), context.costPeriodMonth(),
-          context.businessUnit(), context.organization().priceOrgCode());
-      if (blocked != null) throw failure("DRAWING_VERIFICATION_REQUIRED", blocked);
-      // 同一报价原材料已修订时，先检查当前组树；旧已发布快照只保留历史用途。
-      var revised = drawingSnapshot(context, persistDrawingDraft);
-      if (revised != null) return revised;
+    if (snapshot != null && "U9".equals(snapshot.getBomSource())) {
+      if (!monthlyDetails.load(snapshot.getId()).isEmpty()) return snapshot;
+      snapshot = null;
     }
-    if (snapshot != null && (!"U9".equals(snapshot.getBomSource())
-        || !monthlyDetails.load(snapshot.getId()).isEmpty())) return snapshot;
-    if (checked == null || !"NO_BOM".equals(checked.getBomStatus())) return null;
-    return drawingSnapshot(context, persistDrawingDraft);
+    if (snapshot == null && (checked == null || !"NO_BOM".equals(checked.getBomStatus()))) return null;
+    // 只有本单草稿时也要检查当前 PDF，不能在预览或正式组树时回退到错误版本。
+    var blocked = drawingPreparation.currentBlockReason(context.oaFormItemId(), context.costPeriodMonth(),
+        context.businessUnit(), context.organization().priceOrgCode());
+    if (DrawingHierarchy.isError(blocked)) throw failure(DrawingHierarchy.ERROR, blocked);
+    if (blocked != null) {
+      if (snapshot == null) return null;
+      throw failure("DRAWING_VERIFICATION_REQUIRED", blocked);
+    }
+    var revised = drawingSnapshot(context, persistDrawingDraft);
+    return revised != null ? revised : snapshot;
   }
 
   private QuoteBomMonthlySnapshot drawingSnapshot(QueryContext context, boolean persist) {
@@ -1267,7 +1275,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
         exclusions,
         issues,
         distinctWarnings(warnings),
-        drawingPurchaseReviewPaths);
+        drawingPurchaseReviewPaths, netWeights.notes(context.businessUnit(), nodes));
   }
 
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs.Catalog shapeCatalog(QueryContext context) {

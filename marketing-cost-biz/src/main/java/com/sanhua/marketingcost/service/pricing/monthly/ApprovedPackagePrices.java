@@ -58,7 +58,7 @@ public class ApprovedPackagePrices {
         if (!own && group.stream().noneMatch(item -> missing(problems.get(item)) && !result.containsKey(item))) continue;
         TechnicalDataCostingSources.Source source;
         try {
-          source = approvals.approvedPackagePrice(owner);
+          source = approvals.approvedPackagePrice(owner, context.oaFormItemId());
         } catch (EffectiveTechnicalDataException unavailable) {
           // 待审批不能取用。原单资料损坏时也不能静默改用另一个价格。
           if (own && !Set.of("TECH_DATA_TASK_NOT_SUBMITTED", "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED",

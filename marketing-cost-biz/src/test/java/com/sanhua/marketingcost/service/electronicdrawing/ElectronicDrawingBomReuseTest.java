@@ -27,7 +27,7 @@ class ElectronicDrawingBomReuseTest {
       mock(DrawingVerificationResultMapper.class), nodes,
       mock(com.sanhua.marketingcost.integration.drawing.DrawingVerificationCodec.class),
       mock(OaFormItemMapper.class), mock(OaFormMapper.class),
-      mock(com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver.class), publisher);
+      mock(com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver.class), publisher, mock(DrawingHierarchy.class));
 
   @Test
   void unchangedOriginalDrawingRetainsCorrectedQuantityAndAdditionalRawMaterial() {

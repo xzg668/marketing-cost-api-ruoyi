@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -168,11 +171,67 @@ class ElectronicDrawingMaterialMatcherTest {
   }
 
   @Test
-  void neverFallsBackToCodeSpecOrModelWhenDrawingIsAbsent() {
-    when(mapper.selectByDrawingNumbers(anyCollection(), eq("COMMERCIAL")))
-        .thenReturn(List.of(material("D-1", null, "D-1", "D-1", "采购件")));
-    assertThat(matcher.match("COMMERCIAL", List.of(node("1", "D-1"))).getFirst().status())
-        .isEqualTo(ElectronicDrawingMaterialMatcher.Status.UNMATCHED);
+  void looksUpOnlyRemainingOriginalSpecificationsOnceAndSkipsPlaceholdersAndModels() {
+    when(rules.enabledSuffixes("PLATE")).thenReturn(List.of("-A"));
+    when(mapper.selectByDrawingNumbers(anyCollection(), eq("PLATE")))
+        .thenReturn(List.of(material("P1", "D-1-A", null, null, "采购件"),
+            material("P2", "D-2", null, null, "采购件"), material("P3", "D-2", null, null, "采购件")));
+    when(mapper.selectDrawingSpecificationCandidates(anyCollection(), eq("PLATE")))
+        .thenReturn(List.of(material("205687496", null, " B-JG-H0015 ", null, "采购件"),
+            material("P4", null, "EXTRA", "MODEL-ONLY", "采购件")));
+
+    var matches = matcher.match("PLATE", List.of(node("1", "D-1"), node("2", "D-2"),
+        node("3", "B-JG-H0015"), node("4", "b-jg-h0015"), node("5", "/"), node("6", "-"),
+        node("7", "MODEL-ONLY"), node("8", null)));
+
+    verify(mapper).selectDrawingSpecificationCandidates(Set.of("B-JG-H0015", "MODEL-ONLY"), "PLATE");
+    assertThat(matches).extracting(ElectronicDrawingMaterialMatcher.Match::selectedMaterialCode)
+        .containsExactly("P1", null, "205687496", "205687496", null, null, null, null);
+    assertThat(matches.get(1).status()).isEqualTo(ElectronicDrawingMaterialMatcher.Status.AMBIGUOUS);
+    assertThat(matches.get(2).options().getFirst().matchedBy()).isEqualTo("MATERIAL_SPEC");
+  }
+
+  @Test
+  void refreshesTheThreeUnmatchedPipesWithoutEditingSourcesSupplyOrRecipe() {
+    var first = pending(26, "B-JG-H0015");
+    var second = pending(27, "B-JG-H0005");
+    var third = pending(28, "B-JG-H0001");
+    third.setQty(java.math.BigDecimal.valueOf(2));
+    var selected = pending(29, "B-JG-H0001");
+    selected.setMatchStatus(ElectronicDrawingSourceNode.MATCH_MANUAL);
+    selected.setResolvedMaterialCode("MANUAL");
+    var supply = pending(30, "B-JG-H0005");
+    supply.setMatchStatus("TECH_PURCHASE");
+    var recipe = pending(31, "/");
+    recipe.setSourceName("环氧树脂");
+    recipe.setMaterial("A-1:B-2=50%:50%");
+    var rows = List.of(first, second, third, selected, supply, recipe);
+    when(mapper.selectDrawingSpecificationCandidates(anyCollection(), eq("PLATE"))).thenReturn(List.of(
+        material("205687496", null, "B-JG-H0015", null, "采购件"),
+        material("205686764", null, "B-JG-H0005", null, "采购件"),
+        material("205686658", null, "B-JG-H0001", null, "采购件")));
+
+    var changes = matcher.changedAutomaticMatches("PLATE", rows);
+    var preview = ElectronicDrawingMaterialMatcher.project(rows, changes);
+
+    assertThat(changes).containsOnlyKeys(26L, 27L, 28L);
+    assertThat(preview).extracting(ElectronicDrawingSourceNode::getResolvedMaterialCode)
+        .containsExactly("205687496", "205686764", "205686658", "MANUAL", null, null);
+    assertThat(preview.get(2).getQty()).isEqualByComparingTo("2");
+    assertThat(first.getMatchStatus()).isEqualTo("UNMATCHED");
+    assertThat(first.getResolvedMaterialCode()).isNull();
+    assertThat(matcher.changedAutomaticMatches("PLATE", preview)).isEmpty();
+    verify(mapper, never()).selectByDrawingNumbers(org.mockito.ArgumentMatchers.argThat(c -> c.contains("/")), eq("PLATE"));
+  }
+
+  private ElectronicDrawingSourceNode pending(int row, String drawing) {
+    var source = new ElectronicDrawingSourceNode();
+    source.setId((long) row);
+    source.setSourceRowNo(row);
+    source.setSourceSequence("G1:R" + row);
+    source.setDrawingCode(drawing);
+    source.setMatchStatus(ElectronicDrawingSourceNode.MATCH_UNMATCHED);
+    return source;
   }
 
   @Test

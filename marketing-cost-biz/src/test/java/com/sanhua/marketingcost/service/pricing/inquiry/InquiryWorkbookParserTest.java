@@ -23,10 +23,7 @@ class InquiryWorkbookParserTest {
   }
 
   static byte[] original() throws IOException {
-    try (var stream =
-        InquiryWorkbookParserTest.class.getResourceAsStream("/inquiry-pricing/采购件询价录入格式1031.xls")) {
-      return Objects.requireNonNull(stream).readAllBytes();
-    }
+    return com.sanhua.marketingcost.InquiryWorkbookFixtures.supplier();
   }
 
   static byte[] edit(java.util.function.Consumer<Workbook> change) throws Exception {
@@ -39,6 +36,34 @@ class InquiryWorkbookParserTest {
   }
 
   @Test
+  void materialIsRequiredEvenWithAModelAndNoSupplier() throws Exception {
+    try (var source = getClass().getResourceAsStream("/inquiry-pricing/采购件询价录入格式1031.xls")) {
+      assertThatThrownBy(() -> parser.parse(source.readAllBytes(), "空料号.xls", catalog()))
+          .hasMessageContaining("第2行").hasMessageContaining("料号必填").hasMessageContaining("型号");
+    }
+    for (String empty : List.of("  ", "\u00a0", "\u202f", "\u00a0#N/A\u00a0", "#N/A", "n/a", "NA")) {
+      byte[] bytes = edit(book -> book.getSheetAt(0).getRow(2).getCell(0).setCellValue(empty));
+      assertThatThrownBy(() -> parser.parse(bytes, "漏填.xls", catalog()))
+          .hasMessageContaining("第3行").hasMessageContaining("料号必填");
+    }
+  }
+
+  @Test
+  void markedMaterialColumnKeepsLongModelAndOriginalInput() throws Exception {
+    String model = "MODEL-" + "X".repeat(80);
+    var file = edit(book -> {
+      var sheet = book.getSheetAt(0);
+      sheet.getRow(0).getCell(0).setCellValue("* 料号");
+      sheet.getRow(2).getCell(0).setCellValue(model);
+      sheet.getRow(2).getCell(2).setCellValue(model);
+    });
+    var rule = parser.parse(file, "已填型号.xls", catalog()).rows().getLast();
+    assertThat(rule.originalFields()).containsEntry("料号", model);
+    assertThat(rule.materialCode()).isEmpty();
+    assertThat(rule.specification()).isEqualTo(model);
+  }
+
+  @Test
   void realXlsKeepsFixedBatchTotalAndActualLinkedFormulaWithoutReadingExternalFiles()
       throws Exception {
     var result = parser.parse(original(), "原件.xls", catalog());
@@ -47,6 +72,7 @@ class InquiryWorkbookParserTest {
     var fixed = result.rows().getLast();
     assertThat(fixed.originalPrice()).isEqualByComparingTo("0.0442");
     assertThat(fixed.materialCode()).isEmpty();
+    assertThat(fixed.originalFields()).containsEntry("料号", fixed.specification());
     assertThat(fixed.supplierName()).isEmpty();
     assertThat(fixed.unit()).isEmpty();
     assertThat(fixed.specification()).isEqualTo("YCQC02-043002");

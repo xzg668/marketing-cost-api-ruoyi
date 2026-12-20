@@ -88,6 +88,16 @@ public final class CostRunPublicInputPreparation {
       request.materialCodes().forEach(code -> materialQueries.add(new CostRunFeeQuery.Material(code.trim(), scope.organization())));
     }
     load(facts, List.copyOf(materialQueries), fees::readMaterial);
+    var models = new LinkedHashSet<CostRunFeeQuery.ManufactureModel>();
+    for (int i = 0; i < stable.size(); i++) {
+      var scope = dimensions.get(i);
+      if (scope.oemSelection() != null) continue;
+      String code = stable.get(i).context().getProductCode().trim();
+      if (!facts.get(new CostRunFeeQuery.Material(code, scope.organization())).isEmpty()) continue;
+      var query = ManufactureRateProduct.query(code, scope.model(), scope.organization(), scope.sourceDivision(), null);
+      if (query != null) models.add(query);
+    }
+    load(facts, List.copyOf(models), queries -> ManufactureRateProduct.read(queries, materials));
     var materialFacts = new CostRunPreparedInputs.Catalog(facts);
     var departments = new ArrayList<CostRunFeeQuery.Department>();
     var manufacture = new ArrayList<CostRunFeeQuery.Manufacture>();

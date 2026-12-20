@@ -128,11 +128,11 @@ public class PricePrepareItemClassifierImpl implements PricePrepareItemClassifie
       item.setMessage("家用询价整体计价");
       return item;
     }
-    if (Boolean.TRUE.equals(packageFlags.get(
+    if (row.getPackageSelection() != null || Boolean.TRUE.equals(packageFlags.get(
         scopedKey(organization.materialOrganizationCode(), materialCode)))) {
       item.setItemType(ITEM_TYPE_PACKAGE_COMPONENT);
       item.setStatus(STATUS_READY);
-      item.setMessage("包装组件待准备，后续按顶级成品+包装父料号展开子件");
+      item.setMessage("包装组件待准备，按计价树汇总下级材料");
       return item;
     }
 

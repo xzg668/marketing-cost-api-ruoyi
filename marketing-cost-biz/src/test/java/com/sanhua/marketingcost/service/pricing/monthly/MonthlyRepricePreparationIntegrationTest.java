@@ -33,10 +33,28 @@ class MonthlyRepricePreparationIntegrationTest {
     assertThat(fixture.queryForMap("SELECT * FROM lp_material_monthly_price WHERE id=?",id)).isEqualTo(saved);
     assertThat(fixture.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?",Integer.class,code)).isEqualTo(1);
   }
-  @Test void exactOrganizationAndDateRangeProduceSpecificMissingResults(){
-    String code="MRP04-"+UUID.randomUUID();MonthlyFixedPriceSourceIntegrationTest.price(code,"210","S","0","2026-10-01","2026-11-01");
-    assertThat(service.preview(context("2026-10","210"),List.of(request(code,"2026-10","210"))).lines().getFirst().price().fact().price()).isZero();
-    for(var c:List.of(context("2026-11","210"),context("2026-10","220"))){var result=service.preview(c,List.of(request(code,c.month().toString(),c.consumerOrg())));assertThat(result.ready()).isFalse();assertThat(result.lines().getFirst().reason()).isEqualTo("MISSING");assertThat(result.lines().getFirst().message()).isNotBlank();}
+  @Test void fixedAdapterRespectsExactOrganizationAndApprovalCutoff() throws Exception {
+    String code = "MRP04-" + UUID.randomUUID();
+    MonthlyFixedPriceSourceIntegrationTest.price(code, "210", "S", "0", "2026-10-01", "2026-11-01");
+    MonthlyFixedPriceSourceIntegrationTest.jdbc.update(
+        "UPDATE lp_price_fixed_item SET remark='GDJGCG05202609010001' WHERE material_code=?", code);
+    // This fixture invokes the fixed-price adapter alone. The full chain checks the other organization.
+    for (var unavailable : List.of(context("2026-09", "210"), context("2026-10", "220"))) {
+      var pending = service.preview(unavailable, List.of(request(code, unavailable.month().toString(), unavailable.consumerOrg())));
+      assertThat(pending.ready()).isFalse();
+      assertThat(pending.lines().getFirst().reason()).isEqualTo("MISSING");
+      assertThat(pending.lines().getFirst().message()).isNotBlank();
+    }
+    var json = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String month : List.of("2026-10", "2026-11")) {
+      var result = service.preview(context(month, "210"), List.of(request(code, month, "210")));
+      assertThat(result.ready()).isTrue();
+      var selected = result.lines().getFirst().price();
+      assertThat(selected.fact().price()).isZero();
+      var source = json.readTree(selected.fact().evidence().json()).at("/source/selected");
+      assertThat(source.path("orgCode").asText()).isEqualTo("210");
+      assertThat(source.path("remark").asText()).isEqualTo("GDJGCG05202609010001");
+    }
   }
   @Test void invalidScopeNeverReadsOrAdopts(){
     String code="MRP04-"+UUID.randomUUID();var c=context("2026-10","210");

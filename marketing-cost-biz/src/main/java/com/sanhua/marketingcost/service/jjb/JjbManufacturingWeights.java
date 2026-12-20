@@ -80,6 +80,7 @@ final class JjbManufacturingWeights {
     if (!"PART".equals(row.kind()) || row.netWeight() == null || row.paths().size() != 1
         || row.manufacturing().size() != 1) return null;
     var evidence = row.manufacturing().getFirst();
+    if (evidence.containsKey("originalNetWeightG")) return null;
     var type = evidence.get("processType");
     if (!"原材料加工".equals(type) && !"毛坯加工".equals(type)) return null;
 

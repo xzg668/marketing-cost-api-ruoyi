@@ -10,11 +10,15 @@ public record DrawingVerificationWorkspace(
     Long itemId,
     String accountingMonth,
     Task current,
+    Long operationTaskId,
     List<Task> history,
     String workflowStage,
     Long sourceVersionId,
     List<DrawingOption> drawingOptions,
+    List<HierarchyIssue> hierarchyIssues,
     String notice) {
+
+  public record HierarchyIssue(int rowNumber, String sequence, String drawingNo) {}
 
   public record DrawingOption(String drawingNo, String materialNo, String name, String model) {}
 
@@ -30,6 +34,7 @@ public record DrawingVerificationWorkspace(
       String errorCode,
       Long currentResultId,
       Long consumedResultId,
+      boolean monthlyReuse,
       LocalDateTime createdAt,
       List<Result> results) {}
 

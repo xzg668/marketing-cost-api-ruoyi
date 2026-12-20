@@ -8,6 +8,8 @@ import lombok.Setter;
 @Setter
 public class PackageSnapshotRequest {
   @com.fasterxml.jackson.annotation.JsonIgnore
+  private PackageBomSelection packageSelection;
+  @com.fasterxml.jackson.annotation.JsonIgnore
   private String sourceParentPath;
   @com.fasterxml.jackson.annotation.JsonIgnore
   private Long sourceParentHierarchyId;

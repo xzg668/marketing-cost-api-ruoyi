@@ -58,7 +58,8 @@ public class TechnicalBomWorkbook {
         for (int col = 0; col < values.size(); col++) row.createCell(col, CellType.STRING).setCellValue(values.get(col));
       }
       var comment = book.getCreationHelper().createRichTextString(
-          "按序号填上下级，如 1、1.1、1.10。图号也可填 U9 料号。数量填每个直接母件需要的个数，单重填克。只导入本表，示例不导入。");
+          "序号可填 1、1.1、1.2。请用文本保留 1.10 这样的末尾零和图号前导零，超过 15 位的编号也请用文本。"
+              + "图号可填 U9 料号。数量填每个直接母件需要的个数，单重填克。只导入本表，示例不导入。");
       var anchor = book.getCreationHelper().createClientAnchor();
       anchor.setCol1(0); anchor.setCol2(5); anchor.setRow1(1); anchor.setRow2(6);
       var note = entry.createDrawingPatriarch().createCellComment(anchor);
@@ -125,10 +126,9 @@ public class TechnicalBomWorkbook {
       for (int col = 0; col < values.length; col++) {
         field = HEADERS.get(col);
         var cell = row.getCell(col);
-        values[col] = text(cell);
+        values[col] = col < 2 && cell != null && cell.getCellType() == CellType.NUMERIC
+            ? numericIdentifier(cell, col) : text(cell);
         if (col < 4 && blank(values[col])) throw new IllegalArgumentException("请填写" + field);
-        if (col < 2 && cell.getCellType() != CellType.STRING)
-          throw new IllegalArgumentException(field + "须按文本填写，避免丢失 1.10 或料号前导零");
       }
       field = HEADERS.get(3);
       var quantity = number(values[3], field);
@@ -142,6 +142,26 @@ public class TechnicalBomWorkbook {
     } catch (IllegalArgumentException error) {
       issues.add(new Issue(line, field, error.getMessage()));
     }
+  }
+
+  // 序号和图号是标识。按原数值展开科学计数，只保留格式中明确指定的补零，不用显示值舍入。
+  private static String numericIdentifier(Cell cell, int column) {
+    String field = HEADERS.get(column);
+    String format = cell.getCellStyle().getDataFormatString();
+    if (DateUtil.isCellDateFormatted(cell) || format.contains("%"))
+      throw new IllegalArgumentException(field + "不能使用日期或百分比，请按原编号以文本填写");
+    BigDecimal value = BigDecimal.valueOf(cell.getNumericCellValue()).stripTrailingZeros();
+    if (value.signum() <= 0 || value.precision() + Math.max(0, -value.scale()) > 15)
+      throw new IllegalArgumentException(field + "须为正数，超过 15 位请按原编号以文本填写");
+    if (column == 0) {
+      if (value.scale() > 0 && format.matches("0\\.0+") && format.length() - 2 > value.scale())
+        return value.setScale(format.length() - 2).toPlainString();
+      return value.toPlainString();
+    }
+    if (value.scale() > 0) throw new IllegalArgumentException("数字图号须为整数，含小数点请按原图号以文本填写");
+    String code = value.toPlainString();
+    return format.matches("0+") && format.length() > code.length()
+        ? "0".repeat(format.length() - code.length()) + code : code;
   }
 
   private static List<String> columns(TechnicalBomRows.Row row) {

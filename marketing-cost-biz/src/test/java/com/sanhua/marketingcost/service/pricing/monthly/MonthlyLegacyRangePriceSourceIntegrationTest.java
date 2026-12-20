@@ -43,6 +43,10 @@ class MonthlyLegacyRangePriceSourceIntegrationTest {
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")){
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/scrap-monthly.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_legacy_range_test < /tmp/scrap-monthly.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    // This isolated schema omits unrelated tables required to run V398 and V399 in full.
+    jdbc.execute("ALTER TABLE lp_price_range_item ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
     var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);configuration.addMapper(MonthlyLegacyRangeSourceMapper.class);for(var mapper:List.of(PriceLinkedItemMapper.class,PriceRangeFactorRuleMapper.class,FinanceEffectivePriceMapper.class,MaterialPriceMonthMapper.class,PriceRangeItemMapper.class,OaFormMapper.class,SupplierSupplyRatioMapper.class,SupplierPriceDecisionMapper.class,PriceVariableMapper.class))configuration.addMapper(mapper);for(var mapper:List.of(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class,com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class,com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class,com.sanhua.marketingcost.mapper.FactorRowRefMapper.class))configuration.addMapper(mapper);configuration.addMapper(MonthlySupplierInputMapper.class);configuration.addMapper(MonthlyPriceStorageMapper.class);configuration.addMapper(MonthlyPriceLinkMapper.class);var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(configuration);
     var sql=new SqlSessionTemplate(factory.getObject());codec=new MonthlyPriceDocumentCodec(new ObjectMapper());
     var finance=new com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader(sql.getMapper(com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorRowRefMapper.class));
@@ -114,7 +118,20 @@ class MonthlyLegacyRangePriceSourceIntegrationTest {
   }
   @Test void datedLegacyFactorUsesPublishedFinancialP0AndMatchesTheExistingScenarioArithmetic(){
     String month="2026-10";String code=code();publication("COMMERCIAL",month,"210");var row=legacy(code,"COMMERCIAL",month,true,"S1");var r=request(code,"COMMERCIAL",month,"210","1");var c=context("COMMERCIAL",month,"210");var base=financeReader.readDefault(new com.sanhua.marketingcost.dto.FinanceFactorImportContext("COMMERCIAL","210",month,null,null),code).financial();var financial=new PriceFactorContext(code,new PriceMonthSelection(month,month),base,null);var rawBands=jdbc.query("SELECT * FROM lp_price_range_item WHERE factor_rule_id=? ORDER BY effective_from DESC,created_at DESC,id DESC",org.springframework.jdbc.core.BeanPropertyRowMapper.newInstance(PriceRangeItem.class),row.getId());
-    var old=engine.resolveFactorScenarios(row,rawBands,financial,new BigDecimal("200000"),c.priceAsOfTime().toLocalDate());assertThat(old.financialPrice().unitPrice()).isEqualByComparingTo("10");assertThat(old.customerPrice().unitPrice()).isEqualByComparingTo("20");var result=operation.resolveCandidates(c,Set.of(r));assertThat(result.problems()).isEmpty();assertThat(result.values().get(r).selection().fact().price()).isEqualByComparingTo(old.financialPrice().unitPrice());assertThat(result.values().get(r).selection().fact().evidence().json()).doesNotContain("200000");
+    var copper = new BigDecimal("200000");
+    var date = c.priceAsOfTime().toLocalDate();
+    var defaultMode = engine.resolveFactorScenarios(row, rawBands, financial, copper, date);
+    assertThat(defaultMode.financialPrice().unitPrice()).isEqualByComparingTo("10");
+    assertThat(defaultMode.customerPrice().unitPrice()).isEqualByComparingTo("10");
+    var result = operation.resolveCandidates(c, Set.of(r));
+    assertThat(result.problems()).isEmpty();
+    var selection = result.values().get(r).selection();
+    assertThat(selection.fact().price()).isEqualByComparingTo(defaultMode.financialPrice().unitPrice());
+    assertThat(selection.fact().evidence().json()).doesNotContain("200000");
+    var linked = new CustomerMaterialPrices(copper, null, null, null, null, null, "联动");
+    var pair = MonthlyScenarioTestSupport.create(null).previewMaterials(Map.of(r, selection), linked, Map.of(r, date)).get(r);
+    assertThat(pair.financialPrice()).isEqualByComparingTo("10");
+    assertThat(pair.customerPrice()).isEqualByComparingTo("20");
   }
   @Test void legacyWithoutAnOriginalMonthRemainsReadableAndDoesNotInventOneOrMutateItsOrganization() throws Exception {
     String code=code();String month="2026-09";publication("HOUSEHOLD",month,"210");var row=legacy(code,"HOUSEHOLD",month,false,"S1");var r=request(code,"HOUSEHOLD",month,"210","1");var result=operation.resolveCandidates(context("HOUSEHOLD",month,"210"),Set.of(r));assertThat(result.problems()).isEmpty();assertThat(result.values().get(r).selection().fact().price()).isEqualByComparingTo("10");var snapshot=new ObjectMapper().readTree(result.values().get(r).selection().fact().evidence().json());assertThat(snapshot.path("source").path("selectedRule").path("pricingMonth").isNull()).isTrue();assertThat(jdbc.queryForObject("SELECT org_code FROM lp_price_range_factor_rule WHERE id=?",String.class,row.getId())).isNull();
@@ -130,7 +147,12 @@ class MonthlyLegacyRangePriceSourceIntegrationTest {
   }
   @Test void adoptedLegacyEvidenceSurvivesReplacementOfRuleBandsAndFinancialRows(){
     String code=code();String month="2026-05";long batch=publication("HOUSEHOLD",month,"210");var row=legacy(code,"HOUSEHOLD",month,true,"S1");var r=request(code,"HOUSEHOLD",month,"210","1");var c=context("HOUSEHOLD",month,"210");var chosen=operation.resolveCandidates(c,Set.of(r)).values().get(r).selection();assertThat(chosen.fact().evidence().json()).contains("RangeMatrix","finance-range-original.xlsx");var receipt=operation.adopt(c,plan(r,chosen));long id=receipt.plan().selections().get(r).monthlyPriceId();jdbc.update("DELETE FROM lp_price_range_item WHERE factor_rule_id=?",row.getId());jdbc.update("DELETE FROM lp_price_range_factor_rule WHERE id=?",row.getId());jdbc.update("DELETE FROM lp_factor_row_ref WHERE factor_upload_batch_id=?",batch);jdbc.update("DELETE FROM lp_factor_monthly_price WHERE source_upload_batch_id=?",batch);jdbc.update("DELETE FROM lp_factor_upload_batch WHERE id=?",batch);int calls=sourceCalls.get();var other=request(code,"HOUSEHOLD",month,"210","1000");assertThat(operation.resolveCandidates(c,Set.of(other)).values().get(other).selection().monthlyPriceId()).isEqualTo(id);assertThat(sourceCalls.get()).isEqualTo(calls);assertThat(operation.readByIds("HOUSEHOLD",Set.of(id)).get(id).fact().evidence()).isEqualTo(chosen.fact().evidence());
-    var pair=MonthlyScenarioTestSupport.create(null).calculate(Map.of(r,operation.readByIds("HOUSEHOLD",Set.of(id)).get(id)),new BigDecimal("120000")).get(id);
+    var scenarios = MonthlyScenarioTestSupport.create(null);
+    var savedPrices = Map.of(r, operation.readByIds("HOUSEHOLD", Set.of(id)).get(id));
+    var copper = new BigDecimal("120000");
+    assertThat(scenarios.calculate(savedPrices, copper).get(id).customerPrice()).isEqualByComparingTo("10");
+    var linked = new CustomerMaterialPrices(copper, null, null, null, null, null, "联动");
+    var pair = scenarios.calculateMaterials(savedPrices, linked, Map.of()).get(id);
     assertThat(pair.financialPrice()).isEqualByComparingTo("10");assertThat(pair.customerPrice()).isEqualByComparingTo("20");
 
   }
@@ -173,7 +195,11 @@ class MonthlyLegacyRangePriceSourceIntegrationTest {
     String firstUseJson=jdbc.queryForObject("SELECT first_use_json FROM lp_material_monthly_price WHERE id=?",String.class,id);
     var firstUse=codec.decode(firstUseJson,MonthlyMaterialPriceService.FirstUse.class);
     assertThat(firstUse.origin().priceAsOfTime().toLocalDate()).isEqualTo(YearMonth.parse(month).atDay(23));
-    var pair=projection.calculate(adopted.selections(),new BigDecimal("120000"),Map.of(id,firstUse.origin().priceAsOfTime().toLocalDate())).get(id);
+    var dates = Map.of(id, firstUse.origin().priceAsOfTime().toLocalDate());
+    var copper = new BigDecimal("120000");
+    assertThat(projection.calculate(adopted.selections(), copper, dates).get(id).customerPrice()).isEqualByComparingTo("10");
+    var linked = new CustomerMaterialPrices(copper, null, null, null, null, null, "联动");
+    var pair = projection.calculateMaterials(adopted.selections(), linked, dates).get(id);
     assertThat(pair.financialPrice()).isEqualByComparingTo("10");assertThat(pair.customerPrice()).isEqualByComparingTo("20");
   }
 

@@ -7,6 +7,24 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 public interface SupplierPriceDecisionMapper extends BaseMapper<SupplierPriceDecision> {
+  /** 仅恢复待重取的旧确认。后续改选、导入、编辑或失效的关系都不能被旧确认恢复。 */
+  @Select("""
+      <script>
+      SELECT d.id FROM lp_supplier_price_decision d
+      WHERE d.oa_no=#{oaNo} AND d.oa_form_item_id=#{itemId}
+        AND d.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        AND d.decision='FALLBACK_HIGH' AND d.retry_status='REPRICE_PENDING'
+        AND NOT EXISTS (SELECT 1 FROM lp_supplier_price_decision n
+             WHERE n.oa_form_item_id=d.oa_form_item_id AND n.material_code=d.material_code AND n.id&gt;d.id)
+        AND NOT EXISTS (SELECT 1 FROM lp_supplier_supply_ratio r
+             WHERE r.business_unit_type=CONVERT(d.business_unit_type USING utf8mb4) COLLATE utf8mb4_unicode_ci
+               AND r.material_code=CONVERT(d.material_code USING utf8mb4) COLLATE utf8mb4_unicode_ci
+               AND r.updated_at&gt;=d.confirmed_at)
+      </script>
+      """)
+  List<Long> unassignedHighest(@Param("oaNo") String oaNo, @Param("itemId") Long itemId,
+      @Param("ids") List<Long> ids);
+
   @Select("SELECT * FROM lp_supplier_price_decision WHERE scope_key=#{scopeKey} ORDER BY id DESC LIMIT 1")
   SupplierPriceDecision latest(@Param("scopeKey") String scopeKey);
 

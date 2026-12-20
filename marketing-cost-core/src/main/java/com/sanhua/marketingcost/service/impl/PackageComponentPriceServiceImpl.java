@@ -128,7 +128,7 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
   public PackagePriceResult ensurePrice(PackagePriceRequest request) {
     NormalizedRequest req = normalize(request);
     // 月价行无法代表不同OA的锁价输入和最新财务顺序；每次准备重新取子件价格。
-    PackageSnapshotResult snapshotResult = req.sourceParentPath == null
+    PackageSnapshotResult snapshotResult = req.selection == null && req.sourceParentPath == null
         ? snapshotService.ensureSnapshot(toSnapshotRequest(req))
         : snapshotService.previewSnapshot(toSnapshotRequest(req));
     PackageComponentSnapshot snapshot = snapshotResult.getSnapshot();
@@ -196,7 +196,7 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
     for (String sourcePath : req.householdChildPaths.keySet()) {
       if (details.stream().noneMatch(detail -> sourcePath.equals(detail.getSourcePath())))
         throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,
-            "包装原始直接子件中无法定位独立家用路径：" + sourcePath);
+            "包装材料中无法定位独立家用路径：" + sourcePath);
     }
     var valid = new ArrayList<PackageComponentPriceDetail>();
     for (var detail : details) {
@@ -230,25 +230,35 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
       } else valid.add(detail);
     }
     if (valid.isEmpty()) return details;
-    var codes = valid.stream().map(PackageComponentPriceDetail::getChildMaterialCode).distinct().toList();
-    var masters = materials.selectByLatestBatchAndCodes(codes, null,
-        MaterialOrganization.fromPriceOrgCode(req.priceOrgCode).getCode()).stream()
-        .collect(java.util.stream.Collectors.groupingBy(com.sanhua.marketingcost.entity.MaterialMasterRaw::getMaterialCode));
     var inputs = new java.util.LinkedHashMap<PackageComponentPriceDetail, QuotationPriceSession.Input>();
-    for (var detail : valid) {
-      var code = detail.getChildMaterialCode();
-      var matched = masters.getOrDefault(code, List.of());
-      if (matched.size() != 1 || !StringUtils.hasText(matched.getFirst().getUnit())) {
-        markMissing(detail, DETAIL_STATUS_MISSING_PRICE, MonthlyPreparationPrice.KIND,
-            "包装子件缺少唯一的当前组织物料计价单位");
-        detail.setFailureCode(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT.name());
-        continue;
+    if (req.selection != null) {
+      for (var detail : valid) {
+        var material = req.selection.line(detail.getLineNo()).source();
+        var org = material.getPriceOrgCode();
+        inputs.put(detail, new QuotationPriceSession.Input(material.getMaterialCode(), org,
+            material.getFrozenPricingUnit(), material.getMaterialSpec(), null, null, req.monthlyPrices.conditions(org),
+            detail.getQtyPerParent().abs(), QuotationPriceSession.Purpose.MATERIAL));
       }
-      var master = matched.getFirst();
-      inputs.put(detail, new QuotationPriceSession.Input(code, req.priceOrgCode, master.getUnit(),
-          StringUtils.hasText(detail.getChildMaterialSpec()) ? detail.getChildMaterialSpec() : master.getMaterialSpec(),
-          null, null, req.monthlyPrices.conditions(req.priceOrgCode), detail.getQtyPerParent().abs(),
-          QuotationPriceSession.Purpose.MATERIAL));
+    } else {
+      var codes = valid.stream().map(PackageComponentPriceDetail::getChildMaterialCode).distinct().toList();
+      var masters = materials.selectByLatestBatchAndCodes(codes, null,
+          MaterialOrganization.fromPriceOrgCode(req.priceOrgCode).getCode()).stream()
+          .collect(java.util.stream.Collectors.groupingBy(com.sanhua.marketingcost.entity.MaterialMasterRaw::getMaterialCode));
+      for (var detail : valid) {
+        var code = detail.getChildMaterialCode();
+        var matched = masters.getOrDefault(code, List.of());
+        if (matched.size() != 1 || !StringUtils.hasText(matched.getFirst().getUnit())) {
+          markMissing(detail, DETAIL_STATUS_MISSING_PRICE, MonthlyPreparationPrice.KIND,
+              "包装子件缺少唯一的当前组织物料计价单位");
+          detail.setFailureCode(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT.name());
+          continue;
+        }
+        var master = matched.getFirst();
+        inputs.put(detail, new QuotationPriceSession.Input(code, req.priceOrgCode, master.getUnit(),
+            StringUtils.hasText(detail.getChildMaterialSpec()) ? detail.getChildMaterialSpec() : master.getMaterialSpec(),
+            null, null, req.monthlyPrices.conditions(req.priceOrgCode), detail.getQtyPerParent().abs(),
+            QuotationPriceSession.Purpose.MATERIAL));
+      }
     }
     if (inputs.isEmpty()) return details;
     var read = req.monthlyPrices.read(inputs.values());
@@ -579,6 +589,7 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
     snapshotRequest.setBomPurpose(req.bomPurpose);
     snapshotRequest.setSourceType(req.sourceType);
     snapshotRequest.setAsOfDate(req.quoteDate);
+    snapshotRequest.setPackageSelection(req.selection);
     snapshotRequest.setSourceParentPath(req.sourceParentPath);
     snapshotRequest.setSourceParentHierarchyId(req.sourceParentHierarchyId);
     return snapshotRequest;
@@ -633,7 +644,7 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
             : com.sanhua.marketingcost.security.BusinessUnitContext.getCurrentBusinessUnitType(),
         request.getPriceScenarioType() == null ? com.sanhua.marketingcost.enums.QuotePriceScenarioType.OA_LOCKED : request.getPriceScenarioType(),
         monthly, java.util.Map.copyOf(request.getHouseholdChildPaths()), trimToNull(request.getSourceParentPath()),
-        request.getSourceParentHierarchyId());
+        request.getSourceParentHierarchyId(), request.getPackageSelection());
   }
 
   private String requiredPriceOrgCode(String priceOrgCode) {
@@ -670,5 +681,6 @@ public class PackageComponentPriceServiceImpl implements PackageComponentPriceSe
       QuotationPriceSession monthlyPrices,
       java.util.Map<String, String> householdChildPaths,
       String sourceParentPath,
-      Long sourceParentHierarchyId) {}
+      Long sourceParentHierarchyId,
+      com.sanhua.marketingcost.dto.PackageBomSelection selection) {}
 }

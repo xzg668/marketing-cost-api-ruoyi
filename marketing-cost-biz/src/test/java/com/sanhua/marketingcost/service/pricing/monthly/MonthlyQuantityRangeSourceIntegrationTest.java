@@ -42,6 +42,9 @@ class MonthlyQuantityRangeSourceIntegrationTest {
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql")){
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/fixed-monthly.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_quantity_range_test < /tmp/fixed-monthly.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    // This isolated schema omits unrelated tables required to run V398 and V399 in full.
+    jdbc.execute("ALTER TABLE lp_price_range_item ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);configuration.addMapper(MonthlyQuantityRangeSourceMapper.class);configuration.addMapper(SupplierSupplyRatioMapper.class);configuration.addMapper(MonthlySupplierInputMapper.class);configuration.addMapper(MonthlyPriceStorageMapper.class);configuration.addMapper(MonthlyPriceLinkMapper.class);var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(configuration);
     var sql=new SqlSessionTemplate(factory.getObject());codec=new MonthlyPriceDocumentCodec(new ObjectMapper());
     ratioService=new SupplierSupplyRatioResolveServiceImpl(sql.getMapper(SupplierSupplyRatioMapper.class));preferred=new SupplierPreferredPriceSelector(ratioService);
@@ -66,13 +69,17 @@ class MonthlyQuantityRangeSourceIntegrationTest {
     String code=code();range(code,"S1","0",true,"100",true,"10","2026-01-01");range(code,"S1","40",true,"60",true,"20","2026-02-01");ratio(code,"S1","1");var a=request(code,"20");var c=context();var result=operation.resolveCandidates(c,Set.of(a));assertThat(result.problems()).isEmpty();var chosen=result.values().get(a).selection();assertThat(chosen.fact().price()).isEqualByComparingTo("10");assertThat(chosen.applicability().matches(request(code,"80"))).isTrue();assertThat(chosen.applicability().matches(request(code,"40"))).isFalse();assertThat(chosen.applicability().matches(request(code,"60"))).isFalse();
     var saved=operation.adopt(c,plan(a,chosen));int calls=sourceCalls.get();var at80=request(code,"80");assertThat(operation.resolveCandidates(c,Set.of(at80)).values().get(at80).selection().monthlyPriceId()).isEqualTo(saved.plan().selections().get(a).monthlyPriceId());assertThat(sourceCalls.get()).isEqualTo(calls);assertThat(operation.resolveCandidates(c,Set.of(request(code,"50"))).values().get(request(code,"50")).selection().fact().price()).isEqualByComparingTo("20");
   }
-  @Test void unavailableMainSupplierQuantityBandContinuesInsteadOfUsingMinorSupplier() {
+  @Test void quantityBandUsesTheSoleApplicableSupplierAndHonorsRatiosWithinAnOverlap() {
     String code=code();range(code,"S1","0",true,"100",true,"10","2026-01-01");
     range(code,"S2","40",true,"60",true,"20","2026-01-01");ratio(code,"S1","0.2");ratio(code,"S2","0.8");
     for(String qty:List.of("20","80")) {
       var request=request(code,qty);var result=operation.resolveCandidates(context(),Set.of(request));
-      assertThat(result.values()).doesNotContainKey(request);
-      assertThat(result.problems().get(request).reason()).isEqualTo(MonthlyAdoptionRetryPolicy.Failure.MISSING);
+      assertThat(result.problems()).isEmpty();
+      var only = result.values().get(request).selection();
+      assertThat(only.fact().price()).isEqualByComparingTo("10");
+      assertThat(only.applicability().matches(request(code,"20"))).isTrue();
+      assertThat(only.applicability().matches(request(code,"80"))).isTrue();
+      assertThat(only.applicability().matches(request(code,"50"))).isFalse();
     }
     var request=request(code,"50");var candidate=operation.resolveCandidates(context(),Set.of(request)).values().get(request);
     assertThat(candidate.selection().fact().price()).isEqualByComparingTo("20");

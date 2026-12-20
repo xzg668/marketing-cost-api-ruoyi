@@ -211,7 +211,10 @@ public final class MonthlyQuotationPrices {
   private Batch read(Context context, Map<Item, List<MonthlyPriceRequest>> requests, Lookup saved, boolean resolveMissing) {
     var found = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
     var pending = new ArrayDeque<MonthlyPriceRequest>();
-    requests.values().forEach(pending::addAll);
+    requests.forEach((item, variants) -> {
+      if (item.purpose()==Purpose.SCRAP || Collections.disjoint(variants,saved.checkPriority()))
+        pending.addAll(variants);
+    });
     while (!pending.isEmpty()) {
       var request = pending.removeFirst();
       var selected = saved.values().get(request);

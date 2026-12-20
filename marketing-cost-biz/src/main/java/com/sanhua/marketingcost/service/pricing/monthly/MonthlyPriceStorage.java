@@ -43,6 +43,10 @@ public class MonthlyPriceStorage {
 
   /** A concurrent import must not publish an old highest-price plan after the actual ratios. */
   public void lockAndCheckSupplierRatios(MonthlyMaterialPrices.Context context, MonthlyAdoptionPlan planned) {
+    lockAndCheckSupplierRatios(context.businessUnitType(), context.priceAsOfTime().toLocalDate(), planned);
+  }
+
+  void lockAndCheckSupplierRatios(String unit, java.time.LocalDate pricingDate, MonthlyAdoptionPlan planned) {
     requireAdoptionTransaction();
     var materials = new TreeSet<String>();
     var expected = new HashSet<Long>();
@@ -56,7 +60,7 @@ public class MonthlyPriceStorage {
     var current = new HashSet<Long>();
     var codes = new ArrayList<>(materials);
     for (int start=0; start<codes.size(); start+=256)
-      current.addAll(mapper.lockSupplierRatioVersions(context.businessUnitType(), context.priceAsOfTime().toLocalDate(),
+      current.addAll(mapper.lockSupplierRatioVersions(unit, pricingDate,
           codes.subList(start, Math.min(start+256, codes.size()))));
     if (!current.equals(expected))
       throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.REPLAN_REQUIRED,
@@ -114,7 +118,7 @@ public class MonthlyPriceStorage {
     planned.selections().entrySet().stream()
         .filter(entry->entry.getValue().monthlyPriceId()==null)
         .sorted(java.util.Comparator.comparing(entry->entry.getKey().family().canonical()))
-        .forEach(entry->lockSelectedSources(entry.getKey().family().businessUnitType(),
+        .forEach(entry->lockSelectedSources(entry.getKey().family(),
             codec.decode(codec.wrap(entry.getValue().fact().evidence().json()),JsonNode.class)));
     settlementIds.keySet().forEach(mapper::lockSettlementPublication);
     settlementIds.forEach((unit,ids)->{
@@ -167,10 +171,11 @@ public class MonthlyPriceStorage {
         "导入来源已失效，请重新取价");
   }
 
-  private void lockSelectedSources(String unit,JsonNode evidence) {
+  private void lockSelectedSources(MonthlyPriceFamilyKey family, JsonNode evidence) {
+    String unit = family.businessUnitType();
     switch(evidence.path("sourceKind").asText()) {
       case "INQUIRY" -> PriceImportReferences.inquiryRows(evidence)
-          .forEach(id->requireActiveImport(mapper.lockInquiryRow(unit,id)));
+          .forEach(id->requireActiveImport(mapper.lockInquiryRow(unit, family.month().toString(), id)));
       case "LINKED","LINKED_LEGACY" -> PriceImportReferences.linkedRows(evidence)
           .forEach(id->requireActiveImport(mapper.lockLinkedRow(unit,id)));
       case "INVOICE" -> {
@@ -354,6 +359,20 @@ public class MonthlyPriceStorage {
       mapper.previousSupplemental(unit,month.toString(),unique.subList(start,Math.min(start+256,unique.size())))
           .forEach(row->result.add(read(row)));
     return List.copyOf(result);
+  }
+
+  MonthlyMaterialPrices.Candidate withInvoiceRevision(MonthlyMaterialPrices.Candidate candidate, long revision) {
+    var selected = candidate.selection();
+    if (revision == 0 || selected.monthlyPriceId() != null) return candidate;
+    var fact = selected.fact();
+    var document = codec.decode(codec.wrap(fact.evidence().json()), com.fasterxml.jackson.databind.node.ObjectNode.class);
+    if (!Set.of("INVOICE", "ODS_ORDER", "INQUIRY", "TECH_FIXED").contains(document.path("sourceKind").asText()))
+      return candidate;
+    document.put("invoiceRevision", revision);
+    var revised = new PriceFact(fact.type(), fact.price(), fact.householdRate(),
+        SourceEvidence.ofJson(codec.unwrap(codec.encode(document))), fact.dependencies());
+    return new MonthlyMaterialPrices.Candidate(new MonthlyAdoptionPlan.Selection(null, selected.applicability(), revised),
+        candidate.householdSourceId());
   }
 
   public Map<MonthlyPriceRequest,Long> invoiceRevisions(Collection<MonthlyPriceRequest> requests) {

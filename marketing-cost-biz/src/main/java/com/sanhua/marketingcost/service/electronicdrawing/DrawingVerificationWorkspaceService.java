@@ -31,6 +31,7 @@ public class DrawingVerificationWorkspaceService {
   private final ElectronicDrawingWorkflowContextPort contexts;
   private final ElectronicDrawingProductLookup drawings;
   private final DrawingVerificationService verifications;
+  private final DrawingVerificationStore store;
   private final DrawingResultConsumptionService consumption;
   private final DrawingVerificationTaskMapper tasks;
   private final DrawingVerificationResultMapper results;
@@ -43,6 +44,7 @@ public class DrawingVerificationWorkspaceService {
       ElectronicDrawingWorkflowContextPort contexts,
       ElectronicDrawingProductLookup drawings,
       DrawingVerificationService verifications,
+      DrawingVerificationStore store,
       DrawingResultConsumptionService consumption,
       DrawingVerificationTaskMapper tasks,
       DrawingVerificationResultMapper results,
@@ -53,6 +55,7 @@ public class DrawingVerificationWorkspaceService {
     this.contexts = contexts;
     this.drawings = drawings;
     this.verifications = verifications;
+    this.store = store;
     this.consumption = consumption;
     this.tasks = tasks;
     this.results = results;
@@ -73,6 +76,10 @@ public class DrawingVerificationWorkspaceService {
     var result = results.findById(resultId);
     var task = result == null ? null : tasks.selectById(result.getVerificationTaskId());
     if (task == null || !belongs(task, scope)) throw new IllegalArgumentException("该报价产品没有此图库历史结果");
+    if (Objects.equals(task.getCurrentResultId(), resultId)) {
+      var saved = verifications.current(scope).filter(t -> t.getId().equals(task.getId())).orElse(task);
+      if (DrawingHierarchy.ERROR.equals(saved.getErrorCode())) throw new IllegalArgumentException(saved.getErrorMessage());
+    }
     var plmSource =
         result.getPlmSourceResultId() == null
             ? result
@@ -130,16 +137,16 @@ public class DrawingVerificationWorkspaceService {
               .orElseThrow(() -> new IllegalArgumentException("当前没有可续接的图库任务"));
       if (!Objects.equals(current.getId(), request.expectedTaskId()))
         throw new IllegalArgumentException("图库任务已变化，请刷新后继续处理");
-      if (DrawingProductGroup.NO_DETAILS.equals(current.getErrorCode()))
+      if (DrawingProductGroup.NO_DETAILS.equals(current.getErrorCode()) || DrawingHierarchy.ERROR.equals(current.getErrorCode()))
         return workspace(scope, current.getErrorMessage());
       consumption.consume(current.getId());
     } else {
-      var saved =
-          request.action() == Action.RESTART
-              ? verifications.restart(scope, request.drawingNo(), request.expectedTaskId())
-              : verifications.start(scope, request.drawingNo());
+      boolean restart = request.action() == Action.RESTART;
+      var saved = restart
+          ? consumption.restart(scope, request.drawingNo(), request.expectedTaskId())
+          : verifications.start(scope, request.drawingNo());
       if (saved.isEmpty()) return workspace(scope, "U9 BOM 已可用，请继续原核算流程");
-      if ("RECEIVED".equals(saved.orElseThrow().getTaskState()))
+      if (!restart && "RECEIVED".equals(saved.orElseThrow().getTaskState()))
         consumption.consume(saved.orElseThrow().getId());
     }
     return workspace(
@@ -173,7 +180,10 @@ public class DrawingVerificationWorkspaceService {
     Map<Long, List<DrawingVerificationResult>> byTask =
         headers.stream()
             .collect(Collectors.groupingBy(DrawingVerificationResult::getVerificationTaskId));
-    var active = verifications.current(scope).orElse(null);
+    // 操作按最新请求防连点。明细、PLM 和补录仍绑定实际采用的确认任务。
+    var request = verifications.activeRequest(scope);
+    var active = store.readableTask(request);
+    boolean retained = active != null && !Objects.equals(request.getId(), active.getId());
     var history =
         tasks
             .findProductHistory(
@@ -190,20 +200,23 @@ public class DrawingVerificationWorkspaceService {
                 .filter(task -> task.localTaskId().equals(active.getId()))
                 .findFirst()
                 .orElse(null);
+    boolean rejected = current != null && DrawingHierarchy.ERROR.equals(current.errorCode());
     return new DrawingVerificationWorkspace(
         scope.oaNo(),
         scope.oaFormItemId(),
         scope.accountingMonth(),
         current,
+        request == null ? null : request.getId(),
         history,
-        scope.workflowStage(),
-        scope.sourceVersionId(),
+        rejected ? ElectronicDrawingWorkflowStage.FAILED : scope.workflowStage(),
+        rejected ? null : scope.sourceVersionId(),
         drawings.drawingOptions(scope).stream()
             .map(
                 row ->
                     new DrawingOption(row.drawingNo(), row.materialNo(), row.name(), row.model()))
             .toList(),
-        notice);
+        store.hierarchyIssues(active),
+        retained && !rejected && notice == null ? "原图未变，已沿用本单上次确认的明细和选料" : notice);
   }
 
   private boolean belongs(DrawingVerificationTask task, ElectronicDrawingWorkContext scope) {
@@ -226,6 +239,7 @@ public class DrawingVerificationWorkspaceService {
         task.getErrorCode(),
         task.getCurrentResultId(),
         task.getConsumedResultId(),
+        MonthlyDrawingSource.SOURCE_SYSTEM.equals(task.getSourceSystem()),
         task.getCreatedAt(),
         headers.stream()
             .map(

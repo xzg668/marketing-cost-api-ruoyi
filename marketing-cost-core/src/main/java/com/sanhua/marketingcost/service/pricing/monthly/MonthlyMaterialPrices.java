@@ -42,8 +42,13 @@ public interface MonthlyMaterialPrices {
       Objects.requireNonNull(month);Objects.requireNonNull(priceAsOfTime);
     }
   }
-  record Lookup(Map<MonthlyPriceRequest,Selection> values,Set<MonthlyPriceRequest> missing) {
-    public Lookup {values=Map.copyOf(values);missing=Set.copyOf(missing);}
+  /** A possible higher source needs the actual consumer context before a saved price can be reused. */
+  record Lookup(Map<MonthlyPriceRequest,Selection> values,Set<MonthlyPriceRequest> missing,
+      Set<MonthlyPriceRequest> checkPriority) {
+    public Lookup(Map<MonthlyPriceRequest,Selection> values,Set<MonthlyPriceRequest> missing) {
+      this(values,missing,Set.of());
+    }
+    public Lookup {values=Map.copyOf(values);missing=Set.copyOf(missing);checkPriority=Set.copyOf(checkPriority);}
   }
   record Candidate(Selection selection,Long householdSourceId) {
     public Candidate {Objects.requireNonNull(selection);}

@@ -36,7 +36,8 @@ class MakePartWeightServiceImplTest {
     var raws = mock(MaterialMasterRawMapper.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(raws, mock(MakePartChildNetWeightMapper.class),
-        mock(MakePartScrapMappingService.class), products);
+        mock(MakePartScrapMappingService.class), products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(raws.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "100")));
     when(products.selectList(any())).thenReturn(List.of(byproduct("S", "20", "g")));
@@ -69,7 +70,8 @@ class MakePartWeightServiceImplTest {
     var raws = mock(MaterialMasterRawMapper.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(raws, mock(MakePartChildNetWeightMapper.class),
-        mock(MakePartScrapMappingService.class), products);
+        mock(MakePartScrapMappingService.class), products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(raws.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", net)));
     var bom = child("C", "1"); bom.setStockUnit("只");
@@ -89,7 +91,8 @@ class MakePartWeightServiceImplTest {
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(rawMapper,
-        mock(MakePartChildNetWeightMapper.class), mappings, products);
+        mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("201502283", "431.9"), raw("201502460", childTheoreticalNet)));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("201502460"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
@@ -123,7 +126,8 @@ class MakePartWeightServiceImplTest {
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(rawMapper,
-        mock(MakePartChildNetWeightMapper.class), mappings, products);
+        mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "431.9"), raw("C", "999")));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
@@ -154,7 +158,8 @@ class MakePartWeightServiceImplTest {
     var netMapper = mock(MakePartChildNetWeightMapper.class);
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
-    var service = new MakePartWeightServiceImpl(rawMapper, netMapper, mappings, products);
+    var service = new MakePartWeightServiceImpl(rawMapper, netMapper, mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "431.9"), raw("C", "999")));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
@@ -190,7 +195,8 @@ class MakePartWeightServiceImplTest {
     U9BomByproductMasterMapper byproductMapper = mock(U9BomByproductMasterMapper.class);
     MakePartWeightServiceImpl service =
         new MakePartWeightServiceImpl(
-            mapper, childWeightMapper, scrapMappingService, byproductMapper);
+            mapper, childWeightMapper, scrapMappingService, byproductMapper,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("PLATE")))
         .thenReturn(List.of(raw("1053000301690", "5.553"), raw("301070047", "")));
     when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301070047"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
@@ -280,7 +286,8 @@ class MakePartWeightServiceImplTest {
     U9BomByproductMasterMapper byproductMapper = mock(U9BomByproductMasterMapper.class);
     MakePartWeightServiceImpl service =
         new MakePartWeightServiceImpl(
-            mapper, childWeightMapper, scrapMappingService, byproductMapper);
+            mapper, childWeightMapper, scrapMappingService, byproductMapper,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("PLATE")))
         .thenReturn(List.of(raw("1053000301687", "45.896")));
     when(childWeightMapper.selectEffective(
@@ -319,7 +326,8 @@ class MakePartWeightServiceImplTest {
     U9BomByproductMasterMapper byproductMapper = mock(U9BomByproductMasterMapper.class);
     MakePartWeightServiceImpl service =
         new MakePartWeightServiceImpl(
-            mapper, childWeightMapper, scrapMappingService, byproductMapper);
+            mapper, childWeightMapper, scrapMappingService, byproductMapper,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("PLATE")))
         .thenReturn(List.of(raw("1053000301687", "45.896")));
     when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301240299"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
@@ -364,7 +372,8 @@ class MakePartWeightServiceImplTest {
     U9BomByproductMasterMapper byproductMapper = mock(U9BomByproductMasterMapper.class);
     MakePartWeightServiceImpl service =
         new MakePartWeightServiceImpl(
-            mapper, childWeightMapper, scrapMappingService, byproductMapper);
+            mapper, childWeightMapper, scrapMappingService, byproductMapper,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(mapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P-001", "")));
     when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("RAW-001"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
@@ -416,7 +425,8 @@ class MakePartWeightServiceImplTest {
     var netMapper = mock(MakePartChildNetWeightMapper.class);
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
-    var service = new MakePartWeightServiceImpl(rawMapper, netMapper, mappings, products);
+    var service = new MakePartWeightServiceImpl(rawMapper, netMapper, mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("203240172", "20.016"), raw("301200309", "22.20653")));
     // 多子料即使旧父子配置存在，有效副产品也必须优先。
@@ -456,7 +466,8 @@ class MakePartWeightServiceImplTest {
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(rawMapper,
-        mock(MakePartChildNetWeightMapper.class), mappings, products);
+        mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "20.016"), raw("C", "22.20653")));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
@@ -476,7 +487,8 @@ class MakePartWeightServiceImplTest {
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(rawMapper,
-        mock(MakePartChildNetWeightMapper.class), mappings, products);
+        mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "20.016"), raw("C", "22.20653")));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
@@ -496,7 +508,8 @@ class MakePartWeightServiceImplTest {
     var mappings = mock(MakePartScrapMappingService.class);
     var products = mock(U9BomByproductMasterMapper.class);
     var service = new MakePartWeightServiceImpl(rawMapper,
-        mock(MakePartChildNetWeightMapper.class), mappings, products);
+        mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("203240172", "20.016"), raw("301200309", "22.20653")));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("301200309"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
@@ -515,7 +528,8 @@ class MakePartWeightServiceImplTest {
     var products = mock(U9BomByproductMasterMapper.class);
     var mappings = mock(MakePartScrapMappingService.class);
     var service = new MakePartWeightServiceImpl(rawMapper,
-        mock(MakePartChildNetWeightMapper.class), mappings, products);
+        mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     when(rawMapper.selectByLatestBatchAndCodes(any(), isNull(), eq("COMMERCIAL")))
         .thenReturn(List.of(raw("P", "20.016")));
     when(mappings.listMappings(org.mockito.ArgumentMatchers.eq("C"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(scrap("S")));
@@ -577,6 +591,7 @@ class MakePartWeightServiceImplTest {
         mapper,
         childWeightMapper,
         mock(MakePartScrapMappingService.class),
-        mock(U9BomByproductMasterMapper.class));
+        mock(U9BomByproductMasterMapper.class),
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
   }
 }

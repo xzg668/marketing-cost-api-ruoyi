@@ -509,8 +509,10 @@ class MonthlyQuotationPreparationIntegrationTest extends OriginalPricingIntegrat
     jdbc.update("INSERT INTO oa_form_item(oa_form_id,material_no,business_unit_type) VALUES(?,?,'COMMERCIAL')",form,key);
     long item=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
     ordinarySources(key,material,form,date);
+    new OrdinaryCostingTestSources(jdbc,rawHierarchy).existingAuxiliaryAndSolder(key,YearMonth.parse(month));
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='NORMAL' WHERE top_product_code=? AND material_code=?",key,key+"-SOLDER");
     jdbc.update("UPDATE lp_material_master_raw SET material_model='YCQC02-043002',material_spec='YCQC02-043002' WHERE material_code=?",material);
-    buildOriginalFixture(form,item,key,month,date,material,Map.of());
+    buildOriginalFixture(form,item,key,month,date,material,Map.of(key+"-SOLDER","kg"));
     byte[] finance;
     try(var input=getClass().getResourceAsStream("/finance-factor/commercial-original.xlsx")){finance=input.readAllBytes();}
     var financeContext=new com.sanhua.marketingcost.dto.FinanceFactorImportContext("COMMERCIAL","210",month,null,"CU_90000");
@@ -520,8 +522,7 @@ class MonthlyQuotationPreparationIntegrationTest extends OriginalPricingIntegrat
       InquiryBrowserAcceptance.await(jdbc,httpPort,jwt,key,form,item,material,month);
       return;
     }
-    byte[] original;
-    try(var input=getClass().getResourceAsStream("/inquiry-pricing/采购件询价录入格式1031.xls")){original=input.readAllBytes();}
+    byte[] original = com.sanhua.marketingcost.InquiryWorkbookFixtures.supplier();
     original = inquiryWithMaterialCode(original, "YCQC02-043002", material);
     var revision=invoiceInputRevisions.currentRevision(oaForms.selectById(form),oaItems.selectById(item),month);
     inquiryImports.publish("COMMERCIAL",month,"fixture",UUID.randomUUID().toString(),"询价.xls",original);
@@ -538,10 +539,19 @@ class MonthlyQuotationPreparationIntegrationTest extends OriginalPricingIntegrat
     assertThat(adopted.get("source_type")).isEqualTo("INQUIRY");assertThat((BigDecimal)adopted.get("unit_price")).isEqualByComparingTo("0.0442");
     var stableRevision=invoiceInputRevisions.currentRevision(oaForms.selectById(form),oaItems.selectById(item),month);
     inquiryImports.publish("COMMERCIAL",month,"fixture",UUID.randomUUID().toString(),"新询价.xlsx",inquiryWithMaterialCode(InquiryBrowserAcceptance.fixedWorkbook("YCQC02-043002","1"), "YCQC02-043002", material));
-    assertThat(invoiceInputRevisions.currentRevision(oaForms.selectById(form),oaItems.selectById(item),month)).isEqualTo(stableRevision);
+    assertThat(invoiceInputRevisions.currentRevision(oaForms.selectById(form),oaItems.selectById(item),month)).isNotEqualTo(stableRevision);
+    var refreshed = generateThroughWorkbench(request);
+    var updated = quotationCosting.calculate(new com.sanhua.marketingcost.dto.financequote.QuoteCuAdjustmentCalcRequest(
+        oaForms.selectById(form), oaItems.selectById(item), month, refreshed.getPrepareNo(), key, null, true));
+    assertThat(updated.totalCost()).isGreaterThan(calculated.totalCost());
+    assertThat(jdbc.queryForList("SELECT unit_price FROM lp_material_monthly_price WHERE material_code=? AND disabled=0", BigDecimal.class, material))
+        .singleElement().satisfies(price -> assertThat(price).isEqualByComparingTo("1"));
+    assertThat(jdbc.queryForObject("SELECT unit_price FROM lp_material_monthly_price WHERE id=? AND disabled=1",
+        BigDecimal.class, adopted.get("id"))).isEqualByComparingTo("0.0442");
     assertThat(monthlyCosts.read("COMMERCIAL",calculated.version().getId()).version().getTotalCost()).isEqualByComparingTo(calculated.totalCost());
-    // Finance already exists for the target month; an older source arriving afterwards must be refreshed by enqueue.
-    var old=inquiryImports.publish("COMMERCIAL",YearMonth.parse(month).minusMonths(1).toString(),"fixture",UUID.randomUUID().toString(),"旧月询价.xls",original);
+    // 唯一的上月联动料号可沿用。同料号本月已有新固定价，旧固定价不再刷新。
+    var previous = inquiryWithMaterialCode(original, "SBV-B10-001300(Q259A)", key+"-OLD");
+    var old=inquiryImports.publish("COMMERCIAL",YearMonth.parse(month).minusMonths(1).toString(),"fixture",UUID.randomUUID().toString(),"旧月询价.xls",previous);
     long linked=jdbc.queryForObject("SELECT MIN(id) FROM lp_inquiry_rule WHERE batch_id=?",Long.class,old.batchId());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_inquiry_effective_price WHERE rule_id=? AND price_month=?",Integer.class,linked,month)).isZero();
     jdbc.update("UPDATE lp_quote_cost_run_version SET status='SUCCESS',trial_finished_at=NOW(6) WHERE id=?",calculated.version().getId());
@@ -552,6 +562,7 @@ class MonthlyQuotationPreparationIntegrationTest extends OriginalPricingIntegrat
     try {
       assertThat(jdbc.queryForObject("SELECT status FROM lp_inquiry_effective_price WHERE rule_id=? AND price_month=?",String.class,linked,month)).isEqualTo("READY");
       assertThat(jdbc.queryForObject("SELECT trigger_kind FROM lp_inquiry_effective_price WHERE rule_id=? AND price_month=?",String.class,linked,month)).isEqualTo("MONTHLY_REPRICE");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_inquiry_effective_price e JOIN lp_inquiry_rule r ON r.id=e.rule_id WHERE r.batch_id=? AND e.price_month=?",Integer.class,old.batchId(),month)).isOne();
     } finally {
       removeQueueFixture(batch.getRepriceNo());
     }

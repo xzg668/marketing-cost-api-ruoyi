@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
+import static com.sanhua.marketingcost.service.pricing.monthly.FormulaPricePriority.taxGroup;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -12,6 +14,8 @@ import com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceType;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
 import com.sanhua.marketingcost.mapper.monthly.MonthlyLegacyRangeSourceMapper;
+import com.sanhua.marketingcost.mapper.monthly.FormulaPriceSourceMapper;
+import com.sanhua.marketingcost.service.pricing.QuotationPreviewReads;
 import java.util.*;
 import java.util.function.Function;
 import org.springframework.stereotype.Component;
@@ -26,6 +30,8 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs materialShapes;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicies specialPolicies;
+  @org.springframework.beans.factory.annotation.Autowired
+  private FormulaPriceSourceMapper formulaRows;
   private final MaterialPricePriorityService priorities;
   private final HouseholdMonthlyPriceSource household;
   private final MonthlyFixedPriceSource fixed;
@@ -84,7 +90,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     var blockedTaxGroups=requests.stream()
         .filter(request -> coded.values().containsKey(request)
             || coded.problems().containsKey(request) && coded.problems().get(request).reason()!=Failure.MISSING)
-        .map(MonthlyPriceSources::taxGroup).collect(java.util.stream.Collectors.toSet());
+        .map(FormulaPricePriority::taxGroup).collect(java.util.stream.Collectors.toSet());
     var pending=requests.stream()
         .filter(request -> !request.family().specificationOnly() && request.family().taxBasis()==TaxBasis.EXCLUDED)
         .filter(request -> !blockedTaxGroups.contains(taxGroup(request)))
@@ -113,7 +119,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
     return new Candidates(values,problems);
   }
 
-  /** Finish every source in the requested organization before relaxing that one condition. */
+  /** Supplemental prices are only considered after all eligible public sources. */
   private Candidates fillSupplemental(Context context, Candidates original, Set<MonthlyPriceRequest> eligible) {
     var batch = new LinkedHashSet<MonthlyPriceRequest>();
     var resolved = new HashSet<MonthlyPriceRequest>();
@@ -190,9 +196,18 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         for(var request:missingScrap)if(pending.remove(request))problems.put(request,registeredScrap.problems().get(request));
       }
     }
+    // 联动和区间分别查完本组织及其他组织，再按原顺序查普通价。财务指定类型仍然排他。
+    if (allowBareMatch) {
+      automatic.retainAll(pending);
+      preferFormulas(context, automatic, Map.of(), dependencies, pending, values, problems);
+    }
     for(int rank=0;rank<MaterialPriceSourceType.DEFAULT_ORDER.size() && !pending.isEmpty();rank++) {
       var groups=new EnumMap<MaterialPriceSourceType,Set<MonthlyPriceRequest>>(MaterialPriceSourceType.class);
-      for(var request:pending)groups.computeIfAbsent(orders.get(request).get(rank).type(),ignored->new LinkedHashSet<>()).add(request);
+      for (var request : pending) {
+        var type = orders.get(request).get(rank).type();
+        if (orders.get(request).size() > 1 && PREFERRED.contains(type)) continue;
+        groups.computeIfAbsent(type, ignored -> new LinkedHashSet<>()).add(request);
+      }
       for(var group:groups.entrySet()) {
         Candidates found=switch(group.getKey()) {
           case FIXED -> purchaseAt(context, group.getValue(), orders, MonthlyPurchaseQuotes.Source.FIXED);
@@ -204,8 +219,7 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
               b.forEach(r -> allowed.put(r,types.get(r)));return settlement.read(context,allowed);
             });
           }
-          case LINKED -> MaterialShapePriceScope.read("LINKED",group.getValue(),b -> chain(b,batch->linked.read(context,batch,dependencies),batch->originalLinked.read(context,batch)));
-          case RANGE -> MaterialShapePriceScope.read("RANGE",group.getValue(),b -> range(context,b));
+          case LINKED, RANGE -> readPriceType(context, group.getKey(), group.getValue(), dependencies);
         };
         requireComplete(group.getValue(),found);
         accept(found,pending,values,problems);
@@ -238,6 +252,69 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
           new Problem(Failure.MISSING,"未取得可用价格，请核对各价格来源")));
     }
     return new Candidates(values,problems);
+  }
+
+  private static final List<MaterialPriceSourceType> PREFERRED =
+      List.of(MaterialPriceSourceType.LINKED, MaterialPriceSourceType.RANGE);
+
+  @Override public List<FormulaSource> formulaSources(String unit, Set<String> materials) {
+    var codes = materials.stream().sorted().toList();
+    var rows = new ArrayList<FormulaSource>();
+    for (int start=0; start<codes.size(); start+=256) {
+      var batch = codes.subList(start,Math.min(start+256,codes.size()));
+      rows.addAll(QuotationPreviewReads.read(formulaRows,List.of("formulaSources",unit,batch),
+          () -> List.copyOf(formulaRows.formulaSources(unit,batch))));
+    }
+    return rows;
+  }
+
+  @Override public Candidates resolveHigher(Context context, Map<MonthlyPriceRequest,FormulaPricePriority> saved,
+      Function<Set<MonthlyPriceRequest>,Candidates> dependencies) {
+    var automatic = new LinkedHashSet<>(saved.keySet());
+    var orders = orders(context,automatic);
+    automatic.removeIf(request -> orders.get(request).size()==1);
+    var values = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
+    var problems = new LinkedHashMap<MonthlyPriceRequest, Problem>();
+    var pending = new LinkedHashSet<>(automatic);
+    preferFormulas(context, automatic, saved, dependencies, pending, values, problems);
+    pending.forEach(problems::remove);
+    return new Candidates(values,problems);
+  }
+
+  private void preferFormulas(Context context, Set<MonthlyPriceRequest> automatic,
+      Map<MonthlyPriceRequest,FormulaPricePriority> saved, Function<Set<MonthlyPriceRequest>,Candidates> dependencies,
+      Set<MonthlyPriceRequest> pending, Map<MonthlyPriceRequest,Candidate> values, Map<MonthlyPriceRequest,Problem> problems) {
+    for (var type : PREFERRED) {
+      var localBatch = new LinkedHashSet<MonthlyPriceRequest>();
+      var crossOrg = new LinkedHashSet<MonthlyPriceRequest>();
+      for (var request : automatic) {
+        if (!pending.contains(request)) continue;
+        var limit = saved.getOrDefault(request,FormulaPricePriority.ORDINARY);
+        if (FormulaPricePriority.of(type,true).compareTo(limit)<0) localBatch.add(request);
+        if (FormulaPricePriority.of(type,false).compareTo(limit)<0) crossOrg.add(request);
+      }
+      if (localBatch.isEmpty()) break;
+      var local = readPriceType(context, type, localBatch, dependencies);
+      var found = withOtherOrganization(context, crossOrg, local,
+          other -> readPriceType(context, type, other, dependencies));
+      var resolved = new HashSet<MonthlyPriceRequest>();
+      for (var request : localBatch) {
+        if (found.values().containsKey(request) || found.problems().get(request).reason() != Failure.MISSING)
+          resolved.add(taxGroup(request));
+      }
+      accept(found, pending, values, problems);
+      // 含税和未税是同一次询价的两种口径。一种有结果后，另一种不得再选低优先级来源。
+      for (var request : localBatch) if (resolved.contains(taxGroup(request)) && pending.remove(request))
+        problems.put(request,found.problems().get(request));
+    }
+  }
+
+  private Candidates readPriceType(Context context, MaterialPriceSourceType type,
+      Set<MonthlyPriceRequest> requests, Function<Set<MonthlyPriceRequest>, Candidates> dependencies) {
+    var result = MaterialShapePriceScope.read(type.name(), requests,
+        batch -> readChosenSource(context, type.name(), batch, dependencies));
+    requireComplete(requests, result);
+    return result;
   }
 
   private Candidates purchaseAt(Context context, Set<MonthlyPriceRequest> requests,
@@ -483,14 +560,15 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
       if(!localResults.contains(taxGroup(request)))aliases.put(request,otherOrganization(context,request));
     }
     if(aliases.isEmpty())return local;
-    var foreign=lookup.apply(new LinkedHashSet<>(aliases.values()));
-    requireComplete(new LinkedHashSet<>(aliases.values()),foreign);
+    var foreignRequests=new LinkedHashSet<>(aliases.values());
+    var foreign=lookup.apply(foreignRequests);
+    requireComplete(foreignRequests,foreign);
     var values=new LinkedHashMap<>(local.values());var problems=new LinkedHashMap<>(local.problems());
     var dependencies=new HashSet<MonthlyPriceRequest>();
     foreign.values().values().forEach(candidate->dependencies.addAll(candidate.selection().fact().dependencies()));
     // Source callbacks may return a complete dependency graph. Keep its actual request identities.
     foreign.values().forEach((request,candidate)->{
-      if(!aliases.containsValue(request) || dependencies.contains(request)) {
+      if(!foreignRequests.contains(request) || dependencies.contains(request)) {
         var previous=values.putIfAbsent(request,candidate);
         if(previous!=null && !previous.equals(candidate))throw new MonthlyPriceProblem(Failure.REPLAN_REQUIRED,
             "跨组织取价的依赖依据发生变化，请重新取价");
@@ -536,13 +614,6 @@ public final class MonthlyPriceSources implements MonthlyPriceCandidateResolver 
         request.priceBasisQuantity(),request.annualUsagePieces());
   }
 
-  private static MonthlyPriceRequest taxGroup(MonthlyPriceRequest request) {
-    var family=request.family();
-    return new MonthlyPriceRequest(new MonthlyPriceFamilyKey(family.month(),family.businessUnitType(),
-        family.materialCode(),family.specification(),family.unit(),family.currency(),TaxBasis.EXCLUDED,
-        family.requestedSupplierCode(),family.specificationOnly()),request.priceOrgCode(),request.conditions(),
-        request.priceBasisQuantity(),request.annualUsagePieces());
-  }
 
   @Override public Candidates resolveScrap(Context context,Set<MonthlyPriceRequest> requests,
       Function<Set<MonthlyPriceRequest>,Candidates> dependencies) {

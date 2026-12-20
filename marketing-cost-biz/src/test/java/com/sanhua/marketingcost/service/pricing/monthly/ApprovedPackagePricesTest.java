@@ -50,7 +50,7 @@ class ApprovedPackagePricesTest {
     line.setComponentSpec("S");
     line.setOriginalUnit("只");
     when(owners.packagePrices("COMMERCIAL", "220", "2026-12", List.of("BOX"))).thenReturn(List.of(owner));
-    when(approvals.approvedPackagePrice(owner)).thenReturn(
+    when(approvals.approvedPackagePrice(eq(owner), anyLong())).thenReturn(
         new TechnicalDataCostingSources.Source("PACKAGE", null, null, version, 42L));
     when(content.packaging(version)).thenReturn(new Packaging(null, null, null, null, null, null, "UPLOAD",
         null, BigDecimal.TEN, "ORIGINAL"));
@@ -61,6 +61,7 @@ class ApprovedPackagePricesTest {
 
   @Test void originalQuoteUsesConfirmedPriceWithoutReplacingPublicPrice() {
     var selected = prices.select(own, List.of(box), Map.of()).get(box);
+    verify(approvals).approvedPackagePrice(owner, 322L);
     assertThat(selected.fixedPrice()).isEqualByComparingTo("12");
     var family = prices.request(own, box, selected).family();
     var ordinary = new MonthlyPriceFamilyKey(own.month(), "COMMERCIAL", "BOX", "S", "只", "CNY", TaxBasis.EXCLUDED, null);
@@ -76,6 +77,7 @@ class ApprovedPackagePricesTest {
       var result = prices.select(peer, List.of(box), Map.of(box, new Problem(reason, "pending")));
       assertThat(result.containsKey(box)).as(reason.name()).isEqualTo(reason == Failure.MISSING);
     }
+    verify(approvals).approvedPackagePrice(owner, 7322L);
   }
 
   @Test void cannotUseAnotherPurposeSpecificationOrUnit() {
@@ -89,7 +91,7 @@ class ApprovedPackagePricesTest {
     for (var status : List.of("TECH_DATA_FINANCE_CONFIRMATION_REQUIRED", "TECH_DATA_APPROVAL_REQUIRED",
         "TECH_DATA_TASK_NOT_SUBMITTED")) {
       doThrow(new EffectiveTechnicalDataException(status, 322L, "2026-12", List.of("PACKAGE"), "pending"))
-          .when(approvals).approvedPackagePrice(owner);
+          .when(approvals).approvedPackagePrice(eq(owner), anyLong());
       for (var context : List.of(own, peer))
         assertThat(prices.select(context, List.of(box), Map.of(box, new Problem(Failure.MISSING, "missing")))).isEmpty();
     }
@@ -98,7 +100,7 @@ class ApprovedPackagePricesTest {
 
   @Test void originalQuoteMustNotSilentlyIgnoreCorruptedEvidence() {
     doThrow(new EffectiveTechnicalDataException("TECH_DATA_CONTENT_FINGERPRINT_MISMATCH", 322L,
-        "2026-12", List.of("PACKAGE"), "changed")).when(approvals).approvedPackagePrice(owner);
+        "2026-12", List.of("PACKAGE"), "changed")).when(approvals).approvedPackagePrice(eq(owner), anyLong());
     assertThatThrownBy(() -> prices.select(own, List.of(box), Map.of())).isInstanceOf(EffectiveTechnicalDataException.class);
     assertThat(prices.select(peer, List.of(box), Map.of(box, new Problem(Failure.MISSING, "missing")))).isEmpty();
   }

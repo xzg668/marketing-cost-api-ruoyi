@@ -84,7 +84,10 @@ public final class TechnicalBomRows {
           || hierarchy.split("\\.").length > MAX_DEPTH) {
         issues.add(new Issue(row.lineNo(), "层级编号", "层级须为文本正整数编号，如1、1.1、1.10，最多 " + MAX_DEPTH + " 层"));
       } else if (byHierarchy.putIfAbsent(hierarchy, row) != null) {
-        issues.add(new Issue(row.lineNo(), "层级编号", "层级编号重复：" + hierarchy));
+        int firstLine = byHierarchy.get(hierarchy).lineNo();
+        String hint = row.drawing() != null && hierarchy.contains(".")
+            ? "。若 Excel 将 1.10 变成了 1.1，请对照原表将序号按文本重新填写" : "";
+        issues.add(new Issue(row.lineNo(), "层级编号", "序号 " + hierarchy + " 与第" + firstLine + "行重复" + hint));
       }
     }
     for (var row : byHierarchy.values()) {

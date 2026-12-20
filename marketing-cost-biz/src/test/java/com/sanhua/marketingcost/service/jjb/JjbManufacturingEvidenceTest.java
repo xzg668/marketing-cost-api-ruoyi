@@ -9,6 +9,15 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class JjbManufacturingEvidenceTest {
+  @Test void correctionIsShownOnlyWhenThisCalculationAdoptedIt() {
+    var row = new ObjectMapper().createObjectNode().put("itemProcessType", "原材料加工")
+        .put("grossWeightG", "70").put("netWeightG", "62");
+    assertThat(JjbManufacturingEvidence.describe(row)).doesNotContainKey("originalNetWeightG");
+    row.put("originalNetWeightG", "64");
+    assertThat(JjbManufacturingEvidence.describe(row)).containsEntry("originalNetWeightG", "64")
+        .containsEntry("netWeightG", "62");
+  }
+
   @Test void sourceLabelsUseOnlySavedWeightBasis() throws Exception {
     var json = new ObjectMapper();
     for (String source : List.of("SRM联动价表", "SRM区间价表")) {

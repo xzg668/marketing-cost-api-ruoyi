@@ -988,7 +988,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
       var labels=List.of("料号","规格型号","供方名称","价格类型","批量价总价（元）","不含税价格");
       for (int i=0;i<labels.size();i++) header.createCell(i).setCellValue(labels.get(i));
       var line=sheet.createRow(1);
-      var values=List.of("",model,supplier,"固定价","3.50","3.50");
+      var values=List.of(model,model,supplier,"固定价","3.50","3.50");
       for (int i=0;i<values.size();i++) line.createCell(i).setCellValue(values.get(i));
       book.write(out);
       quote=out.toByteArray();

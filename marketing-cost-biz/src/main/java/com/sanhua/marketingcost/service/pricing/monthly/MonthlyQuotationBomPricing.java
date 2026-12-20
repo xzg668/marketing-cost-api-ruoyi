@@ -57,7 +57,7 @@ public final class MonthlyQuotationBomPricing {
       inputs.put(path, new MonthlyQuotationPrices.Item(node.materialCode(), node.priceOrgCode(), unit,
           node.materialSpec(), null, null, session.conditions(node.priceOrgCode()), node.qtyPerTop(), MonthlyQuotationPrices.Purpose.MATERIAL));
     }
-    var pricingPaths = pricingPaths(original);
+    var pricingPaths = new PackageSettlement(original).pricingPaths();
     var probes = prices.probeHousehold(session.context(), inputs.entrySet().stream()
         .filter(entry -> pricingPaths.contains(entry.getKey())).map(Map.Entry::getValue).toList());
     var unboundItems = inputs.values().stream().distinct()
@@ -93,23 +93,6 @@ public final class MonthlyQuotationBomPricing {
       else if (ordinary.contains(path)) visible.add(node);
     }
     return new View(scope, visible, units, probes.candidates());
-  }
-
-  private static Set<String> pricingPaths(List<BomSettlementNode> nodes) {
-    var packagePaths = nodes.stream().filter(BomSettlementRowBuildEngine::isPackageComponentParent)
-        .map(node -> MonthlyBomPricingScope.pathKey(node.path())).collect(java.util.stream.Collectors.toSet());
-    var wholeChildPaths = new HashSet<String>();
-    for (var node : nodes) {
-      String path = MonthlyBomPricingScope.pathKey(node.path());
-      int slash = path.lastIndexOf('/');
-      if (slash > 0 && packagePaths.contains(path.substring(0, slash))) wholeChildPaths.add(path);
-    }
-    var paths = new HashSet<String>();
-    for (var node : nodes) {
-      String path = MonthlyBomPricingScope.pathKey(node.path());
-      if (wholeChildPaths.stream().noneMatch(boundary -> path.startsWith(boundary + "/"))) paths.add(path);
-    }
-    return Set.copyOf(paths);
   }
 
   public void stamp(BomSettlementRowBuildResult built, View view) {

@@ -158,7 +158,7 @@ class MonthlyMaterialPriceServiceIntegrationTest {
                 java.nio.file.Files.createTempDirectory("mpp05-household-").toString()),
             codec,
             new DataSourceTransactionManager(ds),
-            new ObjectMapper());
+            new ObjectMapper(),org.mockito.Mockito.mock(HouseholdReimportPrices.class));
   }
 
   @AfterAll

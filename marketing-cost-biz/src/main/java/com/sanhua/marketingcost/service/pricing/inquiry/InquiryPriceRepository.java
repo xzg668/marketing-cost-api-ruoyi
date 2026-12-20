@@ -111,6 +111,7 @@ public final class InquiryPriceRepository {
         },
         key);
     long batch = Objects.requireNonNull(key.getKey()).longValue();
+    var legacyModels = legacyModelKeys(unit, rules);
     var arguments =
         rules.stream()
             .map(
@@ -119,8 +120,8 @@ public final class InquiryPriceRepository {
                       batch,
                       unit,
                       month,
-                      identity(rule),
-                      InquiryNames.normalize(rule.materialCode()),
+                      identity(rule, legacyModels),
+                      rule.materialKey(),
                       InquiryNames.normalize(rule.specification()),
                       encode(rule)
                     })
@@ -296,7 +297,7 @@ public final class InquiryPriceRepository {
           row.getLong("batch_id"),
           row.getString("price_month"),
           row.getString("identity_key"),
-          documents.decode(row.getString("rule_json"), InquiryWorkbookParser.Rule.class),
+          documents.decode(row.getString("rule_json"), InquiryWorkbookParser.Rule.class).matchingRule(),
           row.getString("file_name"),
           row.getString("created_by"),
           row.getTimestamp("created_at").toLocalDateTime(), row.getString("batch_status"));
@@ -311,13 +312,41 @@ public final class InquiryPriceRepository {
                + " lp_inquiry_import_batch b ON b.id=r.batch_id";
   }
 
-  private static String identity(InquiryWorkbookParser.Rule rule) {
-    String item =
-        rule.materialCode().isBlank()
-            ? "SPEC:" + InquiryNames.normalize(rule.specification())
-            : "CODE:" + InquiryNames.normalize(rule.materialCode());
-    return MonthlyPriceDocumentCodec.sha256(
-        item + "\u0000" + InquiryNames.normalize(rule.supplierCode().isBlank() ? rule.supplierName() : "CODE:" + rule.supplierCode()));
+  /** 旧版允许空料号。把型号补到料号栏再导入时，沿用原供方的规格询价历史。 */
+  private Set<String> legacyModelKeys(String unit, List<InquiryWorkbookParser.Rule> rules) {
+    var keys = new LinkedHashSet<String>();
+    for (var rule : rules) {
+      if (!rule.materialCode().isBlank() || rule.materialKey().isEmpty()) continue;
+      keys.add(identity(rule, ""));
+      keys.add(identity(rule, rule.materialKey()));
+    }
+    var candidates = List.copyOf(keys);
+    var known = new HashSet<String>();
+    for (int i = 0; i < candidates.size(); i += 512) {
+      var group = candidates.subList(i, Math.min(i + 512, candidates.size()));
+      var args = new ArrayList<String>();
+      args.add(unit);
+      args.addAll(group);
+      known.addAll(jdbc.queryForList("SELECT DISTINCT identity_key FROM lp_inquiry_rule"
+          + " WHERE business_unit_type=? AND identity_key IN (" + placeholders(group.size()) + ")",
+          String.class, args.toArray()));
+    }
+    return known;
+  }
+
+  private static String identity(InquiryWorkbookParser.Rule rule, Set<String> legacyModels) {
+    String code = identity(rule, rule.materialKey());
+    // 旧版可能先失效无料号行、再用双填型号发成料号行。后续必须继续替换该料号行。
+    if (rule.materialCode().isBlank() && !legacyModels.contains(code)) {
+      String model = identity(rule, "");
+      if (legacyModels.contains(model)) return model;
+    }
+    return code;
+  }
+
+  private static String identity(InquiryWorkbookParser.Rule rule, String material) {
+    return MonthlyPriceDocumentCodec.sha256(InquiryWorkbookParser.identity(
+        material, rule.specification(), rule.supplierCode(), rule.supplierName()));
   }
 
   private static String placeholders(int size) {

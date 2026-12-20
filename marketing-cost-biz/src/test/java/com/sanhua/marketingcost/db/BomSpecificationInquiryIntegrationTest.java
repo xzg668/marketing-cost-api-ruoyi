@@ -50,7 +50,7 @@ class BomSpecificationInquiryIntegrationTest extends OriginalPricingIntegrationT
     try(var book=new XSSFWorkbook();var bytes=new ByteArrayOutputStream()) {
       var sheet=book.createSheet("型号询价");
       var labels=List.of("料号","规格型号","供方名称","价格类型","批量价总价（元）","不含税价格","计量单位");
-      var values=List.of("",model,"","固定价","3.5","3.5","件");
+      var values=List.of(model,model,"","固定价","3.5","3.5","件");
       var header=sheet.createRow(0);var line=sheet.createRow(1);
       for(int i=0;i<labels.size();i++){header.createCell(i).setCellValue(labels.get(i));line.createCell(i).setCellValue(values.get(i));}
       book.write(bytes);return bytes.toByteArray();

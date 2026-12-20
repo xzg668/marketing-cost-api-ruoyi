@@ -15,9 +15,6 @@ import org.junit.jupiter.api.*;
 class HouseholdMonthlyDifferenceIntegrationTest {
   @BeforeAll static void start() throws Exception {
     database();
-    // Columns used by the current mappers in this reduced monthly-pricing database.
-    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
-    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
   }
   @AfterAll static void finish(){stop();}
   static long finance(String month,int revision,String copper,String zinc) {

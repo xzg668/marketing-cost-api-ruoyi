@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -9,10 +10,12 @@ import static org.mockito.Mockito.when;
 
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportRequest;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportResponse;
+import com.sanhua.marketingcost.dto.CmsMaterialScrapRefManualRequest;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefSourceRow;
 import com.sanhua.marketingcost.entity.MaterialScrapRef;
 import com.sanhua.marketingcost.mapper.MaterialScrapRefMapper;
 import com.sanhua.marketingcost.testsupport.CmsWorkbookFixtures;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.io.InputStream;
 import java.time.LocalDate;
 import java.util.List;
@@ -33,6 +36,46 @@ class CmsMaterialScrapRefImportServiceImplTest {
             materialScrapRefMapper,
             new CmsCostExcelParseServiceImpl());
 
+  }
+
+  @Test
+  @DisplayName("手填映射保留前导零和规格内空格，空白选填项不覆盖已有值")
+  void manualEntryUsesTheCurrentFinanceMonthAndOnlySuppliedDetails() {
+    var request = new CmsMaterialScrapRefManualRequest(
+        " 00 0123 ", " 紫铜带 ", " T2  Y2 ", "千克", "00　0456", " 紫铜屑 ", "　 ", null);
+    service.addManualMapping(request, "HOUSEHOLD");
+
+    var saved = ArgumentCaptor.forClass(MaterialScrapRef.class);
+    verify(materialScrapRefMapper).saveFinance(saved.capture(),
+        org.mockito.ArgumentMatchers.eq(CostPricingPeriodUtils.currentPricingMonth()));
+    var row = saved.getValue();
+    assertThat(row.getBusinessUnitType()).isEqualTo("HOUSEHOLD");
+    assertThat(row.getSourceType()).isEqualTo("MANUAL");
+    assertThat(row.getMaterialCode()).isEqualTo("000123");
+    assertThat(row.getMaterialName()).isEqualTo("紫铜带");
+    assertThat(row.getMaterialSpec()).isEqualTo("T2  Y2");
+    assertThat(row.getMaterialUnit()).isEqualTo("千克");
+    assertThat(row.getScrapCode()).isEqualTo("000456");
+    assertThat(row.getScrapName()).isEqualTo("紫铜屑");
+    assertThat(row.getScrapSpec()).isNull();
+    assertThat(row.getScrapUnit()).isNull();
+  }
+
+  @Test
+  @DisplayName("手填需两个有效料号，超长的选填项提示字段且不写入")
+  void rejectsIncompleteCodesAndOverlongDetails() {
+    for (var row : List.of(
+        new CmsMaterialScrapRefManualRequest("　", "原料", null, null, "S", null, null, null),
+        new CmsMaterialScrapRefManualRequest("M", null, null, null, null, "铜沫", null, null),
+        new CmsMaterialScrapRefManualRequest("M".repeat(65), null, null, null, "S", null, null, null))) {
+      assertThatIllegalArgumentException().isThrownBy(() -> service.addManualMapping(row, "COMMERCIAL"))
+          .withMessageContaining("料号");
+    }
+    var tooLong = new CmsMaterialScrapRefManualRequest(
+        "M", null, null, null, "S", null, "甲".repeat(256), null);
+    assertThatIllegalArgumentException().isThrownBy(() -> service.addManualMapping(tooLong, "COMMERCIAL"))
+        .withMessageContaining("回收废料规格").withMessageContaining("255");
+    verify(materialScrapRefMapper, times(0)).saveFinance(any(), any());
   }
 
   @Test

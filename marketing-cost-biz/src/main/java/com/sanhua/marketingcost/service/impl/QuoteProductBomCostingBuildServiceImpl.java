@@ -394,7 +394,7 @@ public class QuoteProductBomCostingBuildServiceImpl
               node.getSourceNodePath(),
               node.getPriceOrgCode(),
               materialOrganizationForPriceOrg(node.getPriceOrgCode(), node.getMaterialCode()),
-              raw == null ? node.getSourceBomType() : raw.getSourceType()));
+              raw == null ? node.getSourceBomType() : raw.getSourceType(), raw));
     }
     return result;
   }
@@ -565,13 +565,12 @@ public class QuoteProductBomCostingBuildServiceImpl
     if(outsourceScrap!=null) built=outsourceScrap.add(record,nodes,built,settlementScope,periodMonth,priceAsOfTime);
 
     List<BomCostingRow> costingRows = stampRowsForQuoteItem(record, built.costingRows());
+    var refs = new ArrayList<>(built.subRefs());
+    var packageRows = costingRows.stream().filter(row -> "PACKAGE_PARENT".equals(row.getSettlementRowType())).toList();
     for (var row : costingRows) {
       row.setSupplementalPackaging(built.sourceRefs().stream().anyMatch(ref ->
           java.util.Objects.equals(ref.costingRowPath(), row.getPath()) && ref.sourceRef() != null
               && "TECH_PACKAGE".equals(ref.sourceRef().getSourcePartType())));
-      row.setCurrentSubRefs(built.subRefs().stream()
-          .filter(ref -> java.util.Objects.equals(ref.costingRowPath(), row.getPath()))
-          .map(com.sanhua.marketingcost.service.settlement.BomSettlementSubRefCandidate::subRef).toList());
       String root = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(row.getPath());
       originalNodes.stream().filter(node -> root.equals(
           com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(node.path())))
@@ -588,6 +587,17 @@ public class QuoteProductBomCostingBuildServiceImpl
       }
       row.setHouseholdChildPaths(householdChildren);
     }
+    if (!packageRows.isEmpty()) {
+      var packaging = new com.sanhua.marketingcost.service.settlement.PackageSettlement(nodes);
+      var sources = new HashMap<String, com.sanhua.marketingcost.entity.BomRawHierarchy>();
+      lines.forEach(line -> sources.put(line.path(), line.source()));
+      packageRows.forEach(row -> packaging.attach(row, sources, pricing.units(), refs));
+    }
+    for (var row : costingRows) {
+      row.setCurrentSubRefs(refs.stream()
+          .filter(ref -> java.util.Objects.equals(ref.costingRowPath(), row.getPath()))
+          .map(BomSettlementSubRefCandidate::subRef).toList());
+    }
     boolean preserveElectronicDrawingOccurrences =
         lines.stream()
             .anyMatch(line -> SOURCE_ELECTRONIC_DRAWING.equals(line.sourceBomType()));
@@ -598,7 +608,7 @@ public class QuoteProductBomCostingBuildServiceImpl
     warnings.addAll(byproductRead.warnings());
     warnings.addAll(built.warnings());
     return new BuildPlan(record, periodMonth, buildBatchId, aggregatedRows,
-        built.subRefs(), built.sourceRefs(), List.copyOf(warnings), pricing.scope(),byproductRead.inputIssues());
+        List.copyOf(refs), built.sourceRefs(), List.copyOf(warnings), pricing.scope(),byproductRead.inputIssues());
   }
 
   private List<BomCostingRow> stampRowsForQuoteItem(
@@ -973,7 +983,8 @@ public class QuoteProductBomCostingBuildServiceImpl
       String sourcePath,
       String priceOrgCode,
       String materialOrganizationCode,
-      String sourceBomType) {}
+      String sourceBomType,
+      com.sanhua.marketingcost.entity.BomRawHierarchy source) {}
 
   private record BuildPlan(
       QuoteBomPreparationRecord record,

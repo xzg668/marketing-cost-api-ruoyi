@@ -22,7 +22,7 @@ class HouseholdModelMatchIntegrationTest {
     try(var input=HouseholdModelMatchIntegrationTest.class.getResourceAsStream("/household-inquiry/real-20261107.xlsx");
         var book=org.apache.poi.ss.usermodel.WorkbookFactory.create(input);var bytes=new java.io.ByteArrayOutputStream()) {
       var sheet=book.getSheetAt(0);for(int i=sheet.getLastRowNum();i>2;i--)if(sheet.getRow(i)!=null)sheet.removeRow(sheet.getRow(i));
-      var row=sheet.getRow(2);if(material==null)row.getCell(0).setCellErrorValue(org.apache.poi.ss.usermodel.FormulaError.NA.getCode());else row.getCell(0).setCellValue(material);
+      var row=sheet.getRow(2);row.getCell(0).setCellValue(material == null ? specification : material);
       row.getCell(2).setCellValue(specification);row.getCell(4).setCellValue(price);book.write(bytes);
       var preview=inquiries.preview("COMMERCIAL","test",bytes.toByteArray(),"controlled-model-source.xlsx",month);
       assertThat(preview.content().workbook().errors()).isEmpty();
@@ -71,6 +71,25 @@ class HouseholdModelMatchIntegrationTest {
     assertThat(inquiries.current("COMMERCIAL",spec,dec,1,20).rows().getFirst().id()).isEqualTo(december);
     assertThat(inquiries.historyById("COMMERCIAL",first,1,20).total()).isEqualTo(3);
     assertThat(priceStorage.readByIds("COMMERCIAL",Set.of(old.monthlyPriceId())).getFirst().unitPrice()).isEqualByComparingTo("18.9343");
+  }
+  @Test void secondSuccessfulUploadAppliesToNewCostsAndExportsWithoutChangingThePreviousOne() throws Exception {
+    String material = code(), spec = "SPEC-" + UUID.randomUUID(), month = "2075-12";
+    finance(month, 1, "90", "22");
+    for (String code : Arrays.asList(material, null)) {
+      var request = code == null ? specificationRequest(month, spec) : requestFor(code, month, "210", spec);
+      long first = inquiry(code, spec, month, "18.9343");
+      var old = adopt(request).selections().get(request);
+      var stale = candidate(request);
+      long next = inquiry(code, spec, month, "21");
+      assertThatThrownBy(() -> operation.adopt(context("COMMERCIAL", month, "210"), planFor(request, stale)))
+          .isInstanceOf(MonthlyPriceProblem.class);
+      assertThat(adopt(request).selections().get(request).fact().price()).isEqualByComparingTo("21");
+      assertThat(inquiries.exportPage("COMMERCIAL", code, month, 1, 20, spec).rows())
+          .extracting(row -> row.price().id()).contains(next).doesNotContain(first);
+      assertThat(inquiries.historyById("COMMERCIAL", first, 1, 20).total()).isEqualTo(2);
+      assertThat(priceStorage.readByIds("COMMERCIAL", Set.of(old.monthlyPriceId())).getFirst().unitPrice())
+          .isEqualByComparingTo("18.9343");
+    }
   }
   @Test void noCodeMatchesTheBomSpecificationWithoutModelExpansion() throws Exception {
     String material=code(),model="MODEL-"+UUID.randomUUID(),spec="SPEC-"+UUID.randomUUID(),month="2072-11";

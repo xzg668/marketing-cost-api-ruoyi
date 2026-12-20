@@ -15,6 +15,7 @@ import com.sanhua.marketingcost.mapper.QuoteTechDataVersionMapper;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSubmissionState;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataVersionContentCodec;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,13 +35,15 @@ public class ElectronicDrawingReusedManufacturing {
   private final ElectronicDrawingWorkflowContextPort contexts;
   private final MonthlyRepriceBomReadScope repriceBom;
   private final ElectronicDrawingManufacturingInputs drawingInputs;
+  private final TechnicalNetWeights netWeights;
 
   public ElectronicDrawingReusedManufacturing(QuoteBomSupplementVersionMapper versions,
       QuoteBomSupplementDetailMapper details, ElectronicDrawingSourceNodeRepository nodes,
       QuoteTechDataVersionMapper technicalVersions, TechnicalDataVersionContentCodec content,
       ElectronicDrawingWorkflowContextPort contexts,
       MonthlyRepriceBomReadScope repriceBom,
-      ElectronicDrawingManufacturingInputs drawingInputs) {
+      ElectronicDrawingManufacturingInputs drawingInputs, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.versions = versions; this.details = details; this.nodes = nodes;
     this.technicalVersions = technicalVersions; this.content = content; this.contexts = contexts;
     this.repriceBom = repriceBom; this.drawingInputs = drawingInputs;
@@ -165,6 +168,8 @@ public class ElectronicDrawingReusedManufacturing {
     var result = new LinkedHashMap<>(drawingInputs.read(context, null));
     var reused = read(context);
     if (reused.isEmpty()) return Map.copyOf(result);
+    var published = netWeights.findAll(context.businessUnitType(), context.priceOrgCode(),
+        reused.stream().map(row -> row.input().parentMaterialNo()).toList());
     var current = rows(context.sourceVersionId());
     for (var input : reused) {
       var parents = current.stream().filter(row -> "E_DRAWING".equals(row.getNodeSourceType())
@@ -184,7 +189,8 @@ public class ElectronicDrawingReusedManufacturing {
       if (parent.getQtyPerTop() == null
           || !matchesRawQuantity(raw, raw.getQtyPerTop(), parent.getQtyPerTop().multiply(input.input().quantityPerParent())))
         throw new IllegalArgumentException("制造件原料总用量与父件数量不一致，请重新检查 BOM");
-      result.put(parent.getPath(), new TechnicalManufacturingInputs.Input(input.technicalVersionId(), parent.getPath(), input.input()));
+      result.put(parent.getPath(), new TechnicalManufacturingInputs.Input(input.technicalVersionId(),
+          parent.getPath(), input.input()).withAdoptedWeight(published));
     }
     return Map.copyOf(result);
   }

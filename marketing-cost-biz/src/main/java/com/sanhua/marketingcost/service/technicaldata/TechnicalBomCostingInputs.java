@@ -14,7 +14,10 @@ public class TechnicalBomCostingInputs {
   private final TechnicalDataVersionContentCodec codec;
   private final MakePartScrapMappingService scraps;
   private final MakePartNoScrapConfirmationService noScrap;
-  public TechnicalBomCostingInputs(TechnicalDataVersionContentCodec codec,MakePartScrapMappingService scraps,MakePartNoScrapConfirmationService noScrap) {
+  private final TechnicalNetWeights netWeights;
+  public TechnicalBomCostingInputs(TechnicalDataVersionContentCodec codec,MakePartScrapMappingService scraps,
+      MakePartNoScrapConfirmationService noScrap, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.codec=codec; this.scraps=scraps; this.noScrap=noScrap;
   }
   public Map<String,TechnicalManufacturingInputs.Input> read(TechnicalDataCostingSources.Source source) {
@@ -24,19 +27,25 @@ public class TechnicalBomCostingInputs {
 
   public Map<String,TechnicalManufacturingInputs.Input> read(TechnicalBomContent bom,Long versionId) {
     var paths=paths(bom,versionId); var result=new LinkedHashMap<String,TechnicalManufacturingInputs.Input>();
+    var published = netWeights.findAll(bom.scope().businessUnit(), bom.scope().priceOrgCode(),
+        bom.nodes().stream().filter(n -> "制造件".equals(n.input().attribute()))
+            .map(TechnicalBomContent.Node::resolvedMaterialCode).toList());
     for(var parent:bom.nodes()) {
       if (parent.rawMaterial() != null && parent.quantityPerTop().signum() > 0) {
         String path = paths.get(parent.input().hierarchy());
         // 同图库按位置补的用料。原料独立计价时带回收项，父件上卷时由制造件成本处理。
-        result.put(path, new TechnicalManufacturingInputs.Input(versionId, path, parent.rawMaterial(), false, true));
+        result.put(path, new TechnicalManufacturingInputs.Input(versionId, path, parent.rawMaterial(), false, true)
+            .withAdoptedWeight(published));
         continue;
       }
       if(!"制造件".equals(parent.input().attribute()) || parent.quantityPerTop().signum() == 0) continue;
       var children=children(bom,parent.input().hierarchy());
       if(children.size()!=1||!"采购件".equals(children.getFirst().input().attribute())) continue;
       var raw=children.getFirst(); String unit=TechnicalBomValidation.unit(raw.purchasingUnit());
-      if(!Set.of("g","kg").contains(Objects.toString(unit,""))||parent.input().netWeight()==null) continue;
-      BigDecimal net=TechnicalDataManufacturingUnits.sourceWeightG(parent.input().netWeight(),parent.input().netWeightUnit());
+      var change = published.get(parent.resolvedMaterialCode());
+      if (!Set.of("g","kg").contains(Objects.toString(unit,"")) || change == null && parent.input().netWeight() == null) continue;
+      BigDecimal net = change != null ? change.afterG()
+          : TechnicalDataManufacturingUnits.sourceWeightG(parent.input().netWeight(), parent.input().netWeightUnit());
       BigDecimal gross=TechnicalBomValidation.convert(raw.quantityPerParent(),unit,"g");
       if(gross.compareTo(net)<0) throw new IllegalArgumentException("完整BOM制造件原料用量小于单件净重："+parent.resolvedMaterialCode());
       var mappings=scraps.listMappings(raw.resolvedMaterialCode(),bom.scope().businessUnit(),bom.scope().accountingMonth()).stream()
@@ -46,7 +55,7 @@ public class TechnicalBomCostingInputs {
       var evidence=new ManufacturingNodeEvidence(parent.input().name(),parent.input().model(),parent.input().quantity(),parent.input().netWeight(),parent.input().netWeightUnit(),
           raw.input().name(),raw.input().specification(),state,mappings);
       var input=new RawMaterial("TECH_BOM:"+parent.input().hierarchy(),parent.input().hierarchy(),null,parent.resolvedMaterialCode(),raw.resolvedMaterialCode(),null,
-          net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+versionId,gross.movePointLeft(3),null,evidence);
+          net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+versionId,gross.movePointLeft(3),null,evidence.withNetWeightChange(change));
       String path=paths.get(parent.input().hierarchy()); result.put(path,new TechnicalManufacturingInputs.Input(versionId,path,input));
     }
     return Map.copyOf(result);

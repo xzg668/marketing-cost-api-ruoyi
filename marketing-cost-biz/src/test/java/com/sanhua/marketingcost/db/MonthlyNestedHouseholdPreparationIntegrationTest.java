@@ -47,7 +47,6 @@ class MonthlyNestedHouseholdPreparationIntegrationTest extends OriginalPricingIn
   @Autowired PackageComponentSnapshotDetailMapper packageDetails;
   @Autowired BomSettlementRuleMapper settlementRules;
   @Autowired BomU9SourceMapper u9Rows;
-  @Autowired MaterialScrapRefMapper scraps;
   @Autowired PricePrepareItemMapper preparedRows;
   @Autowired QuoteCostRunVersionService costVersions;
   @Autowired QuoteCostRunVersionMapper versionRows;
@@ -202,8 +201,8 @@ class MonthlyNestedHouseholdPreparationIntegrationTest extends OriginalPricingIn
         + "VALUES('210',?,?,'KG',100,0,'MPP12-NESTED',?,'2099-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())", rawCode, rawCode, date.toLocalDate().withDayOfMonth(1));
     jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) "
         + "VALUES('COMMERCIAL',?,?,'MPP12 废料','FIXED',10,'{}','IMPORT',?,?,'MPP12',NOW(),'MPP12',NOW())", month, scrap, month, "e".repeat(64));
-    var mapping = new MaterialScrapRef(); mapping.setMaterialCode(rawCode); mapping.setScrapCode(scrap);
-    mapping.setScrapUnit("KG"); mapping.setBusinessUnitType("COMMERCIAL"); mapping.setRatio(BigDecimal.ONE); scraps.insert(mapping);
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type) "
+        + "VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')", month, rawCode, scrap);
     for (var row : rows) if (row.getLevel() == 2) {
       var child = new BomU9Source(); child.setImportBatchId(key); child.setSourceType("U9"); child.setPriceOrgCode("210");
       child.setImportedAt(date); child.setImportedBy("MPP12"); child.setParentMaterialNo(parent);
@@ -228,6 +227,7 @@ class MonthlyNestedHouseholdPreparationIntegrationTest extends OriginalPricingIn
     request.setOaNo(key); request.setOaFormItemId(item); request.setTopProductCode(key); request.setPeriodMonth(month);
     request.setPriceAsOfTime(date); request.setBusinessUnitType("COMMERCIAL");
     var preview = preparations.calculate(request);
+    assertThat(preview.getGaps()).extracting(PricePrepareGap::getMessage).isEmpty();
     assertThat(preview.getSummary().getStatus()).as(preview.getSummary().getMessage()).isEqualTo("SUCCESS");
     var make = preview.getItems().stream().filter(row -> parent.equals(row.getMaterialCode())).findFirst().orElseThrow();
     assertThat(make.getUnitPrice()).isEqualByComparingTo("39"); assertThat(make.getAmount()).isEqualByComparingTo("97.5");
@@ -328,7 +328,9 @@ class MonthlyNestedHouseholdPreparationIntegrationTest extends OriginalPricingIn
     assertThat(previewRows.stream().filter(row -> household.equals(row.getMaterialCode())))
         .extracting(row -> row.getQtyPerTop().stripTrailingZeros().toPlainString()).containsExactlyInAnyOrder("0.75", "1.25");
     assertThat(bomRows.selectList(Wrappers.lambdaQuery(BomCostingRow.class).eq(BomCostingRow::getOaFormItemId, item)))
-        .hasSize(sameParent ? 1 : 2).allSatisfy(row -> assertThat(row.getSettlementRowType()).isEqualTo("PACKAGE_PARENT"));
+        .as("同号包装在两个位置的用量及材料不同，各自保留计价树路径")
+        .hasSize(2).allSatisfy(row -> assertThat(row.getSettlementRowType()).isEqualTo("PACKAGE_PARENT"))
+        .extracting(BomCostingRow::getPath).doesNotHaveDuplicates();
     var request = new com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest();
     request.setOaNo(key); request.setOaFormItemId(item); request.setTopProductCode(key); request.setPeriodMonth(month);
     request.setPriceAsOfTime(date); request.setBusinessUnitType("COMMERCIAL");
@@ -349,7 +351,9 @@ class MonthlyNestedHouseholdPreparationIntegrationTest extends OriginalPricingIn
     assertThat(preview.getItems()).hasSize(allHousehold ? 2 : 4);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code LIKE ?", Integer.class, key + "%")).isZero();
     assertThat(bomRows.selectList(Wrappers.lambdaQuery(BomCostingRow.class).eq(BomCostingRow::getOaFormItemId, item)))
-        .hasSize(sameParent ? 1 : 2).allSatisfy(row -> assertThat(row.getSettlementRowType()).isEqualTo("PACKAGE_PARENT"));
+        .as("同号包装在两个位置的用量及材料不同，各自保留计价树路径")
+        .hasSize(2).allSatisfy(row -> assertThat(row.getSettlementRowType()).isEqualTo("PACKAGE_PARENT"))
+        .extracting(BomCostingRow::getPath).doesNotHaveDuplicates();
     var saved = preparations.generate(request);
     assertThat(saved.getStatus()).as(saved.getMessage()).isEqualTo("SUCCESS");
     var finance = financePreparations.generateFromOa(saved.getPrepareNo());
@@ -410,6 +414,86 @@ class MonthlyNestedHouseholdPreparationIntegrationTest extends OriginalPricingIn
     assertThat(cost.snapshot().calculation().household().getFirst().paths()).hasSize(2);
     assertThat(cost.version().getFinalQuoteAmount()).isEqualByComparingTo(allHousehold ? "41.9706" : "104.9706");
     assertThat(cost.parts()).hasSize(allHousehold ? 1 : 3);
+  }
+
+  @Autowired QuotePriceTypeRecognitionService recognition;
+
+  @org.junit.jupiter.api.Test
+  void manufacturedPackageChildUsesItsMaterialsEvenWhenThereIsAWholeBoxPrice() {
+    String top = "PACK-" + UUID.randomUUID().toString().substring(0, 8);
+    String pack = top + "-P", box = top + "-BOX", board = top + "-PLY", nail = top + "-NAIL", pad = top + "-PAD";
+    String month = com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth();
+    var date = YearMonth.parse(month).atDay(15).atStartOfDay();
+    jdbc.update("INSERT INTO oa_form(oa_no,business_unit_type,copper_price) VALUES(?,'COMMERCIAL',80000)", top);
+    long form = jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?", Long.class, top);
+    jdbc.update("INSERT INTO oa_form_item(oa_form_id,material_no,product_name,business_unit_type) VALUES(?,?,?,'COMMERCIAL')", form, top, top);
+    long item = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?", Long.class, form);
+    var root = raw(top, top, top, "/" + top + "/", 0, "1", "1", "制造件", false, date);
+    var parent = raw(top, pack, top, root.getPath() + pack + "/", 1, "2", "2", "虚拟", false, date);
+    parent.setMaterialCategory1("15155");
+    parent.setMaterialCategory2("包装组件");
+    var woodenBox = raw(top, box, pack, parent.getPath() + box + "/", 2, "2", "4", "制造件", false, date);
+    var rows = List.of(root, parent, woodenBox,
+        raw(top, board, box, woodenBox.getPath() + board + "/", 3, "0.75", "3", "采购件", true, date),
+        raw(top, nail, box, woodenBox.getPath() + nail + "/", 3, "5", "20", "采购件", true, date),
+        raw(top, pad, pack, parent.getPath() + pad + "/", 2, "1", "2", "采购件", true, date));
+    for (var row : rows) {
+      row.setSortSeq(rows.indexOf(row) + 1);
+      insertStandardFixture(row);
+      jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,active_flag,shape_attr,main_category_code,main_category_name) VALUES(?,?,'件','COMMERCIAL',?,1,?,?,?)",
+          row.getMaterialCode(), row.getMaterialName(), top, row.getShapeAttr(), row.getMaterialCategory1(), row.getMaterialCategory2());
+    }
+    var basis = new BomU9Source();
+    basis.setImportBatchId(top); basis.setSourceType("U9"); basis.setPriceOrgCode("210");
+    basis.setImportedAt(date); basis.setImportedBy("PACKAGE"); basis.setParentMaterialNo(top);
+    basis.setChildMaterialNo(pack); basis.setStockUnit("件"); basis.setBomPurpose("主制造");
+    basis.setBomVersion(parent.getBomVersion()); basis.setChildSeq(parent.getSortSeq());
+    basis.setQtyPerParent(parent.getQtyPerParent()); basis.setParentBaseQty(new BigDecimal("5"));
+    basis.setEffectiveFrom(parent.getEffectiveFrom()); basis.setEffectiveTo(parent.getEffectiveTo());
+    u9Rows.insert(basis);
+    addPackagePrice(box, 298, date);
+    addPackagePrice(board, 10, date);
+    addPackagePrice(pad, 7, date);
+    String build = freeze(form, item, top, month, date, rows);
+    costingBoms.buildFromEffectiveBom(item, build);
+    var request = new com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateRequest();
+    request.setOaNo(top); request.setOaFormItemId(item); request.setTopProductCode(top);
+    request.setPeriodMonth(month); request.setPriceAsOfTime(date); request.setBusinessUnitType("COMMERCIAL");
+    var gaps = preparations.calculate(request).getGaps();
+    assertThat(gaps).extracting(PricePrepareGap::getGapMaterialCode).containsExactly(nail);
+    var source = recognition.getRecognition(top, item, month);
+    assertThat(source.getRows()).singleElement().satisfies(row -> {
+      assertThat(row.getMaterialCode()).isEqualTo(pack);
+      assertThat(row.getChildren()).extracting(child -> child.getMaterialCode())
+          .containsExactlyInAnyOrder(board, nail, pad);
+    });
+    assertThat(source.getSummary().getMissingSourceCount()).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code LIKE ?", Integer.class, top + "%")).isZero();
+
+    addPackagePrice(nail, 2, date);
+    // 两只木箱和一个垫板共 2 × (0.75 × 10 + 5 × 2) + 7 = 42，包装底数 5，成品使用两套。
+    var preview = preparations.calculate(request);
+    assertThat(preview.getItems()).singleElement().satisfies(line -> {
+      assertThat(line.getMaterialCode()).isEqualTo(pack);
+      assertThat(line.getUnitPrice()).isEqualByComparingTo("8.4");
+      assertThat(line.getAmount()).isEqualByComparingTo("16.8");
+    });
+    var saved = preparations.generate(request);
+    assertThat(saved.getStatus()).as(saved.getMessage()).isEqualTo("SUCCESS");
+    var finance = financePreparations.generateFromOa(saved.getPrepareNo()).prepareResult();
+    assertThat(finance.getStatus()).as(finance.getMessage()).isEqualTo("SUCCESS");
+    for (var no : List.of(saved.getPrepareNo(), finance.getPrepareNo())) {
+      var prepared = preparedRows.selectOne(Wrappers.lambdaQuery(PricePrepareItem.class).eq(PricePrepareItem::getPrepareNo, no));
+      assertThat(prepared.getAmount()).isEqualByComparingTo("16.8");
+    }
+    assertThat(jdbc.queryForList("SELECT material_code FROM lp_material_monthly_price WHERE material_code LIKE ?", String.class, top + "%"))
+        .containsExactlyInAnyOrder(board, nail, pad);
+  }
+
+  private void addPackagePrice(String code, int price, LocalDateTime date) {
+    jdbc.update("INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at) "
+        + "VALUES('210',?,?,'件',?,0,'PACK',?,'2099-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())",
+        code, code, price, date.toLocalDate().withDayOfMonth(1));
   }
 
   private BomRawHierarchy raw(String top, String code, String parent, String path, int level,

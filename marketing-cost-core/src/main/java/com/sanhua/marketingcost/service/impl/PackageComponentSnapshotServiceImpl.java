@@ -117,6 +117,7 @@ public class PackageComponentSnapshotServiceImpl implements PackageComponentSnap
   @Transactional(readOnly = true)
   public PackageSnapshotResult previewSnapshot(PackageSnapshotRequest request) {
     NormalizedRequest req = normalize(request);
+    if (request.getPackageSelection() != null) return previewSelection(req, request.getPackageSelection());
     PackageComponentSnapshot existing =
         selectByPackagePeriodAndTop(
             req.packageMaterialCode, req.periodMonth, req.topProductCode, req.priceOrgCode);
@@ -142,6 +143,40 @@ public class PackageComponentSnapshotServiceImpl implements PackageComponentSnap
     PackageComponentSnapshot snapshot = buildNormalSnapshot(req, parent);
     List<PackageComponentSnapshotDetail> details = buildDetails(snapshot, children);
     return PackageSnapshotResult.of(snapshot, details, false);
+  }
+
+  /** 当前报价以本次结算路径为准。旧共享快照只可补同一来源丢失的底数，不能覆盖本次选料。 */
+  private PackageSnapshotResult previewSelection(NormalizedRequest req,
+      com.sanhua.marketingcost.dto.PackageBomSelection selection) {
+    var parent = selection.parent();
+    if (!req.packageMaterialCode.equals(parent.getMaterialCode())
+        || !req.priceOrgCode.equals(parent.getPriceOrgCode())) {
+      throw new IllegalArgumentException("计价树包装与报价料号或组织不一致");
+    }
+    if (selection.materials().isEmpty()) return missingPreview(req, "计价树包装组件没有可用下级材料");
+    var snapshot = buildNormalSnapshot(req, parent);
+    var children = selection.materials().stream().map(material -> material.source()).toList();
+    var details = buildDetails(snapshot, children);
+    if (snapshot.getPackageParentBaseQty() == null && "U9".equals(parent.getSourceType())) {
+      var saved = selectByPackagePeriodAndTop(req.packageMaterialCode, req.periodMonth, req.topProductCode, req.priceOrgCode);
+      if (saved != null && sameParent(saved, parent, children)) {
+        snapshot.setPackageParentBaseQty(saved.getPackageParentBaseQty());
+      }
+    }
+    return PackageSnapshotResult.of(snapshot, details, false);
+  }
+
+  private boolean sameParent(PackageComponentSnapshot saved, BomRawHierarchy parent, List<BomRawHierarchy> children) {
+    if (saved.getSourcePath() != null) {
+      return saved.getSourcePath().equals(parent.getPath())
+          && java.util.Objects.equals(saved.getSourceRawHierarchyId(), parent.getId());
+    }
+    // 最早的直接子件快照没有父路径，逐行核对原始子件身份。
+    var details = selectDetails(saved.getId());
+    return details.size() == children.size() && children.stream().allMatch(child ->
+        details.stream().anyMatch(detail -> java.util.Objects.equals(detail.getSourcePath(), child.getPath())
+            && java.util.Objects.equals(detail.getSourceHierarchyId(), child.getId())
+            && java.util.Objects.equals(detail.getChildMaterialCode(), child.getMaterialCode())));
   }
 
   @Override
@@ -413,7 +448,8 @@ public class PackageComponentSnapshotServiceImpl implements PackageComponentSnap
   }
 
   private BigDecimal resolveParentBaseQty(BomRawHierarchy row) {
-    return com.sanhua.marketingcost.bom.U9BomBaseQuantity.read(bomU9SourceMapper, row);
+    return row.getFrozenU9ParentBaseQty() != null ? row.getFrozenU9ParentBaseQty()
+        : com.sanhua.marketingcost.bom.U9BomBaseQuantity.read(bomU9SourceMapper, row);
   }
 
   private PackageComponentSnapshot selectByPackagePeriodAndTop(

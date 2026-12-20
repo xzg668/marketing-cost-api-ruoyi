@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportResponse;
+import com.sanhua.marketingcost.dto.CmsMaterialScrapRefManualRequest;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefPageResponse;
 import com.sanhua.marketingcost.entity.MaterialScrapRef;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
@@ -98,6 +99,25 @@ class CmsMaterialScrapRefControllerTest {
     assertThat(result.isSuccess()).isTrue();
     assertThat(result.getData().getTotal()).isEqualTo(1);
     verify(queryService).pageAtMonth("301050066", "301990317", "铜", 1, 20, "HOUSEHOLD", "2026-12");
+  }
+
+  @Test
+  @DisplayName("财务补填沿用当前业务单元和映射导入权限，只有查看权不能写入")
+  void manualMappingUsesTheSignedInUnitAndImportPermissions() throws Exception {
+    var row = new CmsMaterialScrapRefManualRequest(
+        "001", "紫铜带", "T2 Y2", "千克", "002", "紫铜屑", "干净", "克");
+    var method = CmsMaterialScrapRefController.class.getMethod("add", CmsMaterialScrapRefManualRequest.class);
+    var access = new SpelExpressionParser().parseExpression(method.getAnnotation(PreAuthorize.class).value());
+    var context = new StandardEvaluationContext();
+    context.setBeanResolver((ctx, name) -> new PermissionService());
+    usePermission("cms:cost:list");
+    assertThat(access.getValue(context, Boolean.class)).isFalse();
+    usePermission("cms:cost:import");
+    assertThat(access.getValue(context, Boolean.class)).isTrue();
+    usePermission("cms:scrap-ref:import");
+    assertThat(access.getValue(context, Boolean.class)).isTrue();
+    assertThat(controller.add(row).getData()).isTrue();
+    verify(importService).addManualMapping(row, "COMMERCIAL");
   }
 
   @Test

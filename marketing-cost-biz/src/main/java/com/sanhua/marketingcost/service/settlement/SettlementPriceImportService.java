@@ -84,10 +84,20 @@ public class SettlementPriceImportService {
     } catch (DuplicateKeyException | ConcurrencyFailureException changed) { throw conflict(); }
   }
 
-  public SettlementPriceRepository.ImportPage imports(String unit, int page, int size) {
+  public SettlementPriceRepository.ImportPage imports(String unit, int page, int size, String keyword) {
     if (page < 1 || page > 1_000_000 || size < 1 || size > 100)
       throw new IllegalArgumentException("请填写有效页码，每页1至100条");
-    return prices.imports(unit, page, size);
+    var result = prices.imports(unit, page, size, keyword.strip());
+    for (var row : result.rows()) {
+      String hash = (String) row.remove("file_hash");
+      row.put("original_available", files.available(unit, hash));
+    }
+    return result;
+  }
+
+  public byte[] reference(String unit, long id) throws java.io.IOException {
+    var row = prices.byId(unit, id).orElseThrow(SettlementPriceImportService::missingImport);
+    return SettlementSimpleWorkbook.reference(prices.importRows(unit, row, false));
   }
 
   public void voidRow(String unit, long id, String actor) {

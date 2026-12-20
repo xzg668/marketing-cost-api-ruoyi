@@ -154,7 +154,12 @@ public class U9BomQuantityBasis {
     });
     if (!capture && !result.isEmpty()) {
       var packagePaths = packagePaths(rows);
-      result.keySet().removeIf(path -> packagePaths.stream().anyMatch(pathKey(path)::startsWith));
+      // 包装底数在包装汇总时除一次。制造子件下面的原料仍按各自的 U9 行底数折算。
+      result.keySet().removeIf(path -> {
+        var key = pathKey(path);
+        int slash = key.lastIndexOf('/', key.length() - 2);
+        return packagePaths.contains(key) || (slash >= 0 && packagePaths.contains(key.substring(0, slash + 1)));
+      });
     }
     return result;
   }

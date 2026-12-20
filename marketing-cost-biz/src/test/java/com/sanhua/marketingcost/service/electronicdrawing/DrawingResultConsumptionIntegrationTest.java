@@ -8,6 +8,8 @@ import com.sanhua.marketingcost.entity.DrawingVerificationTask;
 import com.sanhua.marketingcost.entity.QuoteBomPreparationRecord;
 import com.sanhua.marketingcost.integration.drawing.*;
 import com.sanhua.marketingcost.mapper.*;
+import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
+import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher.PublicationContext;
 import com.sanhua.marketingcost.service.quotebom.CurrentU9BomGateway;
 import com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
@@ -34,6 +36,7 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   }
   @Autowired MockMvc mvc;
   @Autowired DrawingResultConsumptionService consumer;
+  @Autowired DrawingVerificationWorkspaceService drawingWorkspace;
   @Autowired DrawingVerificationService verifications;
   @Autowired DrawingReviewService reviews;
   @Autowired DrawingVerificationCodec codec;
@@ -43,9 +46,11 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   @Autowired QuoteBomPreparationRecordMapper preparations;
   @Autowired JdbcTemplate jdbc;
   @Autowired ElectronicDrawingWorkflowOrchestrator workflow;
+  @Autowired com.sanhua.marketingcost.service.ProductCostingPipeline pipeline;
   @Autowired com.sanhua.marketingcost.service.QuoteCostingWorkbenchService workbench;
   @Autowired ElectronicDrawingSourceImportService sourceImporter;
   @Autowired QuoteBomSupplementVersionMapper sourceVersions;
+  @Autowired ApprovedElectronicBomRawSnapshotPublisher rawSnapshots;
   @Autowired QuoteBomSupplementDetailMapper sourceDetails;
   @Autowired ElectronicDrawingSourceNodeRepository sourceNodes;
   @Autowired com.sanhua.marketingcost.service.QuoteEffectiveBomApplicationService effectiveBom;
@@ -112,6 +117,65 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   private ElectronicDrawingWorkContext nextContext() {
     Long nextItem = jdbc.queryForObject("SELECT i.id FROM oa_form_item i JOIN oa_form f ON f.id=i.oa_form_id WHERE f.oa_no=?", Long.class, key + "-NEXT");
     return contexts.load(nextItem, "COMMERCIAL", "210", CostPricingPeriodUtils.currentPricingMonth());
+  }
+
+  private ElectronicDrawingWorkContext anotherQuote(String suffix, String customer, String period) {
+    String oa = key + "-" + suffix;
+    jdbc.update("INSERT INTO oa_form(oa_no,accounting_period_month,business_unit_type,customer) VALUES(?,?,'COMMERCIAL',?)",
+        oa, period, customer);
+    Long formId = jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?", Long.class, oa);
+    jdbc.update("""
+        INSERT INTO oa_form_item(oa_form_id,material_no,sunl_model,product_name,customer_drawing,business_unit_type)
+        VALUES(?,?,?,'热力膨胀阀',?,'COMMERCIAL')
+        """, formId, key, key, key + "-DRAW-MX");
+    Long id = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?", Long.class, formId);
+    return contexts.load(id, "COMMERCIAL", "210", period);
+  }
+
+  @Test
+  void anotherQuoteUsesThisMonthsDrawingWithoutRequestingItOrSharingTheFirstOrdersTask() {
+    freshMonthAndQuoteReuseCompleteApprovedBomAfterLatestRawDrawingComparison();
+    var first = nextContext();
+    var original = verifications.current(first).orElseThrow();
+    month = first.accountingMonth();
+    var second = anotherQuote("SECOND", key, month);
+    var task = verifications.start(second, null).orElseThrow();
+    verify(client, times(2)).verify(any());
+    assertThat(task.getId()).isNotEqualTo(original.getId());
+    assertThat(task.getExternalTaskId()).isNull();
+    assertThat(task.getCurrentResultId()).isNotEqualTo(original.getCurrentResultId());
+    assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("COMPLETE");
+    var adopted = contexts.load(second.oaFormItemId(), "COMMERCIAL", "210", month);
+    assertThat(adopted.published()).isTrue();
+    assertThat(sourceVersions.selectById(adopted.sourceVersionId()).getReusedFromVersionId())
+        .isEqualTo(first.sourceVersionId());
+    assertThat(effectiveBom.getEffectiveBom(second.oaNo(), second.oaFormItemId()).nodes()).isNotEmpty();
+    var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        "admin", "unused", List.of());
+    authentication.setDetails(java.util.Map.of("businessUnitType", "COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(authentication);
+    try {
+      var own = drawingWorkspace.detail(second.oaNo(), second.oaFormItemId(), month, task.getCurrentResultId());
+      assertThat(own.data().size()).isEqualTo(1);
+      assertThat(own.summary().path("editUrl").isNull()).isTrue();
+      assertThatThrownBy(() -> drawingWorkspace.detail(second.oaNo(), second.oaFormItemId(), month,
+          original.getCurrentResultId())).hasMessageContaining("没有此图库历史结果");
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+    verify(client, times(2)).verify(any());
+  }
+
+  @Test
+  void reopeningTheOriginalQuoteKeepsItsOwnApprovedInputsAfterAnotherQuoteCopiedThem() {
+    anotherQuoteUsesThisMonthsDrawingWithoutRequestingItOrSharingTheFirstOrdersTask();
+    var first = nextContext();
+    var latest = verifications.current(first).orElseThrow();
+    var task = verifications.restart(first, null, latest.getId()).orElseThrow();
+    assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("COMPLETE");
+    assertThat(sourceVersions.selectById(nextContext().sourceVersionId()).getReusedFromVersionId())
+        .isEqualTo(first.sourceVersionId());
+    verify(client, times(3)).verify(any());
   }
 
   @Test
@@ -364,6 +428,101 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   }
 
   @Test
+  void restartReceivedDrawingReplacesQuoteRowsWithoutCostingOrRepeatingTheRequest() {
+    when(u9.preview(any())).thenReturn(CurrentU9BomResult.notFound("explicit absence"));
+    var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        "admin", "unused", List.of());
+    authentication.setDetails(java.util.Map.of("businessUnitType", "COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(authentication);
+    try {
+      var first = workbench.launchWorkbench(key, itemId);
+      assertThat(first.getBomRows()).isNotEmpty();
+      var previous = drawingWorkspace.state(key, itemId, month);
+      var original = results.findById(previous.current().currentResultId()).getRawSummaryJson();
+      var body = payload("replacement-" + UUID.randomUUID());
+      ((com.fasterxml.jackson.databind.node.ObjectNode)
+          body.path("data").path(key + "-DRAW-MX").path("params").path("items").get(0))
+          .put("qty", "4.0000");
+      doReturn(codec.parse(body.toString())).when(client).verify(any());
+      var request = new DrawingVerificationWorkspaceService.Operation(
+          DrawingVerificationWorkspaceService.Action.RESTART, previous.current().drawingNo(),
+          previous.current().localTaskId());
+      var next = drawingWorkspace.operate(key, itemId, month, request);
+      assertThat(next.current().consumptionState()).isEqualTo("COMPLETE");
+      assertThat(next.sourceVersionId()).isNotEqualTo(previous.sourceVersionId());
+      var current = workbench.getWorkbench(key, itemId);
+      assertThat(current.getBuildBatchId()).isNotBlank().isNotEqualTo(first.getBuildBatchId());
+      assertThat(current.getBomRows()).extracting(row -> row.getQtyPerTop().stripTrailingZeros())
+          .contains(new BigDecimal("4")).doesNotContain(new BigDecimal("2"));
+      assertThat(drawingWorkspace.operate(key, itemId, month, request).current().localTaskId())
+          .isEqualTo(next.current().localTaskId());
+      assertThat(workbench.getWorkbench(key, itemId).getBuildBatchId()).isEqualTo(current.getBuildBatchId());
+      assertThat(results.findById(previous.current().currentResultId()).getRawSummaryJson()).isEqualTo(original);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+          Integer.class, itemId)).isZero();
+      verify(client, times(2)).verify(any());
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+  }
+
+  @Test
+  void aSingleManufacturedPartInAnAscendingFlatPdfStopsEvenAZeroDifferenceReceipt() {
+    material(key + "-MAKE", key + "-MAKE-DRAW", "制造件");
+    var body = payload("flat-" + UUID.randomUUID());
+    var rows = body.path("data").path(key + "-DRAW-MX").path("params").path("items");
+    ((com.fasterxml.jackson.databind.node.ObjectNode) rows.get(1))
+        .put("no", "002").put("code", key + "-MAKE-DRAW");
+    doReturn(codec.parse(body.toString())).when(client).verify(any());
+    var task = start();
+    assertThat(task.getTaskState()).isEqualTo("FAILED");
+    assertThat(task.getErrorCode()).isEqualTo("DRAWING_HIERARCHY_INVALID");
+    assertThat(task.getErrorMessage()).contains("电子图库层级有错误，请联系技术重新上传",
+        "第 2 行", "序号 002", "图号 " + key + "-MAKE-DRAW").doesNotContain("-PART-DRAW");
+    assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("SKIPPED");
+    assertThat(sourceCount()).isZero();
+    assertThat(start().getId()).isEqualTo(task.getId());
+    verify(client).verify(any());
+  }
+
+  @Test
+  void bothPreparationAndRecalculationRejectPreviouslyAcceptedFlatDrawingWhenManufacturingIsDetected() {
+    when(u9.preview(any())).thenReturn(CurrentU9BomResult.notFound("explicit absence"));
+    var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        "admin", "unused", List.of());
+    authentication.setDetails(java.util.Map.of("businessUnitType", "COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(authentication);
+    try {
+      var body = payload("old-flat-" + UUID.randomUUID());
+      var rows = body.path("data").path(key + "-DRAW-MX").path("params").path("items");
+      ((com.fasterxml.jackson.databind.node.ObjectNode) rows.get(1)).put("no", "002");
+      doReturn(codec.parse(body.toString())).when(client).verify(any());
+      assertThat(workbench.launchWorkbench(key, itemId).getBomRows()).isNotEmpty();
+      var original = drawingWorkspace.state(key, itemId, month).current();
+      assertThat(original.taskState()).isEqualTo("RECEIVED");
+      jdbc.update("UPDATE lp_material_master_raw SET shape_attr='制造件' WHERE material_code=?", key + "-PART");
+      var request = new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(
+          key, itemId, month, "admin", false);
+      for (var outcome : List.of(pipeline.prepare(request), pipeline.execute(request))) {
+        assertThat(outcome.getErrorCode()).isEqualTo("DRAWING_HIERARCHY_INVALID");
+        assertThat(outcome.getMessage()).contains("电子图库层级有错误，请联系技术重新上传", "第 1 行", "第 2 行", key + "-PART-DRAW");
+      }
+      var rejected = drawingWorkspace.state(key, itemId, month);
+      assertThat(rejected.current().errorCode()).isEqualTo("DRAWING_HIERARCHY_INVALID");
+      assertThat(rejected.sourceVersionId()).isNull();
+      assertThat(rejected.hierarchyIssues()).extracting(issue -> issue.rowNumber()).containsExactly(1, 2);
+      assertThatThrownBy(() -> drawingWorkspace.detail(key, itemId, month, original.currentResultId()))
+          .hasMessageContaining("电子图库层级有错误");
+      assertThat(effectiveBom.getEffectiveBom(key, itemId).nodes()).isEmpty();
+      assertThat(workbench.getWorkbench(key, itemId).getBomRows()).isEmpty();
+      assertThat(results.findById(original.currentResultId()).getRawSummaryJson()).isNotBlank();
+      verify(client).verify(any());
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+  }
+
+  @Test
   void firstReceivedResultCreatesPreparationAndContinuesMatchingInTheSameCall() {
     jdbc.update("DELETE FROM lp_quote_bom_preparation_record WHERE oa_form_item_id=?", itemId);
     var task = start();
@@ -509,16 +668,210 @@ class DrawingResultConsumptionIntegrationTest extends com.sanhua.marketingcost.d
   }
 
   @Test
+  void monthlyCopyOfConfirmedDrawingKeepsItsOwnPlmAndNeverCarriesTheOtherOrdersEditLink() {
+    manualResultKeepsInitialPlmAndIsTheOnlyImportedContent();
+    var original = verifications.current(contexts.load(itemId, "COMMERCIAL", "210", month)).orElseThrow();
+    var other = anotherQuote("CONFIRMED", "DIFFERENT", month);
+    var copy = verifications.start(other, null).orElseThrow();
+    assertThat(copy.getSourceSystem()).isEqualTo("DRAWING_MONTHLY");
+    assertThat(copy.getEditUrl()).isNull();
+    assertThat(copy.getExternalTaskId()).isNull();
+    var confirmed = results.findById(copy.getCurrentResultId());
+    assertThat(confirmed.getEventType()).isEqualTo("MANUAL_CONFIRMATION");
+    assertThat(confirmed.getId()).isNotEqualTo(original.getCurrentResultId());
+    var initial = results.findById(confirmed.getPlmSourceResultId());
+    assertThat(initial.getVerificationTaskId()).isEqualTo(copy.getId());
+    assertThat(initial.getPlmDataJson()).contains("V002", "V001").doesNotContain("fileUrl");
+    assertThat(consumer.consume(copy.getId()).consumptionState()).isEqualTo("COMPLETE");
+    verify(client).verify(any());
+  }
+
+  @Test
+  void rejectedPdfKeepsOriginalRowPositionsAfterBlankCodesAndNeedsAFreshRequest() {
+    material(key + "-MAKE", key + "-MAKE-DRAW", "制造件");
+    var body = payload("failed-" + UUID.randomUUID());
+    var rows = (com.fasterxml.jackson.databind.node.ArrayNode)
+        body.path("data").path(key + "-DRAW-MX").path("params").path("items");
+    var blank = (com.fasterxml.jackson.databind.node.ObjectNode) rows.get(0).deepCopy();
+    rows.insert(0, blank.put("no", "1.1").put("code", "　"));
+    ((com.fasterxml.jackson.databind.node.ObjectNode) rows.get(2))
+        .put("no", "009").put("code", key + "-MAKE-DRAW");
+    doReturn(codec.parse(body.toString())).when(client).verify(any());
+    var task = start();
+    assertThat(task.getErrorMessage()).contains("第 3 行", "序号 009", key + "-MAKE-DRAW");
+    assertThat(sourceCount()).isZero();
+    var corrected = payload("good-" + UUID.randomUUID());
+    ((com.fasterxml.jackson.databind.node.ObjectNode)
+        corrected.path("data").path(key + "-DRAW-MX").path("params").path("items").get(1)).put("no", "002");
+    doReturn(codec.parse(corrected.toString())).when(client).verify(any());
+    var other = anotherQuote("FRESH", key, month);
+    var valid = verifications.start(other, null).orElseThrow();
+    assertThat(valid.getTaskState()).isEqualTo("RECEIVED");
+    assertThat(consumer.consume(valid.getId()).consumptionState()).isEqualTo("COMPLETE");
+    verify(client, times(2)).verify(any());
+  }
+
+  @Test
+  void aFlatManufacturedDrawingCannotBeRepairedByTheReviewCallback() {
+    material(key + "-MAKE", key + "-MAKE-DRAW", "制造件");
+    var body = payload("needs-upload-" + UUID.randomUUID());
+    body.put("differenceCount", 1);
+    ((com.fasterxml.jackson.databind.node.ObjectNode)
+        body.path("data").path(key + "-DRAW-MX").path("params").path("items").get(1))
+        .put("no", "002").put("code", key + "-MAKE-DRAW");
+    doReturn(codec.parse(body.toString())).when(client).verify(any());
+    var task = start();
+    assertThat(task.getTaskState()).isEqualTo("FAILED");
+    assertThat(task.getErrorCode()).isEqualTo("DRAWING_HIERARCHY_INVALID");
+    var confirmation = payload(task.getExternalTaskId());
+    confirmation.put("status", "confirmed").put("confirmedAt", 1792550100000L).put("revision", 3);
+    confirmation.putArray("plm_data");
+    assertThatThrownBy(() -> reviews.receive(codec.parse(confirmation.toString())))
+        .isInstanceOf(DrawingReviewRejected.class).hasMessageContaining("联系技术重新上传");
+    assertThat(tasks.selectById(task.getId()).getCurrentResultId()).isEqualTo(task.getCurrentResultId());
+    assertThat(sourceCount()).isZero();
+  }
+
+  @Test
+  void manualConfirmationCannotTurnAFlatManufacturingListIntoAPricingTree() {
+    material(key + "-MAKE", key + "-MAKE-DRAW", "制造件");
+    var body = payload("review-" + UUID.randomUUID());
+    body.put("differenceCount", 1);
+    doReturn(codec.parse(body.toString())).when(client).verify(any());
+    var task = start();
+    assertThat(task.getTaskState()).isEqualTo("WAIT_REVIEW");
+    var confirmation = payload(task.getExternalTaskId());
+    confirmation.put("status", "confirmed").put("confirmedAt", 1792550100000L).put("revision", 3);
+    confirmation.putArray("plm_data");
+    ((com.fasterxml.jackson.databind.node.ObjectNode)
+        confirmation.path("data").path(key + "-DRAW-MX").path("params").path("items").get(1))
+        .put("no", "002").put("code", key + "-MAKE-DRAW");
+    var receipt = reviews.receive(codec.parse(confirmation.toString()));
+    assertThat(receipt.taskState()).isEqualTo("FAILED");
+    assertThat(tasks.selectById(task.getId()).getErrorMessage()).contains("第 2 行", key + "-MAKE-DRAW");
+    assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("SKIPPED");
+    assertThat(sourceCount()).isZero();
+  }
+
+  @Test
+  void costingRechecksUseTheConfirmedDrawingEvenAfterBomPublication() {
+    when(u9.preview(any())).thenReturn(CurrentU9BomResult.notFound("explicit absence"));
+    consumeConfirmedDrawing();
+    var scope = contexts.load(itemId, "COMMERCIAL", "210", month);
+    var original = verifications.current(scope).orElseThrow();
+    var auth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        "admin", "unused", List.of());
+    auth.setDetails(java.util.Map.of("businessUnitType", "COMMERCIAL"));
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(auth);
+    try {
+      // 002、022 采用补录资料后复查时，已有通过审核的 BOM 和原始层快照，还没有成本。
+      var version = sourceVersions.selectById(scope.sourceVersionId());
+      version.setVersionStatus("APPROVED");
+      version.setReviewedAt(java.time.LocalDateTime.now());
+      sourceVersions.updateById(version);
+      rawSnapshots.publish(new PublicationContext(version.getId(), scope.quoteProductCode(),
+          scope.temporaryProductKey(), scope.priceOrgCode(), scope.businessUnitType(), month));
+      contexts.completePublication(scope, version.getCompositionFingerprint(), version.getReviewedAt());
+      assertThat(contexts.load(itemId, "COMMERCIAL", "210", month).published()).isTrue();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+          Integer.class, itemId)).isZero();
+      workbench.launchCostingBom(key, itemId);
+      workbench.launchCostingBom(key, itemId);
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+    verify(client, times(1)).verify(any());
+    var checked = contexts.load(itemId, "COMMERCIAL", "210", month);
+    var active = verifications.current(checked).orElseThrow();
+    assertThat(active.getId()).isEqualTo(original.getId());
+    assertThat(active.getCurrentResultId()).isEqualTo(original.getCurrentResultId());
+    assertThat(active.getConsumptionState()).isEqualTo("COMPLETE");
+    assertThat(checked.sourceVersionId()).isEqualTo(scope.sourceVersionId());
+    assertThat(sourceCount()).isEqualTo(1);
+  }
+
+  @Test
   void manualResultKeepsInitialPlmAndIsTheOnlyImportedContent() {
-    doAnswer(
-            call -> {
-              var body = payload("manual-" + UUID.randomUUID());
-              body.put("differenceCount", 2);
-              body.putObject("data");
-              return codec.parse(body.toString());
-            })
-        .when(client)
-        .verify(any());
+    consumeConfirmedDrawing();
+  }
+
+  @Test
+  void restartingUnchangedReviewedPdfKeepsTheCorrectionAndDoesNotRequestAnotherReview() {
+    consumeConfirmedDrawing();
+    var scope = contexts.load(itemId, "COMMERCIAL", "210", month);
+    var first = verifications.current(scope).orElseThrow();
+    var confirmed = results.findById(first.getCurrentResultId());
+    var original = results.findById(confirmed.getPlmSourceResultId());
+    var replacement = repeatReview();
+    // 下载凭证每次签发，图纸本身没变。
+    ((com.fasterxml.jackson.databind.node.ObjectNode) replacement.path("plm_data").get(0))
+        .put("fileUrl", "https://files.example.test/a?signature=renewed");
+    doReturn(codec.parse(replacement.toString())).when(client).verify(any());
+    var second = verifications.restart(scope, null, first.getId()).orElseThrow();
+    assertThat(second.getTaskState()).isEqualTo("RECEIVED");
+    assertThat(second.getEditUrl()).isNull();
+    assertThat(second.getId()).isEqualTo(first.getId());
+    assertThat(second.getCurrentResultId()).isEqualTo(confirmed.getId());
+    assertThat(second.getConsumptionState()).isEqualTo("COMPLETE");
+    var external = verifications.activeRequest(scope);
+    assertThat(external.getId()).isNotEqualTo(first.getId());
+    assertThat(results.findById(external.getCurrentResultId()).getRawSummaryJson()).isEqualTo(replacement.toString());
+    assertThat(verifications.restart(scope, null, first.getId()).orElseThrow().getId()).isEqualTo(first.getId());
+    verify(client, times(2)).verify(any());
+    var late = payload(external.getExternalTaskId());
+    late.put("status", "confirmed").put("confirmedAt", 1792550100001L).put("revision", 4);
+    late.putArray("plm_data");
+    assertThatThrownBy(() -> reviews.receive(codec.parse(late.toString()))).isInstanceOf(DrawingReviewRejected.class);
+    assertThat(verifications.current(scope).orElseThrow().getCurrentResultId()).isEqualTo(confirmed.getId());
+    assertThat(results.findById(original.getId()).getRawSummaryJson()).isEqualTo(original.getRawSummaryJson());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+        Integer.class, itemId)).isZero();
+    doReturn(codec.parse(repeatReview().toString())).when(client).verify(any());
+    var third = verifications.restart(scope, null, external.getId()).orElseThrow();
+    assertThat(third.getCurrentResultId()).isEqualTo(confirmed.getId());
+    assertThat(sourceCount()).isEqualTo(1);
+    assertThat(reviews.receive(codec.parse(late.toString())).taskState()).isEqualTo("SUPERSEDED");
+    var other = anotherQuote("OTHER", "DIFFERENT", month);
+    assertThat(verifications.start(other, null).orElseThrow().getSourceSystem()).isEqualTo("DRAWING_MONTHLY");
+    verify(client, times(3)).verify(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"version", "created", "file", "details", "incomplete", "unknown", "moreDifferences"})
+  void aChangedOrUnverifiableSourceStillNeedsReview(String changed) {
+    consumeConfirmedDrawing();
+    var scope = contexts.load(itemId, "COMMERCIAL", "210", month);
+    var first = verifications.current(scope).orElseThrow();
+    var replacement = repeatReview();
+    var row = (com.fasterxml.jackson.databind.node.ObjectNode) replacement.path("plm_data").get(0);
+    switch (changed) {
+      case "version" -> row.put("plmVersion", "V003");
+      case "created" -> row.put("createTime", 1792550000001L);
+      case "file" -> row.put("fileUrl", "https://files.example.test/new");
+      case "details" -> replacement.set("data", payload("new").path("data"));
+      case "incomplete" -> replacement.put("verificationStatus", "partial");
+      case "unknown" -> replacement.putArray("plm_data");
+      case "moreDifferences" -> replacement.put("differenceCount", 3);
+    }
+    doReturn(codec.parse(replacement.toString())).when(client).verify(any());
+    var task = verifications.restart(scope, null, first.getId()).orElseThrow();
+    assertThat(task.getTaskState()).isEqualTo("WAIT_REVIEW");
+    assertThat(task.getConsumptionState()).isEqualTo("NOT_READY");
+    assertThat(results.findHistory(task.getId())).hasSize(1);
+    assertThat(sourceCount()).isEqualTo(1);
+    verify(client, times(2)).verify(any());
+  }
+
+  private com.fasterxml.jackson.databind.node.ObjectNode repeatReview() {
+    var body = payload("manual-" + UUID.randomUUID());
+    body.put("differenceCount", 2).put("verificationStatus", "complete");
+    body.putArray("reviewReasons").add("differences");
+    body.putObject("data");
+    return body;
+  }
+
+  private void consumeConfirmedDrawing() {
+    doAnswer(call -> codec.parse(repeatReview().toString())).when(client).verify(any());
     var task = start();
     assertThat(consumer.consume(task.getId()).consumptionState()).isEqualTo("SKIPPED");
     var confirmation = payload(task.getExternalTaskId());

@@ -40,6 +40,7 @@ public final class CostRunFeeQuery {
   public record Dimension(String dimensionType, String sourceSystem, String sourceValue, String businessUnitType) {}
   public record Rule(String ruleCode, String pricingMonth, String businessUnitType) {}
   public record Material(String materialCode, String organizationCode) {}
+  public record ManufactureModel(String model, String organizationCode) {}
   public record NetLossModel(String model, String organizationCode) {}
 
   private static String optionalUnit(String value) {

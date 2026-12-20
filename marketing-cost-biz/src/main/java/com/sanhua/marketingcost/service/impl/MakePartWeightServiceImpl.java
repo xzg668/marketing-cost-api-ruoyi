@@ -14,6 +14,7 @@ import com.sanhua.marketingcost.mapper.U9BomByproductMasterMapper;
 import com.sanhua.marketingcost.service.MakePartProcessTypePolicy;
 import com.sanhua.marketingcost.service.MakePartScrapMappingService;
 import com.sanhua.marketingcost.service.MakePartWeightService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Collection;
@@ -36,12 +37,14 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
   private final MakePartChildNetWeightMapper childNetWeightMapper;
   private final MakePartScrapMappingService scrapMappingService;
   private final U9BomByproductMasterMapper byproductMapper;
+  private final TechnicalNetWeights netWeights;
 
   public MakePartWeightServiceImpl(
       MaterialMasterRawMapper materialMasterRawMapper,
       MakePartChildNetWeightMapper childNetWeightMapper,
       MakePartScrapMappingService scrapMappingService,
-      U9BomByproductMasterMapper byproductMapper) {
+      U9BomByproductMasterMapper byproductMapper, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.materialMasterRawMapper = materialMasterRawMapper;
     this.childNetWeightMapper = childNetWeightMapper;
     this.scrapMappingService = scrapMappingService;
@@ -72,12 +75,17 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
           parentCode, childCode, itemProcessType, null, null, "MISSING_WEIGHT", "parent 或 child 料号为空");
     }
     String organizationCode = requiredMaterialOrganization(child.getPriceOrgCode());
-    Map<String, MaterialMasterRaw> rawByCode =
-        loadLatestRawRows(List.of(parentCode), organizationCode);
+    // 本件净重只用一次。多子料的各自净重和按米等用量不能替换成本件总克重。
+    var correction = requireChildNetWeight || com.sanhua.marketingcost.service.MakePartConsumption
+        .nonWeightRaw(itemProcessType, child.getStockUnit()) ? null
+        : netWeights.find(businessUnitType, child.getPriceOrgCode(), parentCode);
     if (MakePartProcessTypePolicy.PROCESS_TYPE_BLANK.equals(itemProcessType) && quotedWeight != null) {
       // SRM报价中的“净重”在毛坯加工中是投料毛重；该分支不再用副产品覆盖废料重。
       BigDecimal gross = quotedWeight.grams();
-      BigDecimal net = theoreticalNetWeightG(rawByCode.get(parentCode));
+      if (correction != null)
+        return corrected(parentCode, childCode, itemProcessType, gross, correction,
+            "毛重来源=" + quotedWeight.source() + "；毛重取本次采用报价净重(gross_weight_g=" + format(gross) + ")");
+      BigDecimal net = theoreticalNetWeightG(loadLatestRawRows(List.of(parentCode), organizationCode).get(parentCode));
       String basis = "毛重来源=" + quotedWeight.source() + "；毛重取本次采用报价净重(gross_weight_g="
           + format(gross) + ")；净重取U9本件理论净重(parent_material_no=" + parentCode
           + ", net_weight_g=" + format(net) + ")";
@@ -119,10 +127,15 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
           + ", child_material_no=" + childCode + ")";
       if (child.getQtyPerParent() == null) remark = appendRemark(remark, "缺 qty_per_parent");
     }
+    if (correction != null && grossWeightG != null)
+      return corrected(parentCode, childCode, itemProcessType, grossWeightG, correction, remark);
     // 先独立取得制造BOM副产品的废料重，不能要求毛重已知才查询副产品。
     ByproductWeightResolution byproduct = resolveByproductWeight(
         parentCode, child, asOfDate, businessUnitType, periodMonth);
     BigDecimal scrapWeightG = byproduct.weightG();
+    if (correction != null && countedBlank && scrapWeightG != null)
+      return corrected(parentCode, childCode, itemProcessType, correction.afterG().add(scrapWeightG), correction,
+          "毛重按本件净重加U9副产品废料重反算(" + byproduct.remark() + ")");
     if (com.sanhua.marketingcost.service.MakePartConsumption.nonWeightRaw(itemProcessType, child.getStockUnit())) {
       var result = MakePartWeightResult.of(parentCode, childCode, itemProcessType, null, null,
           child.getQtyPerParent() != null && child.getQtyPerParent().signum() >= 0 && scrapWeightG != null
@@ -153,8 +166,11 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
         remark = appendRemark(remark, "副产品不可用：净重取父子材料净重配置");
       }
     }
-    if (netWeightG == null && !requireChildNetWeight) {
-      netWeightG = theoreticalNetWeightG(rawByCode.get(parentCode));
+    if (netWeightG == null && correction != null) {
+      netWeightG = correction.afterG();
+      remark = appendRemark(remark, "净重采用技术更正");
+    } else if (netWeightG == null && !requireChildNetWeight) {
+      netWeightG = theoreticalNetWeightG(loadLatestRawRows(List.of(parentCode), organizationCode).get(parentCode));
       if (netWeightG != null) {
         remark = appendRemark(remark, "单子料：净重取 parent 理论净重");
       }
@@ -183,8 +199,19 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
     String status = grossWeightG == null || netWeightG == null ? "MISSING_WEIGHT" : "OK";
     var result = MakePartWeightResult.of(
         parentCode, childCode, itemProcessType, grossWeightG, netWeightG, status, remark);
+    if (correction != null) result.setOriginalNetWeightG(correction.beforeG());
     result.setBlockedByMissingScrapMapping(
         grossWeightG != null && netWeightG == null && byproduct.missingScrapMapping());
+    return result;
+  }
+
+  private MakePartWeightResult corrected(String parent, String child, String process, BigDecimal gross,
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange change, String basis) {
+    BigDecimal net = change.afterG();
+    boolean valid = gross.compareTo(net) >= 0;
+    var result = MakePartWeightResult.of(parent, child, process, gross, net, valid ? "OK" : "MISSING_WEIGHT",
+        appendRemark(basis, valid ? "净重采用技术更正" : "毛重小于技术更正净重，无法计算有效废料重"));
+    result.setOriginalNetWeightG(change.beforeG());
     return result;
   }
 

@@ -237,6 +237,38 @@ class QuoteCostingWorkbenchServiceImplTest {
   }
 
   @Test
+  void freshDrawingPricesAndPreviousCostHaveIndependentStatuses() {
+    when(oaFormMapper.selectOne(any())).thenReturn(form());
+    when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L, "FIN-001"));
+    var status = status(SAMPLE_PERIOD_MONTH);
+    status.setBomSource("ELECTRONIC_DRAWING_BOM");
+    when(quoteBomStatusMapper.selectOne(any())).thenReturn(status);
+    when(bomCostingRowMapper.selectQuoteCostingSnapshot("OA-001", 10L, "FIN-001", SAMPLE_PERIOD_MONTH))
+        .thenReturn(List.of(row(10L, "FIN-001", "MAT-1")));
+    when(priceTypeRecognitionService.getRecognition("OA-001", 10L, SAMPLE_PERIOD_MONTH))
+        .thenReturn(recognition(0));
+    var workspace = workspace("CURRENT-BUILD", "PRICE_READY");
+    workspace.setCurrentPrepareNo("PP-001");
+    workspace.setCurrentCostVersionId(77L);
+    workspace.setLastSuccessSourceRevision("previous");
+    when(workspaceService.find(10L, SAMPLE_PERIOD_MONTH)).thenReturn(Optional.of(workspace));
+    when(workbenchSummaryMapper.selectPricePrepareByNo("PP-001")).thenReturn(pricePrepare("SUCCESS", 0));
+    when(inputRevisions.currentRevision(any(), any(), eq(SAMPLE_PERIOD_MONTH))).thenReturn("new-tree", "price-edited");
+    when(workbenchSummaryMapper.hasReadyDrawingPrices(10L, SAMPLE_PERIOD_MONTH, "PP-001", "new-tree")).thenReturn(true);
+
+    var fresh = service.getWorkbench("OA-001", 10L);
+    assertThat(fresh.getWorkflowStatus().getPricePrepareStatus()).isEqualTo("DONE");
+    assertThat(fresh.getWorkflowStatus().getCostRunStatus()).isEqualTo("BLOCKED");
+    assertThat(fresh.getWorkflowStatus().getCurrentBlockedStep()).isEqualTo("COST_RUN");
+    assertThat(fresh.getCostingWorkspace().getWorkspaceStatus()).isEqualTo("STALE");
+    assertThat(fresh.getCostingWorkspace().getCurrentCostVersionId()).isEqualTo(77L);
+    var edited = service.getWorkbench("OA-001", 10L);
+    assertThat(edited.getWorkflowStatus().getPricePrepareStatus()).isEqualTo("STALE");
+    assertThat(edited.getWorkflowStatus().getCurrentBlockedStep()).isEqualTo("PRICE_PREPARE");
+    assertThat(workspace.getWorkspaceStatus()).isEqualTo("PRICE_READY");
+  }
+
+  @Test
   void readingChangedPriceInputsMarksTheViewStaleWithoutRewritingPublishedState() {
     when(oaFormMapper.selectOne(any())).thenReturn(form());
     when(oaFormItemMapper.selectById(10L)).thenReturn(item(10L, "FIN-001"));

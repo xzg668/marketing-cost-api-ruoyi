@@ -25,6 +25,8 @@ import com.sanhua.marketingcost.service.costing.ProductCostingContextResolver;
 import com.sanhua.marketingcost.service.costing.ProductCostingExecutionGuard;
 import com.sanhua.marketingcost.service.costing.ProductCostingFailurePolicy;
 import com.sanhua.marketingcost.service.costing.ProductCostingSuccessLookup;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingHierarchy;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingVerificationService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAvailability;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataQuoteSourceReader;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModules;
@@ -62,6 +64,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   private final MaterialMasterSyncService materialMasterSyncService;
   private final ProductCostingContextResolver contextResolver;
   private final ProductCostingSuccessLookup successLookup;
+  private final DrawingVerificationService drawings;
   private final ProductCostingFailurePolicy failurePolicy;
   private final ProductCostingExecutionGuard executionGuard;
   private final TechnicalDataQuoteSourceReader technicalSources;
@@ -76,6 +79,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       MaterialMasterSyncService materialMasterSyncService,
       ProductCostingContextResolver contextResolver,
       ProductCostingSuccessLookup successLookup,
+      DrawingVerificationService drawings,
       ProductCostingFailurePolicy failurePolicy,
       TechnicalDataQuoteSourceReader technicalSources,
       com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService effectiveTechnicalData,
@@ -87,6 +91,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     this.materialMasterSyncService = materialMasterSyncService;
     this.contextResolver = contextResolver;
     this.successLookup = successLookup;
+    this.drawings = drawings;
     this.failurePolicy = failurePolicy;
     this.executionGuard = executionGuard;
     this.technicalSources = technicalSources;
@@ -119,6 +124,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     oaWorkflowAccess.requireCosting(context.form().getId());
     requireOpenMonth(context);
     try {
+      var rejected = drawingBlock(context);
+      if (rejected != null) return rejected;
       if (request.force() || !successLookup.hasCurrentVersion(context))
         return withSourceCheck(context, executeStages(context, true, request));
       ProductCostingContext current = contextResolver.resolveRevision(context);
@@ -157,7 +164,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
 
   private ProductCostingResult withSourceCheck(
       ProductCostingContext context, ProductCostingResult result) {
-    if (result.getTechnicalDataCheck() != null) return result;
+    if (result.getTechnicalDataCheck() != null || DrawingHierarchy.ERROR.equals(result.getErrorCode())) return result;
     try {
       result.setTechnicalDataCheck(technicalSources.afterCosting(context));
     } catch (RuntimeException exception) {
@@ -175,6 +182,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
 
   private ProductCostingResult executeResolved(ProductCostingContext context, ProductCostingRequest request) {
     try {
+      var rejected = drawingBlock(context);
+      if (rejected != null) return rejected;
       if (request.preparedSourceRevision() != null) {
         context = contextResolver.resolveRevision(context);
         if (!request.preparedSourceRevision().equals(context.sourceRevision())) {
@@ -414,6 +423,11 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     return workflow != null && "DONE".equals(workflow.getQuoteBomStatus());
   }
 
+  private ProductCostingResult drawingBlock(ProductCostingContext scope) {
+    String problem = drawings.hierarchyProblem(scope.item(), scope.form().getBusinessUnitType(), scope.periodMonth());
+    return problem == null ? null : blocked(scope, "WAIT_BOM", STEP_BOM, DrawingHierarchy.ERROR, problem, 1);
+  }
+
   private ProductCostingResult bomBlock(
       ProductCostingContext scope, QuoteCostingWorkbenchResponse workbench) {
     if (bomReady(workbench)) {
@@ -425,7 +439,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     }
     String message =
         firstText(bom == null ? null : bom.getErrorMessage(), "当前产品没有可用于核算的 BOM，请由产品技术补录后重试");
-    return blocked(scope, "WAIT_BOM", STEP_BOM, "BOM_MISSING", message, 1);
+    return blocked(scope, "WAIT_BOM", STEP_BOM,
+        DrawingHierarchy.isError(message) ? DrawingHierarchy.ERROR : "BOM_MISSING", message, 1);
   }
 
   private ProductCostingResult priceBlock(

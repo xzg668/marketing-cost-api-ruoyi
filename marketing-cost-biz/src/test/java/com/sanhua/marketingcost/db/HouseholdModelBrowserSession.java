@@ -98,7 +98,7 @@ class HouseholdModelBrowserSession extends OriginalPricingIntegrationTestBase {
   long inquiry(String material,String specification,String month,String value)throws Exception{
     try(var stream=getClass().getResourceAsStream("/household-inquiry/real-20261107.xlsx");var book=org.apache.poi.ss.usermodel.WorkbookFactory.create(stream);var bytes=new java.io.ByteArrayOutputStream()){
       var sheet=book.getSheetAt(0);for(int i=sheet.getLastRowNum();i>2;i--)if(sheet.getRow(i)!=null)sheet.removeRow(sheet.getRow(i));
-      if(material==null)sheet.getRow(2).getCell(0).setCellErrorValue(org.apache.poi.ss.usermodel.FormulaError.NA.getCode());else sheet.getRow(2).getCell(0).setCellValue(material);
+      sheet.getRow(2).getCell(0).setCellValue(material == null ? specification : material);
       sheet.getRow(2).getCell(2).setCellValue(specification);sheet.getRow(2).getCell(4).setCellValue(value);book.write(bytes);
       var preview=inquiries.preview("COMMERCIAL","HH-TEST",bytes.toByteArray(),"controlled-one-row.xlsx",month);assertThat(preview.content().workbook().errors()).isEmpty();
       return inquiries.publish("COMMERCIAL","HH-TEST",new HouseholdInquiryModels.PublishRequest(preview.previewId(),preview.publishRequestId(),preview.previewFingerprint())).rows().getFirst().versionId();

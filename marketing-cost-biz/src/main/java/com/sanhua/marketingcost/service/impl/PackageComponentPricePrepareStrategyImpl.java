@@ -153,6 +153,8 @@ public class PackageComponentPricePrepareStrategyImpl
     var parent = java.util.Objects.requireNonNull(planItem.getBomRow(), "包装准备缺少报价 BOM 行");
     if (scenarioContext == null) scenarioContext = PricePrepareScenarioContext.oaLocked(parent.getOaFormItemId(), requiredPriceOrgCode(planItem));
     request.setOaFormItemId(parent.getOaFormItemId());
+    var selection = parent.getPackageSelection();
+    request.setPackageSelection(selection);
     request.setHouseholdChildPaths(parent.getHouseholdChildPaths());
     if (!parent.getHouseholdChildPaths().isEmpty()) {
       request.setSourceParentPath(parent.getCurrentSourcePath());
@@ -183,7 +185,13 @@ public class PackageComponentPricePrepareStrategyImpl
 
     PackagePriceResult priceResult;
     com.sanhua.marketingcost.entity.BomRawHierarchy technicalParent=null;
-    if(!persist && scenarioContext.technicalInput()!=null) {
+    if (selection != null) {
+      technicalParent = selection.parent();
+      boolean technical = com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource
+          .isTechnical(technicalParent.getSourceType());
+      priceResult = persist && !technical ? packageComponentPriceService.ensurePrice(request)
+          : packageComponentPriceService.calculatePrice(request);
+    } else if(!persist && scenarioContext.technicalInput()!=null) {
       var rows=scenarioContext.technicalInput().effective().sourceRows();
       var selected=rows.stream().filter(row->java.util.Objects.equals(parent.getRawHierarchyNodeId(),row.getId())
           && java.util.Objects.equals(parent.getMaterialCode(),row.getMaterialCode())).toList();
@@ -226,7 +234,7 @@ public class PackageComponentPricePrepareStrategyImpl
                   com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
       recordBaseUses(planItem, scenarioContext, priceResult, new MonthlyPriceDocumentCodec(json));
       prepared.setInputSnapshotJson(
-          new PackageCalculationEvidence(json).capture(price, priceResult.getDetails(),technicalParent));
+          new PackageCalculationEvidence(json).capture(price, priceResult.getDetails(), technicalParent, selection));
       return prepared;
     }
 

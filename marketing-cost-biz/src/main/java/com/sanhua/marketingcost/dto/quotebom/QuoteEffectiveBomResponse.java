@@ -25,7 +25,9 @@ public record QuoteEffectiveBomResponse(
     QuoteEffectiveBomExclusionSummaryResponse exclusionSummary,
     List<QuoteEffectiveBomIssueResponse> blockIssues,
     List<String> warnings,
-    Set<String> drawingPurchaseReviewPaths) {
+    Set<String> drawingPurchaseReviewPaths,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    List<String> netWeightNotes) {
 
   public QuoteEffectiveBomResponse(String state, String oaNo, Long oaFormItemId, String costPeriodMonth,
       String topProductCode, String customerKey, String customerKeySource, String packageMethod,
@@ -37,7 +39,7 @@ public record QuoteEffectiveBomResponse(
     this(state, oaNo, oaFormItemId, costPeriodMonth, topProductCode, customerKey, customerKeySource,
         packageMethod, priceOrgCode, materialOrganizationCode, monthlySnapshotId, sourceBomBatchId, buildBatchId,
         effectiveVariantHash, monthlySourceOaFormItemId, nodes, alternativeSelections, exclusionSummary, blockIssues,
-        warnings, Set.of());
+        warnings, Set.of(), List.of());
   }
 
   public QuoteEffectiveBomResponse {
@@ -46,6 +48,7 @@ public record QuoteEffectiveBomResponse(
         alternativeSelections == null ? List.of() : List.copyOf(alternativeSelections);
     blockIssues = blockIssues == null ? List.of() : List.copyOf(blockIssues);
     warnings = warnings == null ? List.of() : List.copyOf(warnings);
+    netWeightNotes = netWeightNotes == null ? List.of() : List.copyOf(netWeightNotes);
     drawingPurchaseReviewPaths = drawingPurchaseReviewPaths == null ? Set.of() : Set.copyOf(drawingPurchaseReviewPaths);
   }
 }

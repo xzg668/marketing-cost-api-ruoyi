@@ -33,7 +33,7 @@ public class ElectronicDrawingSupplyAcceptance {
     if (decision == null) return null;
     if ("EDITING".equals(decision.state()) && decision.declaredVersionId() != null
         && sourceId > decision.declaredVersionId()
-        && unchangedCopies(itemId, month, sourceId, decision.declaredVersionId())) {
+        && copiesKeepSupplies(itemId, month, sourceId, decision.declaredVersionId())) {
       var original = declaration(itemId, month, decision.declaredVersionId());
       if (original != null) decision = original;
     }
@@ -100,12 +100,14 @@ public class ElectronicDrawingSupplyAcceptance {
     return decisions.getFirst();
   }
 
-  // Rechecking an identical drawing creates new node IDs. Only follow approved copies of
-  // this product in this month when every source row and its pricing choices still match.
-  private boolean unchangedCopies(Long itemId, String month, long current, long declared) {
+  private record Copy(long parent, String original, String revised) {}
+
+  // 限本单、本产品、本月逐版核对。仅其他分支自动匹配件的用量有变时，继续核对实际计价路径。
+  private boolean copiesKeepSupplies(Long itemId, String month, long current, long declared) {
     while (current > declared) {
-      var previous = jdbc.queryForList("""
-          SELECT parent.id FROM lp_quote_bom_supplement_version child
+      var previous = jdbc.query("""
+          SELECT parent.id, parent.composition_fingerprint, child.composition_fingerprint
+          FROM lp_quote_bom_supplement_version child
           JOIN lp_quote_bom_supplement_version parent ON parent.id=child.reused_from_version_id AND parent.id<child.id
           WHERE child.id=? AND child.oa_form_item_id=? AND child.period_month=?
             AND parent.oa_form_item_id=child.oa_form_item_id AND parent.period_month=child.period_month
@@ -116,28 +118,48 @@ public class ElectronicDrawingSupplyAcceptance {
             AND child.active_flag=1 AND parent.active_flag=1
             AND child.drawing_result_id IS NOT NULL AND parent.drawing_result_id IS NOT NULL
             AND child.drawing_result_id<>parent.drawing_result_id
-            AND child.composition_fingerprint=parent.composition_fingerprint
+            AND child.composition_fingerprint IS NOT NULL AND parent.composition_fingerprint IS NOT NULL
             AND (SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=parent.id)
                 =(SELECT COUNT(DISTINCT corrected_from_source_node_id) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=child.id)
             AND NOT EXISTS (
               SELECT 1 FROM lp_electronic_drawing_source_node b
               LEFT JOIN lp_electronic_drawing_source_node a ON a.id=b.corrected_from_source_node_id
               WHERE b.supplement_version_id=child.id AND (a.id IS NULL OR a.supplement_version_id<>parent.id OR NOT (
-                (b.source_row_no,BINARY b.source_sequence,BINARY b.parent_source_sequence,BINARY b.drawing_code,
-                 BINARY b.source_name,b.qty,BINARY b.quantity_unit,BINARY b.material,BINARY b.importance_class,
+                (b.qty <=> a.qty OR child.composition_fingerprint<>parent.composition_fingerprint)
+                AND (b.source_row_no,BINARY b.source_sequence,BINARY b.parent_source_sequence,BINARY b.drawing_code,
+                 BINARY b.source_name,BINARY b.quantity_unit,BINARY b.material,BINARY b.importance_class,
                  BINARY b.hsf_risk_class,b.reference_weight,BINARY b.reference_weight_unit,BINARY b.source_remark,
                  BINARY b.match_status,BINARY b.technical_item_no,BINARY b.resolved_material_code)
                 <=> (a.source_row_no,BINARY a.source_sequence,BINARY a.parent_source_sequence,BINARY a.drawing_code,
-                 BINARY a.source_name,a.qty,BINARY a.quantity_unit,BINARY a.material,BINARY a.importance_class,
+                 BINARY a.source_name,BINARY a.quantity_unit,BINARY a.material,BINARY a.importance_class,
                  BINARY a.hsf_risk_class,a.reference_weight,BINARY a.reference_weight_unit,BINARY a.source_remark,
                  BINARY a.match_status,BINARY a.technical_item_no,BINARY a.resolved_material_code))))
             AND (SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=child.id)
                 =(SELECT COUNT(*) FROM lp_electronic_drawing_source_node WHERE supplement_version_id=parent.id)
-          """, Long.class, current, itemId, month);
+          """, (rs, i) -> new Copy(rs.getLong(1), rs.getString(2), rs.getString(3)), current, itemId, month);
       if (previous.isEmpty()) return false;
-      current = previous.getFirst();
+      var copy = previous.getFirst();
+      if (!copy.original().equals(copy.revised()) && !independentQuantityChange(current, copy)) return false;
+      current = copy.parent();
     }
     return current == declared;
+  }
+
+  private boolean independentQuantityChange(long current, Copy copy) {
+    var rows = jdbc.query("""
+        SELECT dst.path, b.match_status, a.qty, b.qty,
+               src.qty_per_top=dst.qty_per_top AND src.qty_per_parent=dst.qty_per_parent
+        FROM lp_electronic_drawing_source_node b
+        JOIN lp_electronic_drawing_source_node a ON a.id=b.corrected_from_source_node_id
+        LEFT JOIN lp_quote_bom_supplement_detail src ON src.supplement_version_id=a.supplement_version_id
+          AND src.source_electronic_node_id=a.id AND src.node_source_type='E_DRAWING'
+        LEFT JOIN lp_quote_bom_supplement_detail dst ON dst.supplement_version_id=b.supplement_version_id
+          AND dst.source_electronic_node_id=b.id AND dst.node_source_type='E_DRAWING' AND BINARY dst.path=BINARY src.path
+        WHERE b.supplement_version_id=? AND (NOT (b.qty <=> a.qty)
+          OR b.match_status IN ('TECH_PURCHASE','TECH_MANUFACTURE','TECH_OUTSOURCE'))
+        """, (rs, i) -> new DrawingQuantityChange.Line(rs.getString(1), rs.getString(2),
+            rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBoolean(5)), current);
+    return DrawingQuantityChange.keepsSupplies(copy.original(), copy.revised(), rows);
   }
 
   public static boolean matchesCostingNotice(JdbcTemplate jdbc, OaMessageCodec codec, long formId, long workflowId,

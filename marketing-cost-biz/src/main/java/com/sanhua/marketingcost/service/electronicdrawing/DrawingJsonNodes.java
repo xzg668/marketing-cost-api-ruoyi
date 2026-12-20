@@ -87,7 +87,7 @@ public final class DrawingJsonNodes {
     }
   }
 
-  private static String hierarchyNumber(String raw) {
+  static String hierarchyNumber(String raw) {
     String number = compactNumber(raw);
     return number != null && number.matches("[0-9]+(?:\\.[0-9]+)*") ? number : null;
   }
@@ -97,7 +97,7 @@ public final class DrawingJsonNodes {
     return value == null ? null : CELL_SPACES.matcher(expandLineBreaks(value)).replaceAll("");
   }
 
-  private static String drawingCode(String value) {
+  static String drawingCode(String value) {
     if (value == null) return null;
     // 拼接 PDF 折行，保留图号内原有的水平空格供 U9 精确匹配。
     String joined = CODE_LINE_WRAP.matcher(expandLineBreaks(value)).replaceAll("");

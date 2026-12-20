@@ -117,7 +117,7 @@ public class TechnicalDataAuxiliaryClassificationService {
     }
     if (!TechnicalDataSubmissionState.submitted(product.getProductStatus()) || !TechnicalDataSubmissionState.submitted(task.getTaskStatus())
         || product.getEffectiveVersionId()==null) {
-      return empty(scope,"WAIT_SUBMISSION","等待全部补录资料成功提交");
+      return empty(scope,"WAIT_SUBMISSION","等待提交这份辅料对应的技术资料");
     }
     var version=technical.findVersion(product.getEffectiveVersionId()).orElseThrow(() -> conflict("辅料提交版本不存在"));
     if (!Objects.equals(version.getProductId(),product.getId()) || !TechnicalDataSubmissionState.submitted(version.getVersionStatus())) throw conflict("辅料提交版本已失效");

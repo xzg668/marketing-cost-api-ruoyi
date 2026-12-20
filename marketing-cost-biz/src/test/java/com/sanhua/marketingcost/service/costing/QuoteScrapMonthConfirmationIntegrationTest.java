@@ -4,11 +4,15 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.dto.CmsMaterialScrapRefManualRequest;
 import com.sanhua.marketingcost.dto.quotebom.*;
 import com.sanhua.marketingcost.entity.MaterialScrapRef;
 import com.sanhua.marketingcost.mapper.MaterialScrapRefMapper;
 import com.sanhua.marketingcost.mapper.monthly.MonthlyLinkedFormulaInputMapper;
 import com.sanhua.marketingcost.service.*;
+import com.sanhua.marketingcost.service.impl.CmsCostExcelParseServiceImpl;
+import com.sanhua.marketingcost.service.impl.CmsMaterialScrapRefImportServiceImpl;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
@@ -113,6 +117,40 @@ class QuoteScrapMonthConfirmationIntegrationTest {
   List<String> codes(String unit,String period,String raw) {
     return mapper.forMonth(unit,period,null,List.of(raw)).stream().map(MaterialScrapRef::getScrapCode).sorted().toList();
   }
+  @Test void manualDetailsUpdateTheSamePairWithoutErasingBlankFieldsOrOtherSources() throws Exception {
+    var service = new CmsMaterialScrapRefImportServiceImpl(mapper, new CmsCostExcelParseServiceImpl());
+    String current = CostPricingPeriodUtils.currentPricingMonth();
+    month.set(current);
+    cms(UNIT, "001", "CMS", "0.75");
+    var codesOnly = new ObjectMapper().readValue(
+        "{\"materialCode\":\"001\",\"scrapCode\":\"002\"}", CmsMaterialScrapRefManualRequest.class);
+    service.addManualMapping(codesOnly, UNIT);
+    var original = mapper.forMonth(UNIT, current, null, List.of("001")).getFirst();
+    assertThat(original.getScrapCode()).isEqualTo("002");
+    assertThat(original.getMaterialName()).isNull();
+    service.addManualMapping(new CmsMaterialScrapRefManualRequest(
+        "001", "紫铜带", "T2 Y2", "千克", "002", "铜沫", "干净", "千克"), UNIT);
+    service.addManualMapping(new CmsMaterialScrapRefManualRequest(
+        "001", "  ", null, null, "002", "铜沫2", null, null), UNIT);
+    service.addManualMapping(codesOnly, UNIT);
+    service.addManualMapping(new CmsMaterialScrapRefManualRequest(
+        "001", null, null, null, "003", "铜屑", null, null), UNIT);
+    service.addManualMapping(codesOnly, "HOUSEHOLD");
+
+    assertThat(codes(UNIT, current, "001")).containsExactly("002", "003");
+    var first = mapper.forMonth(UNIT, current, null, List.of("001")).getFirst();
+    assertThat(first.getId()).isEqualTo(original.getId());
+    assertThat(first.getSourceType()).isEqualTo("MANUAL");
+    assertThat(first.getRatio()).isEqualByComparingTo("1");
+    assertThat(List.of(first.getMaterialName(), first.getMaterialSpec(), first.getMaterialUnit(),
+        first.getScrapName(), first.getScrapSpec(), first.getScrapUnit()))
+        .containsExactly("紫铜带", "T2 Y2", "千克", "铜沫2", "干净", "千克");
+    assertThat(mapper.forMonth("HOUSEHOLD", current, null, List.of("001")))
+        .singleElement().satisfies(row -> assertThat(row.getScrapName()).isNull());
+    assertThat(codes(UNIT, java.time.YearMonth.parse(current).plusMonths(1).toString(), "001"))
+        .containsExactly("CMS");
+  }
+
   @Test void stableMonthAndRollForwardAcrossFinanceU9AndFormulaReads() {
     raw("RAW","F005"); byproduct("U9-A","F005","210"); byproduct("WRONG-ORG","F005","220");
     byproduct("OLD","F004","210"); byproduct("U9-B","F005","210");

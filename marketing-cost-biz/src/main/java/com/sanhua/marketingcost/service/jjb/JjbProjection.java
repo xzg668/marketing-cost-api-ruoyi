@@ -23,15 +23,17 @@ public class JjbProjection {
   private final ObjectMapper json;
   private final JjbRecoveryPresentation recoveries;
   private final JjbProcessingFees processingFees;
+  private final FactorUploadBatchMapper archives;
   public JjbProjection(ObjectMapper json) {
     this(json, null);
   }
 
   @Autowired
-  public JjbProjection(ObjectMapper json, FactorUploadBatchMapper linkedArchives) {
+  public JjbProjection(ObjectMapper json, FactorUploadBatchMapper archives) {
     this.json = json.copy().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     this.recoveries = new JjbRecoveryPresentation(this.json);
-    this.processingFees = new JjbProcessingFees(this.json, linkedArchives);
+    this.archives = archives;
+    this.processingFees = new JjbProcessingFees(this.json, archives);
   }
 
   private static String savedProductProperty(List<CostRunCostItem> adjustments) {
@@ -69,6 +71,7 @@ public class JjbProjection {
     var v = stored.version(); var snapshot = stored.snapshot();
     var calc = snapshot == null ? null : snapshot.calculation();
     var warnings = new ArrayList<String>(); var rows = new ArrayList<Row>();
+    if (snapshot != null && snapshot.pricingBom() != null) warnings.addAll(snapshot.pricingBom().netWeightNotes());
     var costMap = stored.costs().stream().collect(Collectors.groupingBy(CostRunCostItem::getCostCode, LinkedHashMap::new, Collectors.toList()));
     Map<String, String> cmsSourceNotes = cmsSourceNotes(calc);
     var consumed = new HashSet<Long>();
@@ -244,13 +247,15 @@ public class JjbProjection {
     String[] metalKeys = {"sus316lPrice","sus304Price","copperPrice","aluminumPrice","zincPrice","steelPrice","silverPrice","goldPrice"};
     for (int i=0;i<metals.length;i++) if (metals[i] != null) quotation.put(metalKeys[i],money(metals[i]));
     if (form.getCopperPrice() != null) quotation.put("customerCuPrice",money(form.getCopperPrice().movePointLeft(3)));
-    if (snapshot != null) new JjbMaterialBasePrices(json).apply(quotation, snapshot.priceScenarios(), warnings);
+    var board = JjbBoardBasePrices.forVersion(stored, archives);
+    if (snapshot != null) new JjbMaterialBasePrices(json, board).apply(quotation, snapshot.priceScenarios(), warnings);
     var nodes = snapshot == null || snapshot.pricingBom() == null
         ? List.<com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse>of() : snapshot.pricingBom().nodes();
     String name = nodes.size() == 1 && QuoteItemOem.COMPRESSOR.equals(nodes.getFirst().sourceBomType())
         ? nodes.getFirst().materialName() : item.getProductName();
     var header = new Header(name,item.getSunlModel(),form.getCustomer(),item.getCustomerCode(),item.getCustomerDrawing(),
-        "表头铜锌及两项黄铜按本版本客户Cu对应的财务影响因素档展示；公式实际代入值见保存明细；报价信息取报价需求单；裸品码取同组织U9料品档案；核算金额、费率及财务Cu取所选保存版本",
+        (board == null ? "" : "不锈钢基价优先展示客户填写值，未填时按本版本核算月和招标条件展示板换财务基价。")
+            + "表头铜锌及两项黄铜按本版本客户Cu对应的财务影响因素档展示；公式实际代入值见保存明细；报价信息取报价需求单；裸品码取同组织U9料品档案；核算金额、费率及财务Cu取所选保存版本",
         money(v.getFinanceCuPrice()),money(v.getOaCuPrice()),"元/公斤",property,coefficient,quotation,bareCode);
     rows = new JjbPricePresentation(json).apply(rows, calc, preparations, traces, processingFees);
     var order = new JjbBomOrder(nodes);
@@ -282,7 +287,7 @@ public class JjbProjection {
       if("OUTSOURCE_SCRAP_V1".equals(shape.path("kind").asText())) {
         var detail=new LinkedHashMap<String,String>();
         for(var key:List.of("parentMaterialCode","rawMaterialCode","grossWeightMaterialCode","grossWeightG",
-            "grossWeightSource","netWeightMaterialCode","netWeightG","netWeightSource","scrapCode","scrapWeightG","formula"))
+            "grossWeightSource","netWeightMaterialCode","netWeightG","originalNetWeightG","netWeightSource","scrapCode","scrapWeightG","formula"))
           if(!shape.path(key).isMissingNode()) detail.put(key,shape.path(key).asText());
         detail.put("processType","委外废料回收");
         detail.put("childMaterialNo",shape.path("rawMaterialCode").asText());

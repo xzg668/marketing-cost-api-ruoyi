@@ -81,9 +81,9 @@ public class ElectronicDrawingPreparationSource {
   public String currentBlockReason(Long itemId, String month, String businessUnit, String org) {
     var context = contexts.load(itemId, businessUnit, org, month);
     var current = verifications.current(context).orElse(null);
-    // 此方法仅在调用方已经找到适用月度快照时使用。跨月/跨报价读取不要求重复取图；
-    // 主动核算入口仍先发起最新明细核验，有任务后严格检查其结果和组树状态。
+    // 月度快照不能覆盖当前任务的核验失败或未完成状态。
     if (current == null) return null;
+    if (DrawingHierarchy.ERROR.equals(current.getErrorCode())) return current.getErrorMessage();
     if (!"RECEIVED".equals(current.getTaskState()))
       return "WAIT_REVIEW".equals(current.getTaskState()) ? "最新图库明细待确认，请先完成图库核对"
           : "本次图库核验尚未完成，请查看取图结果后继续";

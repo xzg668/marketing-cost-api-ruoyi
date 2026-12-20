@@ -171,10 +171,10 @@ public class BomSettlementRowBuildEngine {
         appendProcessFeeRow(request, node, null, extraRows, sourceRefs, emittedProcessFeePaths);
       }
 
-      if (isPackageComponentParent(node) && !children.isEmpty()
-          && children.stream().allMatch(child -> householdPaths.contains(
-              com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(child.path())))) {
-        // Every pricing child is independent household scope; this structure has no ordinary input.
+      if (!householdPaths.isEmpty() && isPackageComponentParent(node)
+          && PackageSettlement.householdOnly(node, childrenByParentPath, householdPaths)) {
+        // 独立家用在截断路径检查之前输出，不再额外结算一个空包装。
+        stoppedPaths.add(node.path());
         continue;
       }
 
@@ -984,7 +984,7 @@ public class BomSettlementRowBuildEngine {
     return effectiveTo == null || !asOfDate.isAfter(effectiveTo);
   }
 
-  /** Existing package calculator consumes the direct children of these structural nodes. */
+  /** 包装组件在普通结算行中只保留父件，明细沿本次计价树单独汇总。 */
   public static boolean isPackageComponentParent(BomSettlementNode node) {
     return isVirtualShape(node)
         && StringUtils.hasText(node.materialCategoryCode())
@@ -1074,7 +1074,7 @@ public class BomSettlementRowBuildEngine {
     return parseShape(value) == expected;
   }
 
-  private static QuoteMaterialShape parseShape(String value) {
+  static QuoteMaterialShape parseShape(String value) {
     if (!StringUtils.hasText(value)) {
       return null;
     }

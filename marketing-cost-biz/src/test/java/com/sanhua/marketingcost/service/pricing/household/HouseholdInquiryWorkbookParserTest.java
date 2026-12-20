@@ -26,7 +26,13 @@ class HouseholdInquiryWorkbookParserTest {
 
   @Test void novemberWorkbookReadsOriginalInquiryAndRateByHeaderNotTheExampleCustomerColumn() throws Exception {
     byte[] source=getClass().getResourceAsStream("/household-inquiry/real-20261107.xlsx").readAllBytes();
-    var parsed=new HouseholdInquiryWorkbookParser().parse(source,"家用询价单2026.11.7.xlsx");
+    var parser = new HouseholdInquiryWorkbookParser();
+    var original = parser.parse(source,"家用询价单2026.11.7.xlsx");
+    assertThat(original.errors()).hasSize(9).allSatisfy(issue -> {
+      assertThat(issue.column()).isEqualTo("A");
+      assertThat(issue.message()).contains("料号必填","型号");
+    });
+    var parsed = parser.parse(com.sanhua.marketingcost.InquiryWorkbookFixtures.household(), "已填型号.xlsx");
     assertThat(parsed.errors()).isEmpty();
     assertThat(parsed.rows()).hasSize(125);assertThat(parsed.duplicates()).hasSize(1);
     assertThat(parsed.rows().stream().filter(value->value.materialCode()==null)).hasSize(8);
@@ -87,19 +93,25 @@ class HouseholdInquiryWorkbookParserTest {
     var book=workbook();book.getSheetAt(0).getRow(2).removeCell(book.getSheetAt(0).getRow(2).getCell(column));
     var result=parse(book);assertThat(result.errors()).singleElement().satisfies(error -> assertThat(error.column()).isEqualTo(name));
   }
-  @Test void missingCodeUsesSpecificationButOtherCellErrorsAndMissingIdentityStillReject() throws Exception {
-    for(String value:List.of("", "#N/A", "NA")) {
+  @Test void missingCodeAndPlaceholdersAreInvalidEvenWithSpecification() throws Exception {
+    for(String value:List.of("", "  ", "\u00a0", "\u202f", "\u00a0#N/A\u00a0", "#N/A", "NA", "n/a")) {
       var book=workbook();book.getSheetAt(0).getRow(2).getCell(0).setCellValue(value);
-      var parsed=parse(book);assertThat(parsed.errors()).isEmpty();assertThat(parsed.rows().getFirst().materialCode()).isNull();
+      var parsed=parse(book);
+      assertThat(parsed.rows()).isEmpty();
+      assertThat(parsed.errors()).singleElement().satisfies(issue -> {
+        assertThat(issue.excelRow()).isEqualTo(3);
+        assertThat(issue.column()).isEqualTo("A");
+        assertThat(issue.message()).contains("料号必填","型号");
+      });
     }
     var noIdentity=workbook();noIdentity.getSheetAt(0).getRow(2).getCell(0).setBlank();noIdentity.getSheetAt(0).getRow(2).getCell(2).setBlank();
-    assertThat(parse(noIdentity).errors()).singleElement().satisfies(error->assertThat(error.column()).isEqualTo("A/C"));
+    assertThat(parse(noIdentity).errors()).singleElement().satisfies(error->assertThat(error.column()).isEqualTo("A"));
     var bad=workbook();bad.getSheetAt(0).getRow(2).getCell(0).setCellErrorValue(FormulaError.VALUE.getCode());
     assertThat(parse(bad).errors()).isNotEmpty();
   }
-  @Test void missingCodeDuplicateWithDifferentPriceOrMetalWeightCannotBeChosenArbitrarily() throws Exception {
-    var book=workbook();var sheet=book.getSheetAt(0);sheet.getRow(2).getCell(0).setBlank();
-    var next=sheet.createRow(3);next.createCell(0).setBlank();next.createCell(1).setCellValue("线圈");next.createCell(2).setCellValue("SPEC");
+  @Test void repeatedModelWithDifferentPriceOrMetalWeightCannotBeChosenArbitrarily() throws Exception {
+    var book=workbook();var sheet=book.getSheetAt(0);sheet.getRow(2).getCell(0).setCellValue("SPEC");
+    var next=sheet.createRow(3);next.createCell(0).setCellValue("SPEC");next.createCell(1).setCellValue("线圈");next.createCell(2).setCellValue("SPEC");
     next.createCell(4).setCellValue(99);next.createCell(13).setCellValue(8.5);
     assertThat(parse(book).errors()).singleElement().satisfies(error->assertThat(error.column()).isEqualTo("C"));
   }
@@ -179,6 +191,7 @@ class HouseholdInquiryWorkbookParserTest {
   @Test void modelRepeatedInMaterialColumnUsesSpecificationKeyAndKeepsTheOriginalCell() throws Exception {
     var book=workbook();
     var row=book.getSheetAt(0).getRow(2);
+    book.getSheetAt(0).getRow(1).getCell(0).setCellValue("* 料号");
     row.getCell(0).setCellValue(" SPEC ");
     var result=parse(book);
     assertThat(result.errors()).isEmpty();

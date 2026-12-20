@@ -2,9 +2,11 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingResponse.CalculationInput;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -66,7 +68,7 @@ public final class TechnicalDataManufacturingRules {
       try {
         var input = calculationInput(row);
         if (input.netWeightG().signum() <= 0 || input.grossWeightG().compareTo(input.netWeightG()) < 0) {
-          issues.add("单件净重必须大于 0，毛重不能小于图库净重");
+          issues.add("单件净重必须大于 0，毛重不能小于单件净重");
         }
         if (row.netLengthMm() != null && row.netLengthMm().signum() <= 0) issues.add("产品净长必须大于 0 mm");
         if (row.netWeightKg() == null || input.netWeightG().compareTo(row.netWeightKg().movePointRight(3)) != 0
@@ -78,10 +80,51 @@ public final class TechnicalDataManufacturingRules {
     return List.copyOf(issues);
   }
 
+  /** 修改原料、毛重或同单其他行时不改写净重经办人。缺重首次手填沿用原来的补缺规则。 */
+  static NetWeightChange change(BigDecimal sourceG, BigDecimal enteredG, NetWeightChange previous,
+      TechnicalDataActor actor, LocalDateTime now) {
+    if (previous != null && (enteredG == null || previous.afterG().compareTo(enteredG) == 0)) return previous;
+    BigDecimal beforeG = previous == null ? sourceG : previous.afterG();
+    if (enteredG == null || beforeG == null || beforeG.compareTo(enteredG) == 0) return null;
+    return new NetWeightChange(beforeG, enteredG, actor.userId(), actor.name(), now);
+  }
+
+  /** 本次编辑尚未采用时，本单先按本次填写预检。其他报价只能读到已采用的更正。 */
+  static NetWeightChange effectiveChange(NetWeightChange local, NetWeightChange published) {
+    if (published == null) return local;
+    if (local == null || local.inherited() || published.changedAt().isAfter(local.changedAt())) return published;
+    return local;
+  }
+
+  /** 只为这次核算组装输入，不修改所引用的技术版本及原始单重。 */
+  public static RawMaterial forCalculation(RawMaterial row, NetWeightChange published) {
+    if (published == null) return row;
+    var local = row.evidence().netWeightChange();
+    var change = effectiveChange(local, published);
+    return change == local ? row : row.withNetWeightChange(change);
+  }
+
+  /** 同一料号在树中出现多次，仅统一单件净重，各位置保留自己的原料、投料量和图库原重。 */
+  static List<RawMaterial> samePartWeights(List<RawMaterial> rows) {
+    var byPart = new java.util.HashMap<String, NetWeightChange>();
+    for (var row : rows) {
+      var change = row.evidence().netWeightChange();
+      if (change != null && TechnicalNetWeights.materialNumber(row.parentMaterialNo()))
+        byPart.merge(row.parentMaterialNo(), change, (a, b) -> a.changedAt().isAfter(b.changedAt()) ? a : b);
+    }
+    if (byPart.isEmpty()) return rows;
+    return rows.stream().map(row -> {
+      var change = byPart.get(row.parentMaterialNo());
+      return change == null || change.equals(row.evidence().netWeightChange()) ? row : row.withNetWeightChange(change);
+    }).toList();
+  }
+
   public static CalculationInput calculationInput(RawMaterial row) {
     if (row.evidence() == null) throw new IllegalArgumentException("制造件缺少原始图库重量证据");
-    BigDecimal net = TechnicalDataManufacturingUnits.sourceWeightG(
-        row.evidence().sourceNetWeight(), row.evidence().sourceNetWeightUnit());
+    var evidence = row.evidence();
+    BigDecimal net = evidence.netWeightChange() == null
+        ? TechnicalDataManufacturingUnits.sourceWeightG(evidence.sourceNetWeight(), evidence.sourceNetWeightUnit())
+        : evidence.netWeightChange().afterG();
     return new CalculationInput(row.parentSourceNodeId(), row.rawMaterialNo(),
         TechnicalDataManufacturingUnits.grossWeightG(row.grossWeightKg()), net, row.netLengthMm(),
         TechnicalDataManufacturingUnits.purchasingQuantity(row.grossWeightKg(), row.unit(), row.evidence().processType()), row.unit());

@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.controller;
 import cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportResponse;
+import com.sanhua.marketingcost.dto.CmsMaterialScrapRefManualRequest;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefPageResponse;
 import com.sanhua.marketingcost.entity.MaterialScrapRef;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
@@ -13,6 +14,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -32,13 +34,11 @@ public class CmsMaterialScrapRefController {
     this.queryService = queryService;
   }
 
-  public record Mapping(String materialCode, String scrapCode) {}
-
   @PreAuthorize("@ss.hasAnyPermi('cms:cost:import','cms:scrap-ref:import')")
   @PostMapping
-  public CommonResult<Boolean> add(@org.springframework.web.bind.annotation.RequestBody Mapping mapping) {
+  public CommonResult<Boolean> add(@RequestBody CmsMaterialScrapRefManualRequest mapping) {
     try {
-      importService.addManualMapping(mapping.materialCode(), mapping.scrapCode(), BusinessUnitContext.getCurrentBusinessUnitType());
+      importService.addManualMapping(mapping, BusinessUnitContext.getCurrentBusinessUnitType());
       return CommonResult.success(true);
     } catch (IllegalArgumentException error) {
       return CommonResult.error(GlobalErrorCodeConstants.BAD_REQUEST.getCode(), error.getMessage());

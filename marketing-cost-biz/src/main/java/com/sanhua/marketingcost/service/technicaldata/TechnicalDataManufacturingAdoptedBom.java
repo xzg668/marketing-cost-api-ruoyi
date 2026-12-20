@@ -34,6 +34,7 @@ public class TechnicalDataManufacturingAdoptedBom {
     private final Long id;
     private final Manufacturing saved;
     final Map<String, Long> positions = new HashMap<>();
+    private final Map<Long, RawMaterial> reopened = new HashMap<>();
 
     Draft(Long id, Manufacturing saved) {
       this.id = id;
@@ -61,6 +62,7 @@ public class TechnicalDataManufacturingAdoptedBom {
           || !TechnicalManufacturingInputs.matchesRawQuantity(child, child.getQtyPerParent(), raw.quantityPerParent())
           || positions.putIfAbsent(raw.parentSourceNodeId(), source.getId()) != null)
         throw new IllegalStateException("已确认用料与当前草稿的节点、料号、单位或用量不一致，请核实制造件来源");
+      reopened.put(source.getId(), raw);
       return true;
     }
   }
@@ -120,9 +122,16 @@ public class TechnicalDataManufacturingAdoptedBom {
           child.getShapeAttr(), child.getMainCategoryCode(), child.getSourceCategory(), child.getCostElementCode(),
           child.getBomPurpose(), child.getBomVersion(), child.getQtyPerParent(), child.getParentBaseQty(),
           child.getUnit(), child.getSortSeq())).toList();
+      var weight = source.getReferenceWeight();
+      var weightUnit = source.getReferenceWeightUnit();
+      var prior = draft == null ? null : draft.reopened.get(source.getId());
+      if (weight == null && prior != null && prior.evidence() != null && !prior.evidence().manualNetWeight()) {
+        weight = prior.evidence().sourceNetWeight();
+        weightUnit = prior.evidence().sourceNetWeightUnit();
+      }
       result.add(new Node(source.getId(), source.getSourceSequence(), source.getParentSourceSequence(),
           source.getSourceName(), source.getDrawingCode(), source.getMaterial(), source.getQty(),
-          source.getReferenceWeight(), source.getReferenceWeightUnit(), row.getMaterialCode(), Nature.parse(row.getShapeAttr()) == Nature.PURCHASE ? State.PURCHASE : state, message, existing,
+          weight, weightUnit, row.getMaterialCode(), Nature.parse(row.getShapeAttr()) == Nature.PURCHASE ? State.PURCHASE : state, message, existing,
           source.supplyMode(), source.getTechnicalItemNo(), source.supplyMode() == null ? null : row.getUnit(),
           source.supplyMode() != null && source.getResolvedMaterialCode() != null,
           Nature.parse(row.getShapeAttr()).name(), null));

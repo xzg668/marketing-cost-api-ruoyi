@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.pricing.inquiry;
 
+import com.sanhua.marketingcost.service.pricing.InquiryMaterial;
 import com.sanhua.marketingcost.formula.registry.ExpressionEvaluator;
 import com.sanhua.marketingcost.formula.workbook.WorkbookFormulaCompiler;
 import com.sanhua.marketingcost.formula.workbook.WorkbookFormulaCompiler.Address;
@@ -37,6 +38,24 @@ public final class InquiryWorkbookParser {
       String supplierCode,
       InquiryRangePricing range) {
     public Rule { supplierCode = Objects.toString(supplierCode, ""); }
+
+    /** 兼容旧版按普通料号保存的双填型号。原件与归档字段保持原样。 */
+    Rule matchingRule() {
+      if (!InquiryMaterial.isRepeatedModel(materialCode, specification)
+          || !materialCode.equals(originalFields.get("料号"))) return this;
+      return new Rule("", materialName, specification, supplierName, unit, priceType, originalPrice,
+          formula, compiled, factors, sheetName, sourceRow, originalFields, supplierCode, range);
+    }
+
+    /** 两列抄同一型号时保留按规格查价，同时允许按实际填入的料号精确查价。 */
+    public String materialKey() {
+      String code = materialCode;
+      if (code.isBlank() && InquiryMaterial.isRepeatedModel(originalFields.get("料号"), specification))
+        code = specification;
+      String normalized = InquiryNames.normalize(code);
+      return normalized.length() > 64 ? "" : normalized;
+    }
+
     public Rule(String materialCode, String materialName, String specification, String supplierName,
         String unit, String priceType, BigDecimal originalPrice, String formula, CompiledFormula compiled,
         Map<String, String> factors, String sheetName, int sourceRow, Map<String, String> originalFields) {
@@ -97,13 +116,16 @@ public final class InquiryWorkbookParser {
       for (var header : headers) {
         for (int index = header.row() + 1; index <= header.sheet().getLastRowNum(); index++) {
           var row = header.sheet().getRow(index);
-          if (row == null || emptyData(row, header)) continue;
+          if (row == null) continue;
           try {
+            if (emptyData(row, header)) continue;
             if (rules.size() >= 20000) throw new IllegalArgumentException("单次导入最多20000条询价");
-            String material = field(row, header, "料号", 64);
             String specification = field(row, header, "规格型号", 512);
-            if (material.isBlank() && specification.isBlank())
-              throw new IllegalArgumentException("料号和规格型号至少填写一项");
+            String material = field(row, header, "料号", 512);
+            if (InquiryMaterial.missing(material))
+              throw new IllegalArgumentException(InquiryMaterial.REQUIRED);
+            if (InquiryMaterial.isRepeatedModel(material, specification)) material = "";
+            if (material.length() > 64) throw new IllegalArgumentException("料号不能超过64字符");
             String type = InquiryNames.normalize(field(row, header, "价格类型", 16));
             if (!Set.of("固定价", "联动价", "区间价").contains(type))
               throw new IllegalArgumentException("价格类型须为固定价、联动价或区间价");
@@ -252,6 +274,7 @@ public final class InquiryWorkbookParser {
         for (var cell : row)
           if (cell.getCellType() == CellType.STRING) {
             String label = InquiryNames.normalize(cell.getStringCellValue()).replace("\"", "");
+            label = InquiryMaterial.header(label);
             if (COLUMNS.contains(label)
                 && columns.putIfAbsent(label, cell.getColumnIndex()) != null)
               throw new IllegalArgumentException(sheet.getSheetName() + " 表头重复：" + label);
@@ -325,7 +348,10 @@ public final class InquiryWorkbookParser {
 
   private static Cell cell(Row row, Header header, String label) {
     Integer column = header.columns().get(label);
-    return column == null ? null : row.getCell(column);
+    Cell cell = column == null ? null : row.getCell(column);
+    if ("料号".equals(label) && cell != null && cell.getCellType() == CellType.ERROR
+        && cell.getErrorCellValue() == FormulaError.NA.getCode()) return null;
+    return cell;
   }
 
   private static String field(Row row, Header header, String label, int max) {

@@ -1,7 +1,7 @@
 package com.sanhua.marketingcost.service.electronicdrawing;
 
-import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
+import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -12,12 +12,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-/** 在任务指定的 U9 物料组织中，把电子图库图号匹配为正式料号。 */
+/** 在任务指定的物料组织中，依次按 U9 料号、后缀图号、原图号和完整规格匹配明细。 */
 @Component
 public class ElectronicDrawingMaterialMatcher {
   private final MaterialMasterRawMapper mapper;
@@ -31,38 +32,17 @@ public class ElectronicDrawingMaterialMatcher {
   public List<Match> match(String materialOrganizationCode, List<Input> sourceNodes) {
     String organization = required(materialOrganizationCode, "物料组织不能为空");
     List<Input> nodes = sourceNodes == null ? List.of() : sourceNodes;
-    Set<String> drawingCodes =
+    Set<String> identities =
         nodes.stream()
             .map(Input::drawingCode)
             .map(ElectronicDrawingMaterialMatcher::normalize)
             .filter(Objects::nonNull)
             .collect(Collectors.toCollection(LinkedHashSet::new));
-    // 明细的“图号”有时已经是本组织的 U9 料号。精确命中不要求档案另填图号。
-    var byCode = drawingCodes.isEmpty() ? Map.<String, List<MaterialMasterRaw>>of()
-        : mapper.selectByLatestBatchAndCodes(drawingCodes, null, organization).stream()
-            .filter(row -> normalize(row.getMaterialCode()) != null)
-            .collect(Collectors.groupingBy(row -> normalize(row.getMaterialCode())));
-    drawingCodes.removeAll(byCode.keySet());
-    List<String> suffixes = drawingCodes.isEmpty() ? List.of() : rules.enabledSuffixes(organization);
-    Set<String> lookupCodes = new LinkedHashSet<>(drawingCodes);
-    for (String drawing : drawingCodes) {
-      for (String suffix : suffixes) lookupCodes.addAll(withSuffix(drawing, suffix));
-    }
-    List<MaterialMasterRaw> candidates = lookupCodes.isEmpty()
-        ? List.of() : mapper.selectByDrawingNumbers(lookupCodes, organization);
-    Map<String, List<MaterialMasterRaw>> byDrawing =
-        candidates.stream()
-            .filter(
-                row -> text(row.getMaterialCode()) != null && normalize(row.getDrawingNo()) != null)
-            .collect(Collectors.groupingBy(row -> normalize(row.getDrawingNo())));
-
+    var candidates = candidates(organization, identities);
     List<Match> matches = new ArrayList<>();
     for (Input node : nodes) {
       String identity = normalize(node.drawingCode());
-      List<Option> options = identity == null
-          ? List.of() : byCode.containsKey(identity)
-              ? toOptions(byCode.get(identity), "MATERIAL_CODE")
-              : options(identity, suffixes, byDrawing);
+      List<Option> options = identity == null ? List.of() : candidates.getOrDefault(identity, List.of());
       Status status =
           options.isEmpty()
               ? Status.UNMATCHED
@@ -80,11 +60,57 @@ public class ElectronicDrawingMaterialMatcher {
     return List.copyOf(matches);
   }
 
-  /** Only the automatic choices in an editable draft can follow a changed rule. */
+  private Map<String, List<Option>> candidates(String organization, Set<String> identities) {
+    if (identities.isEmpty()) return Map.of();
+    var result = new LinkedHashMap<String, List<Option>>();
+    var byCode = index(mapper.selectByLatestBatchAndCodes(identities, null, organization),
+        MaterialMasterRaw::getMaterialCode);
+    byCode.forEach((code, rows) -> result.put(code, toOptions(rows, "MATERIAL_CODE")));
+    var drawings = new LinkedHashSet<>(identities);
+    drawings.removeAll(result.keySet());
+    if (drawings.isEmpty()) return result;
+
+    var suffixes = rules.enabledSuffixes(organization);
+    var lookup = new LinkedHashSet<>(drawings);
+    for (String drawing : drawings) {
+      for (String suffix : suffixes) lookup.addAll(withSuffix(drawing, suffix));
+    }
+    var byDrawing = index(mapper.selectByDrawingNumbers(lookup, organization), MaterialMasterRaw::getDrawingNo);
+    var specifications = new LinkedHashSet<String>();
+    for (String drawing : drawings) {
+      var options = drawingOptions(drawing, suffixes, byDrawing);
+      if (!options.isEmpty()) {
+        result.put(drawing, options);
+      } else if (!"/".equals(drawing) && !"-".equals(drawing)) {
+        specifications.add(drawing);
+      }
+    }
+    if (!specifications.isEmpty()) {
+      var bySpec = index(mapper.selectDrawingSpecificationCandidates(specifications, organization),
+          MaterialMasterRaw::getMaterialSpec);
+      // 数据库排序规则可能忽略重音等区别，仍按原编号完整比对。
+      for (String spec : specifications) {
+        if (bySpec.containsKey(spec)) result.put(spec, toOptions(bySpec.get(spec), "MATERIAL_SPEC"));
+      }
+    }
+    return result;
+  }
+
+  private static Map<String, List<MaterialMasterRaw>> index(
+      List<MaterialMasterRaw> rows, Function<MaterialMasterRaw, String> field) {
+    return rows.stream()
+        .filter(row -> text(row.getMaterialCode()) != null && text(field.apply(row)) != null)
+        .collect(Collectors.groupingBy(row -> normalize(field.apply(row))));
+  }
+
+  /** 可编辑草稿的未决行和自动选料跟随当前规则，人工、技术供货及配方保留原决定。 */
   public Map<Long, Match> changedAutomaticMatches(
       String organization, List<ElectronicDrawingSourceNode> rows) {
     var automatic = rows.stream()
-        .filter(row -> ElectronicDrawingSourceNode.MATCH_AUTO.equals(row.getMatchStatus()))
+        .filter(row -> ElectronicDrawingSourceNode.MATCH_AUTO.equals(row.getMatchStatus())
+            || ElectronicDrawingSourceNode.MATCH_UNMATCHED.equals(row.getMatchStatus())
+            || ElectronicDrawingSourceNode.MATCH_AMBIGUOUS.equals(row.getMatchStatus()))
+        .filter(row -> ElectronicDrawingRecipe.models(row).isEmpty())
         .toList();
     if (automatic.isEmpty()) return Map.of();
     var current = match(organization, automatic.stream()
@@ -116,7 +142,7 @@ public class ElectronicDrawingMaterialMatcher {
     }).toList();
   }
 
-  private List<Option> options(String drawing, List<String> suffixes,
+  private List<Option> drawingOptions(String drawing, List<String> suffixes,
       Map<String, List<MaterialMasterRaw>> byDrawing) {
     for (String suffix : suffixes) {
       List<MaterialMasterRaw> candidates = withSuffix(drawing, suffix).stream()

@@ -39,6 +39,11 @@ public class SupplierRatioMonthlyPriceRefresh {
   }
 
   @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
+  public void highestAssigned(SupplierSupplyRatioEditService.HighestAssigned event) {
+    retireSelections(event.businessUnitType(), event.materialCodes(), CostPricingPeriodUtils.currentPricingMonth());
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
   public void voided(SupplierSupplyRatioVoidService.Voided event) {
     // Finance may be correcting a prior accounting month. Retire reusable selections in every
     // month while keeping the original amounts and saved costing snapshots readable by ID.

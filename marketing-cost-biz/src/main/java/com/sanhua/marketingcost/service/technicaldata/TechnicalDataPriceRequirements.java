@@ -255,8 +255,13 @@ public class TechnicalDataPriceRequirements {
     return resolve(task, product, demands, new ArrayList<>(), Set.of());
   }
 
+  static boolean revisingPrices(QuoteTechProduct product, QuoteTechModule module) {
+    return product.getLatestSubmittedVersionId() != null && "PRICE".equals(module.getModuleType())
+        && Set.of("RETURNED", "EDITING", "READY").contains(Objects.toString(module.getModuleStatus(), ""));
+  }
+
   /** Reopening an owned source does not make an already adopted quotation price missing. */
-  private Map<String, com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem>
+  Map<String, com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem>
       ownedRevisions(QuoteTechTask task, QuoteTechProduct product) {
     var result = new LinkedHashMap<String, com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceItem>();
     if (product.getLatestSubmittedVersionId() == null) return result;
@@ -265,8 +270,7 @@ public class TechnicalDataPriceRequirements {
     var original = content.prices(submitted);
     if (original == null || original.items() == null) return result;
     for (var module : tasks.findModules(product.getId())) {
-      if (!"PRICE".equals(module.getModuleType())
-          || !Set.of("RETURNED", "EDITING", "READY").contains(Objects.toString(module.getModuleStatus(), ""))) continue;
+      if (!revisingPrices(product, module)) continue;
       for (var row : original.items()) {
         Integer owned = jdbc.queryForObject("""
             SELECT COUNT(*) FROM lp_quote_tech_price_claim
@@ -502,7 +506,9 @@ public class TechnicalDataPriceRequirements {
       }
       if (!Set.of("ERROR", "WAIT_FINANCE_SOURCE", "WAIT_FINANCE_RATIO").contains(status) && revisionKeys.contains(key)) {
         status = "REVISION";
-        message = "修改原补录来源；已采用的月价保持不变";
+        message = demand.getValue().contains("PACKAGE")
+            ? "本单包装固定价确认生效后，将替换本月原补录价"
+            : "修改原补录来源；已采用的月价保持不变";
       }
       if ("MISSING".equals(status) || waiting && !"WAIT_FINANCE_RATIO".equals(status)) {
         var inspectedOwner=inspectOwnerForProduct(product.getId(),code,null,task.getApplicableOrgCode(),task.getBusinessUnitType(),unit);

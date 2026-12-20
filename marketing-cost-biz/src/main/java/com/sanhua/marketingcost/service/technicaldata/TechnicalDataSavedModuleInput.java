@@ -48,10 +48,13 @@ final class TechnicalDataSavedModuleInput {
     var source = saved.source();
     if (!Objects.equals(input.getReferenceParentNodeId(), source == null ? null : source.parentNodeId())
         || !Objects.equals(input.getReferenceFingerprint(), source == null ? null : source.fingerprint())) return false;
-    return rows(input.getItems(), repository.findPackageItems(version.getId()), (row, old) -> {
+    var lines = repository.findPackageItems(version.getId());
+    var uploadedPrice = TechnicalPackageFixedPrices.uploadedPrices(lines, () -> codec.prices(version));
+    return rows(input.getItems(), lines, (row, old) -> {
       var evidence = codec.packageEvidence(old);
       return evidence != null && row.getUnknownFields().isEmpty() && number(row.getQuantity(), old.getQuantity())
           && number(row.getConfirmedUnitPrice(), evidence.confirmedUnitPrice())
+          && number(row.getUploadedUnitPrice(), uploadedPrice.apply(old))
           && text(row.getRemark(), old.getRemark()) && Objects.equals(row.getSourceNodeId(), evidence.sourceNodeId())
           && Objects.equals(row.getSourceParentNodeId(), evidence.parentNodeId())
           && Objects.equals(row.getSourceFingerprint(), evidence.sourceFingerprint())

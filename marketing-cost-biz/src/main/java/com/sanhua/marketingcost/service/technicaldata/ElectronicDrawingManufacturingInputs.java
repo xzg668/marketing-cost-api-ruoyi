@@ -25,10 +25,12 @@ public class ElectronicDrawingManufacturingInputs {
   private final QuoteBomSupplementDetailMapper details;
   private final MakePartScrapMappingService scraps;
   private final MakePartNoScrapConfirmationService noScrap;
+  private final TechnicalNetWeights netWeights;
 
   public ElectronicDrawingManufacturingInputs(ElectronicDrawingWorkflowContextPort contexts,
       ElectronicDrawingSourceNodeRepository sourceNodes, QuoteBomSupplementDetailMapper details,
-      MakePartScrapMappingService scraps, MakePartNoScrapConfirmationService noScrap) {
+      MakePartScrapMappingService scraps, MakePartNoScrapConfirmationService noScrap, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.contexts = contexts; this.sourceNodes = sourceNodes; this.details = details;
     this.scraps = scraps; this.noScrap = noScrap;
   }
@@ -49,6 +51,9 @@ public class ElectronicDrawingManufacturingInputs {
     var rows = details.selectList(Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
         .eq(QuoteBomSupplementDetail::getSupplementVersionId, context.sourceVersionId()));
     var result = new LinkedHashMap<String, TechnicalManufacturingInputs.Input>();
+    var published = netWeights.findAll(context.businessUnitType(), context.priceOrgCode(),
+        rows.stream().filter(r -> "制造件".equals(r.getShapeAttr()) && "E_DRAWING".equals(r.getNodeSourceType()))
+            .map(QuoteBomSupplementDetail::getMaterialCode).toList());
     for (var parent : rows) {
       if (!"制造件".equals(parent.getShapeAttr()) || !"E_DRAWING".equals(parent.getNodeSourceType())) continue;
       var original = source.get(parent.getSourceElectronicNodeId());
@@ -59,7 +64,9 @@ public class ElectronicDrawingManufacturingInputs {
           || !"E_DRAWING".equals(children.getFirst().getNodeSourceType())) continue;
       var raw = children.getFirst();
       if (raw.getUnit() == null || !WEIGHT_UNITS.contains(raw.getUnit())) continue;
-      BigDecimal netG = TechnicalDataManufacturingUnits.sourceWeightG(original.getReferenceWeight(), original.getReferenceWeightUnit());
+      var change = published.get(parent.getMaterialCode());
+      BigDecimal netG = change != null ? change.afterG()
+          : TechnicalDataManufacturingUnits.sourceWeightG(original.getReferenceWeight(), original.getReferenceWeightUnit());
       BigDecimal grossG = switch (raw.getUnit()) {
         case "kg", "KG", "千克", "公斤" -> raw.getQtyPerParent().movePointRight(3);
         default -> raw.getQtyPerParent();
@@ -77,7 +84,8 @@ public class ElectronicDrawingManufacturingInputs {
           raw.getMaterialName(), raw.getMaterialSpec(), state, mapping);
       var material = new RawMaterial("DRAWING_RAW:" + original.getId(), original.getId().toString(),
           context.sourceVersionId(), parent.getMaterialCode(), raw.getMaterialCode(), raw.getDrawingNo(),
-          netG.movePointLeft(3), raw.getQtyPerParent(), raw.getUnit(), null, grossG.movePointLeft(3), null, evidence);
+          netG.movePointLeft(3), raw.getQtyPerParent(), raw.getUnit(), null, grossG.movePointLeft(3), null,
+          evidence.withNetWeightChange(change));
       result.put(parent.getPath(), new TechnicalManufacturingInputs.Input(technicalVersionId, parent.getPath(), material));
     }
     return Map.copyOf(result);

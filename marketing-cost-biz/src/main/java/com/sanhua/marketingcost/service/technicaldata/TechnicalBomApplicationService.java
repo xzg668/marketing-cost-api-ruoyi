@@ -27,6 +27,7 @@ public class TechnicalBomApplicationService {
   private final TechnicalBomValidation validation;
   private final TechnicalBomWorkbook workbooks;
   private final TechnicalBomManufacturing manufacturing;
+  private final TechnicalNetWeights netWeights;
   private final TechnicalBomUploadResolver uploads;
   private final TechnicalDataAttachmentLifecycle files;
   private final OaMessageCodec json;
@@ -35,7 +36,8 @@ public class TechnicalBomApplicationService {
       TechnicalDataSourceSnapshotFactory snapshots, TechnicalBomContextQuery contexts, TechnicalBomAbsenceQuery absence,
       TechnicalBomReferenceQuery references, TechnicalBomValidation validation, TechnicalBomWorkbook workbooks,
       TechnicalDataAttachmentLifecycle files, OaMessageCodec json, TechnicalBomModuleCoverage coverage,
-      TechnicalBomUploadResolver uploads, TechnicalBomManufacturing manufacturing) {
+      TechnicalBomUploadResolver uploads, TechnicalBomManufacturing manufacturing, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.manufacturing = manufacturing;
     this.uploads = uploads;
     this.coverage = coverage;
@@ -44,7 +46,9 @@ public class TechnicalBomApplicationService {
     this.validation=validation; this.workbooks=workbooks; this.files=files; this.json=json;
   }
   public record Response(Long productId, Integer rowVersion, Long versionId, boolean editable, boolean historical,
-      TechnicalBomRows.Product target, TechnicalBomAbsenceQuery.Result source, TechnicalBomContent bom) {}
+      TechnicalBomRows.Product target, TechnicalBomAbsenceQuery.Result source, TechnicalBomContent bom,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+      Map<String, BigDecimal> adoptedNetWeightsG) {}
   public record Preview(TechnicalBomRows.Product product, List<TechnicalBomRows.Row> rows,
       TechnicalBomContent.Reference reference, TechnicalBomContent.Upload upload, List<TechnicalBomRows.Issue> issues) {}
 
@@ -60,7 +64,10 @@ public class TechnicalBomApplicationService {
     var source=historical?new TechnicalBomAbsenceQuery.Result(saved==null?"GALLERY":"TECHNICAL", null, "显示本次提交保存的BOM资料")
         :absence.read(target.context());
     return new Response(productId,scope.product().getRowVersion(),selected,!historical&&editable(scope,actor)&&source.allowsEntry(),
-        historical,target.product(),source,saved);
+        historical,target.product(),source,saved, historical || saved == null ? Map.of()
+            : netWeights.adoptedGrams(scope.task(), saved.nodes().stream()
+                .filter(n -> "制造件".equals(n.input().attribute()))
+                .map(TechnicalBomContent.Node::resolvedMaterialCode).toList()));
   }
   @Transactional(readOnly=true)
   public List<TechnicalBomReferenceQuery.Candidate> search(Long productId,String keyword,TechnicalDataActor actor) {
@@ -87,7 +94,7 @@ public class TechnicalBomApplicationService {
   @Transactional(readOnly=true)
   public Response sourceForQuote(Long itemId, String accountingMonth, TechnicalDataActor actor) {
     var target = contexts.readPreview(itemId, accountingMonth, actor);
-    return new Response(null, null, null, false, false, target.product(), absence.read(target.context()), null);
+    return new Response(null, null, null, false, false, target.product(), absence.read(target.context()), null, Map.of());
   }
   @Transactional(readOnly=true)
   public List<TechnicalBomReferenceQuery.Candidate> searchForQuote(Long itemId, String accountingMonth, String keyword, TechnicalDataActor actor) {
@@ -175,7 +182,7 @@ public class TechnicalBomApplicationService {
     var draft=draft(scope.product(),actor,now);
     if(content.drawingBom(draft)!=null) throw invalid("当前草稿已有图库明细，不能用完整技术BOM覆盖图库来源");
     var previous = content.technicalBom(draft);
-    bom = manufacturing.attach(scope.task(), scope.product(), draft.getId(), target.context(), bom, previous, request.getMaterials());
+    bom = manufacturing.attach(scope.task(), scope.product(), draft.getId(), target.context(), bom, previous, request.getMaterials(), actor);
     if (previous != null && content.sameSourceEvidence(previous.inputBasis(), bom.inputBasis())) bom = previous;
     draft.setTechnicalBomJson(content.technicalBomJson(bom)); draft.setUpdatedBy(actor.userId());
     if(repository.updateDraftVersion(draft,draft.getRowVersion(),now)!=1) throw conflict("BOM草稿已变化，请刷新后保存");
@@ -308,7 +315,7 @@ public class TechnicalBomApplicationService {
         request.setSelections(bom.selections());
       }
       var current=prepare(product.getId(),target,missing,request,reference);
-      current = manufacturing.attach(task, product, version.getId(), target.context(), current, bom, null);
+      current = manufacturing.attach(task, product, version.getId(), target.context(), current, bom, null, null);
       if (!current.ready()) return current.pendingMessages();
       var savedNodes = reference == null ? bom.nodes() : referenceBusinessNodes(bom.nodes());
       var currentNodes = reference == null ? current.nodes() : referenceBusinessNodes(current.nodes());

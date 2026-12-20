@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.QuoteCostingWorkspaceService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange;
 import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.*;
@@ -21,13 +23,14 @@ class MonthlyQuotationInputRevisionTest {
   final MonthlyMaterialPrices prices = mock(MonthlyMaterialPrices.class);
   final MonthlyPriceDocumentCodec codec = new MonthlyPriceDocumentCodec(new ObjectMapper());
   final PriceLinkedItemMapper linkedItems = mock(PriceLinkedItemMapper.class);
+  final TechnicalNetWeights weights = mock(TechnicalNetWeights.class);
   final MonthlyQuotationInputRevision service = new MonthlyQuotationInputRevision(prepared, nodes,
       workspaces, prices, codec, mock(com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper.class),
       mock(com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis.class),
       mock(com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService.class),
       mock(BomCostingRowMapper.class),
       mock(MonthlyQuotationPrices.class, withSettings().mockMaker(org.mockito.MockMakers.INLINE)), linkedItems,
-      mock(com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper.class));
+      mock(com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper.class), weights);
   final OaForm form = new OaForm();
   final OaFormItem item = new OaFormItem();
   final MonthlyPriceRequest request = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.of(2026, 10),
@@ -55,6 +58,22 @@ class MonthlyQuotationInputRevisionTest {
     when(prepared.selectList(any())).thenAnswer(ignored -> List.of(row));
     when(prices.readByIds(eq("COMMERCIAL"), any())).thenReturn(Map.of(17L, selection));
     when(prices.lookup(any())).thenReturn(new MonthlyMaterialPrices.Lookup(Map.of(request, selection), Set.of()));
+  }
+
+  @Test void publishedWeightOfThisManufacturedPartInvalidatesOnlyThePreviousCalculation() {
+    parent.setEffectiveMaterialShape("MANUFACTURE");
+    child.setEffectiveMaterialShape("PURCHASE");
+    var prior = service.read(form, item, "2026-10");
+    var change = new NetWeightChange(BigDecimal.TEN, new BigDecimal("9.25"), 7L, "技术员",
+        java.time.LocalDateTime.of(2026, 9, 30, 12, 30));
+    when(weights.findAll(eq("COMMERCIAL"), eq("210"), eq(Set.of("P")))).thenReturn(Map.of("P", change));
+    var corrected = service.read(form, item, "2026-10");
+    assertThat(corrected).isNotEqualTo(prior);
+    assertThat(service.read(form, item, "2026-10")).isEqualTo(corrected);
+    parent.setEffectiveMaterialShape("PURCHASE");
+    clearInvocations(weights);
+    service.read(form, item, "2026-10");
+    verifyNoInteractions(weights);
   }
 
   @Test void onlyTheSelectedBlankConsumptionObservesNetWeightEdits() {

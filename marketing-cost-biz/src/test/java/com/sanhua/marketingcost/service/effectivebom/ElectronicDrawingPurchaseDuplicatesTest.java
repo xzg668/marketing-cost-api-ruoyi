@@ -257,6 +257,40 @@ class ElectronicDrawingPurchaseDuplicatesTest {
     assertThat(result.nodes()).filteredOn(n -> n.materialCode().equals("301110013")).hasSize(2);
   }
 
+  @Test void matchingAnIntermediateDrawingAlsoAccountsForItsOwnManufacturedPartOnce() {
+    var rows = nestedValve();
+    var result = review(rows);
+    assertThat(result.exclusions()).extracting(EffectiveBomExclusion::excludedRootSourcePath)
+        .containsExactlyInAnyOrder("/P/ED:valve/", "/P/ED:blank/");
+    assertThat(result.nodes()).filteredOn(n -> n.materialCode().equals("blank"))
+        .singleElement().extracting(EffectiveBomNodeDraft::sourceNodePath)
+        .isEqualTo("/P/ED:assembly/U9SRC:valve/U9SRC:blank/");
+    rows.add(row(11,"blank","P",1,"/P/ED:extra/","1","制造件","E_DRAWING"));
+    rows.add(row(12,"301110013","blank",2,"/P/ED:extra/U9SRC:copper/","0.1138","采购件","U9_EXPANDED"));
+    assertThat(review(rows).nodes()).filteredOn(n -> n.materialCode().equals("blank")).hasSize(2);
+  }
+
+  @Test void aDifferentInputOrNoMatchingIntermediateBranchKeepsTheDirectPart() {
+    var rows = nestedValve();
+    rows.removeIf(row -> List.of(5L,6L,8L).contains(row.getId()));
+    assertThat(review(rows).exclusions()).isEmpty();
+    var changed = nestedValve();
+    changed.getLast().setQtyPerParent(new java.math.BigDecimal("0.114"));
+    assertThat(review(changed).nodes()).filteredOn(n -> n.materialCode().equals("blank")).hasSize(2);
+  }
+
+  private static List<BomRawHierarchy> nestedValve() {
+    var rows = valveAssembly("0.1138");
+    rows.removeIf(row -> row.getId() == 4 || row.getId() == 6);
+    rows.add(row(4,"blank","202050027",3,"/P/ED:assembly/U9SRC:valve/U9SRC:blank/","1","制造件","U9_EXPANDED"));
+    rows.add(row(7,"301110013","blank",4,"/P/ED:assembly/U9SRC:valve/U9SRC:blank/U9SRC:copper/","0.1138","采购件","U9_EXPANDED"));
+    rows.add(row(6,"blank","202050027",2,"/P/ED:valve/U9SRC:blank/","1","制造件","U9_EXPANDED"));
+    rows.add(row(8,"301110013","blank",3,"/P/ED:valve/U9SRC:blank/U9SRC:copper/","0.1138","采购件","U9_EXPANDED"));
+    rows.add(row(9,"blank","P",1,"/P/ED:blank/","1","制造件","E_DRAWING"));
+    rows.add(row(10,"301110013","blank",2,"/P/ED:blank/U9SRC:copper/","0.1138","采购件","U9_EXPANDED"));
+    return rows;
+  }
+
   private static List<BomRawHierarchy> valveAssembly(String directCopperQty) {
     return new ArrayList<>(List.of(
         row(1,"P","P",0,"/P/","1","制造件","E_DRAWING"),

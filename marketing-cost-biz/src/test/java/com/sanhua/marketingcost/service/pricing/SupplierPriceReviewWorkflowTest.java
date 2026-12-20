@@ -114,7 +114,7 @@ class SupplierPriceReviewWorkflowTest {
 
   @Test void multipleChoicesReturnSavedIdsBeforeAnyRepricingAndValidateCandidatesOnce() {
     var other = otherReview();
-    when(prices.checkSupplierReviewCandidates(eq("OA-1"),eq(1L),any())).thenReturn(List.of(review,other));
+    when(prices.checkSupplierReviewCandidates(eq("OA-1"),eq(1L),any())).thenReturn(response(review,other));
     var sequence = new java.util.concurrent.atomic.AtomicLong(10L);
     when(decisions.insert(any(SupplierPriceDecision.class))).thenAnswer(call -> {
       SupplierPriceDecision decision = call.getArgument(0);
@@ -130,7 +130,7 @@ class SupplierPriceReviewWorkflowTest {
   }
 
   @Test void oneChangedFingerprintAbortsTheEntireBatchBeforeSaving() {
-    when(prices.checkSupplierReviewCandidates(eq("OA-1"),eq(1L),any())).thenReturn(List.of(review,otherReview()));
+    when(prices.checkSupplierReviewCandidates(eq("OA-1"),eq(1L),any())).thenReturn(response(review,otherReview()));
     assertThatThrownBy(() -> workflow.saveReviews("OA-1",1L,List.of(request(false,"fingerprint"),
         new SupplierPriceReviewWorkflow.Confirmation(month,"another","expired",false,date)),"alice"))
         .hasMessageContaining("已变化");

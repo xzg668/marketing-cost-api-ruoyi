@@ -209,13 +209,26 @@ class MonthlyPriceSourcesTest {
       assertThat(selected.applicability().fragments()).allSatisfy(fragment->assertThat(fragment.organizations()).containsExactly("220"));
     }
   }
-  @Test void currentOrganizationIsExhaustedBeforeAnotherOrganizationsEarlierSource() {
+  @Test void commercialLinkedFormulaPrecedesPlateFixedPrice() {
     var request=inOrganization(request("local-fixed"),"220");
     when(fixed.read(any(),anySet())).thenAnswer(call->inOrganization(call.getArgument(1),"220","PURCHASE_FIXED"));
     when(originalLinked.read(any(),anySet())).thenAnswer(call->inOrganization(call.getArgument(1),"210","LINKED"));
     var result=read(Set.of(request));
-    assertThat(result.values().get(request).selection().fact().evidence().json()).contains("PURCHASE_FIXED");
-    verify(originalLinked).read(context,Set.of(request));
+    assertThat(result.values().get(request).selection().fact().evidence().json()).contains("LINKED", "\"orgCode\":\"210\"");
+  }
+  @Test void commercialRequestTriesPlateFormulaBeforeLocalRangeAndKeepsFirstMatchingRange() {
+    var request=inOrganization(request("reverse"),"210");
+    when(originalLinked.read(any(),anySet())).thenAnswer(call->inOrganization(call.getArgument(1),"220","LINKED"));
+    when(quantities.read(any(),anySet())).thenAnswer(call->inOrganization(call.getArgument(1),"210","RANGE_QTY"));
+    assertThat(read(Set.of(request)).values().get(request).selection().fact().evidence().json()).contains("LINKED","220");
+    verifyNoInteractions(quantities,fixed);
+    when(originalLinked.read(any(),anySet())).thenAnswer(call->missing(call.getArgument(1)));
+    assertThat(read(Set.of(request)).values().get(request).selection().fact().evidence().json()).contains("RANGE_QTY","210");
+    verify(quantities,only()).read(context,Set.of(request));
+    when(quantities.read(any(),anySet())).thenAnswer(call->inOrganization(call.getArgument(1),"220","RANGE_QTY"));
+    when(fixed.read(any(),anySet())).thenAnswer(call->inOrganization(call.getArgument(1),"210","PURCHASE_FIXED"));
+    assertThat(read(Set.of(request)).values().get(request).selection().fact().evidence().json()).contains("RANGE_QTY","220");
+    verifyNoInteractions(fixed);
   }
   @Test void fallbackIsSymmetricAndRetainsTheOriginalFinanceDesignation() {
     manual=true;order=List.of(MaterialPriceSourceType.FIXED,MaterialPriceSourceType.LINKED,MaterialPriceSourceType.RANGE,MaterialPriceSourceType.SETTLE_FIXED,MaterialPriceSourceType.SETTLE_LINKED);
@@ -292,7 +305,7 @@ class MonthlyPriceSourcesTest {
   }
   @Test void aLaterSuccessfulSourceStillWinsAfterAnEarlierMissingSupplierPrice() {
     var request=request("later-success");
-    when(linked.read(any(),anySet(),any())).thenReturn(new Candidates(Map.of(),Map.of(request,
+    when(linked.read(any(),eq(Set.of(request)),any())).thenReturn(new Candidates(Map.of(),Map.of(request,
         new Problem(Failure.MISSING,"联动价有记录，但当前主供方没有适用价格"))));
     when(fixed.read(any(),anySet())).thenReturn(found(request,"PURCHASE_FIXED"));
     var result=read(Set.of(request));assertThat(result.values()).containsKey(request);assertThat(result.problems()).isEmpty();
@@ -403,7 +416,11 @@ class MonthlyPriceSourcesTest {
     order=List.of(MaterialPriceSourceType.FIXED,MaterialPriceSourceType.LINKED,MaterialPriceSourceType.RANGE,MaterialPriceSourceType.SETTLE_FIXED,MaterialPriceSourceType.SETTLE_LINKED);
     var requests=new LinkedHashSet<MonthlyPriceRequest>();for(int i=0;i<1000;i++)requests.add(request("M"+i));
     when(fixed.read(any(),anySet())).thenAnswer(call->{Set<MonthlyPriceRequest> batch=call.getArgument(1);var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();batch.forEach(request->values.put(request,candidate("PURCHASE_FIXED")));return new Candidates(values,Map.of());});
-    assertThat(read(requests).values()).hasSize(1000);verify(priorities,times(4)).readBatch(any(),argThat(names->names.size()<=256),eq(false));verifyNoInteractions(supplemental,linked);
+    assertThat(read(requests).values()).hasSize(1000);
+    verify(priorities,times(4)).readBatch(any(),argThat(names->names.size()<=256),eq(false));
+    verify(linked,times(2)).read(eq(context),argThat(batch->batch.size()==1000),any());
+    verify(quantities,times(2)).read(eq(context),argThat(batch->batch.size()==1000));
+    verifyNoInteractions(supplemental);
   }
   @Test void scrapDependencyReadsOnlyScrapAndDoesNotUseTheOrdinaryFallback() {
     var request=request("scrap");when(scrap.read(any(),anySet())).thenReturn(found(request,"SCRAP_PRICE"));
@@ -422,8 +439,8 @@ class MonthlyPriceSourcesTest {
     assertThat(read(Set.of(request)).values()).containsKey(request);
     var calls=inOrder(linked,settlement,quantities,fixed,ods);
     calls.verify(linked).read(eq(context),eq(Set.of(request)),any());
-    calls.verify(settlement).read(context,Map.of(request,com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceType.SETTLE_LINKED));
     calls.verify(quantities).read(context,Set.of(request));
+    calls.verify(settlement).read(context,Map.of(request,com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceType.SETTLE_LINKED));
     calls.verify(settlement).read(context,Map.of(request,com.sanhua.marketingcost.service.pricing.settlement.SettlementPriceType.SETTLE_FIXED));
     calls.verify(fixed).read(context,Set.of(request));calls.verify(ods).tiers(context,Set.of(request));
     verify(ods,never()).orders(any(),anySet());verifyNoInteractions(supplemental);

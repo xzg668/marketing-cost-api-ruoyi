@@ -1175,6 +1175,7 @@ public class QuoteCuMaterialDiffServiceImpl implements QuoteCuMaterialDiffServic
     trace.put("qtyPerParent", oa.getQtyPerParent());
     trace.put("grossWeightG", oa.getGrossWeightG());
     trace.put("netWeightG", oa.getNetWeightG());
+    if (oa.getOriginalNetWeightG() != null) trace.put("originalNetWeightG", oa.getOriginalNetWeightG());
     trace.put("oaRawUnitPrice", oa.getRawUnitPrice());
     trace.put("financeRawUnitPrice", finance.getRawUnitPrice());
     trace.put("oaScrapUnitPrice", oa.getScrapUnitPrice());

@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.pricing.household;
 
+import com.sanhua.marketingcost.service.pricing.InquiryMaterial;
 import com.sanhua.marketingcost.service.pricing.PriceModelSearch;
 
 import static com.sanhua.marketingcost.service.pricing.household.HouseholdInquiryModels.*;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.*;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Source maintenance only. No monthly adoption or costing dependency enters this module. */
+/** Publish the source and any replacement monthly prices in the same transaction. */
 @Service
 public class HouseholdInquiryService {
   @org.springframework.beans.factory.annotation.Autowired(required=false)
@@ -35,22 +36,27 @@ public class HouseholdInquiryService {
   private final MonthlyPriceDocumentCodec codec;
   private final ObjectMapper json;
   private final TransactionTemplate transaction;
+  private final TransactionTemplate publication;
+  private final HouseholdReimportPrices reimportPrices;
   private final Clock clock;
 
   @Autowired
   public HouseholdInquiryService(HouseholdInquiryQueryMapper queries,HouseholdInquiryStorage storage,
       HouseholdInquiryWorkbookParser parser,HouseholdInquiryFiles files,MonthlyPriceDocumentCodec codec,
-      PlatformTransactionManager manager,ObjectMapper mapper) {
-    this(queries,storage,parser,files,codec,manager,mapper,Clock.systemUTC());
+      PlatformTransactionManager manager,ObjectMapper mapper,HouseholdReimportPrices reimportPrices) {
+    this(queries,storage,parser,files,codec,manager,mapper,Clock.systemUTC(),reimportPrices);
   }
   HouseholdInquiryService(HouseholdInquiryQueryMapper queries,HouseholdInquiryStorage storage,
       HouseholdInquiryWorkbookParser parser,HouseholdInquiryFiles files,MonthlyPriceDocumentCodec codec,
-      PlatformTransactionManager manager,ObjectMapper mapper,Clock clock) {
+      PlatformTransactionManager manager,ObjectMapper mapper,Clock clock,HouseholdReimportPrices reimportPrices) {
+    this.reimportPrices=reimportPrices;
     this.queries=queries;this.storage=storage;this.parser=parser;this.files=files;this.codec=codec;this.clock=clock;
     json=mapper.copy().registerModule(new JavaTimeModule()).disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
         .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).configure(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY,true).enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
         .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     transaction=new TransactionTemplate(manager);transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);transaction.setTimeout(8);
+    publication=new TransactionTemplate(manager, transaction);
+    publication.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
   }
 
   public Preview preview(String unit,String actor,byte[] bytes,String fileName,String sourceMonth) {
@@ -83,7 +89,7 @@ public class HouseholdInquiryService {
           previous==null||!pricing.equals(previous.getPricingFingerprint()),pricing,record));
     }
     var warnings=new ArrayList<String>();
-    warnings.add("料号为空或与型号/规格相同时，按型号/规格匹配。其余按料号匹配。按所选月份取最近有效询价；未重新导入的月份沿用原询价，铜锌差异使用核算月份商用基价。");
+    warnings.add("料号与型号/规格相同时按型号/规格匹配，其余按料号匹配。按所选月份取最近有效询价；未重新导入的月份沿用原询价，铜锌差异使用核算月份商用基价。");
     var content=new PreviewContent(workbook,sourceMonth,"OPERATOR_INPUT",context,rows,warnings);
     var batch=new HouseholdInquiryBatchRow();batch.setBusinessUnitType(unit);batch.setPreviewId(UUID.randomUUID().toString());
     batch.setPublishRequestId(UUID.randomUUID().toString());batch.setPreviewFingerprint(previewFingerprint(unit,actor,content));
@@ -110,14 +116,20 @@ public class HouseholdInquiryService {
       return recoverAfterExpiry(unit,actor,request);
     }
     files.read(unit,observed.getFileSha256());
+    return publishChecked(unit, actor, request, true);
+  }
+
+  private PublishResult publishChecked(String unit, String actor, PublishRequest request, boolean retryConflict) {
     try {
-      return transaction.execute(status->{
+      return publication.execute(status->{
         var batch=queries.lockBatch(unit,request.previewId());verify(batch,actor,request);
         if("PUBLISHED".equals(batch.getStatus())) return result(batch);
         ensurePending(batch);
         var content=codec.decode(batch.getPreviewJson(),PreviewContent.class);
         if(!previewFingerprint(unit,actor,content).equals(batch.getPreviewFingerprint())) throw new IllegalStateException("保存的预览内容与指纹不符");
         if(!content.workbook().errors().isEmpty()||content.rows().isEmpty()) throw fail("PREVIEW_HAS_ERRORS",400,"询价存在错误，整批不能发布");
+        if (content.rows().stream().anyMatch(row -> row.source().missingMaterialInput()))
+          throw fail("PREVIEW_HAS_ERRORS", 400, InquiryMaterial.REQUIRED + "，请修正文件后重新预览");
         var current=lockCurrent(unit,content.rows());
         for(var row:content.rows()) {
           var existing=current.get(row.source().matchKey());Long id=existing==null?null:existing.getId();
@@ -126,12 +138,15 @@ public class HouseholdInquiryService {
         }
         var saved=publishRows(unit,batch,content,current);
         storage.completePublication(unit,batch.getId(),write(saved));
+        reimportPrices.apply(unit,actor,content.sourceMonth(),saved);
         if(pendingState!=null) pendingState.changed(new com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingState.Change(java.util.Set.of("PRICE"),unit,java.util.Set.of(),java.util.Set.of()));
         return saved;
       });
     } catch(DuplicateKeyException conflict) { throw fail("STALE_PREVIEW",409,"目标来源已被并发发布，请重新预览");
     } catch(ConcurrencyFailureException conflict) {
       var recovered=recoverOrUncertain(unit,actor,request,conflict);if(recovered!=null)return recovered;
+      // 首次同时插入同一料号时，间隙锁可能令一方回滚。用原请求再核一次预览和当前版本。
+      if (retryConflict) return publishChecked(unit, actor, request, false);
       throw caused(fail("PUBLICATION_CONFLICT",409,"发布发生并发冲突，请沿用原请求重试"),conflict);
     } catch(TransactionException|DataAccessResourceFailureException uncertain) {
       var recovered=recoverOrUncertain(unit,actor,request,uncertain);if(recovered!=null)return recovered;

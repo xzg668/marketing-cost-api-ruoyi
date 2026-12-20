@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.impl.TechnicalPriceSourceResolverImpl;
+import com.sanhua.marketingcost.service.pricing.monthly.VoidedSourceMonthlyPrices;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
@@ -30,12 +31,14 @@ public class TechnicalDataPricePublication {
   private final TechnicalDataPriceOwnership ownership;
   private final TechnicalPriceSourceResolverImpl calculator;
   private final QuoteTechnicalDataRepository repository;
+  private final VoidedSourceMonthlyPrices monthlyPrices;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private TechnicalDataPendingState pendingState;
   public TechnicalDataPricePublication(PriceFixedItemMapper fixed, PriceLinkedItemMapper linked, TechnicalDataVersionContentCodec codec,
-      TechnicalDataPriceOwnership ownership, TechnicalPriceSourceResolverImpl calculator, QuoteTechnicalDataRepository repository, PriceVariableBindingMapper bindings) {
+      TechnicalDataPriceOwnership ownership, TechnicalPriceSourceResolverImpl calculator, QuoteTechnicalDataRepository repository,
+      PriceVariableBindingMapper bindings, VoidedSourceMonthlyPrices monthlyPrices) {
     this.fixed=fixed; this.linked=linked; this.codec=codec; this.ownership=ownership; this.calculator=calculator;
-    this.repository=repository; this.bindings=bindings;
+    this.repository=repository; this.bindings=bindings; this.monthlyPrices=monthlyPrices;
   }
 
   @Transactional(propagation=Propagation.MANDATORY)
@@ -82,6 +85,7 @@ public class TechnicalDataPricePublication {
     if(content==null || content.items()==null) return false;
     String bu=task.getBusinessUnitType();
     boolean changed=false;
+    var confirmedFixed = new ArrayList<PriceItem>();
     for(var row:content.items().stream().sorted(Comparator.comparing(r -> r.claimKey(bu))).toList()) {
       var owner=ownership.personal(productId,row,bu);
       if(owner==null || !ownership.confirmed(owner)) continue;
@@ -90,8 +94,11 @@ public class TechnicalDataPricePublication {
       long winner=ownership.accept(owner,row,bu);
       String table=fixedPrice?"lp_price_fixed_item":"lp_price_linked_item";
       if (winner==module.getId()) {
-        changed |= jdbc.update("UPDATE "+table+" SET technical_publication_status='AVAILABLE',technical_publication_message='资料已确认生效，可按适用范围复用' WHERE technical_version_id=? AND technical_item_key=? AND technical_publication_status='QUOTE_ONLY'",
-            version.getId(),row.itemKey())>0;
+        if (jdbc.update("UPDATE "+table+" SET technical_publication_status='AVAILABLE',technical_publication_message='资料已确认生效，可按适用范围复用' WHERE technical_version_id=? AND technical_item_key=? AND technical_publication_status='QUOTE_ONLY'",
+            version.getId(),row.itemKey())>0) {
+          changed=true;
+          if (fixedPrice) confirmedFixed.add(row);
+        }
         continue;
       }
       var source=ownership.lockedSource(row.claimKey(bu),row.organizationCode(),bu,row.unit(),row.currency());
@@ -104,6 +111,11 @@ public class TechnicalDataPricePublication {
       detail+="（来源任务 "+source.taskId()+(old.unitPrice()==null?"，联动公式":"，"+old.unitPrice().stripTrailingZeros().toPlainString()+" 元/"+old.unit())+"）";
       changed |= jdbc.update("UPDATE "+table+" SET technical_publication_status=?,technical_publication_message=? WHERE technical_version_id=? AND technical_item_key=? AND technical_publication_status IN ('QUOTE_ONLY','AVAILABLE')",
           status,detail,version.getId(),row.itemKey())>0;
+    }
+    if (!confirmedFixed.isEmpty()) {
+      var packageKeys = TechnicalPackageFixedPrices.packageKeys(confirmedFixed,
+          repository.findPackageItems(product.getEffectiveVersionId()));
+      monthlyPrices.revisedPackagePrices(bu, task.getAccountingMonth(), productId, version.getId(), packageKeys);
     }
     return changed;
   }

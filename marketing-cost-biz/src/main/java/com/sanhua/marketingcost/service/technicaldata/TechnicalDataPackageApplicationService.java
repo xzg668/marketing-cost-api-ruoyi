@@ -47,6 +47,7 @@ public class TechnicalDataPackageApplicationService {
     if (version != null && !Objects.equals(version.getProductId(), productId)) throw forbidden("不能读取其他产品包装版本");
     var packaging = codec.packaging(version);
     var rows = version == null ? List.<QuoteTechPackageItem>of() : repository.findPackageItems(version.getId());
+    var uploadedPrice = TechnicalPackageFixedPrices.uploadedPrices(rows, () -> codec.prices(version));
     boolean historical = versionId != null || version != null && !"DRAFT".equals(version.getVersionStatus());
     boolean currentFormat = packaging != null && packaging.entryMode() != null;
     var issues = !historical && Objects.equals(scope.module().getRequiredFlag(), 1)
@@ -56,7 +57,8 @@ public class TechnicalDataPackageApplicationService {
       BigDecimal perProduct = currentFormat && TechnicalDataPackageRules.canCalculate(packaging, row)
           ? TechnicalDataPackageRules.perProduct(packaging, row) : null;
       return new TechnicalDataPackageResponse.Item(row.getId(), row.getLineNo(), row.getComponentMaterialNo(), row.getComponentName(),
-          evidence == null ? null : evidence.model(), row.getComponentSpec(), row.getQuantity(), row.getOriginalUnit(), row.getRemark(), evidence, perProduct);
+          evidence == null ? null : evidence.model(), row.getComponentSpec(), row.getQuantity(), row.getOriginalUnit(), row.getRemark(),
+          evidence, perProduct, uploadedPrice.apply(row));
     }).toList();
     return new TechnicalDataPackageResponse(scope.task().getId(), productId, scope.product().getMaterialNo(),
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
@@ -114,6 +116,7 @@ public class TechnicalDataPackageApplicationService {
     if (issues.stream().anyMatch(message -> message.startsWith("第 "))) throw invalid(String.join("；", issues));
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
+    revisePackagePrices(scope, draft, items, actor, adjustment);
     repository.deleteAllPackageItemsIfDraft(draft.getId());
     if (!items.isEmpty() && repository.insertPackageItemsIfDraft(draft.getId(), items) != items.size()) throw conflict("包装草稿保存失败");
     draft.setPackagingJson(codec.packagingJson(packaging));
@@ -139,6 +142,25 @@ public class TechnicalDataPackageApplicationService {
     if (repository.updateProductPointers(scope.product(), request.getExpectedVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后保存");
     repository.markTaskInProgress(scope.task().getId(), actor.userId(), now);
     return get(productId, null, actor);
+  }
+
+  private void revisePackagePrices(Scope scope, QuoteTechDataVersion draft, List<QuoteTechPackageItem> items,
+      TechnicalDataActor actor, boolean financeAdjustment) {
+    if (scope.product().getLatestSubmittedVersionId() == null
+        || items.stream().noneMatch(row -> TechnicalDataPackageRules.uploadedUnitPrice(row) != null)) return;
+    // 财务只能调整原包装行，仍由同一办理人提交。不得改写另一办理人、其他版本或共享来源。
+    boolean sameDraft = tasks.findModules(scope.product().getId()).stream().anyMatch(module ->
+        TechnicalDataPriceRequirements.revisingPrices(scope.product(), module)
+            && Integer.valueOf(1).equals(module.getRequiredFlag()) && !Integer.valueOf(0).equals(module.getOaEditAllowed())
+            && Objects.equals(module.getCurrentVersionId(), draft.getId())
+            && Objects.equals(module.getAssigneeUserId(), scope.module().getAssigneeUserId())
+            && (financeAdjustment || actor.canEditModule(scope.task(), module)));
+    if (!sameDraft) return;
+    var prices = codec.prices(draft);
+    if (prices == null) return;
+    var owned = priceRequirements.ownedRevisions(scope.task(), scope.product());
+    var revised = TechnicalPackageFixedPrices.apply(prices, owned.keySet(), items);
+    if (!prices.equals(revised)) draft.setPriceItemsJson(codec.pricesJson(revised));
   }
 
   private TechnicalDataPackageReferenceBinding referenceBinding(Scope scope, TechnicalDataPackageSaveRequest request) {
@@ -220,12 +242,21 @@ public class TechnicalDataPackageApplicationService {
       item.setOriginalUnit(text(input.getUnit(), 32, "新增子件单位", true));
       evidence = new PackageItemEvidence(TechnicalDataPackageRules.MODEL_CODE, model, null, null, null, null, null, null, null, null);
     }
-    if (input.getConfirmedUnitPrice() != null) {
+    var uploaded = input.getUploadedUnitPrice();
+    var confirmed = input.getConfirmedUnitPrice();
+    if (uploaded != null && confirmed != null) throw invalid("同一包装子件不能同时填写上传单价和缺价补录价");
+    if (uploaded != null || confirmed != null) {
       if (!upload || input.getSourceNodeId() != null) throw invalid("仅上传包装表可调整单价");
-      var price = input.getConfirmedUnitPrice().stripTrailingZeros();
+      var price = (uploaded != null ? uploaded : confirmed).stripTrailingZeros();
       if (price.signum() <= 0 || price.scale() > 8 || price.precision() - price.scale() > 12)
         throw invalid("包装子件单价须大于 0，最多 12 位整数和 8 位小数");
-      evidence = evidence.withPrice(price.scale() < 0 ? price.setScale(0) : price);
+      if (price.scale() < 0) price = price.setScale(0);
+      if (uploaded != null) {
+        item.setPriceBasisType(TechnicalDataPackageRules.UPLOAD_PREVIEW);
+        item.setReferenceUnitPrice(price);
+      } else {
+        evidence = evidence.withPrice(price);
+      }
     }
     item.setStandardQuantity(item.getQuantity()); item.setStandardUnit(item.getOriginalUnit()); item.setConversionFactor(BigDecimal.ONE);
     item.setSourceSnapshotJson(codec.packageEvidenceJson(evidence)); item.setRemark(text(input.getRemark(), 1000, "备注", false));

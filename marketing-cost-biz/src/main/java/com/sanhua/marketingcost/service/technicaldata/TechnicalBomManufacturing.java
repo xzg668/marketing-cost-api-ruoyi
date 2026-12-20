@@ -30,7 +30,8 @@ public final class TechnicalBomManufacturing {
   }
 
   TechnicalBomContent attach(QuoteTechTask task, QuoteTechProduct product, Long versionId,
-      QuoteBomReadContext context, TechnicalBomContent bom, TechnicalBomContent previous, Map<String,Item> changes) {
+      QuoteBomReadContext context, TechnicalBomContent bom, TechnicalBomContent previous, Map<String,Item> changes,
+      TechnicalDataActor actor) {
     Map<String,Item> edits = changes == null ? Map.of() : changes;
     var missing = bom.nodes().stream().filter(n -> n.pending() != null && "RAW".equals(n.pending().kind()))
         .collect(Collectors.toMap(n -> n.input().hierarchy(), n -> n, (a,b) -> {
@@ -46,16 +47,21 @@ public final class TechnicalBomManufacturing {
     }
     var parents = new ArrayList<TechnicalDataManufacturingSourceQuery.Node>();
     var items = new ArrayList<Item>();
+    var previousRows = new ArrayList<RawMaterial>();
     var pathById = new HashMap<String,String>();
     for (var entry : missing.entrySet()) {
       var path = entry.getKey();
       var node = entry.getValue();
       var item = edits.get(path);
-      if (item == null && compatible(node, prior.get(path))) item = restore(prior.get(path).rawMaterial());
+      if (compatible(node, prior.get(path))) {
+        var priorMaterial = prior.get(path).rawMaterial();
+        previousRows.add(priorMaterial);
+        if (item == null) item = restore(priorMaterial);
+      }
       if (item == null) continue;
       if (item.getReuseReference() != null || !Set.of("毛坯加工", "原材料加工").contains(Objects.toString(item.getProcessType(), "")))
         throw new IllegalArgumentException(path + " 请选择原材料加工或毛坯加工");
-      // 客户端只指定树位置。父件、净重和单件数量均由服务端重新读取。
+      // 客户端指定树位置和本次录入值。母件、原始单重及用量均由服务端重新读取。
       var row = node.input();
       long id = Long.parseLong(json.dataFingerprint(List.of(path,node.resolvedMaterialCode())).substring(0,12),16);
       if (pathById.put(Long.toString(id), path) != null) throw new IllegalArgumentException("自制件位置重复，请核对 BOM");
@@ -68,7 +74,7 @@ public final class TechnicalBomManufacturing {
     }
     if (items.isEmpty()) return bom;
     var assessment = new Assessment(versionId, context.accountingMonth(), json.dataFingerprint(parents), parents, null);
-    var materials = manufacturing.prepareForBom(task, product, assessment, items);
+    var materials = manufacturing.prepareForBom(task, product, assessment, items, previousRows, actor);
     var catalog = subtrees.catalog(context, materials.stream().filter(raw -> !raw.evidence().manualRaw())
         .map(RawMaterial::rawMaterialNo).collect(Collectors.toSet()));
     var byPath = materials.stream().collect(Collectors.toMap(raw -> pathById.get(raw.parentSourceNodeId()), raw -> raw));
@@ -113,7 +119,7 @@ public final class TechnicalBomManufacturing {
     item.setProcessType(evidence.processType());
     item.setGrossWeightKg(raw.grossWeightKg());
     item.setNetLengthMm(raw.netLengthMm());
-    item.setNetWeightG(raw.netWeightKg().movePointRight(3));
+    if (evidence.manualNetWeight()) item.setNetWeightG(raw.netWeightKg().movePointRight(3));
     if (evidence.scrapMappings().size() == 1) item.setScrapMaterialNo(evidence.scrapMappings().getFirst().materialNo());
     item.setNoScrap("NO_SCRAP_CONFIRMED".equals(evidence.scrapStatus()));
     return item;

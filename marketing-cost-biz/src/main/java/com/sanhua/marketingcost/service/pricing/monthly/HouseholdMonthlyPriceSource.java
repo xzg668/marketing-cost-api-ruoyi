@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
+import com.sanhua.marketingcost.service.pricing.InquiryMaterial;
 import com.sanhua.marketingcost.entity.monthly.HouseholdInquiryPriceRow;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.monthly.MonthlyPriceStorageMapper;
@@ -51,18 +52,26 @@ public final class HouseholdMonthlyPriceSource {
     return read(context,requests,true);
   }
 
-  Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean allowBareMatch){
-    for(var request:requests)if(!request.family().businessUnitType().equals(context.businessUnitType()) || !request.family().month().equals(context.month()))
-      throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"Household source scope differs from request");
+  Candidates read(Context context,Set<MonthlyPriceRequest> requests,boolean allowBareMatch) {
+    return readForScope(new Scope(context.businessUnitType(),context.month()),requests,allowBareMatch);
+  }
+
+  record Scope(String businessUnitType, java.time.YearMonth month) {}
+
+  Candidates readForScope(Scope context, Set<MonthlyPriceRequest> requests, boolean allowBareMatch) {
+    for (var request : requests) {
+      if (!request.family().businessUnitType().equals(context.businessUnitType()) || !request.family().month().equals(context.month()))
+        throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"Household source scope differs from request");
+    }
     requests=automatic(context,requests);
     var codes=new TreeSet<String>();
-    for(var request:requests){if(!request.family().businessUnitType().equals(context.businessUnitType()) || !request.family().month().equals(context.month()))throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.INVALID_INPUT,"Household source scope differs from request");codes.add(request.materialCode());}
+    for(var request:requests) codes.add(request.materialCode());
     var rows=new HashMap<String,HouseholdInquiryPriceRow>();
     for(var row:storage.asOfMonth(context.businessUnitType(),codes,context.month()))if(rows.putIfAbsent(row.getMaterialCode(),row)!=null)throw new MonthlyPriceProblem(MonthlyAdoptionRetryPolicy.Failure.PERSISTENCE_INCOMPLETE,"Multiple current household versions");
     var modelKeys = new HashMap<MonthlyPriceRequest, String>();
     for (var request : requests) {
       String specification = request.family().specification();
-      if (HouseholdInquiryKey.isRepeatedModel(request.materialCode(), specification)
+      if (InquiryMaterial.isRepeatedModel(request.materialCode(), specification)
           || request.family().specificationOnly() && !rows.containsKey(request.materialCode())) {
         modelKeys.put(request, HouseholdInquiryKey.of(null, specification));
       }
@@ -106,7 +115,7 @@ public final class HouseholdMonthlyPriceSource {
     return new Candidates(values,problems);
   }
 
-  private Map<MonthlyPriceRequest, HouseholdInquiryPriceRow> bareSources(Context context,
+  private Map<MonthlyPriceRequest, HouseholdInquiryPriceRow> bareSources(Scope context,
       Set<MonthlyPriceRequest> requests, Map<String, HouseholdInquiryPriceRow> direct,
       Set<MonthlyPriceRequest> modelRequests, Map<MonthlyPriceRequest, Problem> problems) {
     if (monthly == null) return Map.of();
@@ -145,7 +154,7 @@ public final class HouseholdMonthlyPriceSource {
     return resolved;
   }
   /** Scope probes also call this adapter directly; finance designations must apply there too. */
-  private Set<MonthlyPriceRequest> automatic(Context context,Set<MonthlyPriceRequest> requests) {
+  private Set<MonthlyPriceRequest> automatic(Scope context,Set<MonthlyPriceRequest> requests) {
     var result=new LinkedHashSet<>(requests);var groups=new TreeMap<String,Map<String,String>>();
     requests.stream().filter(request->!request.materialCode().isBlank()).forEach(request->groups.computeIfAbsent(request.priceOrgCode(),ignored->new TreeMap<>())
         .put(request.materialCode(),request.materialCode()));
@@ -160,7 +169,7 @@ public final class HouseholdMonthlyPriceSource {
       }
     });return Set.copyOf(result);
   }
-  private PriceFact capture(HouseholdInquiryPriceRow row,Context context,MonthlyPriceRequest request,Match match){
+  private PriceFact capture(HouseholdInquiryPriceRow row,Scope context,MonthlyPriceRequest request,Match match){
     var evidence=codec.decode(codec.wrap(row.getReferenceJson()),StoredEvidence.class);
     if(!Objects.equals(row.getMaterialCode(),evidence.source().materialCode()) || row.getUnitPrice().compareTo(new BigDecimal(evidence.source().unitPrice()))!=0 || row.getHouseholdRate().compareTo(new BigDecimal(evidence.source().householdRate()))!=0 || !row.getSourceMonth().equals(evidence.sourceMonth()) || !row.getPricingUnit().equals(evidence.priceContext().unit()) || !row.getCurrency().equals(evidence.priceContext().currency()) || !row.getTaxBasis().equals(evidence.priceContext().taxBasis().name()))throw new IllegalArgumentException("保存行与原始P/H及来源口径不一致");
     var source=new Source(row.getId(),row.getRevisionNo(),row.getImportBatchId(),row.getFileKey(),row.getFileSha256(),row.getRecordFingerprint(),row.getPricingFingerprint(),evidence);

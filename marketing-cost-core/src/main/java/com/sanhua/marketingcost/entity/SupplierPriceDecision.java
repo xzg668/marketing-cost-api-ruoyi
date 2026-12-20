@@ -30,4 +30,9 @@ public class SupplierPriceDecision {
   private LocalDateTime confirmedAt;
   private String retryStatus;
   private String retryMessage;
+
+  /** 同一选择产生的所有供货关系共用一个批次，供审核和补齐表追溯。 */
+  public String highestPriceBatchNo() {
+    return "SSR-HIGH-" + id;
+  }
 }

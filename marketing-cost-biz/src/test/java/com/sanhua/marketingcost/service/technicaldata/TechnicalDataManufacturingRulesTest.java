@@ -12,6 +12,30 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class TechnicalDataManufacturingRulesTest {
+  @Test void repeatedPartSharesOnlyTheCorrectedNetWeight() {
+    var first = row("row-1", "2", "0.070", "64", "g", "kg");
+    var second = row("row-2", "5", "0.075", "0.063", "kg", "kg");
+    var edited = first.withNetWeightChange(new NetWeightChange(new BigDecimal("64"), new BigDecimal("62"),
+        8L, "技术甲", LocalDateTime.now()));
+    var rows = TechnicalDataManufacturingRules.samePartWeights(List.of(edited, second));
+    assertThat(rows.get(1).netWeightKg()).isEqualByComparingTo("0.062");
+    assertThat(rows.get(1).grossWeightKg()).isEqualByComparingTo("0.075");
+    assertThat(rows.get(1).evidence().sourceNetWeight()).isEqualByComparingTo("0.063");
+    assertThat(rows.get(1).evidence().netWeightChange()).isEqualTo(edited.evidence().netWeightChange());
+    assertThat(second.netWeightKg()).isEqualByComparingTo("0.063");
+  }
+
+  @Test void changingAnApprovedWeightBackToTheOriginalIsAnExplicitCorrection() {
+    var actor = new TechnicalDataActor(9L, "技术乙", java.util.Set.of());
+    var now = LocalDateTime.of(2026, 12, 18, 10, 20);
+    var old = new NetWeightChange(BigDecimal.TEN, new BigDecimal("9.25"), 8L, "技术甲", now.minusDays(1));
+    assertThat(TechnicalDataManufacturingRules.change(BigDecimal.TEN, new BigDecimal("9.2500"), old, actor, now))
+        .isSameAs(old);
+    var restored = TechnicalDataManufacturingRules.change(BigDecimal.TEN, BigDecimal.TEN, old, actor, now);
+    assertThat(restored).isEqualTo(new NetWeightChange(old.afterG(), BigDecimal.TEN, 9L, "技术乙", now));
+    assertThat(TechnicalDataManufacturingRules.change(BigDecimal.TEN, BigDecimal.TEN, null, actor, now)).isNull();
+  }
+
   private QuoteTechProduct product() {
     var row = new QuoteTechProduct(); row.setOaFormItemId(11L); row.setAccountingMonth("2026-09"); return row;
   }

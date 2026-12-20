@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
 import com.sanhua.marketingcost.entity.BomCostingRow;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class TechnicalManufacturingInputs {
   private final TechnicalBomCostingInputs completeBom;
+  private final TechnicalNetWeights netWeights;
   private final TechnicalDataCostingSources sources;
   private final TechnicalDataVersionContentCodec codec;
   private final QuoteBomSupplementDetailMapper details;
@@ -25,7 +27,9 @@ public class TechnicalManufacturingInputs {
   public TechnicalManufacturingInputs(TechnicalDataCostingSources sources,
       TechnicalDataVersionContentCodec codec, QuoteBomSupplementDetailMapper details,
       ElectronicDrawingManufacturingInputs drawingInputs,
-      com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing drawingReuse, TechnicalBomCostingInputs completeBom) {
+      com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing drawingReuse,
+      TechnicalBomCostingInputs completeBom, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.completeBom = completeBom;
     this.drawingReuse = drawingReuse;
     this.sources = sources;
@@ -68,8 +72,10 @@ public class TechnicalManufacturingInputs {
         details.selectList(
             Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
                 .eq(QuoteBomSupplementDetail::getSupplementVersionId, content.evidence().drawingSourceVersionId()));
-    result.putAll(previewInputs(content, source.version().getId(), rows,
-        previewDetails == null ? Set.of() : deferredRawParents));
+    var published = netWeights.findAll(source.task().getBusinessUnitType(), source.task().getApplicableOrgCode(),
+        content.items().stream().map(RawMaterial::parentMaterialNo).toList());
+    previewInputs(content, source.version().getId(), rows, previewDetails == null ? Set.of() : deferredRawParents)
+        .forEach((path, input) -> result.put(path, input.withAdoptedWeight(published)));
     return Map.copyOf(result);
   }
 
@@ -274,6 +280,11 @@ public class TechnicalManufacturingInputs {
       this(versionId, parentPath, material, drawingSupply, false);
     }
     public Input(Long versionId, String parentPath, RawMaterial material) { this(versionId,parentPath,material,false); }
+
+    public Input withAdoptedWeight(Map<String, NetWeightChange> published) {
+      var used = TechnicalDataManufacturingRules.forCalculation(material, published.get(material.parentMaterialNo()));
+      return used == material ? this : new Input(versionId, parentPath, used, drawingSupply, completeBomMaterial);
+    }
 
     /** 仅在公共废料价缺失时，用本位置已核实的回收关系匹配技术补价。 */
     public boolean usesDeclaredScrapPrice() {

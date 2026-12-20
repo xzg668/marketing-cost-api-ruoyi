@@ -16,6 +16,13 @@ public final class TechnicalDataPackageRules {
   // 历史 MANUAL 行保留按规格取价的依据。新行以技术员填写的型号或图号作为取价料号。
   static final String MODEL_CODE = "MODEL_CODE";
   static final String UPLOAD_CODE = "UPLOAD_CODE";
+  // 未关联本单固定补录价的上传值只供核对。历史版本的其他参考价不能当作本次上传值。
+  static final String UPLOAD_PREVIEW = "UPLOAD_PREVIEW";
+  static final String UPLOAD_FIXED = "UPLOAD_FIXED";
+
+  static BigDecimal uploadedUnitPrice(QuoteTechPackageItem row) {
+    return UPLOAD_PREVIEW.equals(row.getPriceBasisType()) ? row.getReferenceUnitPrice() : null;
+  }
 
   /** 包装表自身已提供取价编号和单位，无需用料品档案补全。 */
   public static boolean declaredCode(QuoteTechPackageItem item,

@@ -3,6 +3,8 @@ package com.sanhua.marketingcost.service.supplier;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.dto.SupplierSupplyRatioUpdateRequest;
 import com.sanhua.marketingcost.entity.SupplierSupplyRatio;
+import com.sanhua.marketingcost.entity.SupplierPriceDecision;
+import com.sanhua.marketingcost.service.pricing.SupplierPriceSelectionService;
 import com.sanhua.marketingcost.mapper.BusinessChangeLogMapper;
 import com.sanhua.marketingcost.mapper.SupplierSupplyRatioMapper;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
@@ -12,6 +14,8 @@ import com.sanhua.marketingcost.service.pricing.SupplierRatioPricePolicy;
 import com.sanhua.marketingcost.service.pricing.SupplierRatiosImported;
 import com.sanhua.marketingcost.util.SupplierSupplyRatioNormalizeUtils;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -73,6 +77,41 @@ public class SupplierSupplyRatioEditService {
   @com.sanhua.marketingcost.service.technicaldata.RefreshPendingInputs(modules={"PRICE"})
   public SupplierSupplyRatio chooseForQuote(SupplierPriceReview review, SupplierPriceReviewMaterials.Material material,
       String selectedCode, String actor) {
+    if (!SupplierPriceSelectionService.SRM_PURCHASE.equals(review.scope().priceType()))
+      throw new IllegalArgumentException("该物料不支持手工选择主供");
+    String unit = SupplierSupplyRatioScope.require(review.scope().businessUnitType());
+    lock.acquire(unit);
+    var primary = saveChoice(review, material, selectedCode, actor, null);
+    events.publishEvent(new SupplierRatiosImported(unit, Set.of(review.scope().materialCode())));
+    return primary;
+  }
+
+  public record HighestChoice(SupplierPriceReview review, SupplierPriceReviewMaterials.Material material,
+      SupplierPriceDecision decision) {
+    public String materialCode() { return review.scope().materialCode(); }
+  }
+  public record HighestAssigned(String businessUnitType, Set<String> materialCodes) {}
+
+  /** 同批物料只锁一次、刷新一次月价。工作台负责当前产品重取，不触发其他报价的导入重试。 */
+  @Transactional(rollbackFor = Exception.class)
+  @com.sanhua.marketingcost.service.technicaldata.RefreshPendingInputs(modules={"PRICE"})
+  public void chooseHighestForQuote(List<HighestChoice> choices) {
+    String unit = SupplierSupplyRatioScope.require(choices.getFirst().review().scope().businessUnitType());
+    lock.acquire(unit);
+    var codes = new LinkedHashSet<String>();
+    for (var choice : choices) {
+      var selected = choice.material().quickRatios().highestSupplierCode();
+      var decision = choice.decision();
+      if (selected == null || decision.getId() == null || !unit.equals(choice.review().scope().businessUnitType()))
+        throw new IllegalArgumentException("未能核对最高价主供，请刷新后重试");
+      saveChoice(choice.review(), choice.material(), selected, decision.getConfirmedBy(), decision.highestPriceBatchNo());
+      codes.add(choice.materialCode());
+    }
+    events.publishEvent(new HighestAssigned(unit, Set.copyOf(codes)));
+  }
+
+  private SupplierSupplyRatio saveChoice(SupplierPriceReview review, SupplierPriceReviewMaterials.Material material,
+      String selectedCode, String actor, String highestBatch) {
     var scope = review.scope();
     String unit = SupplierSupplyRatioScope.require(scope.businessUnitType());
     if (material.quickRatios() == null || !review.scopeKey().equals(material.scopeKey()))
@@ -81,15 +120,16 @@ public class SupplierSupplyRatioEditService {
         .filter(price -> Objects.equals(price.supplierCode(), selectedCode)).findFirst()
         .orElseThrow(() -> new IllegalArgumentException("请选择本次有效报价中的供应商"));
 
-    lock.acquire(unit);
     var current = mapper.currentMaterialRelations(unit, scope.materialCode());
     // 当前读重查整组，避免在财务刚补齐或其他报价员先保存时覆盖已知比例。
     var shares = SupplierQuickRatios.offer(review, current);
-    if (!material.quickRatios().equals(shares))
+    if (!material.quickRatios().equals(shares)
+        || highestBatch != null && !SupplierPriceSelectionService.matchesReview(review, current))
       throw new IllegalArgumentException("此物料已有供货比率或供货关系已变化，请刷新核对后再处理");
     var index = SupplierRatioPricePolicy.index(current);
-    String batch = "SSR-QUOTE-" + UUID.randomUUID();
-    String reason = "业务自行选择主供 " + selected.supplierName() + "（" + selectedCode + "），报价单 " + scope.oaNo();
+    String batch = highestBatch == null ? "SSR-QUOTE-" + UUID.randomUUID() : highestBatch;
+    String reason = (highestBatch == null ? "业务自行选择主供 " : "业务按确认时最高价选择主供 ")
+        + selected.supplierName() + "（" + selectedCode + "），报价单 " + scope.oaNo();
     var now = LocalDateTime.now();
     SupplierSupplyRatio primary = null;
     for (var candidate : review.candidates()) {
@@ -113,7 +153,6 @@ public class SupplierSupplyRatioEditService {
       saveVersion(previous, next, actor, now, review, reason);
       if (chosen) primary = next;
     }
-    events.publishEvent(new SupplierRatiosImported(unit, Set.of(scope.materialCode())));
     return primary;
   }
 

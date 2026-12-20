@@ -10,6 +10,8 @@ import com.sanhua.marketingcost.entity.SupplierPriceDecision;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.SupplierPriceDecisionMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
+import com.sanhua.marketingcost.security.QuoteVisibilityContext;
+import com.sanhua.marketingcost.service.reprice.QuotationWrite;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
@@ -17,6 +19,7 @@ import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.service.supplier.SupplierSupplyRatioEditService;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -60,15 +63,18 @@ public class SupplierPriceReviewWorkflow {
     this.items = items;
   }
 
+  @QuotationWrite
   @Transactional(rollbackFor = Exception.class)
   public SupplierPriceDecision confirm(String oaNo, Long itemId, Confirmation request, String actor) {
     validate(request);
     String month = pricingPeriods.requireActiveMonth(request.periodMonth());
     requireItemLock(itemId);
     var current = prices.checkPriceSources(oaNo, itemId, candidateQuery(request, month));
-    return save(findReview(oaNo, itemId, request, month, current.getSupplierPriceReviews()), request, actor, false);
+    var review = findReview(oaNo, itemId, request, month, current.getSupplierPriceReviews());
+    return saveVerified(current, List.of(review), List.of(request), actor, false).getFirst();
   }
 
+  @QuotationWrite
   @Transactional(rollbackFor = Exception.class)
   public List<SavedReview> saveReviews(String oaNo, Long itemId, List<Confirmation> requests, String actor) {
     if (requests == null || requests.isEmpty() || requests.size() > MAX_CONFIRMATIONS)
@@ -84,17 +90,14 @@ public class SupplierPriceReviewWorkflow {
     }
     requireItemLock(itemId);
     var current = prices.checkSupplierReviewCandidates(oaNo, itemId, candidateQuery(first, month));
-    var verified = requests.stream().map(request -> findReview(oaNo, itemId, request, month, current)).toList();
-    var saved = new java.util.ArrayList<SavedReview>(requests.size());
-    for (int i = 0; i < requests.size(); i++) {
-      var decision = save(verified.get(i), requests.get(i), actor, true);
-      saved.add(new SavedReview(decision.getId(), decision.getScopeKey(), decision.getFingerprint(), decision.getDecision()));
-    }
-    return List.copyOf(saved);
+    var verified = requests.stream()
+        .map(request -> findReview(oaNo, itemId, request, month, current.getSupplierPriceReviews())).toList();
+    return saveVerified(current, verified, requests, actor, true).stream()
+        .map(d -> new SavedReview(d.getId(), d.getScopeKey(), d.getFingerprint(), d.getDecision())).toList();
   }
 
   /** 供货关系、变更记录和待取价记录同时提交。只接受供应商代码，价格和比例均由服务端重查计算。 */
-  @com.sanhua.marketingcost.service.reprice.QuotationWrite
+  @QuotationWrite
   @Transactional(rollbackFor = Exception.class)
   public SavedReview chooseSupplier(String oaNo, Long itemId, SupplierChoice request, String actor) {
     if (request == null || request.periodMonth() == null || request.periodMonth().isBlank()
@@ -121,12 +124,16 @@ public class SupplierPriceReviewWorkflow {
         || request.hasNewApproval() == null || request.pricingDate() == null) {
       throw new IllegalArgumentException("缺少待确认的取价记录，请刷新后重试");
     }
+    if (!request.hasNewApproval() && !CostPricingPeriodUtils.currentPricingDate().equals(request.pricingDate()))
+      throw new IllegalArgumentException("取价日期已变化，请刷新工作台后重新确认最高价");
   }
 
   private void requireItemLock(Long itemId) {
     OaFormItem item = items.selectOne(Wrappers.lambdaQuery(OaFormItem.class)
         .eq(OaFormItem::getId, itemId).last("FOR UPDATE"));
     if (item == null) throw new IllegalArgumentException("报价产品不存在");
+    if (!QuoteVisibilityContext.canAccessForm(item.getOaFormId()))
+      throw new org.springframework.security.access.AccessDeniedException("当前账号无权操作该报价产品");
   }
 
   private QuotePricePrepareGenerateRequest candidateQuery(ReviewReference request, String month) {
@@ -159,13 +166,33 @@ public class SupplierPriceReviewWorkflow {
     }
   }
 
-  private SupplierPriceDecision save(SupplierPriceReview review, Confirmation request, String actor, boolean deferred) {
+  private List<SupplierPriceDecision> saveVerified(QuotePricePrepareWorkbenchResponse current,
+      List<SupplierPriceReview> verified, List<Confirmation> requests, String actor, boolean deferred) {
+    var saved = new ArrayList<SupplierPriceDecision>(requests.size());
+    var newHighest = new ArrayList<SupplierPriceDecision>();
+    for (int i = 0; i < requests.size(); i++) {
+      var review = verified.get(i);
+      var request = requests.get(i);
+      String choice = request.hasNewApproval() ? SupplierPriceSelectionService.WAIT_IMPORT
+          : SupplierPriceSelectionService.FALLBACK_HIGH;
+      var existing = previousDecision(review, choice, deferred);
+      if (existing != null) {
+        saved.add(existing);
+        continue;
+      }
+      var decision = insertDecision(review, choice, actor, deferred);
+      saved.add(decision);
+      if (!request.hasNewApproval()) newHighest.add(decision);
+    }
+    assignHighest(current, newHighest);
+    return saved;
+  }
+
+  private SupplierPriceDecision previousDecision(SupplierPriceReview review, String choice, boolean deferred) {
     var scope = review.scope();
     if (SupplierPriceSelectionService.SRM_PURCHASE.equals(scope.priceType())) {
       throw new IllegalArgumentException("请导入供货比率后重新取价");
     }
-    String choice = request.hasNewApproval() ? SupplierPriceSelectionService.WAIT_IMPORT
-        : SupplierPriceSelectionService.FALLBACK_HIGH;
     var latest = decisions.latest(review.scopeKey());
     if (latest != null && choice.equals(latest.getDecision())
         && review.fingerprint().equals(latest.getFingerprint())) {
@@ -176,7 +203,30 @@ public class SupplierPriceReviewWorkflow {
       }
       return latest;
     }
-    return insertDecision(review, choice, actor, deferred);
+    if (SupplierPriceSelectionService.FALLBACK_HIGH.equals(review.status()))
+      throw new IllegalArgumentException("该物料已确认最高价，请刷新核对供货比率");
+    return null;
+  }
+
+  /** 只分配本次最高价确认且整组允许分配的料号。旧确认要在今天的候选中重新核对同一报价范围和指纹。 */
+  private void assignHighest(QuotePricePrepareWorkbenchResponse current, List<SupplierPriceDecision> saved) {
+    var choices = new ArrayList<SupplierSupplyRatioEditService.HighestChoice>();
+    var today = CostPricingPeriodUtils.currentPricingDate();
+    for (var decision : saved) {
+      if (!SupplierPriceSelectionService.FALLBACK_HIGH.equals(decision.getDecision())) continue;
+      var scope = new SupplierPriceScope(decision.getBusinessUnitType(), decision.getOaNo(),
+          decision.getOaFormItemId(), decision.getPeriodMonth(), today, decision.getOrgCode(),
+          decision.getMaterialCode(), decision.getPriceType());
+      var review = current.getSupplierPriceReviews().stream()
+          .filter(r -> scope.equals(r.scope()) && decision.getFingerprint().equals(r.fingerprint()))
+          .findFirst().orElse(null);
+      if (review == null) continue;
+      current.getSupplierPriceReviewMaterials().stream()
+          .filter(m -> review.scopeKey().equals(m.scopeKey()) && m.quickRatios() != null
+              && m.quickRatios().highestSupplierCode() != null)
+          .findFirst().ifPresent(m -> choices.add(new SupplierSupplyRatioEditService.HighestChoice(review, m, decision)));
+    }
+    if (!choices.isEmpty()) ratios.chooseHighestForQuote(choices);
   }
 
   private SupplierPriceDecision insertDecision(SupplierPriceReview review, String choice, String actor, boolean deferred) {
@@ -212,13 +262,56 @@ public class SupplierPriceReviewWorkflow {
         .toList();
   }
 
+  /** 老版已确认但取价受阻，重试时只补原选择仍可核实的供货组。独立提交，避免技术缺项回滚。 */
+  @QuotationWrite
+  @Transactional(rollbackFor = Exception.class)
+  public void restorePendingHighest(String oaNo, Long itemId, List<Long> ids) {
+    validateIds(ids);
+    var missing = decisions.unassignedHighest(oaNo, itemId, ids);
+    if (missing.isEmpty()) return;
+    var saved = requireSaved(oaNo, itemId, ids);
+    String month = saved.getFirst().getPeriodMonth();
+    var today = CostPricingPeriodUtils.currentPricingDate();
+    var query = new QuotePricePrepareGenerateRequest();
+    query.setPeriodMonth(month);
+    query.setPriceAsOfTime(today.atStartOfDay());
+    query.setRefreshCandidates(true);
+    var current = prices.checkSupplierReviewCandidates(oaNo, itemId, query);
+    assignHighest(current, saved.stream()
+        .filter(d -> missing.contains(d.getId()) && REPRICE_PENDING.equals(d.getRetryStatus())).toList());
+  }
+
   /** Run the follow-up after the reviewer has received the saved decision IDs. */
-  @com.sanhua.marketingcost.service.reprice.QuotationWrite
+  @QuotationWrite
   @com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency
   @Transactional(rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
   public SupplierPriceConfirmationResponse repriceSaved(String oaNo, Long itemId, List<Long> ids) {
+    validateIds(ids);
+    var first = requireSaved(oaNo, itemId, ids).getFirst();
+    String month = first.getPeriodMonth();
+    var pending = decisions.pendingReprice(oaNo, itemId, month).stream()
+        .filter(d -> Objects.equals(first.getPricingDate(), d.getPricingDate()))
+        .toList();
+    if (pending.isEmpty()) {
+      return new SupplierPriceConfirmationResponse(first.getId(), first.getDecision(), "CURRENT",
+          "已读取当前取价结果", prices.getPricePrepare(oaNo, itemId, month));
+    }
+    var date = pending.stream().anyMatch(d -> SupplierPriceSelectionService.FALLBACK_HIGH.equals(d.getDecision()))
+        ? CostPricingPeriodUtils.currentPricingDate() : first.getPricingDate();
+    var result = reprice(first, date);
+    for (var decision : pending) {
+      if (!Objects.equals(first.getId(), decision.getId())) updateRetryStatus(decision, result);
+    }
+    return new SupplierPriceConfirmationResponse(first.getId(), first.getDecision(), "COMPLETED",
+        "取价结果已更新", result);
+  }
+
+  private void validateIds(List<Long> ids) {
     if (ids == null || ids.isEmpty() || ids.size() > MAX_CONFIRMATIONS || ids.stream().anyMatch(Objects::isNull))
       throw new IllegalArgumentException("缺少已保存的供货确认记录");
+  }
+
+  private List<SupplierPriceDecision> requireSaved(String oaNo, Long itemId, List<Long> ids) {
     requireItemLock(itemId);
     var keys = new LinkedHashSet<>(ids);
     var saved = decisions.selectBatchIds(keys);
@@ -236,19 +329,7 @@ public class SupplierPriceReviewWorkflow {
       if (latest == null || !Objects.equals(decision.getId(), latest.getId()))
         throw new IllegalArgumentException("供货确认已更新，请查看最新结果");
     }
-    var pending = decisions.pendingReprice(oaNo, itemId, month).stream()
-        .filter(d -> Objects.equals(first.getPricingDate(), d.getPricingDate()))
-        .toList();
-    if (pending.isEmpty()) {
-      return new SupplierPriceConfirmationResponse(first.getId(), first.getDecision(), "CURRENT",
-          "已读取当前取价结果", prices.getPricePrepare(oaNo, itemId, month));
-    }
-    var result = reprice(first);
-    for (var decision : pending) {
-      if (!Objects.equals(first.getId(), decision.getId())) updateRetryStatus(decision, result);
-    }
-    return new SupplierPriceConfirmationResponse(first.getId(), first.getDecision(), "COMPLETED",
-        "取价结果已更新", result);
+    return saved;
   }
 
   /** 仅在 confirm 的独立事务提交后调用；后续失败仍须返回已经保存的选择。 */
@@ -292,9 +373,13 @@ public class SupplierPriceReviewWorkflow {
 
   /** 确认事务提交后重新生成；导入重试仍沿用原异常与重试处理。 */
   public QuotePricePrepareWorkbenchResponse reprice(SupplierPriceDecision decision) {
+    return reprice(decision, decision.getPricingDate());
+  }
+
+  private QuotePricePrepareWorkbenchResponse reprice(SupplierPriceDecision decision, LocalDate pricingDate) {
     var request = new QuotePricePrepareGenerateRequest();
     request.setPeriodMonth(decision.getPeriodMonth());
-    request.setPriceAsOfTime(decision.getPricingDate().atStartOfDay());
+    request.setPriceAsOfTime(pricingDate.atStartOfDay());
     var result = prices.generate(decision.getOaNo(), decision.getOaFormItemId(), request);
     updateRetryStatus(decision, result);
     // 一次产品取价同时处理多个物料，逐项关闭已解决事项，避免后续导入重复刷新。

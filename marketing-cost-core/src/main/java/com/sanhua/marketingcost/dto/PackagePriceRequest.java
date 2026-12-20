@@ -8,6 +8,8 @@ import lombok.Setter;
 @Getter
 @Setter
 public class PackagePriceRequest {
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  private PackageBomSelection packageSelection;
   private Long oaFormItemId;
   @com.fasterxml.jackson.annotation.JsonIgnore
   private java.util.Map<String, String> householdChildPaths = java.util.Map.of();

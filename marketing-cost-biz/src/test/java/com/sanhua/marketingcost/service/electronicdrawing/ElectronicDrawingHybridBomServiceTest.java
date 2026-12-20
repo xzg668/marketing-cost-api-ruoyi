@@ -44,6 +44,7 @@ class ElectronicDrawingHybridBomServiceTest {
   @Mock private ElectronicDrawingSourceNodeRepository sourceNodeRepository;
   @Mock private MaterialMasterRawMapper materialMapper;
   @Mock private ElectronicDrawingHybridBomAssembler assembler;
+  @Mock private ElectronicDrawingMaterialMatcher matcher;
 
   private ElectronicDrawingHybridBomService service;
   private ElectronicDrawingWorkContext context;
@@ -65,7 +66,7 @@ class ElectronicDrawingHybridBomServiceTest {
                     .class),
             ElectronicDrawingTestScope.create(
                 materialMapper, org.mockito.Mockito.mock(ElectronicDrawingU9SubBomPort.class)),
-            org.mockito.Mockito.mock(ElectronicDrawingMaterialMatcher.class));
+            matcher);
     context = context(4);
     version = version();
     source = source(ElectronicDrawingSourceNode.MATCH_AUTO, "P");
@@ -279,6 +280,7 @@ class ElectronicDrawingHybridBomServiceTest {
         .thenReturn(List.of(material("P","采购件")));
     when(assembler.preview(any())).thenReturn(new ElectronicDrawingHybridBomAssembler.Preview(hybrid,List.of()));
     assertThat(service.preview(published, List.of()).details()).hasSameSizeAs(hybrid.nodes());
+    verifyNoInteractions(matcher);
     version.setOaFormItemId(999L);
     assertThatThrownBy(() -> service.preview(published, List.of())).isInstanceOf(ElectronicDrawingHybridBomException.class);
     version.setOaFormItemId(201L);

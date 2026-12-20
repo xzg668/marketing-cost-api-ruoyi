@@ -208,7 +208,8 @@ class QuoteEffectiveBomQueryServiceTest {
             mock(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.class),
             new com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis(
                 mock(com.sanhua.marketingcost.mapper.BomU9SourceMapper.class), rawMapper,
-                mock(com.sanhua.marketingcost.service.PackageComponentIdentifyService.class)));
+                mock(com.sanhua.marketingcost.service.PackageComponentIdentifyService.class)),
+            mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     snapshot = snapshot(42L);
   }
 

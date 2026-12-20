@@ -59,14 +59,7 @@ public class ElectronicDrawingCostingFallbackService {
                 context.organization().priceOrgCode(),
                 context.costPeriodMonth());
         var task = verifications.importedForContinuation(work);
-        if (task.isEmpty() && work.published()) {
-          var current = verifications.current(work);
-          // 已完成的上次核算重新取最新图库；待确认/处理中继续原任务，避免反复要求确认。
-          if (current.isPresent() && "RECEIVED".equals(current.get().getTaskState())
-              && "COMPLETE".equals(current.get().getConsumptionState())) {
-            task = verifications.restart(work, null, current.get().getId());
-          }
-        }
+        // 普通核算沿用当前任务或同月图纸，只有报价页的“重新获取”强制核验。
         if (task.isEmpty()) task = verifications.start(work, null);
         if (task.isEmpty()) return new AttemptResult(true, true, "U9_BOM_AVAILABLE", "U9 BOM 已可用");
         var saved = task.orElseThrow();

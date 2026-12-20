@@ -22,7 +22,8 @@ class ElectronicDrawingReusedManufacturingTest {
   final ElectronicDrawingWorkflowContextPort contexts = mock(ElectronicDrawingWorkflowContextPort.class);
   final com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope reprice = mock(com.sanhua.marketingcost.service.reprice.MonthlyRepriceBomReadScope.class);
   final com.sanhua.marketingcost.service.technicaldata.ElectronicDrawingManufacturingInputs finance = mock(com.sanhua.marketingcost.service.technicaldata.ElectronicDrawingManufacturingInputs.class);
-  final ElectronicDrawingReusedManufacturing service = new ElectronicDrawingReusedManufacturing(versions, details, nodes, technical, codec, contexts, reprice, finance);
+  final ElectronicDrawingReusedManufacturing service = new ElectronicDrawingReusedManufacturing(versions, details,
+      nodes, technical, codec, contexts, reprice, finance, mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
   final ElectronicDrawingWorkContext context = new ElectronicDrawingWorkContext(2L, 1, 2L, 20L, 2L, 2L,
       "TASK", "OA", "P", null, "Product", null, null, "NON_BARE", "FULL_BOM", "2026-11",
       "210", "COMMERCIAL", "COMMERCIAL", "210", true, true, "NEED_TECH", null, null, null, null);

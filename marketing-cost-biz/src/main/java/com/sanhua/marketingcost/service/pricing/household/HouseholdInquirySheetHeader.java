@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.pricing.household;
 
+import com.sanhua.marketingcost.service.pricing.InquiryMaterial;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +73,6 @@ record HouseholdInquirySheetHeader(Row row, int rateColumn) {
 
   private static String label(Cell cell) {
     return cell != null && cell.getCellType() == CellType.STRING
-        ? normalize(cell.getStringCellValue()) : "";
+        ? InquiryMaterial.header(normalize(cell.getStringCellValue())) : "";
   }
 }

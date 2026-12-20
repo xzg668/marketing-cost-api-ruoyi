@@ -43,6 +43,8 @@ import com.sanhua.marketingcost.service.QuoteEffectiveBomCostingService;
 import com.sanhua.marketingcost.service.QuotePriceTypeRecognitionService;
 import com.sanhua.marketingcost.service.QuoteProductBomPreparationService;
 import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingRefreshPreparation;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingHierarchy;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingCostingFallbackService;
 import com.sanhua.marketingcost.service.ingest.QuoteBomStatusService;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
@@ -153,9 +155,10 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
 
     QuoteBomStatus status = latestBomStatus(form.getOaNo(), item.getId());
     String periodMonth = resolvePeriodMonth(form, status, item.getId(), productCode);
-    List<BomCostingRow> rows = loadSnapshot(form.getOaNo(), item.getId(), productCode, periodMonth);
-    String buildBatchId = latestBuildBatchId(rows);
     QuoteCostingWorkspace workspace = workspaceService.find(item.getId(), periodMonth).orElse(null);
+    List<BomCostingRow> rows = DrawingRefreshPreparation.hidesPreviousInputs(workspace)
+        ? List.of() : loadSnapshot(form.getOaNo(), item.getId(), productCode, periodMonth);
+    String buildBatchId = latestBuildBatchId(rows);
     var response = buildWorkbenchResponse(
         form, item, status, productCode, periodMonth, rows, false, buildBatchId, workspace);
     response.setModelBomMatch(match);
@@ -168,8 +171,9 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     OaForm form = requireForm(oaNo);
     OaFormItem item = requireItem(form, itemId);
     var status = latestBomStatus(form.getOaNo(), itemId);
-    var rows = loadSnapshot(form.getOaNo(), itemId, productCode, month);
     var workspace = workspaceService.find(itemId, month).orElse(null);
+    List<BomCostingRow> rows = DrawingRefreshPreparation.hidesPreviousInputs(workspace)
+        ? List.of() : loadSnapshot(form.getOaNo(), itemId, productCode, month);
     return costingBomResponse(item, month, status, rows, workspace);
   }
 
@@ -235,7 +239,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       electronic = electronicDrawingFallbackService.attempt(launch.form(), launch.item(), launch.month());
     } else if (checked != null && Set.of("ELECTRONIC_DRAWING_EXCEL", "ELECTRONIC_DRAWING_PDF", "ELECTRONIC_DRAWING_BOM")
         .contains(checked.getBomSource() == null ? "" : checked.getBomSource())) {
-      // 图库来源须先比较本次明细；同料号或已有已审核月度 BOM 不能替代这一步。
+      // 月度图库明细可共享，计价树、技术补录和价格仍须绑定到本报价产品。
       electronic = electronicDrawingFallbackService.attempt(launch.form(), launch.item(), launch.month());
     }
     var result = electronic;
@@ -305,8 +309,9 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     }
 
     QuoteBomStatus status = latestBomStatus(form.getOaNo(), item.getId());
-    List<BomCostingRow> rows = loadSnapshot(form.getOaNo(), item.getId(), productCode, periodMonth);
     QuoteCostingWorkspace workspace = workspaceService.find(item.getId(), periodMonth).orElse(null);
+    List<BomCostingRow> rows = DrawingRefreshPreparation.hidesPreviousInputs(workspace)
+        ? List.of() : loadSnapshot(form.getOaNo(), item.getId(), productCode, periodMonth);
     if (!includePage) return costingBomResponse(item, periodMonth, status, rows, workspace);
     return buildWorkbenchResponse(
         form, item, status, productCode, periodMonth, rows, generated, buildBatchId, workspace);
@@ -405,8 +410,10 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     if (workspace == null || com.sanhua.marketingcost.service.QuoteCostingStateProjection.hasCurrentAttemptState(workspace.getWorkspaceStatus())) return;
     String captured = firstText(workspace.getLastSuccessSourceRevision(), workspace.getSourceRevision());
     if (!StringUtils.hasText(captured)) return;
+    String currentRevision;
     try {
-      if (captured.equals(inputRevisions.currentRevision(form, item, month))) return;
+      currentRevision = inputRevisions.currentRevision(form, item, month);
+      if (captured.equals(currentRevision)) return;
     } catch (EffectiveTechnicalDataException missing) {
       if (!List.of("TECH_DATA_EFFECTIVE_VERSION_MISSING", "TECH_DATA_TASK_NOT_SUBMITTED",
           "TECH_DATA_APPROVAL_REQUIRED").contains(missing.errorCode()))
@@ -429,10 +436,15 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     view.setStaleReasonCode("SOURCE_CHANGED");
     view.setWorkspaceStatus(TAB_STALE);
     var workflow = response.getWorkflowStatus();
-    workflow.setPricePrepareStatus(TAB_STALE);
+    // 最后一次成本仍按旧图保存。新树已取得两套有效价格时，只需重新核算成本。
+    boolean pricesReady = "PRICE_READY".equals(workspace.getWorkspaceStatus())
+        && TAB_DONE.equals(workflow.getPricePrepareStatus())
+        && workbenchSummaryMapper.hasReadyDrawingPrices(
+            item.getId(), month, workspace.getCurrentPrepareNo(), currentRevision);
+    if (!pricesReady) workflow.setPricePrepareStatus(TAB_STALE);
     workflow.setCostRunStatus(TAB_BLOCKED);
     workflow.setOverallStatus(TAB_STALE);
-    workflow.setCurrentBlockedStep("PRICE_PREPARE");
+    workflow.setCurrentBlockedStep(pricesReady ? "COST_RUN" : "PRICE_PREPARE");
   }
 
   private QuotePricePrepareSummaryResponse currentPricePrepare(
@@ -441,6 +453,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       String productCode,
       String periodMonth,
       QuoteCostingWorkspace workspace) {
+    if (DrawingRefreshPreparation.hidesPreviousInputs(workspace)) return null;
     String currentPrepareNo =
         trimToNull(workspace == null ? null : workspace.getCurrentPrepareNo());
     if (currentPrepareNo != null) {
@@ -500,9 +513,10 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     int expectedVersion = workspace.getLockVersion() == null ? 0 : workspace.getLockVersion();
     workspace.setWorkspaceStatus("WAIT_BOM");
     workspace.setCurrentStep("QUOTE_BOM");
-    workspace.setStaleReasonCode("BOM_MISSING");
+    String reason = DrawingHierarchy.isError(message) ? DrawingHierarchy.ERROR : "BOM_MISSING";
+    workspace.setStaleReasonCode(reason);
     workspace.setLastErrorStep("QUOTE_BOM");
-    workspace.setLastErrorCode("BOM_MISSING");
+    workspace.setLastErrorCode(reason);
     workspace.setLastErrorMessage(firstText(message, "当前产品没有可用于核算的 BOM，请由产品技术补录后重试"));
     workspace.setLastCheckedAt(LocalDateTime.now());
     workspaceService.update(workspace, expectedVersion);
@@ -693,19 +707,17 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
 
   private Map<Long, List<QuoteCostingWorkbenchRollupComponentResponse>> loadRollupDisplayComponents(
       List<BomCostingRow> rows) {
-    List<Long> rowIds =
-        rows.stream()
-            .filter(row -> "SPECIAL_ROLLUP_PARENT".equals(row.getSettlementRowType()))
-            .map(BomCostingRow::getId)
-            .filter(Objects::nonNull)
-            .toList();
-    if (rowIds.isEmpty()) {
-      return Map.of();
+    var rollups = new ArrayList<Long>();
+    var packages = new ArrayList<Long>();
+    for (var row : rows) {
+      if (row.getId() == null) continue;
+      if ("SPECIAL_ROLLUP_PARENT".equals(row.getSettlementRowType())) rollups.add(row.getId());
+      if ("PACKAGE_PARENT".equals(row.getSettlementRowType())) packages.add(row.getId());
     }
-    List<BomCostingRowSubRef> refs = bomCostingRowSubRefMapper.selectSpecialRollupChildren(rowIds);
-    if (refs == null || refs.isEmpty()) {
-      return Map.of();
-    }
+    var refs = new ArrayList<BomCostingRowSubRef>();
+    if (!rollups.isEmpty()) refs.addAll(bomCostingRowSubRefMapper.selectSpecialRollupChildren(rollups));
+    if (!packages.isEmpty()) refs.addAll(bomCostingRowSubRefMapper.selectComponents(packages, "PACKAGE_MATERIAL"));
+    if (refs.isEmpty()) return Map.of();
 
     Map<Long, LinkedHashMap<String, RollupDisplayComponentTotal>> totalsByRow =
         new LinkedHashMap<>();
@@ -802,7 +814,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
             firstText(
                 parent == null ? null : parent.getShapeAttr(),
                 parentArchive == null ? null : parentArchive.getShapeAttr()));
-        component.setUsageQty(
+        component.setUsageQty(total.packageUsage != null ? total.packageUsage :
             RollupQuantityNormalizer.perParent(
                 total.qtyPerTop,
                 parent == null ? null : parent.getQtyPerTop(),
@@ -857,6 +869,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     private final String childCode;
     private String childName;
     private BigDecimal firstUsageQty;
+    private BigDecimal packageUsage;
     private BigDecimal qtyPerTop;
 
     private RollupDisplayComponentTotal(String childCode) {
@@ -865,6 +878,9 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
 
     private void accept(BomCostingRowSubRef ref) {
       childName = firstText(childName, ref.getSubMaterialName());
+      if ("PACKAGE_MATERIAL".equals(ref.getRefType())) {
+        packageUsage = addNullable(packageUsage, ref.getSubQtyPerParent());
+      }
       if (firstUsageQty == null) {
         firstUsageQty = ref.getSubQtyPerParent();
       }

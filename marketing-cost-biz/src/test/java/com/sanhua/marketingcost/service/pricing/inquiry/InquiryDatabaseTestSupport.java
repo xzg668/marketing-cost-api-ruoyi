@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.*;
 import com.baomidou.mybatisplus.core.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.db.PriceWithdrawalTestSchema;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec;
+import com.sanhua.marketingcost.service.pricing.monthly.VoidedSourceMonthlyPrices;
 import com.sanhua.marketingcost.dto.FinanceFactorImportContext;
 import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.financefactor.*;
@@ -39,6 +41,8 @@ public final class InquiryDatabaseTestSupport implements AutoCloseable {
   public InquiryPriceRepository repository;
   public InquiryPriceRefreshService refresh;
   public InquiryPriceService service;
+  public VoidedSourceMonthlyPrices monthly;
+  public com.sanhua.marketingcost.service.pricing.monthly.InquiryReimportPrices reimport;
 
   public void start() throws Exception {
     mysql.start();
@@ -98,7 +102,11 @@ public final class InquiryDatabaseTestSupport implements AutoCloseable {
             sql.getMapper(FactorRowRefMapper.class));
     repository = new InquiryPriceRepository(jdbc, json);
     refresh = new InquiryPriceRefreshService(repository, finance, manager);
-    service = new InquiryPriceService(repository, new InquiryWorkbookParser(), refresh, manager);
+    monthly = new VoidedSourceMonthlyPrices(
+        new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc), new MonthlyPriceDocumentCodec(json));
+    // Common source-only fixtures do not include the monthly storage schema.
+    reimport = org.mockito.Mockito.mock(com.sanhua.marketingcost.service.pricing.monthly.InquiryReimportPrices.class);
+    service = new InquiryPriceService(repository, new InquiryWorkbookParser(), refresh, reimport, manager);
     var canonical = new FactorCanonicalKeyServiceImpl(new PriceLinkedType2TextNormalizerImpl());
     publications =
         new FinanceFactorPublicationService(

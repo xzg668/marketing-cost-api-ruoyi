@@ -148,7 +148,7 @@ final class BomCostingRowAggregation {
       String materialCode,
       String periodMonth,
       java.time.LocalDate asOfDate,
-      String householdOccurrence) {
+      String occurrence) {
 
     static Key of(BomCostingRow row) {
       return new Key(
@@ -158,9 +158,9 @@ final class BomCostingRowAggregation {
           normalize(row.getMaterialCode()),
           normalize(row.getPeriodMonth()),
           row.getAsOfDate(),
-          // 家用按原始路径截断子树；采用计划与来源引用不能被普通同料号聚合丢失。
+          // 同料号在不同位置可以选用不同下级结构，保留包装和独立家用的路径。
           (MonthlyQuotationBomPricing.HOUSEHOLD_ROW.equals(row.getSettlementRowType())
-              || !row.getHouseholdChildPaths().isEmpty())
+              || row.getPackageSelection() != null || !row.getHouseholdChildPaths().isEmpty())
               ? normalize(row.getPath()) : null);
     }
 

@@ -15,6 +15,7 @@ public class TechnicalDataPackageItemRequest {
   private String componentSpec;
   private BigDecimal quantity;
   private BigDecimal confirmedUnitPrice;
+  private BigDecimal uploadedUnitPrice;
   private String unit;
   private String remark;
   private final Map<String, Object> unknownFields = new LinkedHashMap<>();
@@ -35,6 +36,8 @@ public class TechnicalDataPackageItemRequest {
   public void setComponentSpec(String value) { componentSpec = value; }
   public BigDecimal getConfirmedUnitPrice() { return confirmedUnitPrice; }
   public void setConfirmedUnitPrice(BigDecimal value) { confirmedUnitPrice = value; }
+  public BigDecimal getUploadedUnitPrice() { return uploadedUnitPrice; }
+  public void setUploadedUnitPrice(BigDecimal value) { uploadedUnitPrice = value; }
   public BigDecimal getQuantity() { return quantity; }
   public void setQuantity(BigDecimal value) { quantity = value; }
   public String getUnit() { return unit; }

@@ -43,6 +43,7 @@ class TechnicalDataPackageApplicationIntegrationTest extends OriginalPricingInte
   @Autowired private BomRawHierarchyMapper hierarchy;
   @Autowired private MaterialMasterRawMapper materials;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private org.apache.ibatis.session.SqlSession sqlSession;
   protected Long taskId, productId, parent1, parent2, child1, child2;
   protected String key;
   protected String accountingMonth() { return "2026-09"; }
@@ -414,6 +415,81 @@ class TechnicalDataPackageApplicationIntegrationTest extends OriginalPricingInte
     var corrected = service.save(productId, input, WANG).items().getFirst();
     assertThat(corrected.quantityPerProduct()).isEqualByComparingTo("0.3");
     assertThat(corrected.evidence().confirmedUnitPrice()).isNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?",
+        Integer.class, key + "-BOX")).isZero();
+  }
+
+  @Test void returnedPackagingAndPriceUseTheLastSavedUploadWithoutWritingThePriorSubmission() {
+    quoteForPackagePricing();
+    String code = key + "-BOX";
+    var input = manual(code, "10");
+    input.setEntryMode("UPLOAD");
+    var saved = service.save(productId, input, WANG);
+    var previous = new TechnicalDataSupplementContent.PriceItem(key, code, "210", "张", "CNY", "FIXED",
+        new BigDecimal("1.2974"), null, null, "原价格项", null, null, null);
+    var original = codec.pricesJson(new TechnicalDataSupplementContent.Prices(List.of(previous)));
+    jdbc.update("UPDATE lp_quote_tech_data_version SET price_items_json=? WHERE id=?", original, saved.draftVersionId());
+    jdbc.update("""
+        INSERT INTO lp_quote_tech_data_version(product_id,version_no,version_status,content_schema_version,price_items_json,
+          content_fingerprint,reference_snapshot_json,source_facts_json)
+        VALUES(?,2,'RETURNED',2,?,REPEAT('a',64),'{}','{}')
+        """, productId, original);
+    long submitted = jdbc.queryForObject("SELECT id FROM lp_quote_tech_data_version WHERE product_id=? AND version_no=2", Long.class, productId);
+    jdbc.update("UPDATE lp_quote_tech_product SET latest_submitted_version_id=? WHERE id=?", submitted, productId);
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',module_status='READY',current_version_id=?
+        WHERE product_id=? AND module_type='PRICE'
+        """, saved.draftVersionId(), productId);
+    jdbc.update("""
+        INSERT INTO lp_quote_tech_price_claim(material_code,owner_module_id,organization_code,business_unit_type,price_unit,currency)
+        SELECT ?,id,'210','COMMERCIAL','张','CNY' FROM lp_quote_tech_module WHERE product_id=? AND module_type='PRICE'
+        """, code, productId);
+    // 同一测试事务内用 JDBC 模拟退回和改派，清除前一次保存的 MyBatis 查询缓存。
+    sqlSession.clearCache();
+    input.setExpectedVersion(saved.expectedVersion());
+    for (String next : List.of("3.25", "2.9212")) {
+      input.getItems().getFirst().setUploadedUnitPrice(new BigDecimal(next));
+      var changed = service.save(productId, input, WANG);
+      input.setExpectedVersion(changed.expectedVersion());
+      var current = repository.findVersion(saved.draftVersionId()).orElseThrow();
+      assertThat(TechnicalDataSavedModuleInput.matches(input, current, repository, codec)).isTrue();
+      assertThat(codec.prices(current).items().getFirst().unitPrice()).isEqualByComparingTo(next);
+      assertThat(service.get(productId, null, WANG).items().getFirst().uploadedUnitPrice()).isEqualByComparingTo(next);
+    }
+    jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=102 WHERE product_id=? AND module_type='PRICE'", productId);
+    sqlSession.clearCache();
+    input.getItems().getFirst().setUploadedUnitPrice(new BigDecimal("4"));
+    service.save(productId, input, WANG);
+    var unchanged = repository.findVersion(saved.draftVersionId()).orElseThrow();
+    assertThat(codec.prices(unchanged).items().getFirst().unitPrice()).isEqualByComparingTo("2.9212");
+    assertThat(codec.prices(repository.findVersion(submitted).orElseThrow()).items().getFirst().unitPrice()).isEqualByComparingTo("1.2974");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?", Integer.class, code)).isZero();
+  }
+
+  @Test void reuploadedPublicPriceIsSavedForPreviewOnlyAndCanBeReplacedOrCleared() throws Exception {
+    quoteForPackagePricing();
+    var input = manual(key + "-BOX", "10");
+    input.setEntryMode("UPLOAD");
+    var child = input.getItems().getFirst();
+    var json = new com.fasterxml.jackson.databind.ObjectMapper();
+    jdbc.update("""
+        INSERT INTO lp_price_fixed_item(org_code,material_code,material_name,unit,fixed_price,tax_included,
+          supplier_code,effective_from,effective_to,business_unit_type,source_kind,source_type,source_system,created_at,updated_at)
+        VALUES('210',?,'纸箱','张',1.2974,0,'TEST','2026-01-01','2099-01-01','COMMERCIAL','PUBLIC','PURCHASE_FIXED','SRM',NOW(),NOW())
+        """, key + "-BOX");
+    for (var price : List.of("2.9212", "3.25", "null")) {
+      json.readerForUpdating(child).readValue("{\"uploadedUnitPrice\":" + price + "}");
+      var saved = service.save(productId, input, WANG);
+      input.setExpectedVersion(saved.expectedVersion());
+      var row = service.get(productId, null, WANG).items().getFirst();
+      var value = json.valueToTree(row).path("uploadedUnitPrice");
+      if ("null".equals(price)) assertThat(value.isMissingNode() || value.isNull()).isTrue();
+      else assertThat(new BigDecimal(value.asText())).isEqualByComparingTo(price);
+      assertThat(row.evidence().confirmedUnitPrice()).isNull();
+      var stored = repository.findPackageItems(saved.draftVersionId()).getFirst();
+      assertThat(stored.getSourceSnapshotJson()).doesNotContain("confirmedUnitPrice");
+      assertThat(stored.getAmount()).isNull();
+    }
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_monthly_price WHERE material_code=?",
         Integer.class, key + "-BOX")).isZero();
   }

@@ -83,11 +83,85 @@ class TechnicalBomWorkbookTest {
     assertThat(parsed.rows()).extracting(r -> r.drawing().code()).containsExactly("000123", "000456");
     assertThat(cumulativeQuantities(parsed.rows()).get("1.10")).isEqualByComparingTo("6");
   }
-  @Test void numericHierarchyIsRejectedBeforeItCanCollapseOnePointTen() throws Exception {
-    var bytes = mutate(filled(), book -> book.getSheet("BOM填写").getRow(2).getCell(0).setCellValue(1.10));
-    assertThat(workbook.parse("BOM.xlsx", bytes).issues()).anySatisfy(issue -> {
-      assertThat(issue.lineNo()).isEqualTo(3); assertThat(issue.message()).contains("序号须按文本");
+  @Test void pastedNumbersInTemplateKeepDirectQuantitiesAndFullDrawingCodes() throws Exception {
+    var bytes = mutate(filled(), book -> {
+      var sheet = book.getSheet(TechnicalBomWorkbook.ENTRY);
+      var parent = sheet.getRow(1);
+      parent.getCell(0).setCellValue(1);
+      parent.getCell(0).setCellStyle(sheet.getColumnStyle(0)); // 改成文本格式后底层仍可能是数字
+      parent.getCell(1).setCellValue(9990000055118L);
+      var child = sheet.getRow(2);
+      child.getCell(0).setCellValue(1.1);
+      child.getCell(1).setCellValue(9990000055198L);
+      var scientific = book.createCellStyle();
+      scientific.setDataFormat(book.createDataFormat().getFormat("0.00E+00"));
+      child.getCell(1).setCellStyle(scientific);
     });
+    var result = workbook.parse("BOM填写模板.xlsx", bytes);
+    assertThat(result.issues()).isEmpty();
+    assertThat(result.rows()).extracting(Row::hierarchy).containsExactly("1", "1.1");
+    assertThat(result.rows()).extracting(r -> r.drawing().code()).containsExactly("9990000055118", "9990000055198");
+    assertThat(cumulativeQuantities(result.rows()).get("1.1")).isEqualByComparingTo("6");
+  }
+  @Test void explicitZeroPaddingKeepsTheDisplayedIdentity() throws Exception {
+    var bytes = mutate(filled(), book -> {
+      var child = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2);
+      var hierarchy = book.createCellStyle();
+      hierarchy.setDataFormat(book.createDataFormat().getFormat("0.00"));
+      child.getCell(0).setCellValue(1.1);
+      child.getCell(0).setCellStyle(hierarchy);
+      var drawing = book.createCellStyle();
+      drawing.setDataFormat(book.createDataFormat().getFormat("000000"));
+      child.getCell(1).setCellValue(456);
+      child.getCell(1).setCellStyle(drawing);
+    });
+    var result = workbook.parse("BOM.xlsx", bytes);
+    assertThat(result.issues()).isEmpty();
+    assertThat(result.rows().getLast().hierarchy()).isEqualTo("1.10");
+    assertThat(result.rows().getLast().drawing().code()).isEqualTo("000456");
+  }
+  @Test void aTextTenthChildAndANumericFirstChildRemainSeparateButCollapsedNumbersConflict() throws Exception {
+    var bytes = mutate(filled(), book -> {
+      var extra = book.getSheet(TechnicalBomWorkbook.ENTRY).createRow(3);
+      extra.createCell(0).setCellValue(1.1);
+      extra.createCell(1).setCellValue("000456");
+      extra.createCell(2).setCellValue("同料不同位置");
+      extra.createCell(3).setCellValue(1);
+    });
+    var valid = workbook.parse("BOM.xlsx", bytes);
+    assertThat(valid.issues()).isEmpty();
+    assertThat(valid.rows()).extracting(Row::hierarchy).containsExactly("1", "1.10", "1.1");
+    var collapsed = mutate(bytes, book -> book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2).getCell(0).setCellValue(1.1));
+    assertThat(workbook.parse("BOM.xlsx", collapsed).issues()).singleElement().satisfies(issue -> {
+      assertThat(issue.lineNo()).isEqualTo(4);
+      assertThat(issue.message()).contains("重复", "第3行", "1.10", "文本");
+    });
+  }
+  @Test void invalidOrImpreciseNumericIdentifiersPointToTheAffectedCell() throws Exception {
+    for (int column : new int[]{0, 1}) {
+      for (double input : new double[]{0, -1, 1234567890123456d}) {
+        var bytes = mutate(filled(), book -> book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2).getCell(column).setCellValue(input));
+        assertThat(workbook.parse("BOM.xlsx", bytes).issues()).singleElement().satisfies(issue -> {
+          assertThat(issue.lineNo()).isEqualTo(3);
+          assertThat(issue.field()).isEqualTo(HEADERS.get(column));
+          assertThat(issue.message()).contains("文本");
+        });
+      }
+      for (String pattern : new String[]{"yyyy-mm-dd", "0%"}) {
+        var bytes = mutate(filled(), book -> {
+          var cell = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2).getCell(column);
+          cell.setCellValue(45000);
+          var style = book.createCellStyle();
+          style.setDataFormat(book.createDataFormat().getFormat(pattern));
+          cell.setCellStyle(style);
+        });
+        assertThat(workbook.parse("BOM.xlsx", bytes).issues()).singleElement()
+            .satisfies(issue -> assertThat(issue.field()).isEqualTo(HEADERS.get(column)));
+      }
+    }
+    var fractional = mutate(filled(), book -> book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2).getCell(1).setCellValue(123.45));
+    assertThat(workbook.parse("BOM.xlsx", fractional).issues()).singleElement()
+        .satisfies(issue -> assertThat(issue.message()).contains("整数", "文本"));
   }
   @Test void missingParentAndDuplicateNodeAreSpecificButRepeatedMaterialIsAllowed() {
     var repeated = List.of(row(2, "1", "001", "2"), row(3, "2", "001", "4"), row(4, "2.10", "001", "3"));

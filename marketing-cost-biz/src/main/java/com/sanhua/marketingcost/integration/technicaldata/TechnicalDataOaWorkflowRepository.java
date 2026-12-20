@@ -5,7 +5,10 @@ import com.sanhua.marketingcost.integration.oa.OaIntegrationException;
 import com.sanhua.marketingcost.integration.oa.OaPeer;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -148,37 +151,75 @@ public class TechnicalDataOaWorkflowRepository {
     jdbc.update("UPDATE lp_quote_tech_task SET external_callback_seq=GREATEST(COALESCE(external_callback_seq,0),?),external_last_event_id=?,updated_at=NOW(3) WHERE id=?", sequence, eventId, taskId);
   }
 
-  /** 仅判断提交资料是否齐全，不推断 OA 领导审批或当前节点。 */
-  public boolean refreshFinance(long flowId) {
-    boolean ready = Boolean.TRUE.equals(jdbc.queryForObject("""
-        SELECT EXISTS(SELECT 1 FROM lp_quote_tech_task WHERE oa_flow_id=? AND active_flag=1)
-          AND NOT EXISTS(SELECT 1 FROM lp_quote_tech_task t
-            JOIN lp_quote_tech_product p ON p.task_id=t.id AND p.active_flag=1
-            WHERE t.oa_flow_id=? AND t.active_flag=1 AND
-              (t.task_status NOT IN ('SUBMITTED','APPROVED','RETURN_PENDING') OR t.external_task_status<>'PUBLISHED'
-                OR p.effective_version_id IS NULL))
-        """, Boolean.class, flowId, flowId));
-    // 相同的就绪状态保留原审批时间。该行也是技术报价核算输入版本的一部分。
-    int value = ready ? 1 : 0;
-    jdbc.update("UPDATE lp_oa_technical_flow SET finance_ready=?,updated_at=NOW(3) WHERE id=? AND NOT (finance_ready <=> ?)",
-        value, flowId, value);
-    return ready;
+  /** 派发状态决定哪些产品需要提交。流程就绪不等于报价员已采用，更不代替 OA 审批。 */
+  public record SubmissionReadiness(Map<Long, Boolean> products) {
+    public boolean ready(Long itemId) {
+      if (itemId != null) return Boolean.TRUE.equals(products.get(itemId));
+      return !products.isEmpty() && !products.containsValue(false);
+    }
   }
 
-  public java.util.List<String> businessUnits(long flowId) {
+  public SubmissionReadiness submissionReadiness(long flowId) {
+    // 首次派发被明确拒收后会留下空任务。回执未定、已有接收人或提交的任务仍须核对版本。
+    var items = jdbc.query("""
+        SELECT t.oa_form_item_id, COUNT(*) = COUNT(CASE
+          WHEN t.task_status IN ('SUBMITTED','APPROVED','RETURN_PENDING')
+            AND t.external_task_status='PUBLISHED' AND p.effective_version_id IS NOT NULL THEN 1 END)
+        FROM lp_quote_tech_task t
+        LEFT JOIN lp_quote_tech_product p ON p.task_id=t.id AND p.active_flag=1
+        WHERE t.oa_flow_id=? AND t.active_flag=1
+          AND NOT (t.task_status='UNASSIGNED' AND t.assignee_user_id IS NULL
+            AND (t.external_task_status <=> 'SYNC_FAILED')
+            AND EXISTS (SELECT 1 FROM lp_quote_tech_oa_recipient r WHERE r.task_id=t.id
+              GROUP BY r.task_id
+              HAVING COUNT(*) = COUNT(CASE WHEN r.dispatch_status='REJECTED'
+                AND r.active_flag=0 AND r.latest_submission_id IS NULL THEN 1 END)))
+        GROUP BY t.oa_form_item_id
+        """, (rs, i) -> Map.entry(rs.getLong(1), rs.getBoolean(2)), flowId);
+    return new SubmissionReadiness(items.stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue)));
+  }
+
+  public boolean refreshFinance(long flowId) {
+    return refreshSubmissions(flowId).ready(null);
+  }
+
+  public SubmissionReadiness refreshSubmissions(long flowId) {
+    var submissions = submissionReadiness(flowId);
+    // 相同的就绪状态保留原审批时间。该行也是技术报价核算输入版本的一部分。
+    int value = submissions.ready(null) ? 1 : 0;
+    jdbc.update("UPDATE lp_oa_technical_flow SET finance_ready=?,updated_at=NOW(3) WHERE id=? AND NOT (finance_ready <=> ?)",
+        value, flowId, value);
+    return submissions;
+  }
+
+  public List<String> businessUnits(long flowId) {
     return jdbc.queryForList("SELECT DISTINCT business_unit_type FROM lp_quote_tech_task WHERE oa_flow_id=?", String.class, flowId);
   }
 
-  /** 按已提交版本绑定报价员资料确认，任何人员重提或分工变化都使旧确认失效。 */
-  public String submissionBasis(long flowId) {
+  /** 保持已有整单指纹的顺序与编码。单品另绑定产品、分工及有效版本。 */
+  public record SubmittedVersion(long itemId, long taskId, int assignment, Long effectiveVersion, String basis) {}
+
+  public List<SubmittedVersion> submittedVersions(long flowId) {
     return jdbc.query("""
-        SELECT r.id,s.id submission_id,s.technical_version_id,s.content_fingerprint
+        SELECT t.oa_form_item_id,t.id task_id,t.oa_assignment_version,p.effective_version_id,
+               r.id,s.id submission_id,s.technical_version_id,s.content_fingerprint
         FROM lp_quote_tech_task t JOIN lp_quote_tech_oa_recipient r ON r.task_id=t.id AND r.active_flag=1
         JOIN lp_quote_tech_submission s ON s.id=r.latest_submission_id
+        LEFT JOIN lp_quote_tech_product p ON p.id=s.product_id AND p.task_id=t.id AND p.active_flag=1
         WHERE t.oa_flow_id=? AND t.active_flag=1 AND r.todo_status IN ('SUBMITTED','DONE','RETURN_PENDING') AND s.submission_status IN ('SENT','APPROVED')
         ORDER BY t.id,r.id
-        """, (rs, index) -> rs.getLong("id") + ":" + rs.getLong("submission_id") + ":"
-            + rs.getLong("technical_version_id") + ":" + rs.getString("content_fingerprint"), flowId).toString();
+        """, (rs, i) -> new SubmittedVersion(rs.getLong("oa_form_item_id"), rs.getLong("task_id"),
+            rs.getInt("oa_assignment_version"), rs.getObject("effective_version_id", Long.class),
+            rs.getLong("id") + ":" + rs.getLong("submission_id") + ":"
+                + rs.getLong("technical_version_id") + ":" + rs.getString("content_fingerprint")), flowId);
+  }
+
+  public String submissionBasis(long flowId) {
+    return submissionBasis(submittedVersions(flowId));
+  }
+
+  public static String submissionBasis(List<SubmittedVersion> versions) {
+    return versions.stream().map(SubmittedVersion::basis).toList().toString();
   }
 
   public void confirmFinance(long flowId, String fingerprint, long userId) {

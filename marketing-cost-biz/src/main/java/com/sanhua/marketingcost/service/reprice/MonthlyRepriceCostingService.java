@@ -223,7 +223,8 @@ public class MonthlyRepriceCostingService {
             response.packageMethod(), response.priceOrgCode(), response.materialOrganizationCode(),
             response.monthlySnapshotId(), response.sourceBomBatchId(), tree.buildBatchId(), tree.variantHash(),
             response.monthlySourceOaFormItemId(), response.nodes(), response.alternativeSelections(),
-            response.exclusionSummary(), response.blockIssues(), response.warnings());
+            response.exclusionSummary(), response.blockIssues(), response.warnings(),
+            response.drawingPurchaseReviewPaths(), response.netWeightNotes());
       });
     }));
   }

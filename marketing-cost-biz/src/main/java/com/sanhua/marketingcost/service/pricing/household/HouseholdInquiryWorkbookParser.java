@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.pricing.household;
 
 import static com.sanhua.marketingcost.service.pricing.household.HouseholdInquirySheetHeader.normalize;
 
+import com.sanhua.marketingcost.service.pricing.InquiryMaterial;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.PriceFact;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.SourceEvidence;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAttachmentStore;
@@ -9,6 +10,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.*;
+import java.util.regex.Pattern;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.xssf.usermodel.XSSFCell;
@@ -20,6 +22,7 @@ public class HouseholdInquiryWorkbookParser {
   public static final String SCHEMA="HOUSEHOLD_COIL_V2";
   public static final int MAX_BYTES=10*1024*1024;
   private static final int MAX_ROWS=10_000;
+  private static final Pattern MATERIAL_CELL = Pattern.compile("A[0-9]+");
   private static final Set<Integer> INPUT_COLUMNS=Set.of(0,1,2,4);
 
   public record Issue(int excelRow,String column,String message) {}
@@ -42,6 +45,12 @@ public class HouseholdInquiryWorkbookParser {
       return new SourceRow(sourceRows,materialCode,materialName,specification,unitPrice,householdRate,rateEncoding,cells,financialReference,origin);
     }
     public SourceRow { sourceRows=List.copyOf(sourceRows);cells=List.copyOf(cells);financialReference=Collections.unmodifiableMap(new LinkedHashMap<>(financialReference)); }
+    // 旧预览也可能把空料号与已填型号的行合并。逐行核对当时的 A 列，保留已发布的历史。
+    boolean missingMaterialInput() {
+      if (materialCode != null) return InquiryMaterial.missing(materialCode);
+      return cells.stream().anyMatch(cell ->
+          MATERIAL_CELL.matcher(cell.cell()).matches() && InquiryMaterial.missing(cell.value()));
+    }
     public BigDecimal copperGrams() { return weight("F","铜重（克）"); }
     public BigDecimal zincGrams() { return weight("G","锌重（克）"); }
     public String matchKey() { return HouseholdInquiryKey.of(materialCode,specification); }
@@ -142,7 +151,7 @@ public class HouseholdInquiryWorkbookParser {
       String mode=label(cell(row,4));
       if(!id.matches("[1-9][0-9]{0,17}") || !Set.of("ORIGINAL","WEIGHTS").contains(mode))
         throw new IllegalArgumentException("家用询价导出索引无效，请重新导出");
-      var key=HouseholdInquiryKey.of(code.isBlank() || HouseholdInquiryKey.isRepeatedModel(code, spec) ? null : code,spec);
+      var key=HouseholdInquiryKey.of(code.isBlank() || InquiryMaterial.isRepeatedModel(code, spec) ? null : code,spec);
       if(result.putIfAbsent(key,new ExportVersion(Long.parseLong(id),"WEIGHTS".equals(mode)))!=null)
         throw new IllegalArgumentException("家用询价导出索引存在重复来源，请重新导出");
     }
@@ -152,7 +161,6 @@ public class HouseholdInquiryWorkbookParser {
   private SourceRow read(Row row,Row header,int rateColumn) {
     String name=text(cell(row,1),"B",255),specification=text(cell(row,2),"C",512);
     String material=material(cell(row,0), specification);
-    if(material==null && specification==null)throw new RowFailure("A/C","没有料号时必须提供型号或规格");
     String rateLetter=CellReference.convertNumToColString(rateColumn);
     BigDecimal price=number(cell(row,4),"E"),rate=number(cell(row,rateColumn),rateLetter,true);
     Cell rateCell=cell(row,rateColumn);String encoding;
@@ -194,7 +202,9 @@ public class HouseholdInquiryWorkbookParser {
     catch(IllegalArgumentException|ArithmeticException error) { throw new RowFailure(rateLetter,"两项费用率必须非负并可无损保存为18位、12小数"); }
   }
   private static String material(Cell cell, String specification) {
-    if(cell==null || cell.getCellType()==CellType.BLANK || cell.getCellType()==CellType.ERROR && cell.getErrorCellValue()==FormulaError.NA.getCode())return null;
+    if (cell == null || cell.getCellType() == CellType.BLANK
+        || cell.getCellType() == CellType.ERROR && cell.getErrorCellValue() == FormulaError.NA.getCode())
+      throw new RowFailure("A", InquiryMaterial.REQUIRED);
     String result;
     if(cell.getCellType()==CellType.STRING) result=cell.getStringCellValue().strip();
     else if(cell.getCellType()==CellType.NUMERIC) {
@@ -204,7 +214,8 @@ public class HouseholdInquiryWorkbookParser {
       if(format.matches("0{1,64}")) result="0".repeat(Math.max(0,format.length()-result.length()))+result;
       else if(!"General".equalsIgnoreCase(format)&&!"@".equals(format)) throw new RowFailure("A","无法可靠还原数值料号格式，请使用文本料号");
     } else throw new RowFailure("A","料号必须为文本或精确整数，不能使用公式");
-    if(result.isBlank() || HouseholdInquiryKey.isRepeatedModel(result, specification) || Set.of("#N/A","N/A","NA").contains(result.toUpperCase(Locale.ROOT)))return null;
+    if (InquiryMaterial.missing(result)) throw new RowFailure("A", InquiryMaterial.REQUIRED);
+    if (InquiryMaterial.isRepeatedModel(result, specification)) return null;
     if(result.length()>64) throw new RowFailure("A","料号不能超过64字符");return result;
   }
   private static BigDecimal number(Cell cell,String column) { return number(cell,column,false); }

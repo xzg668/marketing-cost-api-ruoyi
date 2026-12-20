@@ -25,6 +25,7 @@ final class InquiryBrowserAcceptance {
       var labels = List.of("料号", "规格型号", "供方名称", "价格类型", "批量价总价（元）", "不含税价格");
       for (int i = 0; i < labels.size(); i++) header.createCell(i).setCellValue(labels.get(i));
       var row = sheet.createRow(1);
+      row.createCell(0).setCellValue(model);
       row.createCell(1).setCellValue(model);
       row.createCell(3).setCellValue("固定价");
       row.createCell(4).setCellValue(price);
@@ -69,10 +70,7 @@ final class InquiryBrowserAcceptance {
           user);
       var original = Path.of(state + ".original.xls");
       var replacement = Path.of(state + ".replacement.xlsx");
-      try (var input =
-          new ClassPathResource("inquiry-pricing/采购件询价录入格式1031.xls").getInputStream()) {
-        Files.copy(input, original);
-      }
+      Files.write(original, com.sanhua.marketingcost.InquiryWorkbookFixtures.supplier());
       Files.write(replacement, fixedWorkbook("YCQC02-043002", "1"));
       var config = new LinkedHashMap<String, Object>();
       config.put("apiPort", port);

@@ -195,7 +195,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
 
   @Override
   @Transactional(readOnly = true)
-  public List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> checkSupplierReviewCandidates(
+  public QuotePricePrepareWorkbenchResponse checkSupplierReviewCandidates(
       String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request) {
     Scope scope = resolveScope(oaNo, oaFormItemId, request.getPeriodMonth());
     verifyPriceRecognition(scope);
@@ -206,7 +206,8 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     response.setPeriodMonth(scope.periodMonth());
     response.setSupplierPriceReviews(calculation.getSupplierPriceReviews());
     reviewMaterials.restoreHighest(response, calculation.getItems());
-    return response.getSupplierPriceReviews();
+    response.setSupplierPriceReviewMaterials(reviewMaterials.describe(response.getSupplierPriceReviews()));
+    return response;
   }
 
   @Override

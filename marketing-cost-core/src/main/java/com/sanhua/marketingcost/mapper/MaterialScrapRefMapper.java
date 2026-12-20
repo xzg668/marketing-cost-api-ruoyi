@@ -12,13 +12,6 @@ public interface MaterialScrapRefMapper extends BaseMapper<MaterialScrapRef> {
   @org.apache.ibatis.annotations.Select("SELECT * FROM vw_material_scrap_effective_current ${ew.customSqlSegment}")
   java.util.List<MaterialScrapRef> listCurrent(@Param("ew") com.baomidou.mybatisplus.core.conditions.Wrapper<MaterialScrapRef> filters);
 
-  @Insert("""
-      INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,business_unit_type,source_type)
-      VALUES (DATE_FORMAT(UTC_TIMESTAMP()+INTERVAL 8 HOUR,'%Y-%m'),'FINANCE',#{material},#{scrap},#{unit},'MANUAL')
-      ON DUPLICATE KEY UPDATE id=id
-      """)
-  void addManualMapping(@Param("material") String material, @Param("scrap") String scrap, @Param("unit") String unit);
-
   @org.apache.ibatis.annotations.SelectProvider(type=EffectiveScrapSql.class,method="page")
   com.baomidou.mybatisplus.extension.plugins.pagination.Page<MaterialScrapRef> effectivePage(
       com.baomidou.mybatisplus.extension.plugins.pagination.Page<MaterialScrapRef> page, @Param("month") String month,

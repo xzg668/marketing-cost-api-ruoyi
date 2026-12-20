@@ -1,10 +1,21 @@
 package com.sanhua.marketingcost.service.jjb;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.entity.QuoteCostRunVersion;
+import com.sanhua.marketingcost.mapper.FactorUploadBatchMapper;
+import com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.BoardFactor;
+import com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Snapshot;
+import com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Stored;
+import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import com.sanhua.marketingcost.service.pricing.*;
+import com.sanhua.marketingcost.service.pricing.FactorPriceScope.Condition;
+import com.sanhua.marketingcost.service.pricing.monthly.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceScenarios.Pair;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -30,6 +41,119 @@ class JjbMaterialBasePricesTest {
   Pair pair(PriceFactorContext context) throws Exception {
     return new Pair(1L, "source", d("1"), d("2"), json.writeValueAsString(Map.of(
         "customerMaterialPrices", context.customerMaterialPrices(), "customerFactorContexts", List.of(context))));
+  }
+
+  @Test void savedCustomerSteelWinsEvenWhenTheLinkedFormulaRetainsOnlyFinancialInputs() throws Exception {
+    var customer = new CustomerMaterialPrices(d("120000"), null, null, null, d("21800"), d("32900"), "固定");
+    var saved = new Pair(3409L, "source", d("20.123894"), d("20.123894"), json.writeValueAsString(Map.of(
+        "customerMaterialPrices", customer, "customerFactorContexts", List.of(board304()))));
+    var header = new LinkedHashMap<>(Map.of("sus304Price", "99000", "sus316lPrice", "88000"));
+    new JjbMaterialBasePrices(json, savedBoard("COMMERCIAL", "220", null))
+        .apply(header, List.of(saved), new ArrayList<>());
+    assertThat(header).containsEntry("sus304Price", "21800.000000").containsEntry("sus316lPrice", "32900.000000");
+    verifyNoInteractions(archive);
+  }
+
+  private PriceFactorContext board304() {
+    var scope = new FactorPriceScope("COMMERCIAL", "220", "2026-12", "BOARD", FactorPriceScope.Condition.NON_TENDER);
+    var steel = new FactorPriceSnapshot.FactorValue(15L, 209L, "不锈钢", "304/2B/1219", d("20"), "CNY/KG", true, List.of());
+    var financial = new FactorPriceSnapshot(scope, 86L, 1, "板换财务基价_2026-12.xlsx", "sha", "content",
+        Map.of("AVG|304/2B/1219", steel), List.of("BOARD"), "finance", null, null);
+    return new PriceFactorContext("301240385", new PriceMonthSelection("2026-12", "2026-12"), financial, null);
+  }
+
+  private final FactorUploadBatchMapper archive = mock(FactorUploadBatchMapper.class);
+  private final LocalDateTime costedAt = LocalDateTime.of(2026, 12, 18, 13, 9, 17);
+
+  private JjbBoardBasePrices savedBoard(String unit, String organization, BoardTerms terms) {
+    var family = new MonthlyPriceFamilyKey(YearMonth.of(2026, 12), unit, "PART", null, "只", "CNY", TaxBasis.EXCLUDED, null);
+    var request = new MonthlyPriceRequest(family, organization, new NonCuConditions(terms), BigDecimal.ONE);
+    var result = new MonthlyProductCost.Result("monthly", "fee", null, null,
+        List.of(new MonthlyProductCost.AdoptedPrice(request, null)), List.of(), Set.of(), List.of(), List.of(),
+        null, null, null, null, null, null, null, null);
+    var snapshot = new Snapshot(1, unit, 1L, "run", "oa", 1L, "product", "2026-12", result, List.of(), Map.of());
+    var version = new QuoteCostRunVersion();
+    version.setTrialFinishedAt(costedAt);
+    return JjbBoardBasePrices.forVersion(new Stored(version, snapshot, List.of(), List.of()), archive);
+  }
+
+  @Test void otherOrganizationsAndVersionsWithoutMonthlyEvidenceDoNotReadBoardPrices() {
+    assertThat(savedBoard("COMMERCIAL", "210", null)).isNull();
+    assertThat(savedBoard("HOUSEHOLD", "220", null)).isNull();
+    assertThat(JjbBoardBasePrices.forVersion(new Stored(new QuoteCostRunVersion(), null, List.of(), List.of()), archive))
+        .isNull();
+    verifyNoInteractions(archive);
+  }
+
+  @Test void board017CompletesUnused316FromExactlyTheSaved304Publication() throws Exception {
+    var input = board304().withCustomerMaterials(CustomerMaterialPrices.copperAndZinc(d("120000"), null));
+    when(archive.archivedBoardFactors("2026-12", Condition.NON_TENDER, 86L, costedAt)).thenReturn(List.of(
+        new BoardFactor("AVG|304/2B2.0*1219*C", d("21"), "CNY/KG"),
+        new BoardFactor("AVG|316L/2B", d("32.50"), "CNY/KG"),
+        new BoardFactor("AVG|316L/2B1.0*1219*C", d("32500"), "CNY/TON"),
+        new BoardFactor("AVG|1#CU", d("90"), "CNY/KG")));
+    var header = new LinkedHashMap<>(Map.of("sus316lPrice", "99000"));
+    var warnings = new ArrayList<String>();
+    var board = savedBoard("COMMERCIAL", "220", null);
+    new JjbMaterialBasePrices(json, board).apply(header, List.of(pair(input), pair(input)), warnings);
+    assertThat(header).containsEntry("sus304Price", "20000.000000").containsEntry("sus316lPrice", "32500.000000")
+        .containsEntry("copperPrice", "120000.000000");
+    assertThat(warnings).isEmpty();
+    verify(archive).archivedBoardFactors("2026-12", Condition.NON_TENDER, 86L, costedAt);
+  }
+
+  @Test void fixedPriceOnlyBoardUsesTheTenderColumnAtTheTimeOfCosting() throws Exception {
+    var customer = new CustomerMaterialPrices(d("90000"), null, null, null, null, d("32888"), "固定");
+    var fixed = new Pair(1L, "fixed", d("1"), d("1"),
+        json.writeValueAsString(Map.of("customerMaterialPrices", customer)));
+    when(archive.archivedBoardFactors("2026-12", Condition.TENDER, null, costedAt)).thenReturn(List.of(
+        new BoardFactor("AVG|304/2B", d("15"), "CNY/KG"),
+        new BoardFactor("AVG|316L/2B", d("32.5"), "CNY/KG")));
+    var header = new LinkedHashMap<String, String>();
+    var board = savedBoard("COMMERCIAL", "220", new BoardTerms(null, null, true));
+    new JjbMaterialBasePrices(json, board).apply(header, List.of(fixed), new ArrayList<>());
+    assertThat(header).containsEntry("sus304Price", "15000.000000").containsEntry("sus316lPrice", "32888.000000");
+  }
+
+  @Test void boardUsingOnlyCommercialMetalsStillPinsBothGradesToItsOwnSavedPublication() throws Exception {
+    var saved = new Pair(3409L, "source", d("1"), d("1"), json.writeValueAsString(Map.of(
+        "customerMaterialPrices", CustomerMaterialPrices.copperAndZinc(d("120000"), null),
+        "boardLinkedFactorBasis", Map.of("board", board304()))));
+    when(archive.archivedBoardFactors("2026-12", Condition.NON_TENDER, 86L, costedAt)).thenReturn(List.of(
+        new BoardFactor("AVG|304/2B", d("20"), "CNY/KG"),
+        new BoardFactor("AVG|316L/2B", d("32.5"), "CNY/KG")));
+    var header = new LinkedHashMap<String, String>();
+    new JjbMaterialBasePrices(json, savedBoard("COMMERCIAL", "220", null))
+        .apply(header, List.of(saved), new ArrayList<>());
+    assertThat(header).containsEntry("sus304Price", "20000.000000").containsEntry("sus316lPrice", "32500.000000")
+        .containsEntry("copperPrice", "120000.000000");
+  }
+
+  @Test void differentSavedBoardBatchesDoNotFallBackToALaterPublication() throws Exception {
+    var p = board304().withCustomerMaterials(CustomerMaterialPrices.copperAndZinc(d("120000"), null));
+    var second = Map.of("scope", p.financial().scope(), "batchId", 87L);
+    var extra = new Pair(3421L, "source", d("1"), d("1"), json.writeValueAsString(Map.of(
+        "boardLinkedFactorBasis", Map.of("board", Map.of("financial", second)))));
+    var warnings = new ArrayList<String>();
+    var header = new LinkedHashMap<String, String>();
+    new JjbMaterialBasePrices(json, savedBoard("COMMERCIAL", "220", null))
+        .apply(header, List.of(pair(p), extra), warnings);
+    assertThat(header).containsEntry("sus304Price", "20000.000000").doesNotContainKey("sus316lPrice");
+    assertThat(warnings).singleElement().asString().contains("多个板换");
+    verifyNoInteractions(archive);
+  }
+
+  @Test void conflictingUnreferencedSpecificationsLeaveJustThatGradeBlank() throws Exception {
+    var input = board304().withCustomerMaterials(CustomerMaterialPrices.copperAndZinc(d("120000"), null));
+    when(archive.archivedBoardFactors("2026-12", Condition.NON_TENDER, 86L, costedAt)).thenReturn(List.of(
+        new BoardFactor("AVG|316L/2B", d("32.5"), "CNY/KG"),
+        new BoardFactor("AVG|316L/2B1.0*1219*C", d("33"), "CNY/KG")));
+    var header = new LinkedHashMap<String, String>();
+    var warnings = new ArrayList<String>();
+    var board = savedBoard("COMMERCIAL", "220", null);
+    new JjbMaterialBasePrices(json, board).apply(header, List.of(pair(input)), warnings);
+    assertThat(header).containsEntry("sus304Price", "20000.000000").doesNotContainKey("sus316lPrice");
+    assertThat(warnings).singleElement().asString().contains("316L", "规格");
   }
   @Test void headerUsesCapturedBandAndKeepsOriginalCustomerCopperSeparate() throws Exception {
     var header = new LinkedHashMap<>(Map.of("copperPrice", "999000", "zincPrice", "999999", "customerCuPrice", "999"));

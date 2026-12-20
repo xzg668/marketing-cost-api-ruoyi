@@ -143,6 +143,42 @@ class MonthlySupplementalFixedPriceSourceIntegrationTest {
     assertThat(source.read(context(), requests).values()).isEmpty();
   }
 
+  @Test void onlyReconfirmedChangesToTheSameProductsPackagePriceRetireAnAdoption() {
+    var fixture = fixed(3, false);
+    var requests = fixture.materials().stream().map(MonthlySupplementalFixedPriceSourceIntegrationTest::request).toList();
+    var roots = Set.copyOf(requests);
+    var saved = adopt(module.resolveCandidates(context(), roots), roots).plan().selections();
+    var changed = requests.getFirst();
+    var original = saved.get(changed);
+    long revision = sequence.incrementAndGet();
+    jdbc.update("""
+        INSERT INTO lp_price_fixed_item(material_code,org_code,business_unit_type,spec_model,unit,fixed_price,
+          tax_included,source_kind,technical_version_id,technical_item_key,technical_publication_status,
+          source_type,created_at,updated_at,pricing_month)
+        SELECT material_code,org_code,business_unit_type,spec_model,unit,IF(material_code=?,fixed_price,9),
+          tax_included,source_kind,?,technical_item_key,'QUOTE_ONLY',source_type,NOW(),NOW(),pricing_month
+        FROM lp_price_fixed_item WHERE technical_version_id=?
+        """, fixture.materials().get(1), revision, fixture.personal());
+    var retirement = new VoidedSourceMonthlyPrices(
+        new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc), documents);
+    var keys = Set.of("ITEM:" + fixture.materials().get(0), "ITEM:" + fixture.materials().get(1));
+    var tx = new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+    tx.executeWithoutResult(status -> {
+      assertThat(retirement.revisedPackagePrices("COMMERCIAL", MONTH, fixture.product(), revision, keys)).isZero();
+      jdbc.update("UPDATE lp_price_fixed_item SET technical_publication_status='AVAILABLE' WHERE technical_version_id=?", revision);
+      assertThat(retirement.revisedPackagePrices("COMMERCIAL", "2026-09", fixture.product(), revision, keys)).isZero();
+      assertThat(retirement.revisedPackagePrices("COMMERCIAL", MONTH, fixture.product()+1, revision, keys)).isZero();
+      assertThat(retirement.revisedPackagePrices("COMMERCIAL", MONTH, fixture.product(), revision, keys)).isOne();
+      assertThat(retirement.revisedPackagePrices("COMMERCIAL", MONTH, fixture.product(), revision, keys)).isZero();
+    });
+    var after = module.resolveCandidates(context(), roots).values();
+    assertThat(after.get(changed).selection().monthlyPriceId()).isNull();
+    for (var other : requests.subList(1, 3))
+      assertThat(after.get(other).selection().monthlyPriceId()).isEqualTo(saved.get(other).monthlyPriceId());
+    assertThat(module.readByIds("COMMERCIAL", Set.of(original.monthlyPriceId())).get(original.monthlyPriceId())
+        .fact().evidence()).isEqualTo(original.fact().evidence());
+  }
+
   @Test void anotherOrganizationProbeDoesNotTurnAnEditablePriceGapIntoAnInvalidSource() {
     var fixture=fixed(1,false);
     jdbc.update("UPDATE lp_quote_tech_task SET task_status='IN_PROGRESS' WHERE id=?",fixture.task());

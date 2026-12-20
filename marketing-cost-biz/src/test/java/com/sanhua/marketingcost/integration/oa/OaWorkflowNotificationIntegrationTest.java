@@ -232,6 +232,107 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    assertThat(jdbc.queryForObject("SELECT status FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo("COMPLETED");
    assertThat(jdbc.queryForObject("SELECT cost_snapshot_json FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo(f.snapshot());
  }
+ @Test void itemCostingAcceptsOnlyTheSelectedItemWhileAnotherIsInProgress() throws Exception {
+   var a=technical();var b=technical(a.flow(),9900002,"002002");
+   accepted(a);
+   var first=taskMapper.selectById(a.taskId());
+   var other=taskMapper.selectById(b.taskId());
+   long form=first.getOaFormId(),item=first.getOaFormItemId(),pending=other.getOaFormItemId();
+   assertThat(costingSubmissions.hasPendingSubmissions(form,item)).isFalse();
+   assertThat(costingSubmissions.hasPendingSubmissions(form,pending)).isTrue();
+   confirmItem(form,item);
+   costingSubmissions.requireAccepted(form,item);
+   assertThat(technicalFlows.findFlow(first.getOaFlowId()).financeReady()).isFalse();
+   assertThat(technicalFlows.findFlow(first.getOaFlowId()).confirmedFingerprint()).isNull();
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form,pending)).hasMessageContaining("本产品技术资料尚未全部成功提交");
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form)).hasMessageContaining("本单技术资料尚未全部成功提交");
+   assertThat(confirmItem(form,item)).isFalse();
+   accepted(b);
+   costingSubmissions.requireAccepted(form,item);
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form,pending)).hasMessageContaining("点击核算");
+   confirmItem(form,pending);
+   costingSubmissions.requireAccepted(form);
+ }
+ @Test void itemCostingDoesNotAcceptOtherSubmittedProducts() throws Exception {
+   var a=technical();var b=technical(a.flow(),1,"001001");
+   accepted(a);accepted(b);
+   var first=taskMapper.selectById(a.taskId());
+   long form=first.getOaFormId(),item=first.getOaFormItemId(),other=taskMapper.selectById(b.taskId()).getOaFormItemId();
+   confirmItem(form,item);
+   costingSubmissions.requireAccepted(form,item);
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form,other)).hasMessageContaining("点击核算");
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form)).hasMessageContaining("点击核算");
+   assertThat(technicalFlows.findFlow(first.getOaFlowId()).confirmedFingerprint()).isNull();
+   confirmItem(form,other);
+   costingSubmissions.requireAccepted(form);
+   assertThat(confirmItem(form,item)).isFalse();
+ }
+ @Test void itemCostingRequiresNewConfirmationOnlyForTheChangedAssignment() throws Exception {
+   var a=technical();var b=technical(a.flow(),1,"001001");
+   accepted(a);accepted(b);
+   var first=taskMapper.selectById(a.taskId());
+   long form=first.getOaFormId(),item=first.getOaFormItemId(),other=taskMapper.selectById(b.taskId()).getOaFormItemId();
+   confirmItem(form,item);
+   confirmItem(form,item);
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_business_change_log WHERE task_id=? AND biz_type='COSTING_ITEM_ACCEPTANCE'",Integer.class,a.taskId())).isOne();
+   jdbc.update("UPDATE lp_quote_tech_task SET oa_assignment_version=oa_assignment_version+1 WHERE id=?",a.taskId());
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form,item)).hasMessageContaining("点击核算");
+   confirmItem(form,other);
+   costingSubmissions.requireAccepted(form,other);
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form)).hasMessageContaining("点击核算");
+   confirmItem(form,item);
+   costingSubmissions.requireAccepted(form);
+ }
+ @Test void itemCostingRejectsUnpublishedSelectedTaskEvenWhenAnotherIsSubmitted() throws Exception {
+   var a=technical();var b=technical(a.flow(),1,"001001");
+   accepted(a);accepted(b);
+   var first=taskMapper.selectById(a.taskId());
+   jdbc.update("UPDATE lp_quote_tech_task SET external_task_status='UNKNOWN' WHERE id=?",a.taskId());
+   assertThatThrownBy(()->confirmItem(first.getOaFormId(),first.getOaFormItemId())).hasMessageContaining("完整的提交版本");
+   assertThat(technicalFlows.findFlow(first.getOaFlowId()).confirmedFingerprint()).isNull();
+ }
+ private boolean confirmItem(long form,long item) {
+   return new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(tx->{
+     costingSubmissions.beginReview(form,1L,item);
+     return costingSubmissions.accept(form,1L,item);
+   });
+ }
+ @Test void rejectedDispatchDoesNotBlockSubmittedSiblingOrChangeItsConfirmation() throws Exception {
+   var submitted=technical();
+   var rejected=technical(submitted.flow(),1,"001001",false,false);
+   accepted(submitted);
+   var task=taskMapper.selectById(submitted.taskId());
+   long form=task.getOaFormId(),item=task.getOaFormItemId(),flowId=task.getOaFlowId();
+   assertThat(technicalFlows.refreshFinance(flowId)).isFalse();
+   long message=queuedDispatch(rejected);
+   people.unconfirmed(message,false,"回执未知");
+   technicalFlows.dispatchUnconfirmed(rejected.taskId(),false,"回执未知");
+   assertThat(technicalFlows.refreshFinance(flowId)).isFalse();
+   rejectDispatch(rejected,message);
+   assertThat(costingSubmissions.hasPendingSubmissions(form,item)).isFalse();
+   new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx->{
+     costingSubmissions.beginReview(form,1L,item);
+     assertThat(costingSubmissions.accept(form,1L,item)).isTrue();
+     costingSubmissions.requireAccepted(form,item);
+     assertThat(costingSubmissions.accept(form,1L,null)).isFalse();
+     costingSubmissions.requireAccepted(form);
+   });
+   assertThat(taskMapper.selectById(rejected.taskId()).getTaskStatus()).isEqualTo("UNASSIGNED");
+   assertThat(submissionState(submitted)).isEqualTo("SENT");
+ }
+ @Test void rejectedDispatchAloneCannotMakeFlowReady() throws Exception {
+   var failed=technical(null,1,"001001",false,false);
+   rejectDispatch(failed,queuedDispatch(failed));
+   assertThat(technicalFlows.refreshFinance(taskMapper.selectById(failed.taskId()).getOaFlowId())).isFalse();
+ }
+ private long queuedDispatch(TechnicalFixture f) {
+   jdbc.update("UPDATE lp_quote_tech_oa_recipient SET dispatch_status='QUEUED',todo_status='WAITING',active_flag=0 WHERE id=?",f.personId());
+   return jdbc.queryForObject("SELECT outbound_message_id FROM lp_quote_tech_oa_recipient WHERE id=?",Long.class,f.personId());
+ }
+ private void rejectDispatch(TechnicalFixture f,long message) {
+   people.unconfirmed(message,true,"明确拒收");
+   technicalFlows.dispatchUnconfirmed(f.taskId(),true,"明确拒收");
+ }
  @Test void successfulSubmissionsNeedNoApprovalEventAndStillWaitForOtherTechnicians() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");var other=technical(a.flow(),9900002,"002002");
    accepted(a);accepted(b);

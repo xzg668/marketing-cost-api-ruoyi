@@ -102,28 +102,7 @@ public class ElectronicDrawingMaterialResolutionService {
     for (ElectronicDrawingMaterialMatcher.Match match : matches) {
       ElectronicDrawingSourceNode node = nodeBySequence.get(match.sourceSequence());
       if (node == null) throw error(SOURCE_NODE_INVALID, "自动匹配结果未对应电子图库源节点");
-      String targetStatus =
-          switch (match.status()) {
-            case AUTO_MATCHED -> ElectronicDrawingSourceNode.MATCH_AUTO;
-            case AMBIGUOUS -> ElectronicDrawingSourceNode.MATCH_AMBIGUOUS;
-            case UNMATCHED -> ElectronicDrawingSourceNode.MATCH_UNMATCHED;
-            default -> throw error(SOURCE_NODE_INVALID, "自动匹配产生了不允许的状态");
-          };
-      String materialCode =
-          match.status() == ElectronicDrawingMaterialMatcher.Status.AUTO_MATCHED
-              ? required(match.selectedMaterialCode(), "自动匹配料号")
-              : null;
-      if (sameResolution(node, targetStatus, materialCode)) continue;
-      boolean updated =
-          sourceNodeRepository.updateResolution(
-              node.getId(),
-              node.getMatchStatus(),
-              targetStatus,
-              materialCode,
-              materialCode == null ? null : "SYSTEM",
-              materialCode == null ? null : now);
-      if (!updated) throw conflict();
-      changed = true;
+      if (saveAutomaticMatch(node, match, now)) changed = true;
     }
     if (changed) touch(context, target.version().getId(), 0L, "SYSTEM", now);
     ElectronicDrawingWorkContext refreshed = changed ? reload(context) : context;
@@ -154,19 +133,30 @@ public class ElectronicDrawingMaterialResolutionService {
     var replacements = matcher.changedAutomaticMatches(context.materialOrgCode(), target.nodes());
     if (replacements.isEmpty()) return false;
     LocalDateTime now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
-    for (var entry : replacements.entrySet()) {
-      var match = entry.getValue();
-      boolean selected = match.selectedMaterialCode() != null;
-      if (!sourceNodeRepository.updateResolution(entry.getKey(), ElectronicDrawingSourceNode.MATCH_AUTO,
-          match.status().name(), match.selectedMaterialCode(), selected ? "SYSTEM" : null, selected ? now : null)) {
-        throw conflict();
-      }
+    for (var node : target.nodes()) {
+      var match = replacements.get(node.getId());
+      if (match != null) saveAutomaticMatch(node, match, now);
     }
     if (target.version().getCompositionFingerprint() != null) {
       hybridBom.invalidateDraftComposition(context);
     } else {
       touch(context, target.version().getId(), 0L, "SYSTEM", now);
     }
+    return true;
+  }
+
+  /** 首次匹配和重新核算均以读取时的状态更新，避免覆盖其间的人工选择。 */
+  private boolean saveAutomaticMatch(ElectronicDrawingSourceNode node,
+      ElectronicDrawingMaterialMatcher.Match match, LocalDateTime now) {
+    String code = switch (match.status()) {
+      case AUTO_MATCHED -> required(match.selectedMaterialCode(), "自动匹配料号");
+      case AMBIGUOUS, UNMATCHED -> null;
+      default -> throw error(SOURCE_NODE_INVALID, "自动匹配产生了不允许的状态");
+    };
+    String status = match.status().name();
+    if (sameResolution(node, status, code)) return false;
+    if (!sourceNodeRepository.updateResolution(node.getId(), node.getMatchStatus(), status, code,
+        code == null ? null : "SYSTEM", code == null ? null : now)) throw conflict();
     return true;
   }
 

@@ -2,7 +2,6 @@ package com.sanhua.marketingcost.service.electronicdrawing;
 
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
@@ -47,6 +46,7 @@ public class ElectronicDrawingBomReuse {
   private final DrawingVerificationResultMapper results;
   private final ElectronicDrawingSourceNodeRepository nodes;
   private final DrawingVerificationCodec codec;
+  private final DrawingHierarchy hierarchy;
   private final OaFormItemMapper items;
   private final OaFormMapper forms;
   private final QuoteBomContextResolver contexts;
@@ -56,12 +56,13 @@ public class ElectronicDrawingBomReuse {
       QuoteBomSupplementDetailMapper details, DrawingVerificationResultMapper results,
       ElectronicDrawingSourceNodeRepository nodes, DrawingVerificationCodec codec,
       OaFormItemMapper items, OaFormMapper forms, QuoteBomContextResolver contexts,
-      ApprovedElectronicBomRawSnapshotPublisher publisher) {
+      ApprovedElectronicBomRawSnapshotPublisher publisher, DrawingHierarchy hierarchy) {
     this.versions = versions;
     this.details = details;
     this.results = results;
     this.nodes = nodes;
     this.codec = codec;
+    this.hierarchy = hierarchy;
     this.items = items;
     this.forms = forms;
     this.contexts = contexts;
@@ -89,7 +90,11 @@ public class ElectronicDrawingBomReuse {
         .ge(QuoteBomSupplementVersion::getReuseValidUntil, month.atDay(1))
         .orderByDesc(QuoteBomSupplementVersion::getReviewedAt)
         .orderByDesc(QuoteBomSupplementVersion::getId));
-    for (var candidate : candidates) {
+    // 原单重取先比对本单当前批准版，防止后来报价的副本替换本单已确认的用料来源。
+    // 本单没有适用版本时，仍按批准时间从新到旧选择，不按内容倒找历史版本。
+    var ordered = candidates.stream().sorted(java.util.Comparator.comparing(
+        (QuoteBomSupplementVersion row) -> !Objects.equals(row.getId(), context.sourceVersionId()))).toList();
+    for (var candidate : ordered) {
       var originalItem = items.selectById(candidate.getOaFormItemId());
       var originalForm = originalItem == null ? null : forms.selectById(originalItem.getOaFormId());
       if (originalForm == null || !Objects.equals(originalForm.getBusinessUnitType(), context.businessUnitType())) continue;
@@ -100,7 +105,9 @@ public class ElectronicDrawingBomReuse {
           || !Objects.equals(originalScope.packageMethod(), currentScope.packageMethod())) continue;
       var result = results.findById(candidate.getDrawingResultId());
       if (result == null) throw new IllegalStateException("已审核 BOM 缺少原始图库结果，不能确认明细是否变化");
-      var original = DrawingJsonNodes.forProduct(codec.parse(result.getRawSummaryJson()).summary(), drawing);
+      var prior = codec.parse(result.getRawSummaryJson()).summary();
+      if (hierarchy.problem(context.materialOrgCode(), drawing, prior) != null) return null;
+      var original = DrawingJsonNodes.forProduct(prior, drawing);
       var latestRows = DrawingJsonNodes.forProduct(latest, drawing);
       var saved = nodes.findByVersionId(candidate.getId());
       if (saved.isEmpty()) throw new IllegalStateException("已审核 BOM 缺少已保存节点，不能复用补录资料");
@@ -263,7 +270,7 @@ public class ElectronicDrawingBomReuse {
     if (details.insertElectronicDrawingHybridBatch(copies) != copies.size())
       throw new IllegalStateException("复用完整 BOM 明细保存不完整");
     target.setCompositionFingerprint(quantityFactors.isEmpty() ? plan.previous().getCompositionFingerprint()
-        : changedQuantityFingerprint(plan.previous().getCompositionFingerprint(), quantityFactors));
+        : DrawingQuantityChange.fingerprint(plan.previous().getCompositionFingerprint(), quantityFactors));
     target.setVersionStatus("APPROVED");
     target.setReviewedAt(now);
     target.setReviewerUserId(0L);
@@ -290,19 +297,9 @@ public class ElectronicDrawingBomReuse {
       // 原完整树已排除/覆盖的节点不参与用量计算，仅记录本次原始明细变化。
       if (parents.isEmpty()) continue;
       if (parents.size() != 1) throw new IllegalStateException("用量变化的图库节点未对应唯一已确认 BOM 节点");
-      factors.put(parents.getFirst().getPath(), match.current().getQty().divide(source.getQty(),
-          16, RoundingMode.HALF_UP));
+      factors.put(parents.getFirst().getPath(), DrawingQuantityChange.factor(source.getQty(), match.current().getQty()));
     }
     return factors;
-  }
-
-  private String changedQuantityFingerprint(String original, Map<String, BigDecimal> factors) {
-    try {
-      return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-          .digest((original + ":" + factors).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-    } catch (java.security.NoSuchAlgorithmException exception) {
-      throw new IllegalStateException(exception);
-    }
   }
 
   private ElectronicDrawingSourceNode copyNode(ElectronicDrawingSourceNode source) {

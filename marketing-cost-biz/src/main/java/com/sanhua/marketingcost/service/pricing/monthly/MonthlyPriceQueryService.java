@@ -81,10 +81,17 @@ public class MonthlyPriceQueryService {
                 : first(selected, "sourceBatchNo", "importBatchNo", "batchNo"),
             first(selected, "importFileName", "sourceName", "sourceSystem"),
             row.getHouseholdSourceId());
+    // 型号填作料号时按上传列展示。已按实际物料锁价的记录仍展示真实料号。
+    String material = row.getMaterialCode();
+    if ("INQUIRY".equals(row.getSourceType())) {
+      selected = selected.path("original").path("rule");
+      String entered = first(selected.path("originalFields"), "料号");
+      if (material.isBlank() && entered != null && entered.equals(row.getSpecification())) material = entered;
+    }
     return new Entry(
         row.getId(),
         row.getPricingMonth(),
-        row.getMaterialCode(),
+        material,
         first(selected, "materialName", "name"),
         row.getSpecification(),
         row.getPricingUnit(),

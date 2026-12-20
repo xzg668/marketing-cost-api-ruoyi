@@ -32,6 +32,12 @@ final class PackageCalculationEvidence {
 
   String capture(PackageComponentPrice price,List<PackageComponentPriceDetail> details,
       com.sanhua.marketingcost.entity.BomRawHierarchy technicalParent) {
+    return capture(price, details, technicalParent, null);
+  }
+
+  String capture(PackageComponentPrice price, List<PackageComponentPriceDetail> details,
+      com.sanhua.marketingcost.entity.BomRawHierarchy technicalParent,
+      com.sanhua.marketingcost.dto.PackageBomSelection selection) {
     try {
       var snapshot = json.createObjectNode();
       snapshot.put("calculatorVersion", VERSION);
@@ -56,6 +62,13 @@ final class PackageCalculationEvidence {
         var row = components.addObject();
         row.put("snapshotDetailId", detail.getSnapshotDetailId());
         row.put("materialCode", detail.getChildMaterialCode());
+        if (selection != null) {
+          var material = selection.line(detail.getLineNo());
+          row.put("materialName", detail.getChildMaterialName());
+          row.put("occurrencePath", material.path());
+          if (detail.getHouseholdUse() != null) row.put("householdQuantityPerTop", material.source().getQtyPerTop());
+          if (!material.layers().isEmpty()) row.set("layers", json.valueToTree(material.layers()));
+        }
         row.put("priceSource", detail.getPriceSource());
         row.put("priceType", detail.getPriceType());
         row.put("quantity", detail.getQtyPerParent());
@@ -125,7 +138,7 @@ final class PackageCalculationEvidence {
       var a = left.get(key);
       var b = right.get(key);
       for (String field :
-          List.of("materialCode", "priceType", "priceSource", "quantity", "parentBaseQty", "quantityBasis", "sourceHierarchyId", "sourcePath"))
+          List.of("materialCode", "priceType", "priceSource", "quantity", "parentBaseQty", "quantityBasis", "sourceHierarchyId", "sourcePath", "occurrencePath", "layers", "householdQuantityPerTop"))
         same(a.get(field), b.get(field), "包装子件" + field);
       var excluded = household(a);
       if (excluded != null || household(b) != null) {
@@ -316,14 +329,27 @@ final class PackageCalculationEvidence {
           throw new IllegalStateException("本次包装子件缺少原始结构身份");
         String child = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(sourcePath);
         String parent = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(parentPath);
-        if (child.lastIndexOf('/') <= 0 || !child.substring(0, child.lastIndexOf('/')).equals(parent))
-          throw new IllegalStateException("本次包装计算行不是原始父节点的直接子件");
+        for (var layer : row.path("layers")) {
+          var path = com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.pathKey(layer.path("sourcePath").asText());
+          var shape = com.sanhua.marketingcost.enums.QuoteMaterialShape.fromU9(layer.path("shape").asText());
+          if (shape != com.sanhua.marketingcost.enums.QuoteMaterialShape.MANUFACTURE
+              && shape != com.sanhua.marketingcost.enums.QuoteMaterialShape.VIRTUAL)
+            throw new IllegalStateException("包装材料不能穿过整件取价层");
+          requireChild(parent, path);
+          parent = path;
+        }
+        requireChild(parent, child);
         key = technical ? "technical:"+sourcePath : "source:" + row.path("sourceHierarchyId").asLong() + ":" + sourcePath;
       }
       if (result.putIfAbsent(key, row) != null)
         throw new IllegalStateException("包装子件身份缺失或重复");
     }
     return result;
+  }
+
+  private static void requireChild(String parent, String child) {
+    if (child.lastIndexOf('/') <= 0 || !child.substring(0, child.lastIndexOf('/')).equals(parent))
+      throw new IllegalStateException("本次包装计算行不是原始父节点的直接子件");
   }
 
   private boolean technicalIdentity(JsonNode snapshot) {
@@ -349,6 +375,15 @@ final class PackageCalculationEvidence {
     var amount = decimal(row, "amount");
     samePrice(amount, componentAmount(row, decimal(row, "unitPrice")), "包装子件金额");
     return amount;
+  }
+
+  /** 独立家用由原树累计量直接计价。历史底稿仍按它保存的两级底数核对。 */
+  BigDecimal consumption(JsonNode component, JsonNode snapshot, BigDecimal packageQuantity) {
+    if (PackageComponentPriceDetail.HOUSEHOLD_EXCLUDED.equals(component.path("priceSource").asText())
+        && component.hasNonNull("householdQuantityPerTop")) {
+      return decimal(component, "householdQuantityPerTop");
+    }
+    return parentPrice(componentQuantity(component), snapshot).multiply(packageQuantity);
   }
 
   BigDecimal componentQuantity(JsonNode row) {

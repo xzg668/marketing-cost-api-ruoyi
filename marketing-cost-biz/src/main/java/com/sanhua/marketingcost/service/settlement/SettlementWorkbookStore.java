@@ -44,11 +44,23 @@ public class SettlementWorkbookStore {
     }
   }
 
+  public static final class MissingOriginal extends IllegalStateException {
+    MissingOriginal(NoSuchFileException cause) {
+      super("结算原件不可读取，归档文件缺失。已导入的价格不受影响，可下载本批参考稿", cause);
+    }
+  }
+
+  public boolean available(String businessUnit, String hash) {
+    return Files.isRegularFile(path(businessUnit, hash));
+  }
+
   public byte[] read(String businessUnit, String hash) {
     try {
       byte[] bytes = Files.readAllBytes(path(businessUnit, hash));
       if (!SettlementWorkbookParser.sha256(bytes).equals(hash)) throw new IllegalStateException("结算原件摘要校验失败");
       return bytes;
+    } catch (NoSuchFileException missing) {
+      throw new MissingOriginal(missing);
     } catch (IOException failure) { throw new IllegalStateException("结算原件不可读取，请核查归档目录", failure); }
   }
 

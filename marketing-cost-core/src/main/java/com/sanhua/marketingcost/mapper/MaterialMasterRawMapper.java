@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.dto.CostRunFeeQuery.U9PropertyModel;
+import com.sanhua.marketingcost.dto.CostRunFeeQuery.ManufactureModel;
 import java.util.Collection;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -20,6 +21,22 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
   String selectActiveProductAttr(
       @Param("materialCode") String materialCode,
       @Param("organizationCode") String organizationCode);
+
+  /** 制造费用率只认当前组织的完整型号。先判唯一，再比对事业部，不按事业部预筛。 */
+  @Select("""
+      <script>
+      <foreach collection="queries" item="q" separator=" UNION ALL ">
+        (SELECT material_code, material_model, organization_code, material_name,
+                production_division, production_category
+         FROM lp_material_master_raw
+         WHERE active_flag=1 AND organization_code=#{q.organizationCode}
+           AND LEFT(TRIM(material_model),8)=LEFT(#{q.model},8)
+           AND BINARY TRIM(material_model)=BINARY #{q.model}
+         LIMIT 2)
+      </foreach>
+      </script>
+      """)
+  List<MaterialMasterRaw> selectManufactureModels(@Param("queries") List<ManufactureModel> queries);
 
   record ModelAttribute(String model, String organizationCode, String productAttr) {}
 
@@ -207,7 +224,7 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
   List<MaterialMasterRaw> selectDrawingRecipeCandidates(@Param("models") Collection<String> models,
       @Param("organizationCode") String organizationCode);
 
-  /** 明细代号就是图号；不跨字段降级，不截断结果后判断唯一性。 */
+  /** 只查图号，保留同图号的全部候选。 */
   @Select({
       "<script>",
       "SELECT * FROM lp_material_master_raw",
@@ -219,6 +236,19 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
   })
   List<MaterialMasterRaw> selectByDrawingNumbers(
       @Param("drawingCodes") Collection<String> drawingCodes,
+      @Param("organizationCode") String organizationCode);
+
+  /** 仅为未命中的明细按完整规格批量取候选。TRIM 表达式可复用现有规格索引。 */
+  @Select("""
+      <script>
+      SELECT * FROM lp_material_master_raw
+      WHERE active_flag = 1 AND organization_code = #{organizationCode}
+        AND TRIM(material_spec) IN
+        <foreach collection="specifications" item="spec" open="(" separator="," close=")">#{spec}</foreach>
+      </script>
+      """)
+  List<MaterialMasterRaw> selectDrawingSpecificationCandidates(
+      @Param("specifications") Collection<String> specifications,
       @Param("organizationCode") String organizationCode);
 
   /** 电子图库待处理页主动搜索；空关键字由服务层直接返回空集合，SQL 不允许跨字段预加载。 */

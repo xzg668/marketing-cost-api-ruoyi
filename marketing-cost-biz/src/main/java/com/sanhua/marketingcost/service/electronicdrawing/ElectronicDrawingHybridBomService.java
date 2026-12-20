@@ -43,8 +43,10 @@ public class ElectronicDrawingHybridBomService {
       List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode> currentManufacturing) {
     var version=validateVersion(context, true);
     var sources=sourceNodeRepository.findByVersionId(version.getId());
-    sources = ElectronicDrawingMaterialMatcher.project(sources,
-        matcher.changedAutomaticMatches(context.materialOrgCode(), sources));
+    if (!context.published() && VERSION_DRAFT.equals(version.getVersionStatus())) {
+      sources = ElectronicDrawingMaterialMatcher.project(sources,
+          matcher.changedAutomaticMatches(context.materialOrgCode(), sources));
+    }
     var plan=scope.inspect(context,sources,effectiveDate(version,context));
     var issues=new java.util.ArrayList<ElectronicDrawingHybridBomAssembler.PreviewIssue>();
     plan.branches().forEach((id,branch)-> {

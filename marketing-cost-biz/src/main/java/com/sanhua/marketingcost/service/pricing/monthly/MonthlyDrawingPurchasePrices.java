@@ -46,7 +46,7 @@ final class MonthlyDrawingPurchasePrices {
         var bound = batch.values().get(entry.getValue());
         var issue = batch.problems().get(entry.getValue());
         if (bound!=null && (stage==Lookup.DECLARATION || !ElectronicDrawingSupplyMode.isPriceCode(bound.request().materialCode())
-            && usableInquiryUnit(bound,entry.getKey().unit()))) {
+            && usableInquiry(bound, entry.getKey().unit(), stage))) {
           addCandidate(bound.request(),batch.candidates(),candidates);
           values.put(entry.getKey(),bound);
           pending.remove(entry.getKey());
@@ -67,12 +67,14 @@ final class MonthlyDrawingPurchasePrices {
     else if (!previous.equals(candidate)) throw new MonthlyPriceProblem(Failure.REPLAN_REQUIRED,"图库采购价格依据已变化，请重新检查");
   }
 
-  private static boolean usableInquiryUnit(Bound bound, String unit) {
+  private static boolean usableInquiry(Bound bound, String unit, Lookup stage) {
     try {
       var source = JSON.readTree(bound.candidate().selection().fact().evidence().json());
       if (!"INQUIRY".equals(source.path("sourceKind").asText())) return true;
-      return MonthlyInquiryPriceSource.compatibleUnit(unit,
-          source.path("source").path("selected").path("original").path("rule").path("unit").asText(null));
+      var rule = source.path("source").path("selected").path("original").path("rule");
+      // 型号抄入料号栏后，图库仍在按规格查找这一步采用原型号，不能改挂成实际料号月价。
+      if (stage == Lookup.MATERIAL_NUMBER && rule.path("materialCode").asText("").isBlank()) return false;
+      return MonthlyInquiryPriceSource.compatibleUnit(unit, rule.path("unit").asText(null));
     } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
       throw new MonthlyPriceProblem(Failure.EVIDENCE_UNAVAILABLE,"图库采购历史价格依据无法读取");
     }

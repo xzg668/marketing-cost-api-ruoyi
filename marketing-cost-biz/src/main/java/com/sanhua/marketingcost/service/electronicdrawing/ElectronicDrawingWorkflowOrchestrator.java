@@ -208,7 +208,10 @@ public class ElectronicDrawingWorkflowOrchestrator {
           ElectronicDrawingSourceImportException.SOURCE_INVALID, "图纸明细尚未确认，请在报价系统打开核对页面完成确认");
     }
     context = ensurePreparation(context, valid);
-    importService.importSource(context, acquired.getCurrentResultId());
+    if (context.sourceVersionId() == null
+        || !Objects.equals(acquired.getConsumedResultId(), acquired.getCurrentResultId())) {
+      importService.importSource(context, acquired.getCurrentResultId());
+    }
     context =
         load(
             context.workflowId(),
@@ -249,6 +252,8 @@ public class ElectronicDrawingWorkflowOrchestrator {
 
   private WorkflowResult awaiting(
       ElectronicDrawingWorkContext context, DrawingVerificationTask task) {
+    if (DrawingHierarchy.ERROR.equals(task.getErrorCode()))
+      return result(context, ElectronicDrawingWorkflowStage.FAILED, task.getErrorMessage(), false, 0);
     if (DrawingVerificationService.confirmedMissing(task))
       return result(context, ElectronicDrawingWorkflowStage.NOT_FOUND, task.getErrorMessage(), false, 0);
     String stage =

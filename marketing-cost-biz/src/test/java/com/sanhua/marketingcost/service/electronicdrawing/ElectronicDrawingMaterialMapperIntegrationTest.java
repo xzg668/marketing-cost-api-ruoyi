@@ -20,12 +20,61 @@ class ElectronicDrawingMaterialMapperIntegrationTest extends BomMapperTestBase {
   @Autowired private MaterialMasterRawMapper mapper;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ElectronicDrawingProductLookup lookup;
+  @Autowired private ElectronicDrawingMaterialMatcher matcher;
   private final String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
 
   @AfterEach
   void clean() {
     jdbc.update(
         "DELETE FROM lp_material_master_raw WHERE material_code LIKE ?", "EDX-" + suffix + "%");
+  }
+
+  @Test
+  void platePipesUseExactActiveSpecificationsAfterDrawingLookupAndKeepEveryOccurrence() {
+    String part = "EDX-" + suffix;
+    String spec = "B-JG-H0015-" + suffix;
+    insert(part, "PLATE", "", "  " + spec.toLowerCase(java.util.Locale.ROOT) + "  ", null, 1);
+    insert(part + "-OTHER", "COMMERCIAL", null, spec, null, 1);
+    insert(part + "-INACTIVE", "PLATE", null, spec, null, 0);
+    insert(part + "-MODEL", "PLATE", null, "OTHER", spec, 1);
+    insert(part + "-MORE", "PLATE", null, spec + "-A", null, 1);
+    insert(part + "-ACCENT", "PLATE", null, "É-" + suffix, null, 1);
+    var matches = matcher.match("PLATE", List.of(
+        pipe(26, spec), pipe(27, " " + spec + " "), pipe(28, "E-" + suffix)));
+    assertThat(matches).extracting(ElectronicDrawingMaterialMatcher.Match::selectedMaterialCode)
+        .containsExactly(part, part, null);
+    assertThat(matches.getFirst().options()).singleElement()
+        .extracting(ElectronicDrawingMaterialMatcher.Option::matchedBy).isEqualTo("MATERIAL_SPEC");
+    assertThat(matches.get(1).sourceRowNumber()).isEqualTo(27);
+    assertThat(matches.get(1).drawingCode()).isEqualTo(" " + spec + " ");
+  }
+
+  @Test
+  void ambiguousSpecsRequireSelectionAndNeverOverrideAHigherPriorityMatch() {
+    String part = "EDX-" + suffix;
+    String spec = "PIPE-" + suffix;
+    insert(part + "-A", "PLATE", null, spec, null, 1);
+    insert(part + "-B", "PLATE", null, spec, null, 1);
+    insert(part + "-C", "PLATE", null, part + "-A", null, 1);
+    var matches = matcher.match("PLATE", List.of(pipe(1, spec), pipe(2, part + "-A")));
+    var ambiguous = matches.getFirst();
+    assertThat(ambiguous.status()).isEqualTo(ElectronicDrawingMaterialMatcher.Status.AMBIGUOUS);
+    assertThat(ambiguous.selectedMaterialCode()).isNull();
+    assertThat(ambiguous.options()).extracting(ElectronicDrawingMaterialMatcher.Option::materialCode)
+        .containsExactly(part + "-A", part + "-B");
+    assertThat(matches.get(1).selectedMaterialCode()).isEqualTo(part + "-A");
+
+    insert(part + "-D", "PLATE", spec, null, null, 1);
+    assertThat(matcher.match("PLATE", List.of(pipe(1, spec))).getFirst().selectedMaterialCode())
+        .isEqualTo(part + "-D");
+    insert(part + "-E", "PLATE", spec, null, null, 1);
+    assertThat(matcher.match("PLATE", List.of(pipe(1, spec))).getFirst().options())
+        .extracting(ElectronicDrawingMaterialMatcher.Option::materialCode)
+        .containsExactly(part + "-D", part + "-E");
+  }
+
+  private ElectronicDrawingMaterialMatcher.Input pipe(int row, String code) {
+    return new ElectronicDrawingMaterialMatcher.Input("G1:R" + row, row, code, "接管");
   }
 
   @Test

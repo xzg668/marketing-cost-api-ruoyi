@@ -13,6 +13,8 @@ public class MakePartWeightResult {
   private BigDecimal grossWeightG;
   private BigDecimal netWeightG;
   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private BigDecimal originalNetWeightG;
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
   private BigDecimal recoveredScrapWeightG;
   @com.fasterxml.jackson.annotation.JsonIgnore
   private boolean blockedByMissingScrapMapping;

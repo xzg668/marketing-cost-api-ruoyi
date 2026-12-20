@@ -31,7 +31,8 @@ class MakePartByproductSelectionTest {
       mock(com.sanhua.marketingcost.service.MakePartScrapMappingService.class);
   private final U9BomByproductMasterMapper products = mock(U9BomByproductMasterMapper.class);
   private final MakePartWeightServiceImpl service = new MakePartWeightServiceImpl(
-      masters, mock(MakePartChildNetWeightMapper.class), mappings, products);
+      masters, mock(MakePartChildNetWeightMapper.class), mappings, products,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
 
   @BeforeAll static void metadata() {
     TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(

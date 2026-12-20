@@ -120,9 +120,15 @@ public interface MonthlyPriceStorageMapper {
 
   @Select("""
       SELECT r.id FROM lp_inquiry_rule r JOIN lp_inquiry_import_batch b ON b.id=r.batch_id
-        WHERE r.business_unit_type=#{unit} AND r.id=#{id} AND r.row_voided=0 AND b.status='PUBLISHED' FOR SHARE
+        WHERE r.business_unit_type=#{unit} AND r.id=#{id} AND r.row_voided=0 AND b.status='PUBLISHED'
+          AND NOT EXISTS (
+            SELECT 1 FROM lp_inquiry_rule newer
+            WHERE newer.business_unit_type=r.business_unit_type AND newer.identity_key=r.identity_key
+              AND newer.price_month<=#{month} AND (newer.price_month>r.price_month
+                OR (newer.price_month=r.price_month AND newer.batch_id>r.batch_id)) FOR SHARE)
+        FOR SHARE
       """)
-  Long lockInquiryRow(@Param("unit") String unit,@Param("id") long id);
+  Long lockInquiryRow(@Param("unit") String unit, @Param("month") String month, @Param("id") long id);
 
   @Select("SELECT id FROM lp_invoice_price WHERE business_unit_type=#{unit} AND id=#{id} AND batch_id=#{batch} AND row_voided=0 FOR SHARE")
   Long lockInvoiceRow(@Param("unit") String unit,@Param("id") long id,@Param("batch") long batch);

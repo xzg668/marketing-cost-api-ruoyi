@@ -165,6 +165,36 @@ class ElectronicDrawingMaterialResolutionServiceTest {
   }
 
   @Test
+  void appliesSpecToPendingDraftWithItsActualPreviousStatusAndHonorsConcurrentSelections() {
+    var row = node(26L, "G1:R26", "B-JG-H0015", ElectronicDrawingSourceNode.MATCH_UNMATCHED);
+    var replacement = match(row, ElectronicDrawingMaterialMatcher.Status.AUTO_MATCHED, "205687496");
+    when(versionMapper.selectById(501L)).thenReturn(version);
+    when(sourceNodeRepository.findByVersionId(501L)).thenReturn(List.of(row));
+    when(matcher.changedAutomaticMatches("COMMERCIAL", List.of(row)))
+        .thenReturn(Map.of(row.getId(), replacement));
+    when(sourceNodeRepository.updateResolution(eq(26L), eq("UNMATCHED"), eq("AUTO_MATCHED"),
+        eq("205687496"), eq("SYSTEM"), any())).thenReturn(true, false);
+
+    assertThat(service.applyCurrentRulesForCosting(context)).isTrue();
+    assertThatThrownBy(() -> service.applyCurrentRulesForCosting(context))
+        .isInstanceOfSatisfying(ElectronicDrawingMaterialResolutionException.class,
+            error -> assertThat(error.code()).isEqualTo(
+                ElectronicDrawingMaterialResolutionException.TASK_VERSION_CONFLICT));
+    verify(contextPort).touch(eq(context), eq(501L), eq(0L), eq("SYSTEM"), any());
+  }
+
+  @Test
+  void approvedVersionDoesNotProjectOrApplyNewMatches() {
+    version.setVersionStatus("APPROVED");
+    arrangeUserTarget(List.of(node(26L, "G1:R26", "B-JG-H0015", ElectronicDrawingSourceNode.MATCH_UNMATCHED)));
+
+    assertThat(service.state(101L, "2026-08").items().getFirst().resolvedMaterialCode()).isNull();
+    assertThat(service.applyCurrentRulesForCosting(context)).isFalse();
+    verifyNoInteractions(matcher);
+    verify(sourceNodeRepository, never()).updateResolution(any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
   void completeMappingsCanRetryCompositionWithoutRewritingSelections() {
     ElectronicDrawingSourceNode selected = copy(
         node(1L, "1", "D-1", ElectronicDrawingSourceNode.MATCH_UNMATCHED),

@@ -556,7 +556,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     return dto;
   }
 
-  private record PackagePriceBasis(BigDecimal quantity, String specification) {}
+  private record PackagePriceBasis(BigDecimal quantity, String specification, String unit) {}
 
   private QuotePriceTypeRecognitionRow packageParentRow(Scope scope, PricePreparePlanItem plan,
       Map<QuotePriceTypeRecognitionRow, PackagePriceBasis> packageInputs) {
@@ -564,6 +564,8 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     QuotePriceTypeRecognitionRow parent =
         parentRow(row, OBJECT_PACKAGE_PARENT, plan.getMaterialCode(), plan.getMaterialName());
     PackageSnapshotRequest request = new PackageSnapshotRequest();
+    var selection = row.getPackageSelection();
+    request.setPackageSelection(selection);
     request.setPackageMaterialCode(plan.getMaterialCode());
     request.setPriceOrgCode(requiredPriceOrgCode(row));
     request.setPeriodMonth(scope.periodMonth());
@@ -589,7 +591,13 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
       var child = priceableRow(scope, row, OBJECT_PACKAGE_CHILD, detail.getChildMaterialCode(),
           detail.getChildMaterialName(), plan.getMaterialCode(), plan.getBomRowId(), detail.getQtyPerParent());
       parent.getChildren().add(child);
-      packageInputs.put(child, new PackagePriceBasis(detail.getQtyPerParent(), detail.getChildMaterialSpec()));
+      var material = selection == null ? null : selection.line(detail.getLineNo());
+      if (material != null) {
+        child.setRowKey(child.getRowKey() + ":" + detail.getLineNo());
+        child.setPriceOrgCode(material.source().getPriceOrgCode());
+      }
+      packageInputs.put(child, new PackagePriceBasis(detail.getQtyPerParent(), detail.getChildMaterialSpec(),
+          material == null ? null : material.source().getFrozenPricingUnit()));
     }
     aggregateParent(parent);
     return parent;
@@ -704,9 +712,10 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
         continue;
       }
       String unit = scrap ? "KG" : ordinary && original != null && StringUtils.hasText(original.getUnit())
-          ? original.getUnit() : master == null ? null : master.getUnit();
+          ? original.getUnit() : packaging != null && StringUtils.hasText(packaging.unit()) ? packaging.unit()
+          : master == null ? null : master.getUnit();
       String specification = ordinary && original != null ? original.getMaterialSpec()
-          : packaging != null && StringUtils.hasText(packaging.specification()) ? packaging.specification()
+          : packaging != null && (packaging.unit() != null || StringUtils.hasText(packaging.specification())) ? packaging.specification()
           : master == null ? null : master.getMaterialSpec();
       if ((!StringUtils.hasText(row.getMaterialCode()) && !StringUtils.hasText(specification))
           || (StringUtils.hasText(row.getMaterialCode()) && !StringUtils.hasText(unit)) || quantity == null) {

@@ -12,7 +12,7 @@ final class JjbManufacturingEvidence {
   static Map<String,String> describe(JsonNode row) {
     var result=new LinkedHashMap<String,String>();
     for (var field: new String[]{"childMaterialNo", "childMaterialName", "stockUnit", "grossWeightG",
-        "netWeightG", "qtyPerParent", "recoveredScrapWeightG", "rawUnitPrice", "scrapCode", "scrapName", "scrapUnitPrice", "costPrice",
+        "netWeightG", "originalNetWeightG", "qtyPerParent", "recoveredScrapWeightG", "rawUnitPrice", "scrapCode", "scrapName", "scrapUnitPrice", "costPrice",
         "parentTotalCostPrice", "rawPriceType", "scrapPriceType", "remark"}) {
       if (!row.path(field).isMissingNode() && !row.path(field).isNull()) result.put(field,row.path(field).asText());
     }

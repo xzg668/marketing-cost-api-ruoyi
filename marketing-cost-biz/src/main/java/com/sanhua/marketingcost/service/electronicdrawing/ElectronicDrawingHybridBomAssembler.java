@@ -704,6 +704,13 @@ public class ElectronicDrawingHybridBomAssembler {
 
     public static Nature parse(String value) {
       String normalized = required(value, "物料形态");
+      Nature nature = identify(normalized);
+      if (nature == null) throw invalid(STRUCTURE_INVALID, "无法识别物料形态：" + normalized);
+      return nature;
+    }
+
+    static Nature identify(String normalized) {
+      if (normalized == null) return null;
       String upper = normalized.toUpperCase(Locale.ROOT);
       if (upper.contains("PURCHASE") || normalized.contains("采购")) return PURCHASE;
       if (upper.contains("OUTSOURCE") || normalized.contains("委外")) return OUTSOURCE;
@@ -711,7 +718,7 @@ public class ElectronicDrawingHybridBomAssembler {
           || normalized.contains("虚拟") || normalized.contains("包装")) return VIRTUAL;
       if (upper.contains("MANUFACT") || normalized.contains("制造")
           || normalized.contains("自制")) return MANUFACTURE;
-      throw invalid(STRUCTURE_INVALID, "无法识别物料形态：" + normalized);
+      return null;
     }
   }
 

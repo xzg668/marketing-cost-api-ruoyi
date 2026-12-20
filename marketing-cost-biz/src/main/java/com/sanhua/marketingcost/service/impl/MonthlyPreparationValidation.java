@@ -56,8 +56,7 @@ public final class MonthlyPreparationValidation {
       var snapshot = packageEvidence.trace(row);
       if (snapshot == null) throw new IllegalArgumentException("包装准备缺少保存的计算行");
       for (var component : snapshot.path("components")) {
-        BigDecimal quantity = packageEvidence.parentPrice(packageEvidence.componentQuantity(component), snapshot)
-            .multiply(row.getQuantity());
+        BigDecimal quantity = packageEvidence.consumption(component, snapshot, row.getQuantity());
         var excluded = packageEvidence.household(component);
         if (excluded != null) {
           var selected = plan.selections().get(excluded.request());

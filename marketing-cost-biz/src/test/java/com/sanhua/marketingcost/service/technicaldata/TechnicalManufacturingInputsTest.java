@@ -33,8 +33,11 @@ class TechnicalManufacturingInputsTest {
   private final TechnicalDataVersionContentCodec codec =
       mock(TechnicalDataVersionContentCodec.class);
   private final QuoteBomSupplementDetailMapper details = mock(QuoteBomSupplementDetailMapper.class);
+  private final TechnicalNetWeights weights = mock(TechnicalNetWeights.class);
   private final TechnicalManufacturingInputs service =
-      new TechnicalManufacturingInputs(sources, codec, details, mock(ElectronicDrawingManufacturingInputs.class), mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class), mock(TechnicalBomCostingInputs.class));
+      new TechnicalManufacturingInputs(sources, codec, details, mock(ElectronicDrawingManufacturingInputs.class),
+          mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class),
+          mock(TechnicalBomCostingInputs.class), weights);
   private final List<QuoteBomSupplementDetail> rows = new ArrayList<>();
   private QuoteBomSupplementDetail raw;
 
@@ -89,6 +92,20 @@ class TechnicalManufacturingInputsTest {
     rows.add(parent);
     rows.add(raw);
     when(details.selectList(any())).thenReturn(rows);
+  }
+
+  @Test void anotherApprovedCorrectionAppliesToTheNewCalculationWithoutEditingItsDrawingOrQuantity() {
+    var original = service.byParentPath(99L, "2026-10").get("/PRODUCT/ED:7/").material();
+    var change = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange(
+        new BigDecimal("10.5"), new BigDecimal("9.25"), 7L, "技术甲", LocalDateTime.now());
+    when(weights.findAll("COMMERCIAL", "210", List.of("MAKE"))).thenReturn(Map.of("MAKE", change));
+    var used = service.byParentPath(99L, "2026-10").get("/PRODUCT/ED:7/").material();
+    assertThat(TechnicalDataManufacturingRules.calculationInput(used).netWeightG()).isEqualByComparingTo("9.25");
+    assertThat(used.evidence().sourceNetWeight()).isEqualByComparingTo("10");
+    assertThat(used.grossWeightKg()).isEqualTo(original.grossWeightKg());
+    assertThat(used.quantityPerParent()).isEqualTo(original.quantityPerParent());
+    assertThat(original.netWeightKg()).isEqualByComparingTo("0.010");
+    assertThat(original.evidence().netWeightChange()).isNull();
   }
 
   @Test void persistedRawUsesIndependentDecimalRoundingWithoutChangingTheConfirmedWeight() {

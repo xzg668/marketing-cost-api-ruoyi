@@ -12,5 +12,7 @@ public record TechnicalDataPackageResponse(Long taskId, Long productId, String m
 
   public record Item(Long id, Integer lineNo, String componentMaterialNo, String componentName,
       String componentModel, String componentSpec, BigDecimal quantity, String unit, String remark,
-      TechnicalDataSupplementContent.PackageItemEvidence evidence, BigDecimal quantityPerProduct) {}
+      TechnicalDataSupplementContent.PackageItemEvidence evidence, BigDecimal quantityPerProduct,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      BigDecimal uploadedUnitPrice) {}
 }

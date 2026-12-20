@@ -8,11 +8,18 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
 
-/** Header market prices use the captured customer's Cu band, independently of formula substitution. */
+/** Display saved customer prices and market references independently of formula substitution. */
 final class JjbMaterialBasePrices {
   private final ObjectMapper json;
+  private final JjbBoardBasePrices board;
+
   JjbMaterialBasePrices(ObjectMapper json) {
+    this(json, null);
+  }
+
+  JjbMaterialBasePrices(ObjectMapper json, JjbBoardBasePrices board) {
     this.json = json.copy().findAndRegisterModules();
+    this.board = board;
   }
 
   private static final Map<String, String> FACTOR_FIELDS = Map.of(
@@ -22,6 +29,8 @@ final class JjbMaterialBasePrices {
   private static final Map<String, String> CUSTOMER_FIELDS = Map.of(
       "copper", "copperPrice", "zinc", "zincPrice", "silver", "silverPrice",
       "sus304", "sus304Price", "sus316", "sus316lPrice");
+  private static final Map<BoardStainlessGrade, String> STEEL_FIELDS = Map.of(
+      BoardStainlessGrade.SUS304, "sus304Price", BoardStainlessGrade.SUS316, "sus316lPrice");
   private static final Map<String, String> COPPER_BAND_FIELDS = Map.of(
       PriceFactorContext.COPPER, "copperPrice", PriceFactorContext.ZINC, "zincPrice",
       "AVG|美国柜装黄铜", "brassPrice", "AVG|H65黄铜边料", "brassScrapPrice");
@@ -35,6 +44,8 @@ final class JjbMaterialBasePrices {
     for (var pair : scenarios) {
       JsonNode evidence = read(pair.customerEvidenceJson());
       var customer = evidence.path("customerMaterialPrices");
+      // A board formula that uses only commercial metals retains its board publication separately.
+      if (board != null) board.capture(evidence.path("boardLinkedFactorBasis").path("board").path("financial"));
       if (customer.isObject()) {
         capturedCustomer = true;
         if (customer.has("priceLinkMode")) header.put("priceLinkMode", customer.path("priceLinkMode").asText(""));
@@ -43,6 +54,7 @@ final class JjbMaterialBasePrices {
         });
       }
       for (var saved : evidence.path("customerFactorContexts")) {
+        if (board != null) board.capture(saved.path("financial"));
         var context = json.convertValue(saved, PriceFactorContext.class);
         BigDecimal copper = customer.hasNonNull("copper") ? new BigDecimal(customer.path("copper").asText())
             : context.customerMaterialPrices() != null ? context.customerMaterialPrices().copper()
@@ -71,7 +83,7 @@ final class JjbMaterialBasePrices {
           String canonical = CustomerMaterialPrices.canonicalKey(key);
           String field = FACTOR_FIELDS.get(canonical);
           var stainless = BoardStainlessGrade.fromFactorKey(canonical);
-          if (stainless != null) field = stainless == BoardStainlessGrade.SUS304 ? "sus304Price" : "sus316lPrice";
+          if (stainless != null) field = STEEL_FIELDS.get(stainless);
           if (field == null) continue;
           if (marketBand != null && CustomerMaterialPrices.usesCopperBand(canonical)) continue;
           boolean byBand = "FINANCE_CU_BAND".equals(context.inputSource(canonical));
@@ -100,8 +112,30 @@ final class JjbMaterialBasePrices {
       // Missing values in the selected band stay blank instead of mixing in baseline or demand Zn.
       COPPER_BAND_FIELDS.values().forEach(field -> { header.remove(field); values.remove(field); });
     }
+    // A mixed linked formula can retain a financial-only steel context alongside the customer's quote.
+    var missingSteel = EnumSet.noneOf(BoardStainlessGrade.class);
+    STEEL_FIELDS.forEach((grade, field) -> {
+      if (customers.containsKey(field) || header.containsKey(field)) values.remove(field);
+      else if (!values.containsKey(field)) missingSteel.add(grade);
+    });
     write(header, values, warnings);
     write(header, marketValues, warnings);
+    if (board != null && !missingSteel.isEmpty()) completeSteel(header, missingSteel, warnings);
+  }
+
+  private void completeSteel(Map<String, String> header, Set<BoardStainlessGrade> missing, List<String> warnings) {
+    var prices = new EnumMap<BoardStainlessGrade, Set<BigDecimal>>(BoardStainlessGrade.class);
+    for (var factor : board.factors(warnings)) {
+      var grade = BoardStainlessGrade.fromFactorKey(factor.canonicalKey());
+      if (!missing.contains(grade)) continue;
+      var perTon = FactorPriceUnit.require(factor.unit()).convert(factor.price(), FactorPriceUnit.CNY_TON);
+      prices.computeIfAbsent(grade, ignored -> new TreeSet<>(BigDecimal::compareTo)).add(perTon);
+    }
+    prices.forEach((grade, alternatives) -> {
+      if (alternatives.size() == 1) header.put(STEEL_FIELDS.get(grade), money(alternatives.iterator().next()));
+      else warnings.add("本版本板换财务基价中不锈钢-" + (grade == BoardStainlessGrade.SUS304 ? "304" : "316L")
+          + " 不同规格的价格不一致，产品未指定规格，表头留空");
+    });
   }
 
   private static void add(Map<String, Set<BigDecimal>> values, String key, BigDecimal value) {

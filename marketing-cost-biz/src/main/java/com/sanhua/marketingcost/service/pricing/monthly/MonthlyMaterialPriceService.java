@@ -15,12 +15,29 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
   public record Dependency(MonthlyPriceRequest request,long monthlyPriceId) {
     public Dependency {Objects.requireNonNull(request);if(monthlyPriceId<=0)throw new IllegalArgumentException("Saved child ID required");}
   }
+  public record InquiryPublication(String sourceKind, long batchId, java.time.LocalDateTime publishedAt) {
+    public InquiryPublication {
+      if (batchId <= 0 || !Set.of("INQUIRY", "HOUSEHOLD_INQUIRY").contains(sourceKind))
+        throw new IllegalArgumentException("询价发布批次无效");
+      Objects.requireNonNull(publishedAt);
+    }
+  }
   public record FirstUse(int schemaVersion,Context origin,List<Dependency> dependencies,
       List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
       boolean specificationOnly,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      Long confirmedPackageItemId) {
+      Long confirmedPackageItemId,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      InquiryPublication inquiryPublication) {
+    public FirstUse(int schemaVersion,Context origin,List<Dependency> dependencies,
+        List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews,
+        boolean specificationOnly, Long confirmedPackageItemId) {
+      this(schemaVersion,origin,dependencies,supplierReviews,specificationOnly,confirmedPackageItemId,null);
+    }
+    public java.time.LocalDate priceDate() {
+      return (origin == null ? inquiryPublication.publishedAt() : origin.priceAsOfTime()).toLocalDate();
+    }
     public FirstUse(int schemaVersion,Context origin,List<Dependency> dependencies,
         List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews, boolean specificationOnly) {
       this(schemaVersion,origin,dependencies,supplierReviews,specificationOnly,null);
@@ -29,7 +46,11 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
         List<com.sanhua.marketingcost.service.pricing.SupplierPriceReview> supplierReviews) {
       this(schemaVersion,origin,dependencies,supplierReviews,false);
     }
-    public FirstUse {Objects.requireNonNull(origin);dependencies=List.copyOf(dependencies);supplierReviews=List.copyOf(supplierReviews);}
+    public FirstUse {
+      if ((origin == null) == (inquiryPublication == null))
+        throw new IllegalArgumentException("月价必须有唯一的报价或询价发布依据");
+      dependencies=List.copyOf(dependencies);supplierReviews=List.copyOf(supplierReviews);
+    }
   }
   private record ConsumerPrice(String organization,String materialCode) {}
   private record Restored(Map<Long,Selection> values,Map<MonthlyPriceFamilyKey,List<MonthlyPriceStorage.StoredPrice>> families,Map<Long,FirstUse> origins) {}
@@ -49,7 +70,7 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     this.connectionAcquisitionBudget=Objects.requireNonNull(connectionAcquisitionBudget);if(connectionAcquisitionBudget.isNegative())throw new IllegalArgumentException("Connection acquisition budget cannot be negative");
   }
   @Override public Lookup lookup(Collection<MonthlyPriceRequest> requests){
-    return databaseRead(()->lookupSaved(requests));
+    return databaseRead(() -> FormulaPricePriority.forQuotation(requests, lookupSaved(requests), sources, codec));
   }
   private Lookup lookupSaved(Collection<MonthlyPriceRequest> requests){
     var unique=new LinkedHashSet<>(requests);var rows=storage.readFamilies(unique.stream().map(MonthlyPriceRequest::family).toList());
@@ -78,30 +99,35 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     return databaseRead(()->resolveCandidates(context,requests,Set.of(),true));
   }
   private Candidates resolveCandidates(Context context,Set<MonthlyPriceRequest> requests,Set<Set<MonthlyPriceRequest>> activeBatches,boolean scrap){
-    scope(context,requests);var lookup=lookup(requests);var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();
+    scope(context,requests);
+    var initial=scrap ? lookupSaved(requests) : lookup(requests);
+    if(activeBatches.contains(requests))throw failure(Failure.INVALID_INPUT,"Cyclic current-source dependency requests");
+    var next=new HashSet<>(activeBatches);next.add(Set.copyOf(requests));var active=Set.copyOf(next);
+    java.util.function.Function<Set<MonthlyPriceRequest>,Candidates> children=dependencies->resolveCandidates(context,dependencies,active,true);
+    var preferred=initial.checkPriority().isEmpty() ? new Candidates(Map.of(),Map.of())
+        : higherPrices(context,requests,initial,children);
+    var lookup=remainingRequests(requests,initial,preferred);
+    var values=new LinkedHashMap<MonthlyPriceRequest,Candidate>();
     lookup.values().forEach((request,value)->values.put(request,new Candidate(value,null)));
     if(lookup.missing().isEmpty())return new Candidates(values,Map.of());
-    var invoiceRevisions=storage.invoiceRevisions(lookup.missing());
-    if(activeBatches.contains(lookup.missing()))throw failure(Failure.INVALID_INPUT,"Cyclic current-source dependency requests");
-    var next=new HashSet<>(activeBatches);next.add(lookup.missing());var active=Set.copyOf(next);
-    java.util.function.Function<Set<MonthlyPriceRequest>,Candidates> children=dependencies->resolveCandidates(context,dependencies,active,true);
-    var resolved=scrap?sources.resolveScrap(context,lookup.missing(),children):sources.resolve(context,lookup.missing(),children);
+    var missing=new LinkedHashSet<>(lookup.missing());
+    missing.removeAll(preferred.values().keySet());
+    missing.removeAll(preferred.problems().keySet());
+    var invoiceRevisions=storage.invoiceRevisions(missing);
+    var resolved=missing.isEmpty() ? preferred
+        : merge(preferred,scrap?sources.resolveScrap(context,missing,children):sources.resolve(context,missing,children));
     if(!invoiceRevisions.equals(storage.invoiceRevisions(invoiceRevisions.keySet())))
       throw failure(Failure.REPLAN_REQUIRED,"发票来源在取价期间更新，请重新取价");
     var stamped=new LinkedHashMap<MonthlyPriceRequest,Candidate>();
     resolved.values().forEach((request,candidate)->{
-      long revision=invoiceRevisions.getOrDefault(request,0L);
-      if(revision==0 || candidate.selection().monthlyPriceId()!=null) { stamped.put(request,candidate);return; }
-      var selected=candidate.selection();var fact=selected.fact();
-      var document=codec.decode(codec.wrap(fact.evidence().json()),com.fasterxml.jackson.databind.node.ObjectNode.class);
-      if(!Set.of("INVOICE","ODS_ORDER","INQUIRY","TECH_FIXED").contains(document.path("sourceKind").asText())) {
-        stamped.put(request,candidate);return;
+      var revised=storage.withInvoiceRevision(candidate,invoiceRevisions.getOrDefault(request,0L));
+      if(revised!=candidate) {
+        var before=candidate.selection().fact().evidence().sha256();
+        var after=revised.selection().fact().evidence().sha256();
+        context.supplierReviews().successfulReviews().stream().filter(binding->binding.evidenceSha256().equals(before)).toList()
+            .forEach(binding->context.supplierReviews().add(binding.review(),after));
       }
-      document.put("invoiceRevision",revision);
-      var revised=new PriceFact(fact.type(),fact.price(),fact.householdRate(),SourceEvidence.ofJson(codec.unwrap(codec.encode(document))),fact.dependencies());
-      context.supplierReviews().successfulReviews().stream().filter(binding->binding.evidenceSha256().equals(fact.evidence().sha256()))
-          .forEach(binding->context.supplierReviews().add(binding.review(),revised.evidence().sha256()));
-      stamped.put(request,new Candidate(new Selection(null,selected.applicability(),revised),candidate.householdSourceId()));
+      stamped.put(request,revised);
     });
     if(specialPolicies!=null) {
       var revised=new LinkedHashMap<MonthlyPriceRequest,Candidate>();
@@ -118,7 +144,7 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     // Verify every claimed saved identity against the database, including those roots.
     resolved.values().forEach((request,candidate)->{if(candidate.selection().monthlyPriceId()!=null)extra.add(request);});
     extra.removeAll(lookup.values().keySet());
-    var authoritative=new LinkedHashMap<>(lookup.values());if(!extra.isEmpty())authoritative.putAll(lookup(extra).values());
+    var authoritative=new LinkedHashMap<>(lookup.values());if(!extra.isEmpty())authoritative.putAll(lookupSaved(extra).values());
     authoritative.forEach((request,selection)->values.putIfAbsent(request,new Candidate(selection,null)));
     for(var problem:resolved.problems().keySet())if(authoritative.containsKey(problem))throw failure(lookup.values().containsKey(problem)?Failure.PERSISTENCE_INCOMPLETE:Failure.REPLAN_REQUIRED,"Source problem contradicts an adopted dependency");
     var unadopted=resolved.values().keySet().stream().filter(request->!authoritative.containsKey(request)).toList();
@@ -134,12 +160,66 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
       }
       if(supplied.monthlyPriceId()!=null)throw failure(Failure.PERSISTENCE_INCOMPLETE,"Source fabricated a saved monthly price identity");
       if(!supplied.applicability().matches(entry.getKey()))throw failure(Failure.INVALID_INPUT,"Source returned an invalid candidate binding");
-      var remaining=Optional.of(entry.getValue().selection().applicability());
+      if (initial.values().containsKey(entry.getKey()) && preferred.values().containsKey(entry.getKey())) {
+        var rank=priority(entry.getKey(),supplied);
+        if(rank.compareTo(priority(entry.getKey(),initial.values().get(entry.getKey())))>=0)
+          throw failure(Failure.REPLAN_REQUIRED,"适用月价已变化，请重新取价");
+        supplied=rank.upgrade(entry.getKey(),supplied);
+      }
+      var remaining=Optional.of(supplied.applicability());
       for(var row:occupied)if(row.family().equals(entry.getKey().family()) && policyEligible(entry.getKey(),occupiedFacts.values().get(row.id()),occupiedFacts,occupiedPolicies,new HashSet<>()))remaining=remaining.flatMap(value->value.subtract(row.applicability()));
       if(remaining.isEmpty() || !remaining.get().matches(entry.getKey()))throw failure(Failure.REPLAN_REQUIRED,"Source candidate was occupied; read committed winners again");
       var candidate=entry.getValue();values.put(entry.getKey(),new Candidate(new Selection(null,remaining.get(),candidate.selection().fact()),candidate.householdSourceId()));
     }
     return new Candidates(values,resolved.problems());
+  }
+
+  private FormulaPricePriority priority(MonthlyPriceRequest request,Selection selected) {
+    return FormulaPricePriority.of(request,selected.fact().evidence(),codec);
+  }
+
+  private Candidates higherPrices(Context context,Set<MonthlyPriceRequest> requests,Lookup saved,
+      java.util.function.Function<Set<MonthlyPriceRequest>,Candidates> children) {
+    var limits=new HashMap<MonthlyPriceRequest,FormulaPricePriority>();
+    for(var request:saved.checkPriority()) limits.put(FormulaPricePriority.taxGroup(request),priority(request,saved.values().get(request)));
+    var probes=new LinkedHashMap<MonthlyPriceRequest,FormulaPricePriority>();
+    for(var request:requests) {
+      var rank=limits.get(FormulaPricePriority.taxGroup(request));
+      if(rank!=null)probes.put(request,rank);
+    }
+    return sources.resolveHigher(context,probes,children);
+  }
+
+  /** Only retain dependencies reachable from saved winners. A missing tax alternative cannot reopen ordinary pricing. */
+  private static Lookup remainingRequests(Set<MonthlyPriceRequest> requests,Lookup saved,Candidates preferred) {
+    if(saved.checkPriority().isEmpty())return saved;
+    var groups=new HashSet<MonthlyPriceRequest>();
+    saved.checkPriority().forEach(r->groups.add(FormulaPricePriority.taxGroup(r)));
+    var kept=new LinkedHashMap<MonthlyPriceRequest,Selection>();
+    var missing=new LinkedHashSet<MonthlyPriceRequest>();
+    var pending=new ArrayDeque<MonthlyPriceRequest>();
+    for(var request:requests) {
+      if(preferred.values().containsKey(request)||preferred.problems().containsKey(request))missing.add(request);
+      else if(saved.values().containsKey(request))pending.add(request);
+      else if(!groups.contains(FormulaPricePriority.taxGroup(request)))missing.add(request);
+    }
+    while(!pending.isEmpty()) {
+      var request=pending.remove();
+      var selected=saved.values().get(request);
+      if(kept.putIfAbsent(request,selected)==null)pending.addAll(selected.fact().dependencies());
+    }
+    return new Lookup(kept,missing);
+  }
+
+  private static Candidates merge(Candidates preferred,Candidates current) {
+    if(preferred.values().isEmpty() && preferred.problems().isEmpty())return current;
+    var values=new LinkedHashMap<>(preferred.values());
+    current.values().forEach((request,candidate)->{
+      var previous=values.putIfAbsent(request,candidate);
+      if(previous!=null && !previous.equals(candidate))throw failure(Failure.REPLAN_REQUIRED,"联动取价依赖已变化，请重新取价");
+    });
+    var problems=new LinkedHashMap<>(preferred.problems());problems.putAll(current.problems());
+    return new Candidates(values,problems);
   }
   @Override public Map<Long,Selection> readByIds(String unit,Collection<Long> ids){return databaseRead(()->Map.copyOf(restore(storage.readByIds(unit,ids)).values()));}
   /** Reads may also exhaust the bounded monthly pool while other clients are adopting. */
@@ -232,7 +312,15 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
   }
   private MonthlyPriceStorage.StoredPrice matching(MonthlyPriceRequest request,Collection<MonthlyPriceStorage.StoredPrice> rows){
     MonthlyPriceStorage.StoredPrice found=null;
-    for(var row:rows)if(row.family().equals(request.family()) && row.applicability().matches(request)){if(found!=null && found.id()!=row.id())throw failure(Failure.PERSISTENCE_INCOMPLETE,"Overlapping saved monthly prices");found=row;}
+    for(var row:rows)if(row.family().equals(request.family()) && row.applicability().matches(request)){
+      if(found!=null && found.id()!=row.id()){
+        var current=FormulaPricePriority.of(request,found.evidence(),codec);
+        var candidate=FormulaPricePriority.of(request,row.evidence(),codec);
+        if(current.replaces(candidate,found.applicability()))continue;
+        if(!candidate.replaces(current,row.applicability()))throw failure(Failure.PERSISTENCE_INCOMPLETE,"Overlapping saved monthly prices");
+      }
+      found=row;
+    }
     return found;
   }
   @Override public AdoptionResult adopt(Context context,MonthlyAdoptionPlan planned,java.time.Duration remainingBudget) {
@@ -273,7 +361,7 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
       // A lost commit response is recovered from immutable prices, without a separate receipt table.
       try {
         var read=transaction(remaining(budget,started));
-        var saved=read.execute(status->{lockAndCheckScope(planned);return lookup(planned.selections().keySet());});
+        var saved=read.execute(status->{lockAndCheckScope(planned);return lookupSaved(planned.selections().keySet());});
         if(saved!=null && saved.missing().isEmpty()) {
           var actual=new MonthlyAdoptionPlan(saved.values(),planned.uses(),planned.suppressedPaths(),planned.ordinaryScopeRequests());
           if(MonthlyAdoptionPlanConsistency.verify(planned,actual).outcome()==MonthlyAdoptionPlanConsistency.Outcome.CONSISTENT)
@@ -324,7 +412,7 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     }
     storage.lockAndCheckSupplierRatios(context,planned);
     lockAndCheckScope(planned);
-    var existing=lookup(planned.selections().keySet());var resolved=new LinkedHashMap<MonthlyPriceRequest,Selection>();
+    var existing=lookupSaved(planned.selections().keySet());var resolved=new LinkedHashMap<MonthlyPriceRequest,Selection>();
     var rows=new ArrayList<>(storage.readFamilies(planned.selections().keySet().stream().map(MonthlyPriceRequest::family).toList()));
     for(var request:planned.selections().keySet())save(request,context,planned,existing.values(),resolved,rows,new HashSet<>());
     var actual=new MonthlyAdoptionPlan(resolved,planned.uses(),planned.suppressedPaths(),planned.ordinaryScopeRequests());
@@ -346,7 +434,7 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
     } else {
       storage.lockFamilies(families);
     }
-    var scopeWinners=lookup(planned.ordinaryScopeRequests());
+    var scopeWinners=lookupSaved(planned.ordinaryScopeRequests());
     for(var request:planned.ordinaryScopeRequests()) {
       var winner=scopeWinners.values().get(request);
       if(winner!=null && winner.fact().type()==PricingType.HOUSEHOLD_INQUIRY)
@@ -359,6 +447,9 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
       List<MonthlyPriceStorage.StoredPrice> rows,Set<MonthlyPriceRequest> active) {
     if(resolved.containsKey(request))return resolved.get(request);
     var saved=existing.get(request);
+    var proposed=planned.selections().get(request);
+    if(saved!=null && proposed!=null && proposed.monthlyPriceId()==null
+        && priority(request,proposed).replaces(priority(request,saved),proposed.applicability()))saved=null;
     if(saved==null) {
       var staged=matching(request,rows.stream().filter(row->Objects.equals(row.applicability().specialPolicyRevision(),planned.selections().get(request).applicability().specialPolicyRevision())).toList());
       if(staged!=null)saved=resolved.values().stream().filter(value->value.monthlyPriceId().equals(staged.id())).findFirst().orElse(null);
@@ -375,7 +466,6 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
       return saved;
     }
     if(!active.add(request))throw failure(Failure.INVALID_PLAN,"Cyclic price dependency");
-    var proposed=planned.selections().get(request);
     if(proposed==null)throw failure(Failure.INVALID_PLAN,"Price dependency absent from plan");
     if(proposed.monthlyPriceId()!=null)
       throw failure(Failure.REPLAN_REQUIRED,"已采用月价不再适用于当前取价，请重新取价");

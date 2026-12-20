@@ -180,6 +180,11 @@ public class JjbExcelRenderer {
       }
       numeric(row, 6, v.grossWeight(), grossSource == null ? DECIMAL : DECIMAL + "\"（" + grossSource + "）\"");
       numeric(row, 7, v.netWeight(), DECIMAL);
+      if (v.manufacturing().size() == 1) {
+        var line = v.manufacturing().getFirst();
+        if (line.containsKey("originalNetWeightG"))
+          comment(row.getCell(col(7)), "原净重 " + line.get("originalNetWeightG") + " g，技术改为 " + line.get("netWeightG") + " g");
+      }
       if (v.settlementCopperWeightG() != null) {
         boolean hasNet = v.netWeight() != null && !v.netWeight().isBlank();
         String note = " g\n（家用结算Cu重）";

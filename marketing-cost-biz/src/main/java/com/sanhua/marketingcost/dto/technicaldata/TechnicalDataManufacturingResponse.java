@@ -12,14 +12,16 @@ public record TechnicalDataManufacturingResponse(Long productId, int expectedVer
     List<com.sanhua.marketingcost.service.technicaldata.TechnicalDataMaterialPriceQuery.PriceRequirement> priceRequirements,
     List<ReusedItem> reusedItems,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
-    List<ScrapMappingGap> scrapMappingGaps) {
+    List<ScrapMappingGap> scrapMappingGaps,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    java.util.Map<String, BigDecimal> adoptedNetWeightsG) {
   public TechnicalDataManufacturingResponse(Long productId, int expectedVersion, Long versionId, boolean editable,
       boolean historical, Assessment source, TechnicalDataSupplementContent.Manufacturing saved, List<String> issues,
       List<CalculationInput> calculationInputs, boolean bomComposed, String bomMessage,
       List<com.sanhua.marketingcost.service.technicaldata.TechnicalDataMaterialPriceQuery.PriceRequirement> priceRequirements,
       List<ReusedItem> reusedItems) {
     this(productId, expectedVersion, versionId, editable, historical, source, saved, issues, calculationInputs,
-        bomComposed, bomMessage, priceRequirements, reusedItems, List.of());
+        bomComposed, bomMessage, priceRequirements, reusedItems, List.of(), java.util.Map.of());
   }
   public record ScrapMappingGap(Long sourceNodeId, String drawingNo, String name, String materialNo,
       String materialBasis, boolean missing, Long noticeId, List<String> rejectedCandidates) {}

@@ -146,7 +146,7 @@ public final class MonthlyQuotationSession implements QuotationPriceSession {
       var savedDates = new HashMap<Long, LocalDate>();
       if (!ids.isEmpty()) for (var saved : storage.readByIds(context.businessUnitType(), ids)) {
         var origin = codec.decode(codec.wrap(saved.firstUseJson()), MonthlyMaterialPriceService.FirstUse.class);
-        savedDates.put(saved.id(), origin.origin().priceAsOfTime().toLocalDate());
+        savedDates.put(saved.id(), origin.priceDate());
       }
       captured.forEach((request, selected) -> dates.put(request, selected.monthlyPriceId() == null
           ? context.priceAsOfTime().toLocalDate() : Objects.requireNonNull(savedDates.get(selected.monthlyPriceId()))));

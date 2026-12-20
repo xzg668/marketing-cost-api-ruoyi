@@ -109,6 +109,28 @@ class TechnicalDataCostingSourcesTest {
     service.select(10L, "2026-09").requireReady();
   }
 
+  @Test void ownApprovedPackagingCanPassTheFirstPriceCheckBeforeQuoterAcceptance() {
+    var owner=new TechnicalDataSharedModuleRepository.Owner(21L,20L,30L,10L,"PRODUCT","PACKAGE",
+        "SUBMITTED","SUBMITTED",101L,"张工",39L,"SUBMITTED","COMMERCIAL","210","2026-09");
+    task.setOaFormId(1L);
+    task.setTaskStatus("SUBMITTED");
+    var approval=mock(TechnicalModuleAcceptance.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(service,"acceptance",approval);
+    when(approval.accepted(task,21L,39L)).thenReturn(true);
+    when(workflow.findFlow(50L)).thenReturn(flow(true,null));
+    assertThat(service.approvedPackagePrice(owner, 10L).version()).isSameAs(version);
+    assertThatThrownBy(() -> service.approvedPackagePrice(owner, 11L))
+        .isInstanceOf(EffectiveTechnicalDataException.class).hasMessageContaining("完成资料确认");
+    when(workflow.findFlow(50L)).thenReturn(flow(true, "confirmed"));
+    assertThat(service.approvedPackagePrice(owner, 11L).version()).isSameAs(version);
+    when(approval.accepted(task,21L,39L)).thenReturn(false);
+    assertThatThrownBy(() -> service.approvedPackagePrice(owner, 10L))
+        .isInstanceOf(EffectiveTechnicalDataException.class).hasMessageContaining("尚未审批通过");
+    task.setTaskStatus("RETURN_PENDING");
+    assertThatThrownBy(() -> service.approvedPackagePrice(owner, 10L))
+        .isInstanceOf(EffectiveTechnicalDataException.class).hasMessageContaining("尚未全部提交");
+  }
+
   @Test void pendingReturnKeepsOwnSubmittedInputsUntilReturnSucceeds() {
     task.setOaFormId(1L); task.setTaskStatus("RETURN_PENDING");
     var selection=service.select(10L,"2026-09");

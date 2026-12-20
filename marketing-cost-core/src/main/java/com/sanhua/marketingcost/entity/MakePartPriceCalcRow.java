@@ -55,6 +55,10 @@ public class MakePartPriceCalcRow {
   private BigDecimal qtyPerParent;
   private BigDecimal grossWeightG;
   private BigDecimal netWeightG;
+  /** 与实际采用的净重一起进入成本快照，历史不再查询当前更正。 */
+  @TableField(exist = false)
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private BigDecimal originalNetWeightG;
   /** Actual U9 recovered byproduct weight; saved in calculation evidence, not a new DB column. */
   @TableField(exist = false)
   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)

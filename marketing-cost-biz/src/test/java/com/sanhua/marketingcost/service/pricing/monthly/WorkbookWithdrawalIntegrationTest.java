@@ -175,7 +175,7 @@ class WorkbookWithdrawalIntegrationTest extends OriginalPricingIntegrationTestBa
       for(int i=0;i<names.size();i++)header.createCell(i).setCellValue(names.get(i));
       for(int i=0;i<models.length;i++){
         var row=sheet.createRow(i+1);
-        var fields=List.of("",models[i],"","固定价","7.375","7.375","件");
+        var fields=List.of(models[i],models[i],"","固定价","7.375","7.375","件");
         for(int j=0;j<fields.size();j++)row.createCell(j).setCellValue(fields.get(j));
       }
       book.write(out);

@@ -5,10 +5,6 @@ import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCode
 /** Source identity is either an explicit material code or an exact model/specification. */
 public final class HouseholdInquiryKey {
   private HouseholdInquiryKey() {}
-  /** A model copied into the material column still identifies a specification-priced inquiry. */
-  public static boolean isRepeatedModel(String material, String specification) {
-    return material != null && !material.isEmpty() && material.equals(specification);
-  }
 
   public static String of(String material,String specification) {
     if(material!=null) {

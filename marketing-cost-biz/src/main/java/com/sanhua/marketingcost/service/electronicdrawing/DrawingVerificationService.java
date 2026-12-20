@@ -47,6 +47,7 @@ public class DrawingVerificationService {
   private final DrawingVerificationTaskMapper tasks;
   private final QuoteBomSupplementVersionMapper versions;
   private final DrawingVerificationStore store;
+  private final MonthlyDrawingSource monthly;
   private final DrawingVerificationClient client;
   private final ObjectMapper json;
   private final TransactionTemplate transaction;
@@ -59,6 +60,7 @@ public class DrawingVerificationService {
       DrawingVerificationTaskMapper tasks,
       QuoteBomSupplementVersionMapper versions,
       DrawingVerificationStore store,
+      MonthlyDrawingSource monthly,
       DrawingVerificationClient client,
       ObjectMapper json,
       PlatformTransactionManager transactionManager) {
@@ -69,6 +71,7 @@ public class DrawingVerificationService {
     this.tasks = tasks;
     this.versions = versions;
     this.store = store;
+    this.monthly = monthly;
     this.client = client;
     this.json = json;
     this.transaction = new TransactionTemplate(transactionManager);
@@ -77,30 +80,42 @@ public class DrawingVerificationService {
   /** 空结果仅表示 U9 已有 BOM；错误不会被当作缺失，已有任务不会重新 POST。 */
   public Optional<DrawingVerificationTask> start(
       ElectronicDrawingWorkContext scope, String requestedDrawing) {
-    return execute(scope, requestedDrawing, null);
+    return execute(scope, requestedDrawing, null, null);
   }
 
   /** 显式重新获取以旧任务 ID 作并发条件；重复点击同一旧任务不会再次 POST。 */
   public Optional<DrawingVerificationTask> restart(
       ElectronicDrawingWorkContext scope, String requestedDrawing, Long expectedTaskId) {
+    return restart(scope, requestedDrawing, expectedTaskId, null);
+  }
+
+  /** 页面重取时，旧工作区与旧任务在同一事务中退出本轮核算。重复请求不执行切换。 */
+  Optional<DrawingVerificationTask> restart(
+      ElectronicDrawingWorkContext scope, String requestedDrawing, Long expectedTaskId,
+      Runnable onNewTask) {
     if (expectedTaskId == null || expectedTaskId <= 0)
       throw new IllegalArgumentException("重新获取必须提供当前取图任务编号");
-    return execute(scope, requestedDrawing, expectedTaskId);
+    return execute(scope, requestedDrawing, expectedTaskId, onNewTask);
   }
 
   private Optional<DrawingVerificationTask> execute(
-      ElectronicDrawingWorkContext scope, String requestedDrawing, Long expectedTaskId) {
+      ElectronicDrawingWorkContext scope, String requestedDrawing, Long expectedTaskId,
+      Runnable onNewTask) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalStateException("电子图库核验必须在报价写事务提交后发起");
     }
-    Prepared prepared =
-        transaction.execute(status -> prepare(scope, requestedDrawing, expectedTaskId));
+    Prepared prepared = transaction.execute(status -> {
+      var next = prepare(scope, requestedDrawing, expectedTaskId);
+      if (next != null && next.created() && onNewTask != null) onNewTask.run();
+      return next;
+    });
     if (prepared == null) return Optional.empty();
     if (!prepared.created()) return Optional.of(store.readableTask(prepared.task()));
-    return Optional.of(request(scope, prepared.task()));
+    return Optional.of(request(scope, prepared.task(), expectedTaskId == null));
   }
 
-  private DrawingVerificationTask request(ElectronicDrawingWorkContext scope, DrawingVerificationTask task) {
+  private DrawingVerificationTask request(
+      ElectronicDrawingWorkContext scope, DrawingVerificationTask task, boolean useMonthly) {
     DrawingVerificationPayload payload;
     try {
       payload =
@@ -114,8 +129,8 @@ public class DrawingVerificationService {
                   task.getAccountingMonth()));
     } catch (DrawingVerificationException failure) {
       if (failure.drawingNotFound(json)) {
-        var next = Objects.requireNonNull(transaction.execute(status -> missing(scope, task)));
-        return next.created() ? request(scope, next.task()) : next.task();
+        var next = Objects.requireNonNull(transaction.execute(status -> missing(scope, task, useMonthly)));
+        return next.created() ? request(scope, next.task(), useMonthly) : next.task();
       }
       transaction.executeWithoutResult(
           status ->
@@ -149,7 +164,8 @@ public class DrawingVerificationService {
   }
 
   // 在短事务内登记本次证据并占用唯一的后继任务。调用图库时不持有行锁。
-  private Prepared missing(ElectronicDrawingWorkContext expected, DrawingVerificationTask request) {
+  private Prepared missing(
+      ElectronicDrawingWorkContext expected, DrawingVerificationTask request, boolean useMonthly) {
     items.selectForCostingWrite(request.getOaFormItemId());
     var task = tasks.selectForUpdate(request.getId());
     if (task.getActiveScopeKey() == null || !"REQUESTING".equals(task.getTaskState()))
@@ -167,12 +183,31 @@ public class DrawingVerificationService {
     var saved = tasks.selectById(task.getId());
     if (model == null) return new Prepared(saved, false);
     supersede(saved);
-    return create(expected, model, snapshot(expected, item, model, task.getDrawingNo()), task.getActiveScopeKey());
+    // 只有主图明确不存在才能用型号图。主动重取也要重新查型号图。
+    return create(expected, model, snapshot(expected, item, model, task.getDrawingNo()),
+        task.getActiveScopeKey(), useMonthly);
   }
 
   /** 页面读取只读持久状态；不核验、不改状态、不触发超时重试。 */
   public Optional<DrawingVerificationTask> current(ElectronicDrawingWorkContext scope) {
-    return Optional.ofNullable(store.readableTask(tasks.findActive(scopeKey(scope))));
+    return Optional.ofNullable(store.readableTask(activeRequest(scope)));
+  }
+
+  DrawingVerificationTask activeRequest(ElectronicDrawingWorkContext scope) {
+    return tasks.findActive(scopeKey(scope));
+  }
+
+  /** 已有成功版本和价格准备都可能跳过取图。复用前同样检查当前产品，U9 BOM 仍优先。 */
+  public String hierarchyProblem(OaFormItem item, String businessUnit, String month) {
+    for (var saved : tasks.findActiveForItem(item.getId(), month, businessUnit)) {
+      var task = store.readableTask(saved);
+      if (!DrawingHierarchy.ERROR.equals(task.getErrorCode())) continue;
+      // 原确认任务已经归档。范围和当前输入属于发起重取的活动请求，层级结论属于采用的明细。
+      var scope = contexts.load(item.getId(), businessUnit, saved.getPriceOrgCode(), month);
+      if (scopeKey(scope).equals(saved.getActiveScopeKey()) && inputsStillMatch(scope, saved)
+          && !hasU9Bom(scope, item)) return task.getErrorMessage();
+    }
+    return null;
   }
 
   /** 已导入结果属于本单输入快照；续接匹配不重新取图，料品缺口留给组树校验。 */
@@ -198,7 +233,7 @@ public class DrawingVerificationService {
           // 已导入的版本按当时的图号和原报价行复核。料品档案暂缺不能导致重复取图。
           || !Objects.equals(task.getInputSnapshotJson(), snapshot(scope, item, task.getDrawingNo(), primary(task)))
           || hasU9Bom(scope, item)) return Optional.empty();
-      return Optional.of(task);
+      return Optional.of(store.readableTask(task));
     });
   }
 
@@ -229,12 +264,14 @@ public class DrawingVerificationService {
         && snapshot.equals(existing.getInputSnapshotJson())
         && expectedTaskId == null) return new Prepared(existing, false);
     if (existing != null) supersede(existing);
-    return create(scope, drawing, snapshot, key);
+    return create(scope, drawing, snapshot, key, expectedTaskId == null);
   }
 
-  private Prepared create(ElectronicDrawingWorkContext scope, String drawing, String snapshot, String key) {
+  private Prepared create(ElectronicDrawingWorkContext scope, String drawing, String snapshot,
+      String key, boolean useMonthly) {
+    var source = useMonthly ? monthly.find(scope, drawing) : null;
     var task = new DrawingVerificationTask();
-    task.setSourceSystem(SOURCE_SYSTEM);
+    task.setSourceSystem(source == null ? SOURCE_SYSTEM : MonthlyDrawingSource.SOURCE_SYSTEM);
     task.setRequestId(UUID.randomUUID().toString());
     task.setOaNo(scope.oaNo());
     task.setOaFormItemId(scope.oaFormItemId());
@@ -251,6 +288,7 @@ public class DrawingVerificationService {
     task.setCreatedAt(now());
     task.setUpdatedAt(task.getCreatedAt());
     tasks.insert(task);
+    if (source != null) return new Prepared(monthly.attach(task, source), false);
     return new Prepared(task, true);
   }
 
@@ -270,7 +308,7 @@ public class DrawingVerificationService {
             ? "SUPERSEDED"
             : payload.summary().differenceCount() == 0 ? "RECEIVED" : "WAIT_REVIEW";
     store.append(task, DrawingVerificationStore.INITIAL, payload, null, state, now());
-    return tasks.selectById(task.getId());
+    return store.readableTask(tasks.selectById(task.getId()));
   }
 
   /** Read-only input identity check for technical BOM entry; no retry or task mutation. */

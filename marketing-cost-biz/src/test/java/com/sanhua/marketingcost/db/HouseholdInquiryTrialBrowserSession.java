@@ -44,7 +44,7 @@ class HouseholdInquiryTrialBrowserSession extends OriginalPricingIntegrationTest
     new ResourceDatabasePopulator(new ClassPathResource("db/V343__household_inquiry_menu.sql")).execute(dataSource);
     finance("2026-11","90","20.8310629161179");
     finance("2026-12","100","24");
-    byte[] bytes=getClass().getResourceAsStream("/household-inquiry/real-20261107.xlsx").readAllBytes();
+    byte[] bytes=com.sanhua.marketingcost.InquiryWorkbookFixtures.household();
     var preview=inquiries.preview("COMMERCIAL","admin",bytes,"家用询价单2026.11.7.xlsx","2026-11");
     assertThat(preview.content().workbook().errors()).isEmpty();
     var published=inquiries.publish("COMMERCIAL","admin",new HouseholdInquiryModels.PublishRequest(

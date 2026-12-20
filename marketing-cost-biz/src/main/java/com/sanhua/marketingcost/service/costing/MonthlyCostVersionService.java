@@ -147,7 +147,7 @@ public class MonthlyCostVersionService {
       var adoptionDates = new HashMap<Long, LocalDate>();
       for (var price : storage.readByIds(unit, ids)) {
         var firstUse = codec.decode(codec.wrap(price.firstUseJson()), MonthlyMaterialPriceService.FirstUse.class);
-        adoptionDates.put(price.id(), firstUse.origin().priceAsOfTime().toLocalDate());
+        adoptionDates.put(price.id(), firstUse.priceDate());
       }
       var pairedPrices = scenarios.calculateMaterials(plan.selections(), customerPrices, adoptionDates);
       var monthlyEvidence = new MonthlyPreparationEvidence(codec);

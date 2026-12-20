@@ -8,6 +8,8 @@ import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.MakePartScrapMappingService;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
 import com.sanhua.marketingcost.service.settlement.*;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -18,8 +20,21 @@ class OutsourceAssemblyScrapTest {
   final QuoteMaterialShapeInputs shapes=mock(QuoteMaterialShapeInputs.class);
   final MaterialMasterRawMapper masters=mock(MaterialMasterRawMapper.class);
   final MakePartScrapMappingService scraps=mock(MakePartScrapMappingService.class);
+  final TechnicalNetWeights netWeights = mock(TechnicalNetWeights.class);
   final OutsourceScrapPreparation target=new OutsourceScrapPreparation(shapes,masters,scraps,null,
-      null,mock(JdbcTemplate.class),new ObjectMapper());
+      null,mock(JdbcTemplate.class),new ObjectMapper(),netWeights);
+
+  @Test void singleInputOutsourceUsesTheAdoptedWeightAndKeepsTheOriginalForFinance() {
+    var parent = node("PART", "P", "委外加工件", "/P/PART/");
+    when(netWeights.find("COMMERCIAL", "210", "PART")).thenReturn(new NetWeightChange(
+        new BigDecimal("64"), new BigDecimal("62"), 7L, "技术员", LocalDateTime.now()));
+    var evidence = new LinkedHashMap<String,Object>();
+    var net = target.parentNetWeight(parent, "COMMERCIAL", evidence);
+    assertThat(new BigDecimal("70").subtract(net)).isEqualByComparingTo("8");
+    assertThat(evidence).containsEntry("originalNetWeightG", new BigDecimal("64"))
+        .containsEntry("netWeightSource", "技术更正净重").doesNotContainKey("netWeightSourceId");
+    verifyNoInteractions(masters);
+  }
   BomSettlementNode node(String code,String parent,String shape,String path) {
     return new BomSettlementNode(1L,"P",parent,code,1,path,BigDecimal.ONE,BigDecimal.ONE,code,null,
         shape,null,null,null,null,null,"主制造","F001",1,0,null,null,null,"210","COMMERCIAL","COMMERCIAL",null);

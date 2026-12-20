@@ -9,6 +9,20 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface QuoteCostingWorkbenchSummaryMapper {
 
+  /** 重取后价格可能已按新树生成，旧成本仍在。只认本行当前批次已完成的两套价格。 */
+  @Select("""
+      SELECT EXISTS(
+        SELECT 1 FROM lp_price_prepare_batch oa
+        JOIN lp_price_prepare_batch finance ON finance.source_prepare_no=oa.prepare_no
+          AND finance.scenario_type='FINANCE_QUOTE_BASE' AND finance.status='SUCCESS'
+          AND finance.source_revision=oa.source_revision
+        WHERE oa.prepare_no=#{prepareNo} AND oa.oa_form_item_id=#{itemId} AND oa.period_month=#{month}
+          AND oa.source_type='E_DRAWING' AND oa.scenario_type='OA_LOCKED' AND oa.status='SUCCESS'
+          AND oa.source_revision=#{revision})
+      """)
+  boolean hasReadyDrawingPrices(@Param("itemId") Long itemId, @Param("month") String month,
+      @Param("prepareNo") String prepareNo, @Param("revision") String revision);
+
   @Select(
       "SELECT id, prepare_no AS prepareNo, oa_no AS oaNo, oa_form_item_id AS oaFormItemId, "
           + "top_product_code AS topProductCode, "

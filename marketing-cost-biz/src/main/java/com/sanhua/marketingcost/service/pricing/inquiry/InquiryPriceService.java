@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.pricing.inquiry;
 
 import com.sanhua.marketingcost.service.pricing.PriceModelSearch;
+import com.sanhua.marketingcost.service.pricing.monthly.InquiryReimportPrices;
 
 import java.math.BigDecimal;
 import java.time.YearMonth;
@@ -29,16 +30,19 @@ public final class InquiryPriceService {
   private final InquiryPriceRepository repository;
   private final InquiryWorkbookParser parser;
   private final InquiryPriceRefreshService refresh;
+  private final InquiryReimportPrices monthlyPrices;
   private final TransactionTemplate transaction;
 
   public InquiryPriceService(
       InquiryPriceRepository repository,
       InquiryWorkbookParser parser,
       InquiryPriceRefreshService refresh,
+      InquiryReimportPrices monthlyPrices,
       PlatformTransactionManager manager) {
     this.repository = repository;
     this.parser = parser;
     this.refresh = refresh;
+    this.monthlyPrices = monthlyPrices;
     transaction = new TransactionTemplate(manager);
     transaction.setIsolationLevelName("ISOLATION_REPEATABLE_READ");
     transaction.setTimeout(90);
@@ -60,6 +64,9 @@ public final class InquiryPriceService {
     String file = Objects.toString(name, "询价.xlsx").replace('\\', '/');
     file = file.substring(file.lastIndexOf('/') + 1);
     if (file.isBlank() || file.length() > 255) throw new IllegalArgumentException("文件名无效或过长");
+    // 已成功的原请求只取回执，避免升级后的模板校验拦住历史重试。
+    var accepted = repository.replay(unit, requestId);
+    if (accepted != null) return receipt(accepted, month, hash(bytes), actor);
     var parsed = preview(unit, month, file, bytes);
     String filename = file, hash = hash(bytes);
     for (int attempt = 0; ; attempt++) {
@@ -68,30 +75,31 @@ public final class InquiryPriceService {
             transaction.execute(
                 tx -> {
                   repository.lock(unit);
+                  // 解析文件期间，同一请求可能已由另一事务提交。
                   var previous = repository.replay(unit, requestId);
-                  if (previous != null) {
-                    if ("VOIDED".equals(previous.get("status"))) throw new IllegalArgumentException("该次导入已失效，请重新上传文件");
-                    if (!month.equals(previous.get("price_month"))
-                        || !hash.equals(previous.get("file_hash"))
-                        || !actor.equals(previous.get("created_by")))
-                      throw new IllegalArgumentException("导入请求已用于不同月份、文件或账号");
-                    return new Published(
-                        ((Number) previous.get("id")).longValue(),
-                        ((Number) previous.get("row_count")).intValue(),
-                        null);
-                  }
+                  if (previous != null) return receipt(previous, month, hash, actor);
                   long batch =
                       repository.insertBatch(
                           unit, month, actor, requestId, filename, bytes, hash, parsed.rows());
-                  return new Published(
-                      batch,
-                      parsed.rows().size(),
-                      refresh.refreshInTransaction(unit, month, "IMPORT", actor));
+                  var refreshed = refresh.refreshInTransaction(unit, month, "IMPORT", actor);
+                  monthlyPrices.apply(unit, month, batch, actor);
+                  return new Published(batch, parsed.rows().size(), refreshed);
                 }));
       } catch (org.springframework.dao.TransientDataAccessException conflict) {
         if (attempt >= 2) throw conflict;
       }
     }
+  }
+
+  private static Published receipt(Map<String, Object> batch, String month, String hash, String actor) {
+    if ("VOIDED".equals(batch.get("status")))
+      throw new IllegalArgumentException("该次导入已失效，请重新上传文件");
+    if (!month.equals(batch.get("price_month"))
+        || !hash.equals(batch.get("file_hash"))
+        || !actor.equals(batch.get("created_by")))
+      throw new IllegalArgumentException("导入请求已用于不同月份、文件或账号");
+    return new Published(
+        ((Number) batch.get("id")).longValue(), ((Number) batch.get("row_count")).intValue(), null);
   }
 
   public Page<Current> current(String unit, String month, String search, int page, int size) {
@@ -151,7 +159,9 @@ public final class InquiryPriceService {
       if (rule.range() != null && rule.range().bands().size() > 1) {
         var original = batches.computeIfAbsent(source.batchId(), id ->
             InquiryWorkbookParser.originalRangeWeights(repository.original(unit, id).bytes()));
-        var key = InquiryWorkbookParser.identity(rule.materialCode(), rule.specification(), rule.supplierCode(), rule.supplierName());
+        // 对应原稿行时用文件里的料号值，兼容旧空料号和新填入的型号。
+        var material = rule.originalFields().getOrDefault("料号", rule.materialCode());
+        var key = InquiryWorkbookParser.identity(material, rule.specification(), rule.supplierCode(), rule.supplierName());
         for (var band : rule.range().bands()) {
           var weight = original.get(new InquiryWorkbookParser.RangeRow(key, band.lower(), band.sourceRow()));
           if (weight == null) throw new IllegalArgumentException("无法对应询价原稿区间行，请下载原件核对");

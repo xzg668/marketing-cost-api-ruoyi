@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -17,17 +18,21 @@ public class QuoteCostingSubmissionService {
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.technicaldata.TechnicalDataPricePublication acceptedPrices;
   private final TechnicalModuleAcceptance approval;
+  private final TechnicalNetWeights netWeights;
   private final JdbcTemplate jdbc;
   private final TechnicalDataOaWorkflowRepository workflows;
   private final OaMessageCodec codec;
+  private final CostingItemConfirmations itemConfirmations;
 
   public QuoteCostingSubmissionService(JdbcTemplate jdbc, TechnicalDataOaWorkflowRepository workflows,
       OaMessageCodec codec, com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance drawingApproval,
-      TechnicalModuleAcceptance approval) {
+      TechnicalModuleAcceptance approval, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.approval = approval;
     this.jdbc = jdbc;
     this.workflows = workflows;
     this.codec = codec;
+    this.itemConfirmations = new CostingItemConfirmations(jdbc, codec);
     this.drawingApproval = drawingApproval;
   }
 
@@ -74,7 +79,9 @@ public class QuoteCostingSubmissionService {
 
   public void requireSubmitted(long formId, Long itemId) {
     if (hasPendingSubmissions(formId, itemId)) {
-      throw new IllegalArgumentException("本单技术资料尚未全部成功提交，或已退回待修改，暂不能核算或提交成本");
+      throw new IllegalArgumentException(itemId == null
+          ? "本单技术资料尚未全部成功提交，或已退回待修改，暂不能核算或提交成本"
+          : "本产品技术资料尚未全部成功提交，或已退回待修改，暂不能核算本产品");
     }
     if (!approval.awaitingApproval(formId, itemId).isEmpty()) {
       throw new IllegalArgumentException("技术资料待领导审批，审批通过后可核算");
@@ -103,20 +110,27 @@ public class QuoteCostingSubmissionService {
 
   public boolean accept(long formId, long actorId, Long itemId) {
     boolean inputsChanged = false;
-    requireSubmitted(formId, itemId);
+    requirePublishable(formId, itemId);
     for (long flowId : assignedFlows(formId, itemId)) {
-      workflows.lockFlow(flowId);
-      workflows.refreshFinance(flowId);
       var flow = workflows.lockFlow(flowId);
-      if (!flow.financeReady()) throw new IllegalArgumentException("技术资料尚未形成完整的提交版本，请检查补录内容");
-      String fingerprint = codec.canonicalHash(workflows.submissionBasis(flowId));
-      if (!fingerprint.equals(flow.confirmedFingerprint())) {
+      var state = workflows.refreshSubmissions(flowId);
+      if (!state.ready(itemId)) {
+        throw new IllegalArgumentException(itemId == null
+            ? "技术资料尚未形成完整的提交版本，请检查补录内容"
+            : "本产品技术资料尚未形成完整的提交版本，请检查补录内容");
+      }
+      var versions = workflows.submittedVersions(flowId);
+      String fingerprint = codec.canonicalHash(TechnicalDataOaWorkflowRepository.submissionBasis(versions));
+      if (!state.ready(null) || !fingerprint.equals(flow.confirmedFingerprint())) {
+        if (itemId != null && state.products().size() > 1
+            && !itemConfirmations.confirm(flowId, itemId, actorId, state, versions)) continue;
         workflows.confirmFinance(flowId, fingerprint, actorId);
         inputsChanged = true;
       }
       if (acceptedPrices != null) inputsChanged |= acceptedPrices.confirmFlow(flowId);
       if (acceptedPackages != null) inputsChanged |= acceptedPackages.confirmFlow(flowId);
     }
+    inputsChanged |= netWeights.confirmSubmitted(formId, itemId);
     return inputsChanged;
   }
 
@@ -126,6 +140,19 @@ public class QuoteCostingSubmissionService {
   }
 
   public void requireAccepted(long formId, Long itemId) {
+    requirePublishable(formId, itemId);
+    for (long flowId : assignedFlows(formId, itemId)) {
+      var flow = workflows.findFlow(flowId);
+      var versions = workflows.submittedVersions(flowId);
+      if (flow.financeReady() && codec.canonicalHash(TechnicalDataOaWorkflowRepository.submissionBasis(versions))
+          .equals(flow.confirmedFingerprint())) continue;
+      if (itemId != null && itemConfirmations.matches(flowId, itemId, versions)
+          && workflows.submissionReadiness(flowId).ready(itemId)) continue;
+      throw new IllegalArgumentException("技术资料已更新，请检查补录内容后点击核算");
+    }
+  }
+
+  private void requirePublishable(long formId, Long itemId) {
     drawingApproval.requireForPublication(formId, itemId);
     requireSubmitted(formId, itemId);
     // 明确退回失败仍可使用原结果；发送中/回执未知时不能同时推动成本提交流程。
@@ -139,17 +166,6 @@ public class QuoteCostingSubmissionService {
         """.formatted(TechnicalDataAdminDirectSave.LOCAL_ASSIGNED_PUBLISHED_SQL), Boolean.class, formId, itemId, itemId))) {
       throw new IllegalArgumentException("退回结果尚未确认，请核实 OA 退回结果后再提交成本");
     }
-    for (long flowId : assignedFlows(formId, itemId)) {
-      var flow = workflows.findFlow(flowId);
-      String fingerprint = codec.canonicalHash(workflows.submissionBasis(flowId));
-      if (!flow.financeReady() || !fingerprint.equals(flow.confirmedFingerprint())) {
-        throw new IllegalArgumentException("技术资料已更新，请检查补录内容后点击核算");
-      }
-    }
-  }
-
-  private List<Long> assignedFlows(long formId) {
-    return assignedFlows(formId, null);
   }
 
   private List<Long> assignedFlows(long formId, Long itemId) {

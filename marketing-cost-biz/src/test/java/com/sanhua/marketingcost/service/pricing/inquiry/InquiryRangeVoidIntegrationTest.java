@@ -8,6 +8,8 @@ import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingState;
 import java.math.BigDecimal;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class InquiryRangeVoidIntegrationTest extends MonthlyInquiryPriceIntegrationTest {
@@ -35,6 +37,8 @@ class InquiryRangeVoidIntegrationTest extends MonthlyInquiryPriceIntegrationTest
     assertThat(tx.execute(status -> voids.voidBatch("COMMERCIAL", current.batchId(), "finance-test")).voidedRows()).isZero();
     assertThatThrownBy(() -> tx.execute(status -> voids.voidBatch("HOUSEHOLD", older.batchId(), "finance-test"))).hasMessageContaining("不存在");
     db.importFile("2026-10", InquiryRangePricingTest.workbook(model, "4", "5"));
+    assertThat(prices.lookup(Set.of(request)).values()).as("整批失效后重新导入区间价，立即按当前行情锁价")
+        .containsKey(request);
     var repaired = prices.resolveCandidates(context(), Set.of(request)).values().get(request).selection();
     assertThat(repaired.fact().price()).isEqualByComparingTo("4");
     var next = prices.adopt(context(), new MonthlyAdoptionPlan(Map.of(request, repaired),
@@ -69,7 +73,9 @@ class InquiryRangeVoidIntegrationTest extends MonthlyInquiryPriceIntegrationTest
     db.refresh.refresh("COMMERCIAL", "2026-10", "TEST", "finance-test");
     assertThat(selected(specification("", model, "210", "件")).fact().price()).isEqualByComparingTo("4");
   }
-  @Test void voidRetiresTransitiveMonthlyDependenciesButKeepsTheirSavedFacts() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void replacingOrVoidingAnInquiryRetiresDependentPricesAndKeepsSavedFacts(boolean replace) throws Exception {
     String model = "DEPENDENCY-" + code();
     var batch = db.importFile("2026-10", InquiryRangePricingTest.workbook(model, "2", "3"));
     var child = specification("", model, "210", "件");
@@ -87,9 +93,14 @@ class InquiryRangeVoidIntegrationTest extends MonthlyInquiryPriceIntegrationTest
     var ids = adopted.values().stream().map(Selection::monthlyPriceId).collect(java.util.stream.Collectors.toSet());
     assertThat(ids).hasSize(3);
     var saved = prices.readByIds("COMMERCIAL", ids);
-    var voids = new InquiryImportVoidService(db.repository, db.jdbc, codec, mock(TechnicalDataPendingState.class));
-    var result = new TransactionTemplate(db.manager).execute(status -> voids.voidBatch("COMMERCIAL", batch.batchId(), "finance-test"));
-    assertThat(result.retiredMonthlyPrices()).isEqualTo(3);
+    if (replace) {
+      db.importFile("2026-10", InquiryRangePricingTest.workbook(model, "4", "5"));
+      assertThat(selected(child).fact().price()).isEqualByComparingTo("4");
+    } else {
+      var voids = new InquiryImportVoidService(db.repository, db.jdbc, codec, mock(TechnicalDataPendingState.class));
+      var result = new TransactionTemplate(db.manager).execute(status -> voids.voidBatch("COMMERCIAL", batch.batchId(), "finance-test"));
+      assertThat(result.retiredMonthlyPrices()).isEqualTo(3);
+    }
     for (long id : ids) {
       assertThat(db.jdbc.queryForObject("SELECT disabled FROM lp_material_monthly_price WHERE id=?", Integer.class, id)).isEqualTo(1);
       assertThat(prices.readByIds("COMMERCIAL", Set.of(id)).get(id).fact()).isEqualTo(saved.get(id).fact());

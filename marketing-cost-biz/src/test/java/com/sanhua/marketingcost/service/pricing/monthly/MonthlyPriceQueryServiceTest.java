@@ -72,6 +72,24 @@ class MonthlyPriceQueryServiceTest {
   }
 
   @Test
+  void modelEnteredAsAnInquiryCodeIsVisibleWithoutReplacingAnActualMaterial() {
+    row.setMaterialCode("");
+    row.setSourceType("INQUIRY");
+    row.setSpecification("Driver set");
+    evidence("""
+        {"source":{"selected":{"original":{"rule":{"originalFields":{"料号":"Driver set"}}}}}}
+        """);
+    assertThat(service.detail("COMMERCIAL", 1).price().materialCode()).isEqualTo("Driver set");
+    row.setMaterialCode("00123");
+    assertThat(service.detail("COMMERCIAL", 1).price().materialCode()).isEqualTo("00123");
+    row.setMaterialCode("");
+    evidence("""
+        {"source":{"selected":{"original":{"rule":{"originalFields":{"料号":""}}}}}}
+        """);
+    assertThat(service.detail("COMMERCIAL", 1).price().materialCode()).isEmpty();
+  }
+
+  @Test
   void corruptedSavedEvidenceIsRejected() {
     row.setSourceEvidenceHash("0".repeat(64));
     assertThatThrownBy(() -> service.detail("COMMERCIAL", 1))

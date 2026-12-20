@@ -59,7 +59,7 @@ class MaterialSpecialPricePolicyIntegrationTest {
           supply_code VARCHAR(32), supply_name VARCHAR(128), unit VARCHAR(32), price DECIMAL(24,8),
           eff_date VARCHAR(16), exp_date VARCHAR(16), source VARCHAR(128), dt VARCHAR(16))
         """);
-    for(var mapper:List.of(MonthlyFixedSourceMapper.class,MonthlySupplierInputMapper.class,
+    for(var mapper:List.of(FormulaPriceSourceMapper.class,MonthlyFixedSourceMapper.class,MonthlySupplierInputMapper.class,
         MonthlyPriceStorageMapper.class,MonthlyPriceLinkMapper.class,MonthlyOdsPriceSourceMapper.class))
       db.sql.getConfiguration().addMapper(mapper);
     codec=new MonthlyPriceDocumentCodec(db.json);policies=new MaterialSpecialPricePolicies(db.jdbc,codec);
@@ -70,6 +70,7 @@ class MaterialSpecialPricePolicyIntegrationTest {
     ods = new MonthlyOdsPriceSource(db.sql.getMapper(MonthlyOdsPriceSourceMapper.class),supplierInputs,suppliers,codec);
     var sources=new MonthlyPriceSources(null,null,fixed,null,null,null,null,null,null,null,null,null,ods,null,inquiry,null);
     ReflectionTestUtils.setField(sources,"specialPolicies",policies);
+    ReflectionTestUtils.setField(sources,"formulaRows",db.sql.getMapper(FormulaPriceSourceMapper.class));
     prices=new MonthlyMaterialPriceService(new MonthlyPriceStorage(db.sql.getMapper(MonthlyPriceStorageMapper.class),codec,db.sql.getMapper(MonthlyPriceLinkMapper.class)),
         db.manager,codec,sources).withSpecialPolicies(policies);
   }

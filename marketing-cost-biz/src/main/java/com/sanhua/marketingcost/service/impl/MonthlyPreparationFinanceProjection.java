@@ -86,12 +86,12 @@ final class MonthlyPreparationFinanceProjection {
       ObjectNode snapshot = original.deepCopy();
       BigDecimal total = BigDecimal.ZERO;
       for (JsonNode component : pack.components(snapshot).values()) {
-        BigDecimal quantity = pack.parentPrice(pack.componentQuantity(component), snapshot).multiply(source.getQuantity());
+        BigDecimal quantity = pack.consumption(component, snapshot, source.getQuantity());
         var household = pack.household(component);
         if (household != null) {
           if (!MonthlyBomPricingScope.pathKey(household.path()).startsWith(inputs.rootPath() + "/")
               || !MonthlyBomPricingScope.pathKey(household.path()).equals(
-                  MonthlyBomPricingScope.pathKey(component.path("sourcePath").asText())))
+                  MonthlyBomPricingScope.pathKey(component.path("occurrencePath").asText(component.path("sourcePath").asText()))))
             throw new IllegalArgumentException("保存包装排除路径不属于本次母件");
           amount(quantity.abs(), household.cumulativeQuantity(), "保存包装独立家用用量");
           continue;

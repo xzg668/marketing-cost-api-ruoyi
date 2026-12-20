@@ -1460,6 +1460,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     payload.put("qtyPerParent", row.getQtyPerParent());
     payload.put("grossWeightG", row.getGrossWeightG());
     payload.put("netWeightG", row.getNetWeightG());
+    if (row.getOriginalNetWeightG() != null) payload.put("originalNetWeightG", row.getOriginalNetWeightG());
     payload.put("recoveredScrapWeightG", row.getRecoveredScrapWeightG());
     payload.put("rawPriceType", row.getRawPriceType());
     payload.put("rawUnitPrice", row.getRawUnitPrice());

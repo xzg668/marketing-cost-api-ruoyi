@@ -99,6 +99,13 @@ public class DrawingReviewService {
       }
       return receipt(task, previous, true);
     }
+    var effective = store.readableTask(task);
+    if (!Objects.equals(task.getId(), effective.getId())) {
+      throw new DrawingReviewRejected(BINDING_CONFLICT, "同一份图纸已沿用上次确认，请刷新后查看");
+    }
+    if (DrawingHierarchy.ERROR.equals(effective.getErrorCode())) {
+      throw new DrawingReviewRejected(BINDING_CONFLICT, DrawingHierarchy.MESSAGE);
+    }
     validateConfirmation(payload);
     validateBinding(task, payload);
     var initial = results.findEvent(task.getId(), INITIAL);

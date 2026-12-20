@@ -47,11 +47,14 @@ class MonthlyCostVersionIntegrationTest {
       });
     }};jdbc=new JdbcTemplate(ds);assertThat(jdbc.queryForObject("SELECT @@version",String.class)).startsWith(System.getProperty("mpp.mysql.expected-version","8.4"));
     new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/original-linked-source-schema.sql")).execute(ds);
+    jdbc.execute("ALTER TABLE lp_factor_upload_batch ADD COLUMN range_workbook_group CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL");
     jdbc.execute("CREATE TABLE lp_material_master_raw(id BIGINT PRIMARY KEY AUTO_INCREMENT,material_code VARCHAR(64),organization_code VARCHAR(32),active_flag INT,material_model VARCHAR(255),material_spec VARCHAR(512),global_seg_4_material VARCHAR(255),shape_attr VARCHAR(64),drawing_no VARCHAR(255))");
     jdbc.execute("CREATE TABLE lp_quote_tech_data_version(id BIGINT PRIMARY KEY)");new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/pre-v342-schema.sql")).execute(ds);
     for(String migration:List.of("V342__monthly_material_price_storage.sql","V344__monthly_material_price_single_table.sql","V354__invoice_price_import.sql","V360__finance_correction_monthly_price.sql","V364__household_inquiry_header_schema.sql","V365__household_monthly_source_revision.sql","V372__monthly_price_disable.sql","V366__household_model_specification_match.sql","V369__bom_specification_price_matching.sql")){
       MYSQL.copyFileToContainer(MountableFile.forClasspathResource("db/"+migration),"/tmp/scrap-monthly.sql");var result=MYSQL.execInContainer("sh","-c","MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -uroot --default-character-set=utf8mb4 mpp_cost_version_test < /tmp/scrap-monthly.sql");assertThat(result.getExitCode()).withFailMessage(result.getStderr()).isZero();
     }
+    jdbc.execute("ALTER TABLE lp_household_inquiry_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
+    jdbc.execute("ALTER TABLE lp_invoice_price ADD COLUMN row_voided TINYINT NOT NULL DEFAULT 0");
     var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);configuration.addMapper(MonthlyOriginalLinkedSourceMapper.class);for(var mapper:List.of(PriceLinkedItemMapper.class,PriceRangeFactorRuleMapper.class,FinanceEffectivePriceMapper.class,MaterialPriceMonthMapper.class))configuration.addMapper(mapper);for(var mapper:List.of(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class,com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class,com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class,com.sanhua.marketingcost.mapper.FactorRowRefMapper.class))configuration.addMapper(mapper);configuration.addMapper(MonthlySupplierInputMapper.class);configuration.addMapper(MonthlyPriceStorageMapper.class);configuration.addMapper(MonthlyPriceLinkMapper.class);var factory=new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();factory.setDataSource(ds);factory.setConfiguration(configuration);
     var sql=new SqlSessionTemplate(factory.getObject());codec=new MonthlyPriceDocumentCodec(new ObjectMapper());
     var finance=new com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader(sql.getMapper(com.sanhua.marketingcost.mapper.FactorUploadBatchMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorMonthlyPriceMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorIdentityMapper.class),sql.getMapper(com.sanhua.marketingcost.mapper.FactorRowRefMapper.class));
@@ -97,6 +100,8 @@ class MonthlyCostVersionIntegrationTest {
   static void initializeCostStorage() throws Exception {
     var ds=jdbc.getDataSource();
     new ResourceDatabasePopulator(new ClassPathResource("monthly-pricing/cost-item-schema.sql")).execute(ds);
+    jdbc.execute("CREATE TABLE IF NOT EXISTS lp_material_price_type (id BIGINT PRIMARY KEY, business_unit_type VARCHAR(24),"
+        + "special_rule INT, material_code VARCHAR(64), price_org_code VARCHAR(12))");
     jdbc.execute("CREATE TABLE lp_bom_costing_row(id BIGINT PRIMARY KEY,material_code VARCHAR(64),business_unit_type VARCHAR(32),material_attribute VARCHAR(255),shape_attr VARCHAR(64),material_spec VARCHAR(255),oa_form_item_id BIGINT,top_product_code VARCHAR(64),period_month VARCHAR(7))");
     // Current application version ownership added by V348; keep the historical pre-V342 fixture intact.
     jdbc.execute("ALTER TABLE lp_quote_cost_run_version ADD COLUMN reprice_no VARCHAR(64) NULL");
@@ -110,9 +115,11 @@ class MonthlyCostVersionIntegrationTest {
     var sql=new SqlSessionTemplate(factory.getObject());var manager=new DataSourceTransactionManager(ds);
     priceStorage=new MonthlyPriceStorage(sql.getMapper(MonthlyPriceStorageMapper.class),codec,sql.getMapper(MonthlyPriceLinkMapper.class));
     var inquiryStorage=new HouseholdInquiryStorage(sql.getMapper(HouseholdInquiryStorageMapper.class),codec);
-    inquiries=new HouseholdInquiryService(sql.getMapper(com.sanhua.marketingcost.mapper.household.HouseholdInquiryQueryMapper.class),inquiryStorage,
-        new HouseholdInquiryWorkbookParser(),new HouseholdInquiryFiles(java.nio.file.Files.createTempDirectory("mpp08-inquiries-").toString()),codec,manager,new ObjectMapper());
     household=new HouseholdMonthlyPriceSource(inquiryStorage,codec, org.mockito.Mockito.mock(com.sanhua.marketingcost.service.MaterialPricePriorityService.class), financeReader);
+    inquiries=new HouseholdInquiryService(sql.getMapper(com.sanhua.marketingcost.mapper.household.HouseholdInquiryQueryMapper.class),inquiryStorage,
+        new HouseholdInquiryWorkbookParser(),new HouseholdInquiryFiles(java.nio.file.Files.createTempDirectory("mpp08-inquiries-").toString()),codec,manager,new ObjectMapper(),
+        new HouseholdReimportPrices(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc),
+            priceStorage,household,new InquiryMonthlyPrices(priceStorage,codec),new com.sanhua.marketingcost.service.pricing.MaterialSpecialPricePolicies(jdbc,codec)));
     operation=new MonthlyMaterialPriceService(priceStorage,manager,codec,(context,requests,dependencies)->{
       var hh=household.read(context,requests);var remaining=new HashSet<>(requests);remaining.removeAll(hh.values().keySet());
       var normal=source.read(context,remaining);var values=new HashMap<>(normal.values());values.putAll(hh.values());
@@ -127,8 +134,13 @@ class MonthlyCostVersionIntegrationTest {
   record Fixture(QuoteCostRunVersion version,MonthlyAdoptionPlan plan,Ordinary ordinary,EffectiveTechnicalDataInput technical,
       BigDecimal copper,Map<String,PreparationBinding> bindings,long linkedRuleId) {
     com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices customerPrices() {
-      return com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.copperAndZinc(copper, null);
+      return linkedPrices(copper);
     }
+  }
+  // 该组用例指定客户铜价，显式使用联动销售，避免走空销售模式的铜价分档。
+  static com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices linkedPrices(BigDecimal copper) {
+    return new com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices(
+        copper, null, null, null, null, null, "联动");
   }
   static BigDecimal d(String v){return new BigDecimal(v);}
   static void household(String code,String price) throws Exception {
@@ -145,7 +157,7 @@ class MonthlyCostVersionIntegrationTest {
     row.setPriceOrgCode("210");row.setItemType("NORMAL");row.setStatus("READY");row.setCurrentFlag(1);row.setSettlementKey(path);row.setBusinessUnitType("COMMERCIAL");prepareMapper.insert(row);return row.getId();
   }
   static Fixture fixture(String q,String copper,boolean fees) throws Exception {
-    return fixture(q, copper, fees, com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.copperAndZinc(d(copper), null));
+    return fixture(q, copper, fees, linkedPrices(d(copper)));
   }
   static Fixture fixture(String q, String copper, boolean fees,
       com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices customer) throws Exception {
@@ -169,7 +181,7 @@ class MonthlyCostVersionIntegrationTest {
     EffectiveTechnicalDataInput technical=fees?new EffectiveTechnicalDataInput(1L,7L,1,month,EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,"selected-profile",LocalDateTime.now(),false,false,false,null,null,null,List.of(),List.of(),List.of(),new EffectiveTechnicalDataInput.ProductFees(null,d("4"),d("1"),d("2"),"CNY",d("3"),2),null):null;
     return new Fixture(version,adopted,ordinary,technical,d(copper),Map.copyOf(bindings),linked.getId());
   }
-  static MonthlyCostVersionService.Stored save(Fixture f){return costing.calculateAndSave("COMMERCIAL",f.version().getId(),f.plan(),f.ordinary(),f.technical(),f.copper(),f.bindings());}
+  static MonthlyCostVersionService.Stored save(Fixture f){return costing.calculateAndSaveMaterials("COMMERCIAL",f.version().getId(),f.plan(),f.ordinary(),f.technical(),f.customerPrices(),f.bindings());}
 
   // The quotation orchestrator publishes SUCCESS only after all output is saved.
   // Reader-only fixtures model that state transition, without seeding any amounts.
@@ -372,7 +384,7 @@ class MonthlyCostVersionIntegrationTest {
     var version = versionService.createRunning("OWN-OA-" + item, item, "TOP", month, month, "FIN-OWN-" + n, "COMMERCIAL");
     version.setFinancePricePrepareNo("FIN-OWN-" + n); version.setOaPricePrepareNo("OA-OWN-" + n); versionMapper.updateById(version);
     var bindings = new HashMap<String, PreparationBinding>();
-    var pairs = MonthlyScenarioTestSupport.create(null).calculate(first.plan().selections(), first.copper());
+    var pairs = MonthlyScenarioTestSupport.create(null).calculateMaterials(first.plan().selections(), first.customerPrices(), Map.of());
     for (var use : first.plan().uses()) {
       var pair = pairs.get(first.plan().selections().get(use.request()).monthlyPriceId());
       bindings.put(use.path(), new PreparationBinding(

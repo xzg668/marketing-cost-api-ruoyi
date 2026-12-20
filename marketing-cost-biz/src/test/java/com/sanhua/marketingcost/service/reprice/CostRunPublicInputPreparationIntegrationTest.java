@@ -301,6 +301,47 @@ class CostRunPublicInputPreparationIntegrationTest {
     assertThat(batched.getRemark()).isEqualTo(single.getRemark()).contains("非标品");
   }
 
+  @Test void manufactureUsesTheSameUniqueU9MasterInDirectAndPreparedPricing() {
+    var f = fixture();
+    String model = "S60BH-" + UUID.randomUUID();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=? WHERE material_code=?", model, f.product());
+    insert("lp_manufacture_rate", Map.of("rate_year",year,"match_level","MATERIAL_CODE",
+        "match_key",f.product(),"business_unit_type","COMMERCIAL","fee_rate","0.16"));
+    var normal = requests(f, 1).getFirst().context();
+    var input = normal.getQuotationInput();
+    var item = input.item();
+    item.setMaterialNo(null);
+    item.setSunlModel(model);
+    String product = com.sanhua.marketingcost.util.QuoteProductIdentityUtils.resolveCostingCode(item);
+    var context = CostRunContext.monthlyReprice(year + "-10", "MRP-MANUFACTURE", "COMMERCIAL",
+        normal.getOaNo(), item.getId(), product, null, "客户", "manufacture-model");
+    context.setQuotationInput(new CostRunQuotationInput(input.form(), item));
+    context.setMaterialOrganizationCode("COMMERCIAL");
+    context.setPriceOrgCode("210");
+    var request = new CostRunPublicInputPreparation.Request(context, Set.of(product));
+    insert("lp_material_master_raw", Map.of("material_code", "OTHER-" + model, "material_model",model,
+        "organization_code","PLATE","production_division",f.division(),"active_flag",1));
+    var actual = manufacture(context);
+    assertThat(actual.getRate()).isEqualByComparingTo("0.16");
+    assertThat(actual.getRemark()).contains(f.product(), model);
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    insert("lp_material_master_raw", Map.of("material_code", "SECOND-" + model, "material_model",model,
+        "organization_code","COMMERCIAL","production_division","其他事业部","active_flag",1));
+    int before = statements();
+    assertThat(manufacture(context).getRate()).isEqualByComparingTo("0.16");
+    assertThat(statements()).isEqualTo(before);
+    context.setPreparedInputs(null);
+    assertThat(manufacture(context).getRate()).isEqualByComparingTo("0.15");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    assertThat(manufacture(context).getRate()).isEqualByComparingTo("0.15");
+    assertThat(item.getMaterialNo()).isNull();
+  }
+
+  private static CostRunCostItemDto manufacture(CostRunContext context) {
+    return calculate(context).stream().filter(row -> "MANUFACTURE".equals(row.getCostCode())).findFirst().orElseThrow();
+  }
+
   @Test void modelOnlyQuoteUsesEqualEffectiveCoefficientsAndReportsConflictingOrMissingRows() {
     var fixture = fixture();
     String model = "MP-" + UUID.randomUUID();

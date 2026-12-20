@@ -321,6 +321,37 @@ class DrawingVerificationOrchestrationIntegrationTest extends BomMapperTestBase 
   }
 
   @Test
+  void modelAfterConfirmedAbsenceUsesTheSameMonthlyRulesButRestartChecksBothDrawings() {
+    var drawing = model + "-MX";
+    var rows = List.of(List.of("1","PART","接管","1","铜","A","B","1",""));
+    var first = codec.parse(DrawingVerificationFixtures.drawing("first-" + itemId, drawing, rows).toString());
+    var second = codec.parse(DrawingVerificationFixtures.drawing("second-" + itemId, drawing, rows).toString());
+    doThrow(missingDrawing()).doReturn(first).doThrow(missingDrawing())
+        .doThrow(missingDrawing()).doReturn(second).when(client).verify(any());
+    var a = service.start(scope(), null).orElseThrow();
+    assertThat(tasks.completeConsumption(a.getId(), a.getCurrentResultId(), java.time.LocalDateTime.now())).isOne();
+    oaNo = material + "-OTHER";
+    jdbc.update("INSERT INTO oa_form(oa_no,accounting_period_month,business_unit_type) VALUES(?,?,'COMMERCIAL')",
+        oaNo, month);
+    formId = jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?", Long.class, oaNo);
+    jdbc.update("""
+        INSERT INTO oa_form_item(oa_form_id,material_no,sunl_model,product_name,customer_drawing,business_unit_type)
+        VALUES(?,?,?,'热力膨胀阀','YCQB05L89','COMMERCIAL')
+        """, formId, material, model);
+    itemId = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?", Long.class, formId);
+    var b = service.start(scope(), null).orElseThrow();
+    assertThat(b.getSourceSystem()).isEqualTo(MonthlyDrawingSource.SOURCE_SYSTEM);
+    assertThat(b.getDrawingNo()).isEqualTo(drawing);
+    assertThat(service.matchesCurrentInputs(scope(), b)).isTrue();
+    verify(client, times(3)).verify(any());
+    var refreshed = service.restart(scope(), drawing, b.getId()).orElseThrow();
+    assertThat(refreshed.getSourceSystem()).isEqualTo(DrawingVerificationService.SOURCE_SYSTEM);
+    assertThat(refreshed.getDrawingNo()).isEqualTo(drawing);
+    assertThat(refreshed.getTaskState()).isEqualTo("RECEIVED");
+    verify(client, times(5)).verify(any());
+  }
+
+  @Test
   void repeatedDrawingAndModelWithSuffixOnlyCallOnce() {
     jdbc.update("UPDATE oa_form_item SET sunl_model='YCQB05L89-mx' WHERE id=?", itemId);
     doThrow(missingDrawing()).when(client).verify(any());

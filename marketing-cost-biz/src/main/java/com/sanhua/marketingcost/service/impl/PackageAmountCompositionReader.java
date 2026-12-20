@@ -83,7 +83,8 @@ public class PackageAmountCompositionReader {
       for(var component:components.values()) {
         var row=new LinkedHashMap<String,String>();
         row.put("kind","PACKAGE_COMPONENT");row.put("parentCode",part.getPartCode());row.put("materialCode",component.path("materialCode").asText());
-        row.put("materialName",childNames.getOrDefault(component.path("snapshotDetailId").asLong(),""));
+        row.put("materialName", component.path("materialName").asText(
+            childNames.getOrDefault(component.path("snapshotDetailId").asLong(),"")));
         row.put("sourceTable","lp_price_prepare_item");row.put("sourceId",prepared.getId().toString());
         row.put("period",v.getPricingMonth());row.put("parentBaseQty",number(packageBase));
         row.put("childBaseQty",component.path("parentBaseQty").isNumber()?number(component.path("parentBaseQty").decimalValue()):"");

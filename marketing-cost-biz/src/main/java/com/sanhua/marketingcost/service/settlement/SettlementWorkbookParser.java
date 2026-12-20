@@ -32,7 +32,9 @@ public class SettlementWorkbookParser {
     public ParsedWorkbook { rules = List.copyOf(rules); sourceRows = List.copyOf(sourceRows); }
   }
   private record Header(Sheet sheet, int row, int code, int name, int model, int planned, int markup,
-      int base, int copper, int zinc, int given, int remark, int type, int formula) {}
+      int base, int copper, int zinc, int given, int remark, int type, int formula) {
+    boolean simple() { return formula < 0; }
+  }
   private record Factor(int row, int column, BigDecimal budget, BigDecimal reference) {}
   private record FormulaSource(BigDecimal taxDivisor, String cell, String expression) {
     boolean rounded() { return expression.replaceAll("\\s", "").startsWith("ROUND("); }
@@ -41,18 +43,22 @@ public class SettlementWorkbookParser {
   public ParsedWorkbook parse(byte[] bytes, String fileName) {
     if (bytes == null || bytes.length == 0) throw new IllegalArgumentException(fileName + "：工作簿为空");
     try (var workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+      if (workbook.getSheet(SettlementSimpleWorkbook.REFERENCE) != null)
+        throw new IllegalArgumentException("这是结算价参考稿。请下载简版模板，填写需要导入的明细");
       Header header = findHeader(workbook, fileName);
-      Factor cu = factor(header.sheet(), "铜", fileName);
-      Factor zn = factor(header.sheet(), "锌", fileName);
+      boolean simple = header.simple();
       List<Row> data = new ArrayList<>();
       for (int index = header.row() + 1; index <= header.sheet().getLastRowNum(); index++) {
         Row row = header.sheet().getRow(index);
         if (row == null) continue;
-        if (!text(row.getCell(header.code())).isBlank() || !text(row.getCell(header.type())).isBlank()
-            || !text(row.getCell(header.given())).isBlank()) data.add(row);
+        if (simple ? hasInput(row) : !text(row.getCell(header.code())).isBlank()
+            || !text(row.getCell(header.type())).isBlank() || !text(row.getCell(header.given())).isBlank()) data.add(row);
       }
+      boolean needsFactors = !simple || data.stream().anyMatch(row -> linked(text(row.getCell(header.type()))));
+      Factor cu = needsFactors ? factor(header.sheet(), "铜", fileName) : null;
+      Factor zn = needsFactors ? factor(header.sheet(), "锌", fileName) : null;
       FormulaSource sharedFormula = null;
-      for (Row row : data) {
+      if (!simple) for (Row row : data) {
         String raw = formulaText(row.getCell(header.formula()));
         if (linked(text(row.getCell(header.type()))) && !raw.isBlank() && !sameFormula(raw)) {
           sharedFormula = new FormulaSource(taxDivisor(row, header, cu, zn, fileName),
@@ -79,7 +85,7 @@ public class SettlementWorkbookParser {
       }
       if (rules.isEmpty()) throw new IllegalArgumentException(fileName + "：没有结算价格明细");
       return new ParsedWorkbook(fileName, sha256(bytes), header.sheet().getSheetName(), List.copyOf(rules.values()),
-          sources, cu.reference(), zn.reference());
+          sources, cu == null ? null : cu.reference(), zn == null ? null : zn.reference());
     } catch (IllegalArgumentException invalid) { throw invalid; }
     catch (Exception invalid) { throw new IllegalArgumentException(fileName + "：无法读取结算工作簿：" + invalid.getMessage(), invalid); }
   }
@@ -94,9 +100,15 @@ public class SettlementWorkbookParser {
       default -> throw error(file, h.sheet(), row.getRowNum(), h.type(), "未知价格类型：" + kind);
     };
     BigDecimal given = numeric(row, h.given(), h, file, true);
-    BigDecimal planned = numeric(row, h.planned(), h, file, true);
-    BigDecimal markup = numeric(row, h.markup(), h, file, true);
-    if (markup.signum() <= 0) throw error(file, h.sheet(), row.getRowNum(), h.markup(), "上浮倍率必须大于 0");
+    boolean needsPlan = !h.simple() || type == SettlementPriceType.SETTLE_LINKED;
+    BigDecimal planned = numeric(row, h.planned(), h, file, needsPlan);
+    BigDecimal markup = numeric(row, h.markup(), h, file, needsPlan);
+    if (markup != null && markup.signum() <= 0)
+      throw error(file, h.sheet(), row.getRowNum(), h.markup(), "上浮倍率必须大于 0");
+    if (h.simple()) {
+      var formula = simpleInputs(row, h, cu, zn, type, planned, markup, file);
+      return material(row, h, file, code, name, type, given, formula, null);
+    }
     BigDecimal base = numeric(row, h.base(), h, file, true);
     String baseFormula = row.getCell(h.base()).getCellType() == CellType.FORMULA ? row.getCell(h.base()).getCellFormula() : "";
     if (!baseFormula.isBlank() && !normalize(baseFormula).equals(address(row.getRowNum(), h.planned()) + "*" + address(row.getRowNum(), h.markup())))
@@ -114,14 +126,40 @@ public class SettlementWorkbookParser {
     var formula = new FormulaInputs(planned, markup, base, cu.budget(), zn.budget(), cu.reference(), zn.reference(), tax,
         formulaSource == null ? null : formulaSource.rounded() ? SettlementFormula.ROUNDED_EXPRESSION : SettlementFormula.EXPRESSION,
         formulaSource == null ? null : formulaSource.rounded() ? SettlementFormula.ROUNDED_VERSION : SettlementFormula.VERSION);
+    return material(row, h, file, code, name, type, given, formula, formulaSource);
+  }
+
+  private boolean hasInput(Row row) {
+    for (Cell cell : row) if (!text(cell).isBlank()) return true;
+    return false;
+  }
+
+  private FormulaInputs simpleInputs(Row row, Header h, Factor cu, Factor zn, SettlementPriceType type,
+      BigDecimal planned, BigDecimal markup, String file) {
+    BigDecimal base = planned == null || markup == null ? null : planned.multiply(markup);
+    if (type == SettlementPriceType.SETTLE_FIXED)
+      return new FormulaInputs(planned, markup, base, null, null, null, null, null, null, null);
+    if (text(row.getCell(h.copper())).isBlank())
+      throw error(file, h.sheet(), row.getRowNum(), h.copper(), "联动价必须填写铜重（克），锌重可留空");
+    BigDecimal tax = numeric(h.sheet().getRow(cu.row()), SettlementSimpleWorkbook.TAX_COLUMN, h, file, true);
+    if (tax.signum() <= 0)
+      throw error(file, h.sheet(), cu.row(), SettlementSimpleWorkbook.TAX_COLUMN, "税除数必须大于 0");
+    return new FormulaInputs(planned, markup, base, cu.budget(), zn.budget(), cu.reference(), zn.reference(), tax,
+        SettlementFormula.ROUNDED_EXPRESSION, SettlementFormula.ROUNDED_VERSION);
+  }
+
+  private Rule material(Row row, Header h, String file, String code, String name, SettlementPriceType type,
+      BigDecimal given, FormulaInputs formula, FormulaSource formulaSource) {
     var weights = new SettlementWeights(numeric(row, h.copper(), h, file, false), numeric(row, h.zinc(), h, file, false),
         null, null, false, null);
     Map<String, CellValue> cells = new LinkedHashMap<>();
-    for (int column = 0; column <= h.formula() + 1; column++) {
+    int lastColumn = h.simple() ? h.remark() : h.formula() + 1;
+    for (int column = 0; column <= lastColumn; column++) {
       Cell cell = row.getCell(column);
       if (cell != null) cells.put(CellReference.convertNumToColString(column), cellValue(cell, file));
     }
-    String remark = join(text(row.getCell(h.remark())), text(row.getCell(h.formula() + 1)));
+    String remark = text(row.getCell(h.remark()));
+    if (!h.simple()) remark = join(remark, text(row.getCell(lastColumn)));
     return new Rule(code, name, text(row.getCell(h.model())), type, given, formula, weights,
         List.of(new SourceRow(row.getRowNum() + 1, cells, formulaSource == null ? null : formulaSource.cell(),
             formulaSource == null ? null : formulaSource.expression())), remark);
@@ -146,8 +184,15 @@ public class SettlementWorkbookParser {
     // BIFF 的显式括号在 POI 中保留；两种结构数学等价，其他运算分组仍须拒绝。
     Set<String> accepted = Set.of(base + difference + "*" + tail.group(2),
         base + "(" + difference + ")*" + tail.group(2));
-    if (!accepted.contains(actual) || tax.signum() <= 0 || new BigDecimal(tail.group(2)).compareTo(markup) != 0)
-      throw error(file, h.sheet(), row.getRowNum(), h.formula(), "公式必须引用本行计划/重量及本表铜锌基价，倍率需与本行一致");
+    if (!accepted.contains(actual))
+      throw error(file, h.sheet(), row.getRowNum(), h.formula(),
+          "公式应引用本行基准结算价、铜锌重量和本表基价。可改用简版模板，免填公式");
+    if (tax.signum() <= 0)
+      throw error(file, h.sheet(), row.getRowNum(), h.formula(), "联动公式的税除数必须大于 0");
+    if (new BigDecimal(tail.group(2)).compareTo(markup) != 0)
+      throw error(file, h.sheet(), row.getRowNum(), h.formula(), "公式末尾倍率 " + tail.group(2)
+          + " 与 " + address(row.getRowNum(), h.markup()) + " 的上浮倍率 " + markup.toPlainString()
+          + " 不一致。请核对倍率，或改用简版模板");
     return tax;
   }
 
@@ -156,6 +201,14 @@ public class SettlementWorkbookParser {
     for (Sheet sheet : book) for (Row row : sheet) {
       int code = column(row, "料号"), type = column(row, "价格类型");
       if (code < 0 || type < 0) continue;
+      if (SettlementSimpleWorkbook.SHEET.equals(sheet.getSheetName())) {
+        var labels = SettlementSimpleWorkbook.HEADERS;
+        for (int i = 0; i < labels.size(); i++)
+          if (!labels.get(i).equals(text(row.getCell(i))))
+            throw error(file, sheet, row.getRowNum(), i, "简版模板此列表头应为“" + labels.get(i) + "”");
+        matches.add(new Header(sheet, row.getRowNum(), 0, 1, 4, 5, 6, -1, 7, 8, 3, 9, 2, -1));
+        continue;
+      }
       matches.add(new Header(sheet, row.getRowNum(), code, columnRequired(row, "料品名称", file), columnRequired(row, "型号", file),
           columnRequired(row, "计划价", file), columnRequired(row, "上浮", file), columnRequired(row, "基准结算价", file),
           columnRequired(row, "铜重", file), columnRequired(row, "锌重", file), columnRequired(row, "联动结算价", file),
@@ -170,8 +223,9 @@ public class SettlementWorkbookParser {
       String label = text(cell).replaceAll("\\s", "");
       if (label.contains(metal) && label.contains("元/公斤")) {
         for (int offset = 1; offset <= 2; offset++) {
-          if (row.getCell(cell.getColumnIndex() + offset) == null)
-            throw error(file, sheet, row.getRowNum(), cell.getColumnIndex() + offset, "参考基价数值必填");
+          int column = cell.getColumnIndex() + offset;
+          if (text(row.getCell(column)).isBlank())
+            throw error(file, sheet, row.getRowNum(), column, metal + (offset == 1 ? "预算价" : "原稿参考价") + "数值必填");
         }
         BigDecimal budget = number(row.getCell(cell.getColumnIndex() + 1), file, true);
         BigDecimal reference = number(row.getCell(cell.getColumnIndex() + 2), file, true);
@@ -197,6 +251,10 @@ public class SettlementWorkbookParser {
   }
   private BigDecimal numeric(Row row, int column, Header h, String file, boolean required) {
     Cell cell = row.getCell(column);
+    if (h.simple() && required && text(cell).isBlank()) {
+      String label = row.getRowNum() < h.row() ? "税除数" : text(h.sheet().getRow(h.row()).getCell(column));
+      throw error(file, h.sheet(), row.getRowNum(), column, label + "数值必填");
+    }
     if (cell == null && required) throw error(file, h.sheet(), row.getRowNum(), column, "数值必填");
     return number(cell, file, required);
   }

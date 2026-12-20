@@ -58,6 +58,41 @@ class SettlementImportIntegrationTest extends OriginalPricingIntegrationTestBase
     SecurityContextHolder.clearContext();
   }
 
+  @Test void simplePriceVerifiesArchiveAndKeepsVisibleBatchWhenOriginalGoesMissing() throws Exception {
+    byte[] bytes;
+    try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+        new ByteArrayInputStream(SettlementSimpleWorkbook.template())); var out = new ByteArrayOutputStream()) {
+      var sheet = book.getSheetAt(0);
+      var first = sheet.getRow(6);
+      first.getCell(0).setCellValue("0000201");
+      first.getCell(1).setCellValue("限位环");
+      first.getCell(2).setCellValue("结算固定价");
+      first.getCell(3).setCellValue(0.24504);
+      book.write(out);
+      bytes = out.toByteArray();
+    }
+    var preview = imports.preview(bytes,"简表.xlsx",october);
+    assertThat(imports.imports("COMMERCIAL", 1, 10, "").total()).isZero();
+    var result = imports.confirm(bytes,"简表.xlsx",october,preview.fingerprint(),"finance");
+    assertThat(result.inserted()).isOne();
+    var saved = prices.effective(october,"0000201",SettlementPriceType.SETTLE_FIXED).getFirst();
+    assertThat(saved.getGivenPrice()).isEqualByComparingTo("0.24504");
+    assertThat(saved.getPlannedPrice()).isNull();
+    assertThat(imports.original("COMMERCIAL",saved.getId()).bytes()).isEqualTo(bytes);
+    assertThat(imports.imports("COMMERCIAL", 1, 10, "").rows().getFirst())
+        .containsEntry("original_available",true).doesNotContainKey("file_hash");
+    assertThatThrownBy(() -> imports.reference("HOUSEHOLD",saved.getId())).hasMessageContaining("不存在");
+    java.nio.file.Files.delete(ARCHIVE.resolve(saved.getSourceFileRef()).resolve("workbook.bin"));
+    assertThat(imports.imports("COMMERCIAL", 1, 10, "").rows().getFirst()).containsEntry("original_available",false);
+    assertThatThrownBy(() -> imports.original("COMMERCIAL",saved.getId()))
+        .isInstanceOf(SettlementWorkbookStore.MissingOriginal.class).hasMessageContaining("参考稿");
+    try (var reference = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+        new ByteArrayInputStream(imports.reference("COMMERCIAL",saved.getId())))) {
+      assertThat(reference.getSheetAt(0).getRow(6).getCell(0).getStringCellValue()).isEqualTo("0000201");
+    }
+    assertThat(prices.effective(october,"0000201",SettlementPriceType.SETTLE_FIXED)).hasSize(1);
+  }
+
   @Test void voidBatchBlocksHistoricalFallbackAndAllowsCorrectedFile() throws Exception {
     byte[] initial=original();
     var first=upload(initial,october);
@@ -75,7 +110,7 @@ class SettlementImportIntegrationTest extends OriginalPricingIntegrationTestBase
     assertThat(prices.history(october,"201809648",SettlementPriceType.SETTLE_FIXED))
         .extracting(SettlementPriceRecord::getVoidedBy).containsExactly("second-finance",null);
     assertThat(imports.original("COMMERCIAL",selected.getId()).bytes()).isEqualTo(incorrect);
-    assertThat(imports.imports("COMMERCIAL",1,20).total()).isEqualTo(2);
+    assertThat(imports.imports("COMMERCIAL", 1, 20, "").total()).isEqualTo(2);
     assertThatThrownBy(() -> imports.confirm(incorrect,"original.xls",october,stale.fingerprint(),"finance"))
         .isInstanceOf(OptimisticLockingFailureException.class);
     assertThat(upload(initial,october).revised()).isOne();
@@ -84,13 +119,28 @@ class SettlementImportIntegrationTest extends OriginalPricingIntegrationTestBase
     assertThat(first.inserted()).isEqualTo(37);
   }
 
+  @Test void searchingInsideABatchKeepsItsWholeCountAndScope() throws Exception {
+    var file = original();
+    upload(file, october);
+    upload(file, new SettlementScope("COMMERCIAL", "2026-11"));
+    var found = imports.imports("COMMERCIAL", 1, 1, "  201809648  ");
+    assertThat(found.total()).isEqualTo(2);
+    assertThat(found.rows()).singleElement().satisfies(row ->
+        assertThat(((Number) row.get("row_count")).intValue()).isEqualTo(37));
+    assertThat(imports.imports("COMMERCIAL", 2, 1, "201809648").rows()).hasSize(1);
+    assertThat(imports.imports("HOUSEHOLD", 1, 20, "201809648").total()).isZero();
+    assertThat(imports.imports("COMMERCIAL", 1, 20, "2026-11").total()).isOne();
+    assertThat(imports.imports("COMMERCIAL", 1, 20, "original.xls").total()).isEqualTo(2);
+    assertThat(imports.imports("COMMERCIAL", 1, 20, "%_").rows()).isEmpty();
+  }
+
   @Test void historicalUploadGroupsOnlyMatchingFileAndMonth() throws Exception {
     byte[] bytes=original();
     var november=new SettlementScope("COMMERCIAL","2026-11");
     upload(bytes,october);
     upload(bytes,november);
     jdbc.update("UPDATE lp_settlement_price SET import_batch_token=NULL");
-    var history=imports.imports("COMMERCIAL",1,20);
+    var history=imports.imports("COMMERCIAL", 1, 20, "");
     assertThat(history.total()).isEqualTo(2);
     var octoberBatch=history.rows().stream().filter(row -> "2026-10".equals(row.get("month"))).findFirst().orElseThrow();
     long id=((Number)octoberBatch.get("id")).longValue();
@@ -99,7 +149,7 @@ class SettlementImportIntegrationTest extends OriginalPricingIntegrationTestBase
     assertThat(prices.effective(november,null,null)).hasSize(37);
     assertThat(imports.original("COMMERCIAL",id).bytes()).isEqualTo(bytes);
     assertThat(upload(bytes,october).revised()).isEqualTo(37);
-    assertThat(imports.imports("COMMERCIAL",1,20).total()).isEqualTo(3);
+    assertThat(imports.imports("COMMERCIAL", 1, 20, "").total()).isEqualTo(3);
   }
 
   @Test void originalImportRetainsAllSourcesAndReimportHasNoBusinessChanges() throws Exception {
@@ -220,6 +270,26 @@ class SettlementImportIntegrationTest extends OriginalPricingIntegrationTestBase
     assertThat(prices.byId("COMMERCIAL", id)).isEmpty();
     authenticate("price:settlement:list");
     assertThat(controller.original(id).getBody()).isEqualTo(original());
+    var download = controller.download(id);
+    assertThat(download.getBody()).isEqualTo(original());
+    assertThat(download.getHeaders().getFirst("X-Settlement-Workbook")).isEqualTo("original");
+    var archive = ARCHIVE.resolve(prices.byId("HOUSEHOLD", id).orElseThrow().getSourceFileRef()).resolve("workbook.bin");
+    java.nio.file.Files.delete(archive);
+    var reference = controller.download(id);
+    assertThat(reference.getStatusCode().value()).isEqualTo(200);
+    assertThat(reference.getHeaders().getFirst("X-Settlement-Workbook")).isEqualTo("reference");
+    assertThat(reference.getHeaders().getContentDisposition().getFilename()).contains("参考稿").endsWith(".xlsx");
+    try (var workbook = WorkbookFactory.create(new ByteArrayInputStream(reference.getBody()))) {
+      assertThat(workbook.getSheetAt(0).getSheetName()).isEqualTo("结算价参考稿");
+      assertThat(workbook.getSheetAt(0).getLastRowNum()).isEqualTo(42);
+    }
+    assertThatThrownBy(() -> controller.original(id)).isInstanceOf(SettlementWorkbookStore.MissingOriginal.class);
+    java.nio.file.Files.write(archive, new byte[] {1, 2, 3});
+    try {
+      assertThatThrownBy(() -> controller.download(id)).hasMessageContaining("摘要校验失败");
+    } finally {
+      java.nio.file.Files.write(archive, original());
+    }
     assertThat(controller.detail(id).getData().getBusinessUnitType()).isEqualTo("HOUSEHOLD");
     assertThat(controller.history(id).getData()).hasSize(1);
     assertThat(controller.pricing("2026-11", null, null).getData()).hasSize(37);
@@ -228,6 +298,7 @@ class SettlementImportIntegrationTest extends OriginalPricingIntegrationTestBase
     assertThatThrownBy(() -> controller.pricing("2026-10", null, null)).isInstanceOf(AccessDeniedException.class);
     assertThatThrownBy(() -> controller.detail(id)).isInstanceOf(AccessDeniedException.class);
     assertThatThrownBy(() -> controller.original(id)).isInstanceOf(AccessDeniedException.class);
+    assertThatThrownBy(() -> controller.download(id)).isInstanceOf(AccessDeniedException.class);
   }
 
   @Test void everyPersistedGivenPriceAndRawWeightMatchesIndependentSourceAudit() throws Exception {

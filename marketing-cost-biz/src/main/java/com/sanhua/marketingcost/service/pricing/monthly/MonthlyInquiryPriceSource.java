@@ -9,6 +9,8 @@ import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -77,7 +79,20 @@ public final class MonthlyInquiryPriceSource {
 
   private enum Mode { ORDINARY, CURRENT_MONTH, MODEL_FALLBACK, FIXED_FEE }
 
+  /** 发布没有报价单，也不能借用某个产品确认过的供方决定。 */
+  private record Scope(String businessUnitType, YearMonth month, LocalDate pricingDate, Context quotation) {}
+
+  Candidates published(String unit, YearMonth month, LocalDate date,
+      Set<MonthlyPriceRequest> requests, boolean byModel) {
+    return read(new Scope(unit, month, date, null), requests, byModel ? Mode.MODEL_FALLBACK : Mode.ORDINARY);
+  }
+
   private Candidates read(Context context, Set<MonthlyPriceRequest> requests, Mode mode) {
+    return read(new Scope(context.businessUnitType(), context.month(),
+        context.priceAsOfTime().toLocalDate(), context), requests, mode);
+  }
+
+  private Candidates read(Scope context, Set<MonthlyPriceRequest> requests, Mode mode) {
     boolean modelFallback = mode == Mode.MODEL_FALLBACK;
     var values = new LinkedHashMap<MonthlyPriceRequest, Candidate>();
     var problems = new LinkedHashMap<MonthlyPriceRequest, Problem>();
@@ -128,27 +143,26 @@ public final class MonthlyInquiryPriceSource {
                 found.stream().map(InquiryPriceRepository.Source::id).toList());
         var ratios = new HashMap<String, List<SupplierSupplyRatio>>();
         supplierInputs
-            .ratios(context.businessUnitType(), context.priceAsOfTime().toLocalDate(), chunk)
+            .ratios(context.businessUnitType(), context.pricingDate(), chunk)
             .forEach(
                 row ->
                     ratios
                         .computeIfAbsent(
                             row.getRequestedMaterialCode(), ignored -> new ArrayList<>())
                         .add(row));
-        var scopeKeys =
-            scoped.stream()
-                .map(request -> SupplierPriceSelectionService.scopeKey(scope(context, request)))
-                .collect(java.util.stream.Collectors.toSet());
         var decisions = new HashMap<String, SupplierPriceDecision>();
-        supplierInputs.decisions(scopeKeys).forEach(row -> decisions.put(row.getScopeKey(), row));
+        if (context.quotation() != null) {
+          var scopeKeys = scoped.stream()
+              .map(request -> SupplierPriceSelectionService.scopeKey(scope(context, request)))
+              .collect(java.util.stream.Collectors.toSet());
+          supplierInputs.decisions(scopeKeys).forEach(row -> decisions.put(row.getScopeKey(), row));
+        }
         for (var request : scoped) {
           try {
             String material = InquiryNames.normalize(request.materialCode());
-            var candidates =
-                found.stream()
-                    .filter(
-                        row -> material.equals(InquiryNames.normalize(row.rule().materialCode())))
-                    .toList();
+            var candidates = found.stream()
+                .filter(row -> material.equals(InquiryNames.normalize(row.rule().materialCode())))
+                .toList();
             String match = "MATERIAL_CODE";
             if (modelFallback) {
               var terms = aliases.getOrDefault(request.materialCode(), Set.of());
@@ -171,6 +185,9 @@ public final class MonthlyInquiryPriceSource {
                           row ->
                               request.matchesSpecification(row.rule().specification()))
                       .toList();
+            } else if (candidates.isEmpty() && !material.isBlank() && mode != Mode.FIXED_FEE) {
+              // 只有型号的询价可按填入的料号精确查询，不参与真实料号的选供或委外费匹配。
+              candidates = found.stream().filter(row -> material.equals(row.rule().materialKey())).toList();
             }
             if (mode == Mode.FIXED_FEE) {
               // matching 已按条目处理替换和失效。只接受本料号固定询价，计价单位沿用 BOM。
@@ -264,18 +281,13 @@ public final class MonthlyInquiryPriceSource {
                                 null))
                     .toList();
             var scope = scope(context, request);
-            var chosen =
-                suppliers.selectPrepared(
-                    scope,
-                    priceCandidates,
-                    actualRatios,
-                    decisions.get(SupplierPriceSelectionService.scopeKey(scope)),
-                    context.supplierReviews());
-            if (chosen.review() != null)
-              context
-                  .supplierReviews()
-                  .forOrganization(request.priceOrgCode())
-                  .add(chosen.review());
+            var quotation = context.quotation();
+            var chosen = quotation == null
+                ? suppliers.selectPrepared(scope, priceCandidates, actualRatios, null)
+                : suppliers.selectPrepared(scope, priceCandidates, actualRatios,
+                    decisions.get(SupplierPriceSelectionService.scopeKey(scope)), quotation.supplierReviews());
+            if (quotation != null && chosen.review() != null)
+              quotation.supplierReviews().forOrganization(request.priceOrgCode()).add(chosen.review());
             if (chosen.candidate() == null) {
               problems.put(request, new Problem(SupplierPriceSelectionService.NO_PRIMARY_SUPPLIER_PRICE.equals(chosen.rule()) ? Failure.MISSING : Failure.WAITING, chosen.message()));
               continue;
@@ -298,8 +310,8 @@ public final class MonthlyInquiryPriceSource {
                     selected.price(),
                     SourceEvidence.ofJson(codec.unwrap(codec.encode(snapshot))),
                     Set.of());
-            if (chosen.review() != null)
-              context
+            if (quotation != null && chosen.review() != null)
+              quotation
                   .supplierReviews()
                   .forOrganization(request.priceOrgCode())
                   .add(chosen.review(), fact.evidence().sha256());
@@ -400,13 +412,13 @@ public final class MonthlyInquiryPriceSource {
     return result;
   }
 
-  private static SupplierPriceScope scope(Context context, MonthlyPriceRequest request) {
+  private static SupplierPriceScope scope(Scope context, MonthlyPriceRequest request) {
     return new SupplierPriceScope(
         context.businessUnitType(),
-        context.oaNo(),
-        context.oaFormItemId(),
+        context.quotation() == null ? null : context.quotation().oaNo(),
+        context.quotation() == null ? null : context.quotation().oaFormItemId(),
         context.month().toString(),
-        context.priceAsOfTime().toLocalDate(),
+        context.pricingDate(),
         request.priceOrgCode(),
         request.materialCode(),
         "INQUIRY");

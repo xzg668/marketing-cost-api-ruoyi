@@ -13,6 +13,14 @@ import org.apache.ibatis.annotations.Update;
 public interface DrawingVerificationTaskMapper extends BaseMapper<DrawingVerificationTask> {
   @Select("""
       SELECT * FROM lp_drawing_verification_task
+      WHERE business_unit_type=#{businessUnit} AND oa_form_item_id=#{itemId}
+        AND accounting_month=#{month} AND active_scope_key IS NOT NULL
+      """)
+  List<DrawingVerificationTask> findActiveForItem(@Param("itemId") Long itemId,
+      @Param("month") String month, @Param("businessUnit") String businessUnit);
+
+  @Select("""
+      SELECT * FROM lp_drawing_verification_task
       WHERE oa_no=#{oaNo} AND accounting_month=#{month} AND business_unit_type=#{businessUnit}
         AND active_scope_key IS NOT NULL
       ORDER BY id DESC

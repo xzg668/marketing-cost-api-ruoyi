@@ -77,28 +77,42 @@ public class SettlementPriceRepository {
         + " ORDER BY material_code,price_type", parameters, ROW);
   }
 
-  public ImportPage imports(String unit, int page, int size) {
+  public ImportPage imports(String unit, int page, int size, String keyword) {
     var params = new MapSqlParameterSource("unit", unit).addValue("size", size).addValue("offset", (page - 1) * size);
+    // 先按原批次分组再搜索，确保命中一行时数量、状态和操作范围仍是整批。
+    String groups = " FROM lp_settlement_price WHERE " + IMPORT_FILTER + " GROUP BY " + IMPORT_GROUP;
+    if (!keyword.isEmpty()) {
+      params.addValue("keyword", keyword);
+      groups += """
+           HAVING MAX(LOCATE(:keyword,source_file_name)>0 OR LOCATE(:keyword,price_month)>0
+             OR LOCATE(:keyword,material_code)>0 OR LOCATE(:keyword,material_name)>0
+             OR LOCATE(:keyword,spec_model)>0)=1
+          """;
+    }
     var rows = jdbc.queryForList("""
         SELECT MIN(id) AS id,MIN(source_file_name) AS file_name,MIN(price_month) AS month,
+          MIN(source_file_sha256) AS file_hash,
           CASE WHEN COUNT(voided_at)=0 THEN 'PUBLISHED'
             WHEN COUNT(voided_at)=COUNT(*) THEN 'VOIDED' ELSE 'PARTIAL' END AS status,
           MIN(created_at) AS imported_at,IF(COUNT(DISTINCT created_by)=1,MIN(created_by),NULL) AS imported_by,
           MAX(voided_at) AS voided_at,MAX(voided_by) AS voided_by,COUNT(*) AS row_count
-        FROM lp_settlement_price WHERE
-        """ + IMPORT_FILTER + " GROUP BY " + IMPORT_GROUP + " ORDER BY imported_at DESC,id DESC LIMIT :size OFFSET :offset", params);
-    long total = jdbc.queryForObject("SELECT COUNT(DISTINCT " + IMPORT_GROUP + ") FROM lp_settlement_price WHERE "
-        + IMPORT_FILTER, params, Long.class);
+        """ + groups + " ORDER BY imported_at DESC,id DESC LIMIT :size OFFSET :offset", params);
+    long total = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT 1" + groups + ") batches", params, Long.class);
     return new ImportPage(rows, total);
   }
 
   public List<SettlementPriceRecord> lockImport(String unit, SettlementPriceRecord original) {
+    return importRows(unit, original, true);
+  }
+
+  public List<SettlementPriceRecord> importRows(String unit, SettlementPriceRecord original, boolean lock) {
     var params = new MapSqlParameterSource("unit", unit).addValue("token", original.getImportBatchToken())
         .addValue("month", original.getPriceMonth()).addValue("sha", original.getSourceFileSha256())
         .addValue("name", original.getSourceFileName());
     String group = original.getImportBatchToken() != null ? "import_batch_token=:token"
         : "import_batch_token IS NULL AND price_month=:month AND source_file_sha256=:sha AND BINARY source_file_name=BINARY :name";
-    return jdbc.query("SELECT * FROM lp_settlement_price WHERE " + IMPORT_FILTER + " AND " + group + " ORDER BY id FOR UPDATE", params, ROW);
+    return jdbc.query("SELECT * FROM lp_settlement_price WHERE " + IMPORT_FILTER + " AND " + group + " ORDER BY id"
+        + (lock ? " FOR UPDATE" : ""), params, ROW);
   }
 
   public void voidRules(String unit, List<Long> ids, String actor) {

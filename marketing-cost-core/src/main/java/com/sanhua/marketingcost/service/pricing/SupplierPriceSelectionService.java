@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
 
@@ -22,10 +23,7 @@ public class SupplierPriceSelectionService {
   public static SupplierPriceReview requireRatio(
       SupplierPriceScope scope, List<SupplierPriceCandidate> candidates, List<SupplierSupplyRatio> ratios) {
     var bySupplier = SupplierRatioPricePolicy.index(ratios);
-    var views = candidates.stream().map(candidate -> {
-      var ratio = SupplierRatioPricePolicy.match(bySupplier, candidate);
-      return new SupplierPriceReview.Candidate(candidate, ratio == null ? null : ratio.getSupplyRatio());
-    }).toList();
+    var views = candidateViews(candidates, bySupplier);
     // 确认时必须仍是页面看到的供应商和单据，即使新单价格恰好相同。
     var displayed = candidates.stream().sorted(Comparator.comparing(SupplierPriceSelectionService::candidateIdentity))
         .map(candidate -> digest(List.of(text(candidate.supplierName()), text(candidate.sourceType()),
@@ -115,7 +113,8 @@ public class SupplierPriceSelectionService {
     // Count quoted suppliers before consulting ratios or excluding a configured supplier.
     if (perSupplier.size() == 1) return new Selection(perSupplier.getFirst(), null,
         originalCount > 1 ? "SAME_SUPPLIER_HIGH" : "SINGLE",
-        originalCount > 1 ? "同一供应商存在多条有效价格，取最高价" : "单一供应商，直接取价", null);
+        originalCount > 1 ? "同一供应商存在多条有效价格，取最高价" : "单一供应商，直接取价",
+        highestReceipt(scope, perSupplier, perSupplier.getFirst(), active, readDecision));
     var primary=SupplierRatioPricePolicy.primarySuppliers(active);
     if(!primary.isEmpty()) {
       candidates=SupplierRatioPricePolicy.forPrimarySupplier(candidates,active,
@@ -123,8 +122,9 @@ public class SupplierPriceSelectionService {
       if(candidates.isEmpty())return new Selection(null,null,NO_PRIMARY_SUPPLIER_PRICE,
           "本价格来源没有供货比率主供方的价格，继续查找后续来源",null);
       var chosen=SupplierRatioPricePolicy.highest(highestPerSupplier(candidates));
-      return new Selection(chosen,SupplierRatioPricePolicy.match(SupplierRatioPricePolicy.index(active),chosen),
-          "RATIO_MAX","先按供货比率确定主供方，再采用该方价格；比率并列时取最高价",null);
+      return new Selection(chosen, SupplierRatioPricePolicy.match(SupplierRatioPricePolicy.index(active), chosen),
+          "RATIO_MAX", "先按供货比率确定主供方，再采用该方价格；比率并列时取最高价",
+          highestReceipt(scope, perSupplier, chosen, active, readDecision));
     }
     candidates = perSupplier;
     if (samePrice(candidates)) {
@@ -174,16 +174,7 @@ public class SupplierPriceSelectionService {
     String status = fallback ? FALLBACK_HIGH : waiting ? WAIT_IMPORT : "PENDING";
     String message =
         fallback ? "供货比率不足，已确认无新增审核，按最高价取价" : waiting ? "等待导入供货比率，导入后自动取价" : "供货比率不足，请确认是否有新增审核";
-    var views =
-        candidates.stream()
-            .map(
-                c ->
-                    new SupplierPriceReview.Candidate(
-                        c,
-                        SupplierRatioPricePolicy.match(bySupplier, c) != null
-                            ? SupplierRatioPricePolicy.match(bySupplier, c).getSupplyRatio()
-                            : null))
-            .toList();
+    var views = candidateViews(candidates, bySupplier);
     SupplierPriceReview review =
         new SupplierPriceReview(
             scopeKey,
@@ -201,6 +192,39 @@ public class SupplierPriceSelectionService {
         status,
         message,
         review);
+  }
+
+  /** 联动价等来源会先筛出主供，只剩一家也需保留原产品的确认依据。其他产品只读取公共比率。 */
+  private static SupplierPriceReview highestReceipt(SupplierPriceScope scope, List<SupplierPriceCandidate> prices,
+      SupplierPriceCandidate chosen, List<SupplierSupplyRatio> active,
+      java.util.function.Supplier<SupplierPriceDecision> readDecision) {
+    if (active.stream().noneMatch(row -> "QUOTE_SELECT".equals(row.getSourceType())
+        && Objects.equals(row.getSupplierCode(), chosen.supplierCode()))) return null;
+    var decision = readDecision.get();
+    if (decision == null || !FALLBACK_HIGH.equals(decision.getDecision())
+        || active.stream().noneMatch(row -> decision.highestPriceBatchNo().equals(row.getSourceBatchNo())
+            && Objects.equals(row.getSupplierCode(), chosen.supplierCode()))) return null;
+    return new SupplierPriceReview(scopeKey(scope), decision.getFingerprint(), scope,
+        candidateViews(prices, SupplierRatioPricePolicy.index(active)), FALLBACK_HIGH,
+        decision.getConfirmedBy(), decision.getConfirmedAt(), "已按确认时最高价设置主供：" + chosen.supplierName());
+  }
+
+  private static List<SupplierPriceReview.Candidate> candidateViews(
+      List<SupplierPriceCandidate> candidates, Map<String, SupplierSupplyRatio> bySupplier) {
+    return candidates.stream().map(candidate -> {
+      var ratio = SupplierRatioPricePolicy.match(bySupplier, candidate);
+      return new SupplierPriceReview.Candidate(candidate, ratio == null ? null : ratio.getSupplyRatio());
+    }).toList();
+  }
+
+  /** 写入前用锁定的整组比率复核，包含当次未报价的供应商。 */
+  public static boolean matchesReview(SupplierPriceReview review, List<SupplierSupplyRatio> current) {
+    var date = review.scope().pricingDate();
+    var active = current.stream()
+        .filter(row -> row.getEffectiveFrom() == null || !row.getEffectiveFrom().isAfter(date))
+        .filter(row -> row.getEffectiveTo() == null || !row.getEffectiveTo().isBefore(date)).toList();
+    var prices = review.candidates().stream().map(SupplierPriceReview.Candidate::price).toList();
+    return review.fingerprint().equals(fingerprint(prices, active));
   }
 
   private static List<SupplierPriceCandidate> highestPerSupplier(List<SupplierPriceCandidate> candidates) {

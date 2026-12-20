@@ -22,7 +22,7 @@ public interface BomCostingRowSubRefMapper extends BaseMapper<BomCostingRowSubRe
     "<script>",
     "SELECT sr.*",
     "FROM lp_bom_costing_row_sub_ref sr",
-    "WHERE sr.ref_type = 'SPECIAL_ROLLUP_CHILD'",
+    "WHERE sr.ref_type = #{type}",
     "  AND sr.costing_row_id IN",
     "  <foreach collection='costingRowIds' item='id' open='(' separator=',' close=')'>",
     "    #{id}",
@@ -31,6 +31,10 @@ public interface BomCostingRowSubRefMapper extends BaseMapper<BomCostingRowSubRe
     "</script>"
   })
   @DataScope(alias = "sr")
-  List<BomCostingRowSubRef> selectSpecialRollupChildren(
-      @Param("costingRowIds") Collection<Long> costingRowIds);
+  List<BomCostingRowSubRef> selectComponents(
+      @Param("costingRowIds") Collection<Long> costingRowIds, @Param("type") String type);
+
+  default List<BomCostingRowSubRef> selectSpecialRollupChildren(Collection<Long> costingRowIds) {
+    return selectComponents(costingRowIds, "SPECIAL_ROLLUP_CHILD");
+  }
 }

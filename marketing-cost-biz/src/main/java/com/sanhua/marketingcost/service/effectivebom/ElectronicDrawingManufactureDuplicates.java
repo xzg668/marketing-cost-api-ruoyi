@@ -50,15 +50,17 @@ final class ElectronicDrawingManufactureDuplicates {
       if (child.effectiveMaterialShape() != QuoteMaterialShape.MANUFACTURE) continue;
       var branch = branches.get(child.nodeKey());
       var matches = covered.get(branch);
+      var retained = child;
       if (child.nodeKey().startsWith("SOURCE:E_DRAWING|") && matches != null && !matches.isEmpty()) {
-        var kept = matches.removeFirst();
+        retained = matches.removeFirst();
         removeBranch(child, children, removed);
         exclusions.add(new EffectiveBomExclusion("DRAWING_MANUFACTURE_ALREADY_IN_ASSEMBLY",
-            kept.materialCode(), kept.sourceNodePath(), child.materialCode(), child.sourceNodePath(),
+            retained.materialCode(), retained.sourceNodePath(), child.materialCode(), child.sourceNodePath(),
             branch.size(), "同层组件的 U9 BOM 已计入用量及下级组成相同的制造分支"));
-        continue;
       }
-      for (var nested : children.getOrDefault(child.nodeKey(), List.of())) {
+      // 只有中间件本身逐只匹配成功，才沿实际保留的分支继续核对下一层。
+      // 不能用已删除的副本，或无对应中间件的深层节点，抵扣成品另列的用量。
+      for (var nested : children.getOrDefault(retained.nodeKey(), List.of())) {
         if (removed.contains(nested.nodeKey()) || nested.effectiveMaterialShape() != QuoteMaterialShape.MANUFACTURE
             || !nested.nodeKey().startsWith("SOURCE:U9_EXPANDED|")) continue;
         var match = branches.get(nested.nodeKey());

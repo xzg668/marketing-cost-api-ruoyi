@@ -911,7 +911,8 @@ class MakePartPriceGenerationServiceImplTest {
     when(byproducts.selectList(any())).thenReturn(hasByproducts
         ? List.of(byproduct("301991071", "0.008"), byproduct("301990315", "0.001")) : List.of());
     var weights = new MakePartWeightServiceImpl(mock(com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.class),
-        mock(com.sanhua.marketingcost.mapper.MakePartChildNetWeightMapper.class), scrapMappingService, byproducts);
+        mock(com.sanhua.marketingcost.mapper.MakePartChildNetWeightMapper.class), scrapMappingService, byproducts,
+        org.mockito.Mockito.mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
     var json = new com.fasterxml.jackson.databind.ObjectMapper();
     var generation = new MakePartPriceGenerationServiceImpl(sourceDataService, bomCostingRowSubRefMapper,
         new MakePartProcessTypePolicy(), weights, scrapMappingService, priceResolveService,

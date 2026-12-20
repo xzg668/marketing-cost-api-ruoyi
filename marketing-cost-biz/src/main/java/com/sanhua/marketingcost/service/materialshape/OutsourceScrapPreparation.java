@@ -9,6 +9,7 @@ import com.sanhua.marketingcost.service.*;
 import com.sanhua.marketingcost.service.pricing.*;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
 import com.sanhua.marketingcost.service.settlement.*;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
 import java.math.*;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -25,11 +26,13 @@ public class OutsourceScrapPreparation {
   private final MonthlyPriceDocumentCodec codec;
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
+  private final TechnicalNetWeights netWeights;
   @org.springframework.beans.factory.annotation.Autowired
   private ArchivedQuoteWeights archivedQuoteWeights;
   public OutsourceScrapPreparation(QuoteMaterialShapeInputs shapes,MaterialMasterRawMapper masters,
       MakePartScrapMappingService scraps,MonthlyQuotationSessions sessions,MonthlyPriceDocumentCodec codec,
-      JdbcTemplate jdbc,ObjectMapper json) {
+      JdbcTemplate jdbc,ObjectMapper json, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.shapes=shapes;this.masters=masters;this.scraps=scraps;this.sessions=sessions;this.codec=codec;this.jdbc=jdbc;this.json=json;
   }
 
@@ -52,15 +55,8 @@ public class OutsourceScrapPreparation {
       if(mappings==null || mappings.size()!=1)
         throw missing(child.materialCode(),child.materialName(),"缺少唯一的材料废料代码对应关系");
       var mapping=mappings.getFirst();
-      var source=masters.selectByLatestBatchAndCodes(List.of(parent.materialCode()),null,
-          MaterialOrganization.fromPriceOrgCode(parent.priceOrgCode()).getCode());
-      if(source.size()!=1 || source.getFirst().getGlobalSeg3TheoreticalNetWeight()==null
-          || source.getFirst().getGlobalSeg3TheoreticalNetWeight().isBlank())
-        throw missing(parent.materialCode(),parent.materialName(),"缺少U9理论净重");
-      BigDecimal net;
-      try { net=new BigDecimal(source.getFirst().getGlobalSeg3TheoreticalNetWeight().trim().replace(",","")); }
-      catch(NumberFormatException e) { throw missing(parent.materialCode(),parent.materialName(),"U9理论净重不是有效数字"); }
-      if(net.signum()<0) throw missing(parent.materialCode(),parent.materialName(),"U9理论净重为负数");
+      var evidence=new LinkedHashMap<String,Object>();
+      BigDecimal net = parentNetWeight(parent, unit, evidence);
       var rawMasters=masters.selectByLatestBatchAndCodes(List.of(child.materialCode()),null,
           MaterialOrganization.fromPriceOrgCode(child.priceOrgCode()).getCode());
       String pricingUnit=rawMasters.size()==1 ? rawMasters.getFirst().getUnit() : null;
@@ -85,21 +81,20 @@ public class OutsourceScrapPreparation {
       }
       if(weight==null) throw missing(child.materialCode(),child.materialName(),"SRM联动／区间价格缺少重量，无法取得毛重");
       BigDecimal recovered=weight.grams().subtract(net);
-      if(recovered.signum()<0) throw missing(parent.materialCode(),parent.materialName(),"SRM毛重小于U9理论净重，无法计算废料重");
+      if(recovered.signum()<0) throw missing(parent.materialCode(),parent.materialName(),
+          "SRM毛重小于" + evidence.get("netWeightSource") + "，无法计算废料重");
       String parentPath=path(parent.path());
       for(var row:rows) if("BYPRODUCT_EXTRA".equals(row.getSettlementRowType()) && parentPath.equals(parentPath(row.getPath())))
         removed.add(row.getPath());
-      var evidence=new LinkedHashMap<String,Object>();
       evidence.put("kind","OUTSOURCE_SCRAP_V1");evidence.put("parentMaterialCode",parent.materialCode());
       evidence.put("parentMaterialName",Objects.toString(parent.materialName(),""));
       evidence.put("rawMaterialCode",child.materialCode());evidence.put("scrapCode",mapping.getScrapCode());
       evidence.put("priceOrganization",parent.priceOrgCode());evidence.put("grossWeightMaterialCode",child.materialCode());
       evidence.put("grossWeightG",weight.grams());evidence.put("grossWeightSource",weight.source());
       evidence.put("netWeightMaterialCode",parent.materialCode());evidence.put("netWeightG",net);
-      evidence.put("netWeightSource","U9理论净重");evidence.put("netWeightSourceId",source.getFirst().getId());
       evidence.put("scrapWeightG",recovered);evidence.put("parentQuantity",parent.qtyPerTop());
       evidence.put("weightQuote",MonthlyPreparationPrice.read(value));
-      evidence.put("formula","废料重=SRM报价净重作为毛重-U9理论净重；回收金额=废料单价×废料重(kg)×本件用量");
+      evidence.put("formula","废料重=SRM报价净重作为毛重-" + evidence.get("netWeightSource") + "；回收金额=废料单价×废料重(kg)×本件用量");
       var row=new BomCostingRow();
       row.setOaNo(record.getOaNo());row.setOaFormItemId(record.getOaFormItemId());row.setTopProductCode(record.getQuoteProductCode());
       row.setParentCode(parent.materialCode());row.setMaterialCode(mapping.getScrapCode());
@@ -126,6 +121,26 @@ public class OutsourceScrapPreparation {
     return new BomSettlementRowBuildResult(rows,subs,refs,built.warnings(),new BomSettlementRowBuildStats(s.inputNodeCount(),
         rows.size(),subs.size(),refs.size(),s.warningCount(),s.stoppedPathCount(),s.consumedLeafPathCount(),s.rollupBucketCount(),
         (int)rows.stream().filter(r -> "BYPRODUCT_EXTRA".equals(r.getSettlementRowType())).count()));
+  }
+
+  BigDecimal parentNetWeight(BomSettlementNode parent, String unit, Map<String,Object> evidence) {
+    var change = netWeights.find(unit, parent.priceOrgCode(), parent.materialCode());
+    if (change != null) {
+      evidence.put("originalNetWeightG", change.beforeG());
+      evidence.put("netWeightSource", "技术更正净重");
+      return change.afterG();
+    }
+    var source = masters.selectByLatestBatchAndCodes(List.of(parent.materialCode()), null,
+        MaterialOrganization.fromPriceOrgCode(parent.priceOrgCode()).getCode());
+    String value = source.size() == 1 ? source.getFirst().getGlobalSeg3TheoreticalNetWeight() : null;
+    if (value == null || value.isBlank()) throw missing(parent.materialCode(), parent.materialName(), "缺少U9理论净重");
+    BigDecimal net;
+    try { net = new BigDecimal(value.trim().replace(",", "")); }
+    catch (NumberFormatException e) { throw missing(parent.materialCode(), parent.materialName(), "U9理论净重不是有效数字"); }
+    if (net.signum() < 0) throw missing(parent.materialCode(), parent.materialName(), "U9理论净重为负数");
+    evidence.put("netWeightSource", "U9理论净重");
+    evidence.put("netWeightSourceId", source.getFirst().getId());
+    return net;
   }
 
   public Set<String> selectedPricePaths(QuoteBomPreparationRecord record,String unit,String month,List<BomSettlementNode> nodes) {

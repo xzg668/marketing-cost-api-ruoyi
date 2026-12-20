@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.dto.CmsCostExcelParseError;
 import com.sanhua.marketingcost.dto.CmsCostExcelParseResult;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportRequest;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefImportResponse;
+import com.sanhua.marketingcost.dto.CmsMaterialScrapRefManualRequest;
 import com.sanhua.marketingcost.dto.CmsMaterialScrapRefSourceRow;
 import com.sanhua.marketingcost.entity.MaterialScrapRef;
 import com.sanhua.marketingcost.mapper.MaterialScrapRefMapper;
@@ -96,12 +97,32 @@ public class CmsMaterialScrapRefImportServiceImpl implements CmsMaterialScrapRef
 
   @Override
   @Transactional
-  public void addManualMapping(String materialCode, String scrapCode, String businessUnitType) {
-    String material = CmsFieldNormalizeUtils.normalize(materialCode);
-    String scrap = CmsFieldNormalizeUtils.normalize(scrapCode);
+  public void addManualMapping(CmsMaterialScrapRefManualRequest mapping, String businessUnitType) {
+    String material = CmsFieldNormalizeUtils.normalize(mapping.materialCode());
+    String scrap = CmsFieldNormalizeUtils.normalize(mapping.scrapCode());
     if (material.isEmpty() || scrap.isEmpty() || material.length() > 64 || scrap.length() > 64)
       throw new IllegalArgumentException("请填写原材料料号和回收料号，每个料号最多 64 个字符");
-    materialScrapRefMapper.addManualMapping(material, scrap, normalizeBusinessUnit(businessUnitType));
+
+    MaterialScrapRef row = new MaterialScrapRef();
+    row.setBusinessUnitType(normalizeBusinessUnit(businessUnitType));
+    row.setSourceType("MANUAL");
+    row.setMaterialCode(material);
+    row.setMaterialName(optionalText(mapping.materialName(), "原材料名称", 180));
+    row.setMaterialSpec(optionalText(mapping.materialSpec(), "原材料规格", 255));
+    row.setMaterialUnit(optionalText(mapping.materialUnit(), "原材料单位", 32));
+    row.setScrapCode(scrap);
+    row.setScrapName(optionalText(mapping.scrapName(), "回收废料名称", 180));
+    row.setScrapSpec(optionalText(mapping.scrapSpec(), "回收废料规格", 255));
+    row.setScrapUnit(optionalText(mapping.scrapUnit(), "回收废料单位", 32));
+    materialScrapRefMapper.saveFinance(row, CostPricingPeriodUtils.currentPricingMonth());
+  }
+
+  private static String optionalText(String value, String label, int maxLength) {
+    if (value == null || value.isBlank()) return null;
+    String text = value.strip();
+    if (text.length() > maxLength)
+      throw new IllegalArgumentException(label + "最多 " + maxLength + " 个字符");
+    return text;
   }
 
   private List<Candidate> toCandidates(List<CmsMaterialScrapRefSourceRow> sourceRows) {

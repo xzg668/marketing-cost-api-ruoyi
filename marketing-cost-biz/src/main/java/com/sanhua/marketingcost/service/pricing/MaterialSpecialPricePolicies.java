@@ -72,6 +72,15 @@ public class MaterialSpecialPricePolicies {
         && (!rule.currentMonthOnly()||request.family().month().toString().equals(sourceMonth(document)));
   }
   public Candidate stamp(Context context, MonthlyPriceRequest request, Candidate candidate, MaterialSpecialPricePolicy rule) {
+    var result = stampPublication(request, candidate, rule);
+    var previous = candidate.selection().fact().evidence().sha256();
+    context.supplierReviews().successfulReviews().stream()
+        .filter(binding -> binding.evidenceSha256().equals(previous)).toList()
+        .forEach(binding -> context.supplierReviews().add(binding.review(), result.selection().fact().evidence().sha256()));
+    return result;
+  }
+
+  public Candidate stampPublication(MonthlyPriceRequest request, Candidate candidate, MaterialSpecialPricePolicy rule) {
     var selected=candidate.selection();var fact=selected.fact();
     var document=codec.decode(codec.wrap(fact.evidence().json()),ObjectNode.class);
     String month=sourceMonth(document);
@@ -83,8 +92,6 @@ public class MaterialSpecialPricePolicies {
     stamp.put("type",rule.priceType());stamp.put("mode",rule.refreshMode());
     if(rule.processingFee()) stamp.put("usage",rule.priceUsage());
     var revised=new PriceFact(fact.type(),fact.price(),fact.householdRate(),SourceEvidence.ofJson(codec.unwrap(codec.encode(document))),fact.dependencies());
-    context.supplierReviews().successfulReviews().stream().filter(binding->binding.evidenceSha256().equals(fact.evidence().sha256())).toList()
-        .forEach(binding->context.supplierReviews().add(binding.review(),revised.evidence().sha256()));
     // A policy is scoped to the consuming organization; it cannot create an unconstrained cross-org price.
     var fragments=selected.applicability().fragments().stream().filter(part->part.organizations().contains(request.priceOrgCode()))
         .map(part->new MonthlyPriceCoverage(Set.of(request.priceOrgCode()),part.quantities(),part.conditions(),part.annualUsage())).toList();

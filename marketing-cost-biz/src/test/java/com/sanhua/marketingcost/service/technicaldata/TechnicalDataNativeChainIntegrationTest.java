@@ -1174,6 +1174,28 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     verify(oa,times(1)).submit(any());
   }
 
+  @Test void costingKeepsOnlyTheUnchangedProductAcceptedAcrossAnActualReturnAndResubmission() {
+    var f = submittedFixture(2,true);
+    long task = f.taskIds().getFirst();
+    long first = taskMapper.selectById(task).getOaFormItemId();
+    long other = taskMapper.selectById(f.taskIds().getLast()).getOaFormItemId();
+    var tx = new TransactionTemplate(manager);
+    tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,first));
+    tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,other));
+    costingSubmissions.requireAccepted(f.formId());
+    assertThat(returns.submit(returnRequest(task,"PROFILE","NET_LOSS"),ADMIN).status()).isEqualTo("SUCCESS");
+    costingSubmissions.requireAccepted(f.formId(),other);
+    assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("尚未全部成功提交");
+    assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId())).hasMessageContaining("尚未全部成功提交");
+    saveRate(task,"0.9");
+    save(task,DING,"9.99");
+    assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
+    costingSubmissions.requireAccepted(f.formId(),other);
+    assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("点击核算");
+    tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,first));
+    costingSubmissions.requireAccepted(f.formId());
+  }
+
   @Test void returnEntireProductThenResubmitAndPreserveOtherProductAndHistory() {
     var f=submittedFixture(2,true);long task=f.taskIds().getFirst();
     var before=repository.findProducts(task).getFirst();

@@ -69,7 +69,8 @@ public class TechnicalDataPriceEditor {
       rows.put(demand.entryKey(),new TechnicalDataPriceRequirement(demand.entryKey(),input.materialCode(),name,input.specification(),
           input.organization(),input.unit(),"CNY",
           previous==null?List.of(input.purpose().name()):previous.roles(),status,demand.unitPrice(),
-          "INPUT_COMPLETE".equals(demand.status())?"本轮资料已填齐，尚未提交生效":demand.message(),
+          previous != null && "REVISION".equals(status) && previous.roles().contains("PACKAGE") ? previous.message()
+              : "INPUT_COMPLETE".equals(demand.status())?"本轮资料已填齐，尚未提交生效":demand.message(),
           input.materialCode().isBlank() || com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode.isPriceCode(input.materialCode())
               ? input.specification() : previous == null ? null : previous.specification()));
     }

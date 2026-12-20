@@ -184,22 +184,24 @@ class ElectronicDrawingCostingFallbackServiceTest {
   }
 
   @Test
-  void publishedBomStillRequestsLatestDrawingAndCannotContinueWhileItNeedsReview() {
+  void ordinaryCostingKeepsThisMonthsPublishedDrawingUntilTheQuoterExplicitlyRestarts() {
     var published = new ElectronicDrawingWorkContext(10L, 1, 1L, 20L, 1L, 10L, "EDP", "OA-1", "P-1",
         null, "产品", null, "MODEL", "NON_BARE", "FULL_BOM", "2026-08", "210", "COMMERCIAL",
         "COMMERCIAL", "210", true, true, "READY_FOR_COSTING", "PUBLISHED", null, null, "old-tree");
     when(contexts.load(any(), any(), any(), any())).thenReturn(published);
     var old = new com.sanhua.marketingcost.entity.DrawingVerificationTask();
     old.setId(31L); old.setTaskState("RECEIVED"); old.setConsumptionState("COMPLETE");
-    var latest = new com.sanhua.marketingcost.entity.DrawingVerificationTask();
-    latest.setTaskState("WAIT_REVIEW"); latest.setDifferenceCount(1);
+    old.setDrawingNo("OLD-DRAWING");
     when(verifications.current(published)).thenReturn(java.util.Optional.of(old));
-    when(verifications.restart(published, null, 31L)).thenReturn(java.util.Optional.of(latest));
+    when(verifications.start(published, null)).thenReturn(java.util.Optional.of(old));
+    when(orchestrator.processForCosting(any())).thenReturn(
+        new ElectronicDrawingWorkflowOrchestrator.WorkflowResult(
+            10L, 4, 91L, ElectronicDrawingWorkflowStage.PUBLISHED, "电子图库BOM已发布", true, 12));
     var result = service.attempt(form(), item("OLD-DRAWING"), "2026-08");
-    assertThat(result.costingCanContinue()).isFalse();
-    assertThat(result.stage()).isEqualTo(ElectronicDrawingWorkflowStage.WAIT_REVIEW);
-    verify(verifications).restart(published, null, 31L);
-    verify(orchestrator, never()).processForCosting(any());
+    assertThat(result.costingCanContinue()).isTrue();
+    assertThat(result.stage()).isEqualTo(ElectronicDrawingWorkflowStage.PUBLISHED);
+    verify(verifications, never()).restart(any(), any(), any());
+    verify(orchestrator).processForCosting(any());
   }
 
   private OaFormItem item(String drawing) {

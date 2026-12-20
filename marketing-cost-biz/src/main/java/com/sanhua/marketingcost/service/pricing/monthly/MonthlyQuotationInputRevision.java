@@ -20,6 +20,7 @@ import com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
 import com.sanhua.marketingcost.service.impl.OriginalLinkedPublicationSource;
 import com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -42,6 +43,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
   private final MonthlyQuotationPrices quotationPrices;
   private final PriceLinkedItemMapper linkedItems;
   private final ElectronicDrawingU9UsageMapper drawingUsage;
+  private final TechnicalNetWeights netWeights;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader financeFactors;
 
@@ -50,7 +52,8 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
       MonthlyMaterialPrices prices, MonthlyPriceDocumentCodec codec, OaFormItemExtraFieldMapper extraFields,
       U9BomQuantityBasis quantityBasis, MonthlyBomSnapshotDetailService snapshots,
       BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices, PriceLinkedItemMapper linkedItems,
-      ElectronicDrawingU9UsageMapper drawingUsage) {
+      ElectronicDrawingU9UsageMapper drawingUsage, TechnicalNetWeights netWeights) {
+    this.netWeights = netWeights;
     this.drawingUsage = drawingUsage;
     this.preparations = preparations;
     this.nodes = nodes;
@@ -79,6 +82,9 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     var drawingRevision = DrawingPurchaseUsage.revision(drawingUsage, original, CostPricingPeriodUtils.currentPricingDate());
     if (drawingRevision != null)
       quantityRevision = quantityRevision == null ? drawingRevision : quantityRevision + "\n" + drawingRevision;
+    String weightRevision = netWeightRevision(item.getBusinessUnitType(), original);
+    if (!weightRevision.isEmpty())
+      quantityRevision = quantityRevision == null ? weightRevision : quantityRevision + "\n" + weightRevision;
     if (prepared.isEmpty()) return unprepared(quantityRevision);
     var byPath = new HashMap<String, QuoteEffectiveBomNode>();
     original.forEach(node -> byPath.put(MonthlyBomPricingScope.pathKey(node.getNodePath()), node));
@@ -101,7 +107,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         : prices.readByIds(item.getBusinessUnitType(), ids);
     var observedRequests=rows.values().stream().filter(Objects::nonNull).flatMap(input->input.prices().stream())
         .map(MonthlyPreparationInputs.Price::request).toList();
-    var currentPrices=prices.lookup(observedRequests).values();
+    var currentPrices=currentPrices(form,item,month,prepared.getFirst().getTopProductCode(),observedRequests);
     boolean needsAnnual = saved.values().stream().flatMap(value->value.applicability().fragments().stream())
         .anyMatch(fragment->!fragment.annualUsage().equals(AnnualUsageDomain.any()));
     var currentAnnual = needsAnnual ? new AnnualUsageInput(item.getAnnualVolume(), item.getAnnualVolume()==null?null:
@@ -147,6 +153,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     var boundNodes = new HashSet<String>();
     var boundRequests = new ArrayList<MonthlyPriceRequest>();
     var roots = new HashSet<String>();
+    var packageRoots = new HashSet<String>();
     rows.forEach((row, input) -> {
       if (input == null) {
         if (row.getQuantity() == null || row.getQuantity().signum() != 0) {
@@ -156,6 +163,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         return;
       }
       roots.add(input.rootPath());
+      if ("PACKAGE_COMPONENT".equals(row.getItemType())) packageRoots.add(input.rootPath());
       var root = byPath.get(input.rootPath());
       boolean rootChanged = root == null && !byPath.isEmpty() || root != null && (row.getQuantity() == null || root.getQtyPerTop() == null
           || root.getQtyPerTop().compareTo(row.getQuantity()) != 0
@@ -203,6 +211,11 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     for (var node : original) {
       var path = MonthlyBomPricingScope.pathKey(node.getNodePath());
       if (suppressed.contains(path)) continue;
+      int slash = path.lastIndexOf('/');
+      if (slash > 0 && packageRoots.contains(path.substring(0, slash))
+          && ("MANUFACTURE".equals(node.getEffectiveMaterialShape()) || "VIRTUAL".equals(node.getEffectiveMaterialShape()))) {
+        canonical.add("PACKAGE_MATERIALS_V2:" + path);
+      }
       canonical.add("BOM:" + codec.unwrap(codec.encode(List.of(path, node.getMaterialCode(),
           Objects.toString(node.getMaterialSpec(), ""), Objects.toString(node.getMaterialUnit(), ""),
           Objects.toString(node.getPriceOrgCode(), ""), Objects.toString(node.getQtyPerTop(), ""),
@@ -220,6 +233,30 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     return new Scope(MonthlyPriceDocumentCodec.sha256(String.join("\n", canonical)), unresolved, household, true);
   }
 
+  /** Reuse a saved success only when its ordinary price is still the highest applicable source. */
+  private Map<MonthlyPriceRequest,MonthlyAdoptionPlan.Selection> currentPrices(OaForm form, OaFormItem item,
+      String month,String product,List<MonthlyPriceRequest> observed) {
+    var lookup=prices.lookup(observed);
+    if(lookup.checkPriority().isEmpty())return lookup.values();
+    var current=new HashMap<>(lookup.values());
+    var groups=lookup.checkPriority().stream()
+        .filter(r -> r.family().month().toString().equals(month))
+        .collect(java.util.stream.Collectors.groupingBy(MonthlyPriceRequest::priceOrgCode));
+    groups.forEach((org,requests)->{
+      var context=new MonthlyMaterialPrices.Context(item.getBusinessUnitType(),form.getOaNo(),item.getId(),
+          product,YearMonth.parse(month),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),"QUOTE_COSTING",org);
+      var variants=new LinkedHashSet<>(requests);
+      requests.forEach(request->variants.add(FormulaPricePriority.taxGroup(request)));
+      var candidates=prices.resolveCandidates(context,variants);
+      for(var request:requests) {
+        var result=candidates.values().get(request);
+        if(result==null || result.selection().monthlyPriceId()==null)current.remove(request);
+        else current.put(request,result.selection());
+      }
+    });
+    return current;
+  }
+
   private boolean requiresProcessingFeeConfirmation(OaForm form, OaFormItem item, String month, String batch) {
     var fees = costingRows.selectList(Wrappers.<BomCostingRow>lambdaQuery()
         .eq(BomCostingRow::getOaFormItemId, item.getId())
@@ -235,6 +272,20 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         row.getUnit(), row.getMaterialSpec(), null, null, conditions(form, row.getPriceOrgCode()),
         row.getQtyPerTop().abs(), MonthlyQuotationPrices.Purpose.OUTSOURCE_PROCESS_FEE)).toList();
     return quotationPrices.requiresProcessingFeeConfirmation(context, inputs);
+  }
+
+  /** 仅跟踪本产品实际制造、委外件的已采用单重，保持其他产品原有的复用依据。 */
+  private String netWeightRevision(String businessUnit, List<QuoteEffectiveBomNode> nodes) {
+    var materials = new TreeMap<String, Set<String>>();
+    for (var node : nodes) {
+      if (!TechnicalNetWeights.usesPartWeight(node.getEffectiveMaterialShape())) continue;
+      if (node.getPriceOrgCode() == null || node.getMaterialCode() == null) continue;
+      materials.computeIfAbsent(node.getPriceOrgCode(), ignored -> new TreeSet<>()).add(node.getMaterialCode());
+    }
+    var changes = new TreeSet<String>();
+    materials.forEach((org, codes) -> netWeights.findAll(businessUnit, org, codes).forEach((code, change) ->
+        changes.add("TECH_NET_G|" + org + "|" + code + "|" + change.afterG().stripTrailingZeros().toPlainString())));
+    return String.join("\n", changes);
   }
 
   private static Scope unprepared(String quantityRevision) {

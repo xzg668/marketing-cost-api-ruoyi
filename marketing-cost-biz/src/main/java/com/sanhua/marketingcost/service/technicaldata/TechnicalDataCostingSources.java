@@ -236,7 +236,7 @@ public class TechnicalDataCostingSources {
       if (owner == null) continue;
       if (!preview && "BARE_PACKAGE_MISSING".equals(fact.reasonCode())) {
         try {
-          selected.put(type, requireSource(context, owner, null, true));
+          selected.put(type, requireSource(context, owner, null, SourceUse.CONFIRMED_PACKAGE));
         } catch (EffectiveTechnicalDataException pending) {
           if (!Set.of("TECH_DATA_TASK_NOT_SUBMITTED", "TECH_DATA_APPROVAL_REQUIRED",
               "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED").contains(pending.errorCode())) throw pending;
@@ -298,11 +298,15 @@ public class TechnicalDataCostingSources {
         organization.materialOrganizationCode(), now.toLocalDate(), now);
   }
 
-  /** 包装手填价仅在原审批流程完成后生效，本单同样不能提前取草稿价。 */
-  public Source approvedPackagePrice(TechnicalDataSharedModuleRepository.Owner owner) {
+  private enum SourceUse { STANDARD, OWN_PACKAGE_PRICE, CONFIRMED_PACKAGE }
+
+  /** 本产品先用本轮审批通过的包装价检查缺项，报价员确认发生在检查之后。借用仍需原报价员确认。 */
+  public Source approvedPackagePrice(TechnicalDataSharedModuleRepository.Owner owner, Long consumingItemId) {
     if (!"PACKAGE".equals(owner.moduleType())) throw new IllegalArgumentException("非包装来源");
     var context = context(owner.quoteItemId(), owner.accountingMonth());
-    var source = requireSource(context, owner, null, true);
+    var use = Objects.equals(consumingItemId, owner.quoteItemId())
+        ? SourceUse.OWN_PACKAGE_PRICE : SourceUse.CONFIRMED_PACKAGE;
+    var source = requireSource(context, owner, null, use);
     if (!TechnicalDataAdminDirectSave.isPublished(source.task())
         && (acceptance == null || !acceptance.accepted(source.task(), owner.moduleId(), owner.versionId()))) {
       throw error(context, "PACKAGE", "TECH_DATA_APPROVAL_REQUIRED", "包装资料尚未审批通过");
@@ -311,17 +315,17 @@ public class TechnicalDataCostingSources {
   }
 
   public Source requireSource(QuoteBomReadContext context, TechnicalDataSharedModuleRepository.Owner owner) {
-    return requireSource(context,owner,null,false);
+    return requireSource(context, owner, null, SourceUse.STANDARD);
   }
 
   /** Same final-source rules with no repository, mapper or workflow reads. */
   public Source requireCapturedSource(QuoteBomReadContext context,TechnicalDataSharedModuleRepository.Owner owner,
       Captured captured) {
-    return requireSource(context,owner,Objects.requireNonNull(captured),false);
+    return requireSource(context, owner, Objects.requireNonNull(captured), SourceUse.STANDARD);
   }
 
   private Source requireSource(QuoteBomReadContext context,TechnicalDataSharedModuleRepository.Owner owner,
-      Captured captured, boolean approvedPackage) {
+      Captured captured, SourceUse use) {
     String type = owner.moduleType();
     String label = "PRICE".equals(type) ? "价格" : TechnicalDataSharedModules.label(type);
     if (!Objects.equals(owner.businessUnit(), context.businessUnitType())
@@ -341,7 +345,7 @@ public class TechnicalDataCostingSources {
       throw error(context,type,"TECH_DATA_SOURCE_SCOPE_MISMATCH","捕获的原任务业务单元、组织或原产品月份与办理来源不一致");
     if (!Integer.valueOf(1).equals(product.getActiveFlag()) || !Integer.valueOf(1).equals(task.getActiveFlag())
         || !(TechnicalDataSubmissionState.submitted(task.getTaskStatus())
-            || !approvedPackage && Objects.equals(task.getOaFormId(), context.oaFormId())
+            || use == SourceUse.STANDARD && Objects.equals(task.getOaFormId(), context.oaFormId())
                 && TechnicalDataSubmissionState.retainsSubmittedMaterials(task.getTaskStatus()))
         || !TechnicalDataSubmissionState.submitted(product.getProductStatus()) || product.getEffectiveVersionId() == null
         || !TechnicalDataSubmissionState.submitted(owner.moduleStatus()) || !TechnicalDataSubmissionState.submitted(owner.versionStatus())) {
@@ -355,7 +359,8 @@ public class TechnicalDataCostingSources {
     }
     // 本单资料确认前须能检查已提交内容；成本发布另行校验报价员本次确认采用的整单资料。
     // 其他报价复用时仍要求原报价员已认可资料，避免把待退回内容当作公共有效依据。
-    if (!TechnicalDataAdminDirectSave.isPublished(task) && (approvedPackage || !Objects.equals(task.getOaFormId(), context.oaFormId()))
+    if (!TechnicalDataAdminDirectSave.isPublished(task)
+        && (use == SourceUse.CONFIRMED_PACKAGE || !Objects.equals(task.getOaFormId(), context.oaFormId()))
         && (flow == null || !flow.financeReady() || flow.confirmedFingerprint() == null
         || !flow.confirmedFingerprint().equals(json.canonicalHash(captured==null?workflow.submissionBasis(flow.id()):captured.submissionBasis())))) {
       throw error(context, type, "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED", "原补录尚未到财务节点并完成资料确认：" + label);

@@ -95,7 +95,7 @@ class MonthlyBomPricePreparationIntegrationTest {
     household = new HouseholdMonthlyPriceSource(sourceStorage,codec, org.mockito.Mockito.mock(com.sanhua.marketingcost.service.MaterialPricePriorityService.class), org.mockito.Mockito.mock(com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.class), mapper);
     inquiries = new HouseholdInquiryService(sql.getMapper(com.sanhua.marketingcost.mapper.household.HouseholdInquiryQueryMapper.class),
         sourceStorage,new HouseholdInquiryWorkbookParser(),new HouseholdInquiryFiles(java.nio.file.Files.createTempDirectory("mpp06-household-").toString()),
-        codec,transactions,new ObjectMapper());
+        codec,transactions,new ObjectMapper(),org.mockito.Mockito.mock(HouseholdReimportPrices.class));
     engine = new BomSettlementRowBuildEngine(new BomSettlementRuleMatcher(new BomSettlementRuleConditionEvaluator(new ObjectMapper())),
         new BomByproductCostRuleMatcher(new BomByproductCostRuleConditionEvaluator(new ObjectMapper())));
   }
