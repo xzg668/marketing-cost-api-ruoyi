@@ -488,6 +488,11 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
   }
 
   private void appendProductRevisions(StringBuilder canonical, OaForm form, OaFormItem item, boolean oem) {
+    // 仅已选 OEM 的行切换核算规则，下一次核算不复用按旧分类保存的成本。
+    if (oem) {
+      append(canonical, "oemPropertyPolicy", "ALWAYS_STANDARD_ONE_V2");
+      return;
+    }
     String model = StringUtils.hasText(item.getSunlModel()) ? item.getSunlModel().trim() : null;
     boolean modelOnly = !com.sanhua.marketingcost.util.QuoteProductIdentityUtils.hasFormalMaterialNo(item) && model != null;
     if (modelOnly) append(canonical, "productPropertyModelPolicy", "ANNUAL_MODEL_COEFFICIENT_V1");
@@ -501,7 +506,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       // 缺失组织时交由核算入口校验。
       return;
     }
-    if (!oem && propertyMaterials != null && StringUtils.hasText(form.getSourceBusinessDivision())) {
+    if (propertyMaterials != null && StringUtils.hasText(form.getSourceBusinessDivision())) {
       appendManufactureModel(canonical, product, model, org, form.getSourceBusinessDivision());
     }
     boolean plate = ProductPropertyCoefficients.isPlateOrganization(org);
@@ -544,10 +549,6 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
               current.conflicting() ? "CONFLICT" : current.rawValue()));
         } else if (matches.isEmpty()) {
           append(canonical, "missingProductProperty", "CHECK_SUPPLEMENT_V1");
-        } else if (oem && matches.stream().noneMatch(row -> ProductPropertyCoefficients.isStandardClassification(
-            (String) valueIgnoreCase(row, "product_attr")))) {
-          // 只让有记录却未给出标准或非标分类的 OEM 行在下次核算时重新校验。
-          append(canonical, "oemPropertyPolicy", "UNCLASSIFIED_STANDARD_V1");
         }
         if (facts != null && facts.annualVolume() != null && !"标准品".equals(current.attribute())) {
           append(canonical, "quotePropertyUsage", List.of(year, facts.annualVolume(),

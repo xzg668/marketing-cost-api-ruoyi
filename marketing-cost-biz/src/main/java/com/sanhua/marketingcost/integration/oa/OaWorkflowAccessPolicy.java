@@ -15,15 +15,28 @@ public class OaWorkflowAccessPolicy {
   public record CostingScope(long actorId, Long formVersion, Long workflowVersion) {}
   private final com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService technicalSubmissions;
   private final JdbcTemplate jdbc;
+  private final com.sanhua.marketingcost.service.QuoteSubmittedProducts submittedProducts;
   private final OaMessageCodec codec;
   private final com.sanhua.marketingcost.security.PermissionService permissions;
   public OaWorkflowAccessPolicy(JdbcTemplate jdbc,OaMessageCodec codec,
       com.sanhua.marketingcost.security.PermissionService permissions,
-      com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService technicalSubmissions) {
+      com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService technicalSubmissions,
+      com.sanhua.marketingcost.service.QuoteSubmittedProducts submittedProducts) {
+    this.submittedProducts = submittedProducts;
     this.technicalSubmissions = technicalSubmissions;
     this.jdbc=jdbc; this.codec=codec; this.permissions=permissions;
   }
   public View view(long formId) {
+    return view(formId, true);
+  }
+
+  /** 只允许在原单仍可办理时重新发送，已提交成本的编辑和重算限制不变。 */
+  public void requireResubmission(long formId) {
+    var flow = view(formId, false);
+    if (flow == null || !flow.canCost()) throw new IllegalArgumentException("OA 当前流程或账号不允许再次提交");
+  }
+
+  private View view(long formId, boolean includeSubmission) {
     var rows=jdbc.queryForList("""
       SELECT d.source_system,d.environment,d.source_version,s.* FROM lp_oa_quote_document d
       LEFT JOIN lp_oa_workflow_state s ON s.source_system=d.source_system AND s.environment=d.environment AND s.workflow_request_id=d.external_document_id
@@ -48,7 +61,7 @@ public class OaWorkflowAccessPolicy {
             && permissions.hasPermi("ingest:quote:cost-run:execute")));
     boolean canCost = error == null && Set.of("COSTING", "RECOSTING", "TECHNICAL").contains(state)
         && hasActiveAccount();
-    String submitted = finalSubmissionState(formId);
+    String submitted = includeSubmission ? finalSubmissionState(formId) : null;
     if (submitted != null) {
       canCost = false;
       canArrange = false;
@@ -104,7 +117,8 @@ public class OaWorkflowAccessPolicy {
   }
 
   private String finalSubmissionState(long formId) {
-    var states = jdbc.queryForList("SELECT status FROM lp_quote_final_submission WHERE oa_form_id=? ORDER BY id DESC LIMIT 1", String.class, formId);
+    var states = jdbc.queryForList("SELECT status FROM (%s) effective"
+        .formatted(com.sanhua.marketingcost.service.QuoteSubmittedProducts.LATEST_EFFECTIVE), String.class, formId);
     return !states.isEmpty() && Set.of("PENDING", "UNKNOWN", "SUBMITTED", "COMPLETED").contains(states.getFirst()) ? states.getFirst() : null;
   }
 
@@ -113,8 +127,13 @@ public class OaWorkflowAccessPolicy {
     requireCostPublication(formId, null);
   }
 
+  public void requireItemOpen(long formId, long itemId) {
+    submittedProducts.requireOpen(formId, itemId);
+  }
+
   public void requireCostPublication(long formId, Long itemId) {
     requireCosting(formId);
+    if (itemId != null) requireItemOpen(formId, itemId);
     technicalSubmissions.requireAccepted(formId, itemId);
   }
 

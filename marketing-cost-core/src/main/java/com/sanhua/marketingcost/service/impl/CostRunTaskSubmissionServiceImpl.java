@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.impl;
 
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.QuoteMonthCloseLocks;
+import com.sanhua.marketingcost.service.QuoteSubmittedProducts;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.sanhua.marketingcost.dto.CostRunTaskSubmissionResult;
 import com.sanhua.marketingcost.entity.CostRunBatch;
@@ -23,6 +24,7 @@ import com.sanhua.marketingcost.service.CostInputRevisionService;
 import com.sanhua.marketingcost.service.CostRunTaskSubmissionService;
 import com.sanhua.marketingcost.service.CostingAlgorithmVersionProvider;
 import com.sanhua.marketingcost.service.QuoteCurrentSuccessMatcher;
+import com.sanhua.marketingcost.service.QuoteMaterialChoiceReview;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +46,8 @@ import org.springframework.util.StringUtils;
 @Service
 public class CostRunTaskSubmissionServiceImpl implements CostRunTaskSubmissionService {
   private final QuotePricingPeriod pricingPeriods;
+  private final QuoteMaterialChoiceReview materialChoices;
+  private final QuoteSubmittedProducts submittedProducts;
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   private QuoteMonthCloseLocks monthCloseLocks;
 
@@ -70,7 +74,10 @@ public class CostRunTaskSubmissionServiceImpl implements CostRunTaskSubmissionSe
       QuoteCostRunVersionMapper versionMapper,
       CostingAlgorithmVersionProvider algorithmVersionProvider,
       CostInputRevisionService inputRevisionService,
-      QuotePricingPeriod pricingPeriods) {
+      QuotePricingPeriod pricingPeriods,
+      QuoteMaterialChoiceReview materialChoices, QuoteSubmittedProducts submittedProducts) {
+    this.submittedProducts = submittedProducts;
+    this.materialChoices = materialChoices;
     this.pricingPeriods = pricingPeriods;
     this.batchMapper = batchMapper;
     this.taskMapper = taskMapper;
@@ -80,6 +87,29 @@ public class CostRunTaskSubmissionServiceImpl implements CostRunTaskSubmissionSe
     this.versionMapper = versionMapper;
     this.algorithmVersionProvider = algorithmVersionProvider;
     this.inputRevisionService = inputRevisionService;
+  }
+
+  @Override
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+  public void enqueueMonthlyRecalculation(String unit, String month, long oldPriceId,
+      List<Recalculation> products, String submittedBy) {
+    if (products.isEmpty()) return;
+    String actor = required("submittedBy", submittedBy);
+    CostRunBatch batch = buildBatch(CostRunTaskScene.QUOTE, "MONTHLY-PRICE-" + oldPriceId,
+        pricingPeriods.requireActiveMonth(month, unit), null, unit, actor, actor,
+        json("oldMonthlyPriceId", Long.toString(oldPriceId), "submittedBy", actor));
+    batch.setTotalCount(products.size());
+    if (batchMapper.insertIgnore(batch) != 1) throw new IllegalStateException("月价重算批次写入失败");
+    for (var product : products) {
+      var task = baseTask(batch);
+      task.setCalcObjectKey("QUOTE:" + product.itemId());
+      task.setOaNo(product.oaNo());
+      task.setOaFormItemId(product.itemId());
+      task.setProductCode(product.productCode());
+      task.setRequestSnapshotJson(json("submittedBy", actor,
+          "replacedCostVersionId", Long.toString(product.costVersionId())));
+      if (taskMapper.insertIgnore(task) != 1) throw new IllegalStateException("月价重算产品任务写入失败");
+    }
   }
 
   @Override
@@ -343,10 +373,12 @@ public class CostRunTaskSubmissionServiceImpl implements CostRunTaskSubmissionSe
       OaForm oaForm,
       List<OaFormItem> items,
       String pricingMonth, boolean prepareMaterials) {
-    Map<Long, Long> locked = monthCloseLocks == null ? Map.of()
-        : monthCloseLocks.forOrder(oaForm.getBusinessUnitType(), pricingMonth, oaForm.getOaNo());
+    Set<Long> locked = new LinkedHashSet<>(submittedProducts.handedOff(oaForm.getId()));
+    if (monthCloseLocks != null) {
+      locked.addAll(monthCloseLocks.forOrder(oaForm.getBusinessUnitType(), pricingMonth, oaForm.getOaNo()).keySet());
+    }
     List<OaFormItem> openItems = locked.isEmpty() ? items
-        : items.stream().filter(item -> item != null && !locked.containsKey(item.getId())).toList();
+        : items.stream().filter(item -> item != null && !locked.contains(item.getId())).toList();
     List<Long> itemIds =
         (openItems == null ? List.<OaFormItem>of() : openItems).stream()
             .filter(java.util.Objects::nonNull)
@@ -365,7 +397,7 @@ public class CostRunTaskSubmissionServiceImpl implements CostRunTaskSubmissionSe
         skipped++;
         continue;
       }
-      if (locked.containsKey(item.getId())) {
+      if (locked.contains(item.getId())) {
         task.setStatus(CostRunTaskStatus.SKIPPED_CURRENT.name());
         task.setProgress(100);
         continue;
@@ -383,7 +415,7 @@ public class CostRunTaskSubmissionServiceImpl implements CostRunTaskSubmissionSe
           && QuoteCurrentSuccessMatcher.matches(
               oaForm.getOaNo(), item.getId(), pricingMonth, item, workspace, version,
               algorithmVersionProvider.currentVersion(), sourceRevision);
-      if (currentSuccess) {
+      if (currentSuccess && materialChoices.canReuse(oaForm, item, pricingMonth)) {
         task.setStatus(CostRunTaskStatus.SKIPPED_CURRENT.name());
         task.setProgress(100);
       }

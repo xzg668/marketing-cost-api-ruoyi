@@ -128,7 +128,7 @@ public class ProductCostingStateServiceImpl implements ProductCostingStateServic
         currentStep,
         errorCode,
         message,
-        Math.max(1, gapCount));
+        Math.max(0, gapCount));
   }
 
   @Override

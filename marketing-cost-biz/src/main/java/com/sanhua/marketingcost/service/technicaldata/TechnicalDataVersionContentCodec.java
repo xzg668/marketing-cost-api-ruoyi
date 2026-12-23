@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -70,9 +71,16 @@ public class TechnicalDataVersionContentCodec {
   }
   public String auxiliaryEvidenceJson(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence value) { return write(value); }
 
+  public FurnaceCostSheet furnace(List<QuoteTechAuxItem> rows) {
+    if (rows.isEmpty()) return null;
+    var source = auxiliaryEvidence(rows.getFirst());
+    return source == null ? null : source.furnace();
+  }
+
   public boolean sameAuxiliaryEvidence(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence expected,
       com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence actual) {
-    return sameSourceEvidence(expected, actual);
+    // 上传原稿只核对原辅料字段，独立补入的炉焊明细仍参与整版指纹。
+    return sameSourceEvidence(expected, actual == null ? null : actual.withFurnace(null));
   }
 
   public boolean sameSourceEvidence(Object expected, Object actual) {

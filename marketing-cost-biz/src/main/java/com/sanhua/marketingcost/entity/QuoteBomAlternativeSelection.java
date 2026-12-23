@@ -25,6 +25,10 @@ public class QuoteBomAlternativeSelection {
   public static final String SOURCE_MANUAL_STANDARD = "MANUAL_STANDARD";
   public static final String SOURCE_MANUAL_ALTERNATIVE = "MANUAL_ALTERNATIVE";
 
+  public static boolean isManualSource(String source) {
+    return SOURCE_MANUAL_STANDARD.equals(source) || SOURCE_MANUAL_ALTERNATIVE.equals(source);
+  }
+
   public static final String STATUS_ACTIVE = "ACTIVE";
   public static final String STATUS_SUPERSEDED = "SUPERSEDED";
   public static final String STATUS_STALE = "STALE";

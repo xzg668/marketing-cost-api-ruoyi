@@ -5,6 +5,7 @@ import static com.sanhua.marketingcost.integration.oa.OaQuotationFields.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sanhua.marketingcost.dto.ingest.*;
+import com.sanhua.marketingcost.service.costing.OaCostingDivision;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -59,7 +60,7 @@ public class OaQuotationRequestMapper {
     String process = text(root, "processCode", 20);
     if (!Set.of("FI-SC-005", "FI-SC-006", "FI-SC-020", "FI-SR-005").contains(process))
       fail("processCode", "不支持的表单模板编码");
-    JsonNode main = root.path("mainData");
+    JsonNode main = normalizedMainData(root);
     boolean sr = process.equals("FI-SR-005"),
         sc5 = process.equals("FI-SC-005"),
         sc6 = process.equals("FI-SC-006");
@@ -76,7 +77,18 @@ public class OaQuotationRequestMapper {
     List<Field> details =
         sr ? batch ? SR_BATCH_ITEM : SR_NEW_ITEM : sc5 ? SC005_ITEM : sc6 ? SC006_ITEM : SC020_ITEM;
     validateStorageValues(main, headers, true, sr && batch, process, "mainData");
-    main = mappedFields(main, headers);
+    String divisionKey = sr ? "sssybdx" : sc5 ? "cpsyb" : "syb";
+    var originalMain = main;
+    main = mappedFields(originalMain, headers);
+    // 仅补核算表头，来源字段及转交使用的多选名单保持原文。
+    if (OaCostingDivision.usesFirstSelection(process, value(main, divisionKey))) {
+      var first = originalMain.path("sybdx").path(0);
+      if (!first.isMissingNode()) {
+        String name = OaCostingDivision.selectedName(first.textValue());
+        if (name == null) fail("mainData.sybdx[0]", "首个事业部须为非空名称字符串，最多128字");
+        ((ObjectNode) main).put(divisionKey, name);
+      }
+    }
     // FI-SR-005 在现有核算里属于商用的家代商口径，不是 HOUSEHOLD 数据隔离域。
     if (!peer.businessUnits().contains("COMMERCIAL"))
       throw OaIntegrationException.invalid("BUSINESS_UNIT_DENIED", "调用方无当前报价业务单元权限");
@@ -88,11 +100,12 @@ public class OaQuotationRequestMapper {
     // 新推送和修订均属于同一 OA 流程，内部报文与接入流水分别保存各次需求。
     request.setVersion("1");
     request.setHeader(header(main, process, sr, sc5, sc6));
-    request.setExtraFields(extras(main, headers, "mainData"));
+    request.setExtraFields(extras(originalMain, headers, "mainData"));
     request.setExtraFees(fees(main, headers, "mainData"));
     List<OaQuotationResponse.InputIssue> issues = new ArrayList<>();
-    String divisionKey = sr ? "sssybdx" : sc5 ? "cpsyb" : "syb";
-    missing(issues, main, divisionKey, "产品事业部", "BUSINESS_DIVISION_UNRESOLVED", null, null);
+    if (!OaCostingDivision.domesticWhenMissing(process)) {
+      missing(issues, main, divisionKey, "产品事业部", "BUSINESS_DIVISION_UNRESOLVED", null, null);
+    }
     missing(issues, main, sr ? "sqrq" : "sqsj", "申请日期", "SOURCE_FIELD_MISSING", null, null);
     if (value(main, "sqbm") == null && value(main, "sqcs") == null)
       missing(issues, main, "sqbm", "申请部门/处室", "SOURCE_FIELD_MISSING", null, null);
@@ -175,6 +188,24 @@ public class OaQuotationRequestMapper {
         new OaQuoteRequest(requestId, "COMMERCIAL", request, rejectToNodeId),
         List.copyOf(lines),
         List.copyOf(issues));
+  }
+
+  /** 家代商所属事业部可为单个名称或多选数组。接单和修订比较共用同一口径，原文不改。 */
+  static JsonNode normalizedMainData(JsonNode root) {
+    JsonNode main = root.path("mainData");
+    JsonNode divisions = main.path("sssybdx");
+    if (!"FI-SR-005".equals(root.path("processCode").asText()) || !divisions.isArray()) return main;
+
+    Set<String> names = new LinkedHashSet<>();
+    for (int i = 0; i < divisions.size(); i++) {
+      JsonNode name = divisions.get(i);
+      if (!name.isTextual() || name.textValue().isBlank()) {
+        fail("mainData.sssybdx[" + i + "]", "所属事业部须为非空名称字符串");
+      }
+      names.add(name.textValue().strip());
+    }
+    ObjectNode normalized = ((ObjectNode) main).deepCopy();
+    return normalized.put("sssybdx", names.isEmpty() ? null : String.join("、", names));
   }
 
   /** 已校验的原文在接单和修订比较时必须读取同一个明细对象。 */
@@ -270,11 +301,14 @@ public class OaQuotationRequestMapper {
     v.setLaborCost(value(f, sc5 ? "gz" : "zjrgf"));
     v.setManufacturingCost(value(f, "zzfy"));
     v.setManagementCost(value(f, "qyglf"));
-    String validity =
-        value(f, sc6 ? "cbyxqy1" : sc20 ? "cbyxq1" : sr && !batch ? "xpjgyxq" : "cbyxq");
+    var option = OaCostValidity.fieldFor(process, business);
+    // 兼容原接收接口的可选 cbyxq。原单带入值不作为报价员本次确认。
+    String validity = value(f, option == null ? "cbyxq" : option.field());
     if (validity != null) {
       String months = validity.replace("个月", "").replace("月", "");
-      if (!Set.of("1", "3", "6").contains(months)) fail("detailData.fields", "成本有效期须为1、3、6个月");
+      if (OaCostValidity.MONTHS.stream().noneMatch(month -> month.toString().equals(months))) {
+        fail("detailData.fields", "成本有效期须为1、3、6个月");
+      }
       v.setValidMonth(months);
     }
     v.setValidDate(date(value(f, "cbsxrq"), "detailData.fields.cbsxrq"));

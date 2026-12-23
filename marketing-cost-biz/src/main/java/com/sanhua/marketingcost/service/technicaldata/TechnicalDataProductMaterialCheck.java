@@ -60,8 +60,7 @@ public class TechnicalDataProductMaterialCheck {
       int year = Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
       String model = context.productModel();
       var result = new ProductPropertyResolver(properties, materials, null, year, context.businessUnitType())
-          .resolve(context.productCode(), model, context.materialOrganizationCode(), context.oaFormItemId())
-          .withOemDefault(oem);
+          .resolve(context.productCode(), model, context.materialOrganizationCode(), context.oaFormItemId(), oem);
       if (result.problem() != null || (needsClassification && !result.classified())) {
         return fact(context, type, TechnicalDataAvailability.MISSING, PROPERTY_MISSING,
             result.problem() == null ? ProductPropertyCoefficients.MISSING_MESSAGE : result.problem(),

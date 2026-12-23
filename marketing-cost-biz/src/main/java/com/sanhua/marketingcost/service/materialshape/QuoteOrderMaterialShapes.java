@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.materialshape;
 
 import com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope;
 import com.sanhua.marketingcost.service.*;
+import com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs.SelectionKey;
 import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomQueryException;
 import com.sanhua.marketingcost.service.ingest.QuoteRequestQueryService;
 import com.sanhua.marketingcost.service.pricing.MaterialPriceSourceCatalog;
@@ -19,7 +20,7 @@ public class QuoteOrderMaterialShapes {
   public record Product(long itemId,String productCode,String productName,String originalShape) {}
   public record Row(String periodMonth,String organization,String materialCode,String materialName,String materialSpec,
       List<MaterialPriceSourceCatalog.Entry> sources,List<Product> products,List<String> allowedShapes,
-      String selectedShape,long version,boolean legacySelection,String selectedSourceType) {}
+      String selectedShape,long version,boolean legacySelection,String selectedSourceType,boolean choiceRequired) {}
   public record Problem(long itemId,String productCode,String message) {}
   public record View(long formId,String fingerprint,List<Row> rows,List<Problem> problems,boolean sourceSelectionSupported) {}
   public record Selection(String periodMonth,String organization,String materialCode,String selectedShape,Long expectedVersion,String selectedSourceType) {
@@ -42,10 +43,13 @@ public class QuoteOrderMaterialShapes {
   private final QuoteCostRunVersionInvalidationService versions;
   private final JdbcTemplate jdbc;
   private final QuoteProductBomPreparationService preparations;
+  private final QuotePricingPeriod pricingPeriods;
 
   public QuoteOrderMaterialShapes(QuoteRequestQueryService requests,QuoteEffectiveBomApplicationService boms,
       MaterialPriceSourceService sources,QuoteMaterialShapeInputs inputs,QuoteCostingWorkspaceService workspaces,
-      QuoteCostRunVersionInvalidationService versions,JdbcTemplate jdbc,QuoteProductBomPreparationService preparations) {
+      QuoteCostRunVersionInvalidationService versions,JdbcTemplate jdbc,QuoteProductBomPreparationService preparations,
+      QuotePricingPeriod pricingPeriods) {
+    this.pricingPeriods = pricingPeriods;
     this.requests=requests;this.boms=boms;this.sources=sources;this.inputs=inputs;
     this.workspaces=workspaces;this.versions=versions;this.jdbc=jdbc;
     this.preparations=preparations;
@@ -61,9 +65,10 @@ public class QuoteOrderMaterialShapes {
     String unit=BusinessUnitContext.getCurrentBusinessUnitType();
     boolean sourceSelectionSupported=false;
     var scopes=new ArrayList<Scope>();var problems=new ArrayList<Problem>();
+    String month = pricingPeriods.currentMonth();
     for(var item:detail.getItems()) {
       try {
-        var bom=materialScope(oaNo,item.getId(),detail.getAccountingPeriodMonth(),discover);
+        var bom=materialScope(oaNo,item.getId(),month,discover);
         scopes.add(new Scope(item.getId(),item.getProductName(),bom));
       }
       catch(RuntimeException failure) {problems.add(new Problem(item.getId(),item.getMaterialNo(),failure.getMessage()));}
@@ -73,7 +78,7 @@ public class QuoteOrderMaterialShapes {
     for(var scope:scopes) for(var material:scope.bom().materials()) {
       var key=new Key(scope.bom().periodMonth(),material.organization(),material.materialCode());
       materials.putIfAbsent(key,material);
-      products.computeIfAbsent(key,k -> new LinkedHashSet<>()).add(new Product(scope.itemId(),scope.bom().productCode(),scope.name(),normalize(material.sourceShape())));
+      products.computeIfAbsent(key,k -> new LinkedHashSet<>()).add(new Product(scope.itemId(),scope.bom().productCode(),scope.name(),material.originalShape()));
     }
     if(discover) {
       var groups=new LinkedHashMap<SourceScope,List<Key>>();
@@ -85,6 +90,7 @@ public class QuoteOrderMaterialShapes {
             group.getValue().stream().map(Key::code).toList(),manufactured,actor);
       }
     }
+    var saved = inputs.savedChoices(unit, detail.getId(), month);
     var rows=new ArrayList<Row>();
     for(var entry:materials.entrySet()) {
       var key=entry.getKey();var material=entry.getValue();var consumers=List.copyOf(products.get(key));
@@ -97,16 +103,14 @@ public class QuoteOrderMaterialShapes {
         allowed.add("PURCHASE");
       }
       if(consumers.stream().allMatch(p -> Set.of("MANUFACTURE","OUTSOURCE").contains(p.originalShape()))) allowed.add("OUTSOURCE");
-      var choices=jdbc.queryForList("SELECT selected_shape,row_version,"+(sourceSelectionSupported?"selected_source_type":"NULL selected_source_type")+" FROM lp_quote_order_material_shape WHERE business_unit_type=? AND oa_form_id=? AND period_month=? AND price_org_code=? AND material_code=?",
-          unit,detail.getId(),key.month(),key.organization(),key.code());
-      String selected=choices.isEmpty()?null:Objects.toString(choices.getFirst().get("selected_shape"),null);
-      String selectedSource=choices.isEmpty()?null:Objects.toString(choices.getFirst().get("selected_source_type"),null);
-      long version=choices.isEmpty()?0:((Number)choices.getFirst().get("row_version")).longValue();
-      boolean legacy=version==0 && Boolean.TRUE.equals(jdbc.queryForObject("""
-          SELECT EXISTS(SELECT 1 FROM lp_quote_material_shape_selection s JOIN oa_form_item i ON i.id=s.oa_form_item_id
-            WHERE i.oa_form_id=? AND s.business_unit_type=? AND s.period_month=? AND s.price_org_code=? AND s.material_code=? AND s.selected_shape IS NOT NULL)
-          """,Boolean.class,detail.getId(),unit,key.month(),key.organization(),key.code()));
-      rows.add(new Row(key.month(),key.organization(),key.code(),material.materialName(),material.materialSpec(),found,consumers,List.copyOf(allowed),selected,version,legacy,selectedSource));
+      var orderChoice = saved.get(new SelectionKey(null, key.organization(), key.code()));
+      var adjustable = consumers.stream().filter(p -> QuoteMaterialShapeScope.Material.adjustable(p.originalShape()))
+          .map(p -> new SelectionKey(p.itemId(), key.organization(), key.code())).distinct().toList();
+      boolean legacy = orderChoice == null && adjustable.stream().anyMatch(saved::containsKey);
+      boolean required = orderChoice == null && adjustable.stream().anyMatch(k -> !saved.containsKey(k));
+      rows.add(new Row(key.month(), key.organization(), key.code(), material.materialName(), material.materialSpec(),
+          found, consumers, List.copyOf(allowed), orderChoice == null ? null : orderChoice.selectedShape(),
+          orderChoice == null ? 0 : orderChoice.version(), legacy, null, required));
     }
     String fingerprint=MonthlyPriceDocumentCodec.sha256(detail.getId()+"|"+scopes+"|"+rows+"|"+problems);
     return new View(detail.getId(),fingerprint,List.copyOf(rows),List.copyOf(problems),sourceSelectionSupported);
@@ -184,14 +188,5 @@ public class QuoteOrderMaterialShapes {
       versions.invalidateProductAfterBomChange(oaNo,itemId,product,row.periodMonth());
     }
     return new Saved(changed,List.copyOf(affected.keySet()));
-  }
-
-  private static String normalize(String shape) {
-    return switch(Objects.toString(shape,"").trim()) {
-      case "制造件","自制件","MANUFACTURE" -> "MANUFACTURE";
-      case "采购件","PURCHASE" -> "PURCHASE";
-      case "委外加工件","OUTSOURCE" -> "OUTSOURCE";
-      default -> "UNKNOWN";
-    };
   }
 }

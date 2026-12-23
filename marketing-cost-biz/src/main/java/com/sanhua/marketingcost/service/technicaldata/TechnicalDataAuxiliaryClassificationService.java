@@ -170,6 +170,7 @@ public class TechnicalDataAuxiliaryClassificationService {
     if (access == null) return false;
     try {
       access.requireCosting(scope.task().getOaFormId());
+      access.requireItemOpen(scope.task().getOaFormId(), scope.itemId());
       return true;
     } catch (IllegalArgumentException closed) {
       return false;

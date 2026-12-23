@@ -40,6 +40,10 @@ public interface EffectiveTechnicalDataQueryService {
             input.salaryRequired(), input.packageTotalAmount(), input.auxiliaryTotalAmount(), input.salaryTotalAmount(),
             input.packageItems(), input.auxiliaryItems(), input.salaryItems(), input.productFees(), input.netLossRate(),
             input.productProperty(), input.materialItems(), input.plateMaterial()))));
+    if (input.furnace() != null) {
+      identity = com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(
+          identity + codec.unwrap(codec.encode(input.furnace())));
+    }
     // 保持无关产品既有指纹。补录工资的直接、辅助来源按科目分别采用。
     if (input.auxiliaryProductCode() == null && !input.salaryRequired()) return identity;
     return com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(

@@ -122,18 +122,18 @@ class CostRunPublicInputPreparationIntegrationTest {
     var raw = mapper(MaterialMasterRawMapper.class);
     var current = new ProductPropertyResolver(cache, raw, null, year, unit);
     var next = new ProductPropertyResolver(cache, raw, null, nextYear, unit);
-    var now = current.resolve(code, code, unit, null);
+    var now = current.resolve(code, code, unit, null, QuoteItemOem.ORDINARY);
     assertThat(now.attribute()).isEqualTo("标准品");
     assertThat(now.remark()).contains("档案值=102", "年用量达到10万只");
-    var byCode = next.resolve(code, code, unit, null);
-    var byModel = next.resolve(null, code, unit, null);
+    var byCode = next.resolve(code, code, unit, null, QuoteItemOem.ORDINARY);
+    var byModel = next.resolve(null, code, unit, null, QuoteItemOem.ORDINARY);
     assertThat(byCode.remark()).contains("档案值=102", "属性匹配料号=" + code, "规则年度=" + nextYear);
     assertThat(byModel.remark()).contains("档案值=102", "属性匹配型号=" + code, "规则年度=" + nextYear);
     assertThat(byCode.coefficient()).isEqualByComparingTo("1.08");
     assertThat(byModel.coefficient()).isEqualByComparingTo("1.08");
     jdbc.update("UPDATE lp_material_master_raw SET product_attr='101' WHERE material_code=?", code);
-    assertThat(next.resolve(code, code, unit, null).attribute()).isEqualTo("标准品");
-    assertThat(next.resolve(null, code, unit, null).attribute()).isEqualTo("标准品");
+    assertThat(next.resolve(code, code, unit, null, QuoteItemOem.ORDINARY).attribute()).isEqualTo("标准品");
+    assertThat(next.resolve(null, code, unit, null, QuoteItemOem.ORDINARY).attribute()).isEqualTo("标准品");
   }
 
   @Test void u9UsesExactActiveProductModelOnlyAfterCodeMissAndChecksAllRowsInBothPaths() {
@@ -489,6 +489,68 @@ class CostRunPublicInputPreparationIntegrationTest {
       }
     } finally {
       org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", null);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"U9_CODE", "U9_MODEL", "IMPORT", "SPECIAL", "APPROVED"})
+  void selectedOemIsAlwaysOneWhileTheSameOrdinaryProductKeepsItsNonstandardRate(String source) {
+    var f = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    var requests = requests(f, 2);
+    String model = f.product();
+    jdbc.update("UPDATE lp_three_expense_rate SET oem_expense_rate=0.12 WHERE applicant_department=?", model + "0-直销");
+    if (!"U9_CODE".equals(source)) {
+      jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL WHERE material_code=?", model);
+    }
+    if ("U9_MODEL".equals(source)) {
+      insert("lp_material_master_raw", Map.of("material_code", model + "-BODY", "organization_code", "COMMERCIAL",
+          "main_category_code", "11", "active_flag", 1, "material_model", model, "product_attr", "102"));
+    } else if ("IMPORT".equals(source)) {
+      insert("lp_product_property", Map.of("property_year", year, "business_unit_type", "COMMERCIAL",
+          "product_code", model, "product_attr", "非标品"));
+    } else if ("SPECIAL".equals(source)) {
+      insert("lp_special_model_property", Map.of("business_unit_type", "COMMERCIAL",
+          "product_model", model, "model_key", CostRunFeeQuery.PropertyContext.modelKey(model), "product_attr", "非标品"));
+    }
+    var choices = mock(QuoteItemOemStore.class);
+    when(choices.forItem(1000L)).thenReturn(new QuoteItemOem(true, false, false));
+    when(choices.forItem(1001L)).thenReturn(QuoteItemOem.ORDINARY);
+    org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", choices);
+    try {
+      for (var request : requests) {
+        var context = request.context();
+        var id = context.getOaFormItemId();
+        insert("oa_form_item", Map.of("id", id, "annual_volume", "1"));
+        insert("lp_oa_form_item_extra_field", Map.of("oa_form_item_id", id, "field_code", "ANNUAL_VOLUME_UNIT",
+            "field_value", "TEN_THOUSAND_PIECES"));
+        if ("APPROVED".equals(source)) {
+          var profile = new EffectiveTechnicalDataInput.ModuleSource("PROFILE", 1L, 22L, 22L, "approved", true);
+          var approved = new EffectiveTechnicalDataInput(1L, 22L, 1, year+"-10", "TECH", "approved", null,
+              false, false, false, null, null, null, List.of(), List.of(), List.of(), null, null,
+              "非标品", List.of(profile), List.of());
+          when(technical.resolve(id, year + "-10")).thenReturn(approved);
+          context.setEffectiveTechnicalData(approved);
+        }
+      }
+      var direct = requests.stream().map(r -> adjustment(r.context())).toList();
+      assertThat(direct.getFirst().getRate()).isEqualByComparingTo("1");
+      assertThat(direct.getFirst().getRemark()).contains("OEM", "属性=标准品").doesNotContain("非标品", "未取得");
+      assertThat(direct.getFirst().getSourceTable()).isEqualTo("lp_quote_item_oem");
+      assertThat(direct.getFirst().getSourceId()).isEqualTo(1000L);
+      assertThat(direct.getLast().getRate()).isEqualByComparingTo("1.05");
+      assertThat(direct.getLast().getRemark()).contains("属性=非标品");
+      if ("U9_MODEL".equals(source)) assertThat(direct.getLast().getRemark()).contains("属性匹配型号=", "档案值=102", "10000");
+      var frozen = preparation.prepare(requests);
+      for (int i = 0; i < requests.size(); i++) {
+        var ctx = requests.get(i).context();
+        ctx.setPreparedInputs(frozen.get(i));
+        assertThat(adjustment(ctx)).usingRecursiveComparison().isEqualTo(direct.get(i));
+      }
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(costing, "quoteItemOem", null);
+      jdbc.update("DELETE FROM lp_oa_form_item_extra_field WHERE oa_form_item_id IN (1000,1001)");
+      jdbc.update("DELETE FROM oa_form_item WHERE id IN (1000,1001)");
     }
   }
 

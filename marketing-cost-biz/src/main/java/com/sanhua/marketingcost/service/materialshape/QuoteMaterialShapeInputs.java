@@ -21,6 +21,28 @@ public class QuoteMaterialShapeInputs implements com.sanhua.marketingcost.servic
           +(selectedSourceType==null?"":", selectedSourceType="+selectedSourceType)+"]";
     }
   }
+  /** 同单选择优先。旧版本的单品选择只对保存过的那一行有效，空形态也代表明确沿用原 BOM。 */
+  public record SelectionKey(Long itemId, String organization, String materialCode) {
+    public SelectionKey orderKey() { return new SelectionKey(null, organization, materialCode); }
+  }
+
+  public Map<SelectionKey, Choice> savedChoices(String unit, long formId, String month) {
+    var choices = new HashMap<SelectionKey, Choice>();
+    jdbc.query("""
+        SELECT NULL AS item_id, price_org_code, material_code, selected_shape, row_version
+          FROM lp_quote_order_material_shape
+         WHERE business_unit_type=? AND oa_form_id=? AND period_month=?
+        UNION ALL
+        SELECT s.oa_form_item_id, s.price_org_code, s.material_code, s.selected_shape, s.row_version
+          FROM lp_quote_material_shape_selection s JOIN oa_form_item i ON i.id=s.oa_form_item_id
+         WHERE s.business_unit_type=? AND i.oa_form_id=? AND s.period_month=?
+        """, r -> {
+      var key = new SelectionKey(r.getObject(1, Long.class), r.getString(2), r.getString(3));
+      choices.put(key, new Choice(key.organization(), key.materialCode(), r.getString(4), r.getLong(5)));
+    }, unit, formId, month, unit, formId, month);
+    return choices;
+  }
+
   public record Catalog(List<Source> sources,List<Choice> choices) {
     public Catalog { sources=List.copyOf(sources);choices=List.copyOf(choices); }
     public List<Source> sources(String org,String code) {

@@ -169,6 +169,7 @@ public class TechnicalPriceCorrectionService {
         || !Objects.equals(scope.product().getEffectiveVersionId(), scope.version().getId())) return false;
     try {
       quotationAccess.requireCosting(task.getOaFormId());
+      quotationAccess.requireItemOpen(task.getOaFormId(), scope.itemId());
       return true;
     } catch (IllegalArgumentException unavailable) {
       return false;

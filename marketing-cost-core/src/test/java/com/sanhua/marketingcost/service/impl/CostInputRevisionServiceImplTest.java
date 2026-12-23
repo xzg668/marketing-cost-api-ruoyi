@@ -140,7 +140,7 @@ class CostInputRevisionServiceImplTest {
         .containsEntry(11L, after).containsEntry(12L, otherBefore);
   }
 
-  @Test void unclassifiedImportOnlyRevisesTheSelectedOemLineWithoutAnotherClassification() {
+  @Test void selectedOemDoesNotDependOnOrdinaryClassificationButTheSameUnselectedProductStillDoes() {
     var jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
     var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
@@ -165,13 +165,12 @@ class CostInputRevisionServiceImplTest {
     var before = service.currentRevisions(quote, items, "2026-12");
     row.put("product_attr", "OEM");
     String after = service.currentRevision(quote, affected, "2026-12");
-    assertThat(after).isNotEqualTo(before.get(11L));
+    assertThat(after).isEqualTo(before.get(11L));
     assertThat(service.currentRevisions(quote, items, "2026-12"))
         .containsEntry(11L, after).containsEntry(12L, before.get(12L));
     when(masters.selectActiveProductAttr("P-1", "COMMERCIAL")).thenReturn("102");
-    var withU9 = service.currentRevision(quote, affected, "2026-12");
-    row.put("product_attr", "标准品");
-    assertThat(service.currentRevision(quote, affected, "2026-12")).isEqualTo(withU9);
+    assertThat(service.currentRevision(quote, affected, "2026-12")).isEqualTo(after);
+    assertThat(service.currentRevision(quote, ordinary, "2026-12")).isNotEqualTo(before.get(12L));
   }
 
   @Test void changingCompressorRateInvalidatesOnlyAffectedOemQuotes() {

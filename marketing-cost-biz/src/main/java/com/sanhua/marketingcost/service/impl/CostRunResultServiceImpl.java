@@ -12,6 +12,8 @@ import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostRunVersionMapper;
 import com.sanhua.marketingcost.service.CostRunResultService;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.SavedProductProperty;
 import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -115,21 +117,25 @@ public class CostRunResultServiceImpl implements CostRunResultService {
     dto.setCalcStatus(calcStatus(version.getStatus(), version.getTotalCost() != null));
     dto.setProductAttr(
         firstText(
-            technicalProperty(version),
+            appliedProperty(version),
             item == null ? null : item.getProductAttr(),
             form == null ? null : form.getProductAttr()));
     return dto;
   }
 
   /** 属性名称跟随本次实际计算来源，查看历史版本时不读取另一版的补录。 */
-  private String technicalProperty(QuoteCostRunVersion version) {
-    if (!StringUtils.hasText(version.getTechDataInputJson())) return null;
+  private String appliedProperty(QuoteCostRunVersion version) {
     var rows = costItems.selectList(Wrappers.<com.sanhua.marketingcost.entity.CostRunCostItem>lambdaQuery()
         .eq(com.sanhua.marketingcost.entity.CostRunCostItem::getCostRunVersionId, version.getId())
         .eq(com.sanhua.marketingcost.entity.CostRunCostItem::getCostCode, "ADJUSTED_MANUFACTURE_COST")
-        .eq(com.sanhua.marketingcost.entity.CostRunCostItem::getSourceTable, "lp_quote_tech_data_version"));
+        .in(com.sanhua.marketingcost.entity.CostRunCostItem::getSourceTable, "lp_quote_tech_data_version", QuoteItemOem.SOURCE_TABLE));
     if (rows.isEmpty()) return null;
     if (rows.size() != 1) throw new IllegalStateException("本成本版本的产品属性来源不唯一");
+    var adjustment = rows.getFirst();
+    if (QuoteItemOem.SOURCE_TABLE.equals(adjustment.getSourceTable())) {
+      return SavedProductProperty.fromAdjustment(adjustment);
+    }
+    if (!StringUtils.hasText(version.getTechDataInputJson())) return null;
     try {
       String property = json.readTree(version.getTechDataInputJson()).path("productProperty").asText(null);
       if (!StringUtils.hasText(property)) throw new IllegalStateException("本成本版本缺少实际采用的补录产品属性");

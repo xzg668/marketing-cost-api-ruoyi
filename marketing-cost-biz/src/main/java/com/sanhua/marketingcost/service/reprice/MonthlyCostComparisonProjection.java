@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.reprice;
 
 import com.sanhua.marketingcost.entity.*;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.SavedProductProperty;
 import com.sanhua.marketingcost.service.reprice.MonthlyCostComparison.*;
 import com.sanhua.marketingcost.service.reprice.MonthlyRepriceContract.ObjectIdentity;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope;
@@ -37,9 +39,9 @@ public class MonthlyCostComparisonProjection {
     }
     var loss=costs.get("LOSS");var adjusted=costs.get("ADJUSTED_MANUFACTURE_COST");
     String property=technical==null?null:technical.productProperty();
-    if(property==null && adjusted!=null && adjusted.getRemark()!=null) {
-      var match=java.util.regex.Pattern.compile("(?:^|[；;])属性=([^；;]+)").matcher(adjusted.getRemark());
-      if(match.find() && !"null".equals(match.group(1))) property=match.group(1);
+    if(adjusted!=null && (property==null || QuoteItemOem.SOURCE_TABLE.equals(adjusted.getSourceTable()))) {
+      var savedAttribute=SavedProductProperty.fromAdjustment(adjusted);
+      if(!"null".equals(savedAttribute)) property=savedAttribute;
     }
     return new ProductMonth(v.getId(),parent,v.getTrialFinishedAt(),v.getFinanceCuPrice(),amounts,
         property,loss==null?null:loss.getRate(),salary.source(),salary.unapproved());

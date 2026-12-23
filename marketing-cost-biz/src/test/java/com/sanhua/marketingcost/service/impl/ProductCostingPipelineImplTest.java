@@ -102,6 +102,9 @@ class ProductCostingPipelineImplTest {
     var guard = mock(com.sanhua.marketingcost.service.costing.ProductCostingExecutionGuard.class);
     when(guard.execute(any(), any()))
         .thenAnswer(call -> ((java.util.function.Supplier<?>) call.getArgument(1)).get());
+    var choices = mock(com.sanhua.marketingcost.service.costing.QuoteMaterialChoices.class);
+    when(choices.pending(any())).thenReturn(
+        new com.sanhua.marketingcost.service.costing.QuoteMaterialChoices.Pending(List.of(), List.of()));
     pipeline =
         new ProductCostingPipelineImpl(
             workbenchService,
@@ -116,7 +119,7 @@ class ProductCostingPipelineImplTest {
             new ProductCostingFailurePolicy(),
             technicalSources,
             effectiveData,
-            guard);
+            guard, choices);
     pipeline.setOaWorkflowAccess(
         mock(com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy.class));
     when(itemMapper.selectById(11L)).thenReturn(item(null));
@@ -718,6 +721,36 @@ class ProductCostingPipelineImplTest {
     assertThat(pipeline.execute(request(false)).getPipelineStatus()).isEqualTo("SUCCESS");
     verify(revisionService, org.mockito.Mockito.times(1)).currentRevision(any(), any(), eq(MONTH));
     verify(costService).runToSuccess(eq("OA-1"), eq(11L), any(), any());
+  }
+
+  @Test
+  void monthlyReplacementRebuildsTheInitiatorOnlyOnceAfterValidation() {
+    stubReadyStages(0);
+    when(workspaceService.find(11L, MONTH)).thenReturn(Optional.of(workspace()));
+    when(priceService.renewMonthlyPrices("OA-1", 11L, MONTH)).thenReturn(Optional.of(
+        new com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotePriceRenewal.Result(1, 3)));
+    var result = pipeline.execute(request(false).afterPreparation("SOURCE-1"));
+    assertThat(result.getPipelineStatus()).isEqualTo("SUCCESS");
+    assertThat(result.isReusedSuccess()).isFalse();
+    assertThat(result.getMonthlyPriceNotice()).contains("1 条月价", "3 个未提交 OA");
+    verify(workbenchService).launchCostingBom("OA-1", 11L);
+    verify(priceService).generateForCosting(eq("OA-1"), eq(11L), any());
+    verify(costService).runToSuccess(eq("OA-1"), eq(11L), any(), any());
+  }
+
+  @Test
+  void monthlyQueueRollbackMustNotReportThePreviousSuccessfulVersionAsNew() {
+    when(workspaceService.find(11L, MONTH)).thenReturn(Optional.of(workspace()));
+    when(itemMapper.selectById(11L)).thenReturn(item(88L));
+    when(versionMapper.selectById(88L)).thenReturn(version());
+    when(priceService.renewMonthlyPrices("OA-1", 11L, MONTH)).thenThrow(new IllegalStateException("入队失败"));
+    var result = pipeline.execute(request(false).afterPreparation("SOURCE-1"));
+    assertThat(result.getPipelineStatus()).isEqualTo("FAILED");
+    assertThat(result.getErrorCode()).isEqualTo("MONTHLY_PRICE_REVIEW_FAILED");
+    assertThat(result.isRetryable()).isTrue();
+    assertThat(result.isReusedSuccess()).isFalse();
+    verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), any());
+    verify(stateService, never()).markSystemFailed(anyString(), anyLong(), anyString(), anyString(), anyString(), anyString());
   }
 
   @Test

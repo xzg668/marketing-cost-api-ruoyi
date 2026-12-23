@@ -10,7 +10,8 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/quote-requests/{oaNo}/final-submission")
 @PreAuthorize("@ss.hasAnyPermi('ingest:quote:cost-run:execute')")
 public class QuoteFinalSubmissionController {
-  public record Confirmation(String periodMonth, String fingerprint, String requestKey) {}
+  public record Confirmation(String periodMonth, String fingerprint, String requestKey,
+      java.util.List<QuoteFinalSubmissionService.Selection> products, String remark, Long resubmitOf) {}
   private final QuoteFinalSubmissionService service;
   private final TechnicalDataActorProvider actors;
   public QuoteFinalSubmissionController(QuoteFinalSubmissionService service, TechnicalDataActorProvider actors) {
@@ -23,6 +24,7 @@ public class QuoteFinalSubmissionController {
   }
   @PostMapping
   public CommonResult<QuoteFinalSubmissionService.Status> confirm(@PathVariable String oaNo,@RequestBody Confirmation body) {
-    return CommonResult.success(service.confirm(oaNo,body.periodMonth(),body.fingerprint(),body.requestKey(),actors.current()));
+    return CommonResult.success(service.confirm(oaNo, body.periodMonth(), body.fingerprint(), body.requestKey(),
+        body.products(), body.remark(), body.resubmitOf(), actors.current()));
   }
 }

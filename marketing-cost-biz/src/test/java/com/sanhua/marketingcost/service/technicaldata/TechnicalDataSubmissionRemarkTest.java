@@ -33,6 +33,12 @@ class TechnicalDataSubmissionRemarkTest {
     String source="REFERENCE".equals(mode)?"参考成品已核算成品008":"上传实际BOM.xlsx";
     assertThat(remarks.generate("新成品",submission)).contains("BOM补录[",source,"1.1 C001×3.123456789只/母件").doesNotContain("图库","null");
     assertThat(remarks.generateBrief("新成品",submission)).contains(source,"1项明细");
+    if ("UPLOAD".equals(mode)) {
+      bom.withObject("/upload").put("fileName", "12.34元_正式BOM.xlsx");
+      submission.setContentSnapshotJson(root.toString());
+      assertThat(remarks.generate("新成品", submission)).contains("上传BOM文件", "3.123456789只").doesNotContain("12.34");
+      assertThat(remarks.generateBrief("新成品", submission)).contains("上传BOM文件", "1项明细").doesNotContain("12.34");
+    }
     bom.withArray("nodes").removeAll();submission.setContentSnapshotJson(root.toString());
     assertThatThrownBy(()->remarks.generate("新成品",submission)).hasMessageContaining("完整BOM没有实际明细");
   }
@@ -83,7 +89,7 @@ class TechnicalDataSubmissionRemarkTest {
     assertThat(remarks.generateBrief("P1",submission)).contains("引用1项已有价格");
   }
 
-  @Test void rendersHighPrecisionV2FeeTextInFullAndBriefSubmission() throws Exception {
+  @Test void keepsHighPrecisionFeesOnlyInTheFrozenSubmission() throws Exception {
     var submission = fixture();
     submission.setModuleTypesJson("[\"PROFILE\"]");
     var root = tree(submission);
@@ -91,11 +97,13 @@ class TechnicalDataSubmissionRemarkTest {
     var fees = TechnicalDataProductFeeRules.parse(null, fee, fee, fee, fee);
     ((ObjectNode) root.path("supplements")).set("productFees", json.readTree(codec.productFeesJson(fees)));
     submission.setContentSnapshotJson(root.toString());
-    assertThat(remarks.generate("P1", submission)).contains("工装" + fee, "模具" + fee, "认证" + fee, "折旧" + fee);
-    assertThat(remarks.generateBrief("P1", submission)).contains("工装" + fee, "模具" + fee, "认证" + fee, "折旧" + fee);
+    for (String remark : List.of(remarks.generate("P1", submission), remarks.generateBrief("P1", submission))) {
+      assertThat(remark).contains("属性新品", "工装费", "模具费", "认证费", "折旧费").doesNotContain(fee, "元", "CNY");
+    }
+    assertThat(tree(submission).at("/supplements/productFees/unitToolingFee").asText()).isEqualTo(fee);
   }
 
-  @Test void frozenFeeOnlyProfileNeedsOnlyTheFourAmountsInBothOaSummaries() throws Exception {
+  @Test void feeOnlyProfileKeepsFeeNamesWithoutPropertyOrAmounts() throws Exception {
     var submission = fixture();
     submission.setModuleTypesJson("[\"PROFILE\"]");
     var root = tree(submission);
@@ -104,8 +112,9 @@ class TechnicalDataSubmissionRemarkTest {
     var facts = supplements.putObject("sources").putArray("modules");
     facts.addObject().put("moduleType", "PROFILE").put("reasonCode", "JJB_PRODUCT_FEES_REQUESTED");
     submission.setContentSnapshotJson(root.toString());
-    assertThat(remarks.generate("P1", submission)).contains("工装1.2", "认证2.3", "折旧").doesNotContain("属性");
-    assertThat(remarks.generateBrief("P1", submission)).contains("模具0", "认证2.3").doesNotContain("属性");
+    for (String remark : List.of(remarks.generate("P1", submission), remarks.generateBrief("P1", submission))) {
+      assertThat(remark).isEqualTo("产品P1：产品资料[工装费、模具费、认证费]。");
+    }
     facts.removeAll();
     submission.setContentSnapshotJson(root.toString());
     assertThatThrownBy(() -> remarks.generate("P1", submission)).isInstanceOf(IllegalArgumentException.class);
@@ -115,15 +124,16 @@ class TechnicalDataSubmissionRemarkTest {
     var submission = fixture();
     String result = remarks.generate("1053900000078", submission);
     assertThat(result).startsWith("产品1053900000078：产品资料[")
-        .contains("属性新品", "工装1.2元/件", "模具0元/件", "认证2.3元/件",
+        .contains("属性新品", "工装费、模具费、认证费",
             "电子图库明细表[", "P001/阀体→C001/铜管", "数量2只/母件", "重量5g", "材质铜",
             "制造件原材料[M001→R001，净长18.5mm，毛重0.004kg，用量0.002kg/制造件]",
             "包装[参考PK-REF，母件PK001×0.5/产品", "纸箱BOX001×2张/组件",
-            "辅料[", "清洗剂", "0.28元/只", "参考料号AUX-REF",
+            "辅料[", "清洗剂", "科目6601", "参考料号AUX-REF",
             "焊料[参考料号SOLDER-REF，S001用量0.0001kg/产品]",
-            "工资[参考料号SAL-REF，直接人工1.25元/只，辅助人工0.3元/只]",
-            "净损失率[2.345%]", "不含税单价0.0000123元/kg",
-            "不含税公式(元/只)=铜价*毛重+加工费", "下料重1.23456789克", "加工费0元/只", "备注小批量");
+            "工资[参考料号SAL-REF，直接人工，辅助人工]",
+            "净损失率[2.345%]", "不含税单价（按kg）",
+            "不含税公式（按只）=铜价*毛重+加工费", "下料重1.23456789克", "净重1.1克", "备注小批量")
+        .doesNotContain("元", "CNY", "工装1.2", "模具0", "认证2.3", "0.28", "1.25", "0.3", "0.0000123", "加工费0", "代理费0.002");
     assertThat(result).doesNotContain("sourceReference", "fingerprint", "schemaVersion", "READY", "9999", "900.99", "9.99", "null", "\n", "E-");
     assertThat(result.length()).as("九模块样例通过紧凑格式控制长度，未截断任何明细").isLessThan(1100);
   }
@@ -181,17 +191,19 @@ class TechnicalDataSubmissionRemarkTest {
     var submission = fixture();
     submission.setModuleTypesJson("[\"NET_LOSS\",\"SALARY\"]");
     assertThat(remarks.generate("P1", submission)).isEqualTo(
-        "产品P1：工资[参考料号SAL-REF，直接人工1.25元/只，辅助人工0.3元/只]；净损失率[2.345%]。");
+        "产品P1：工资[参考料号SAL-REF，直接人工，辅助人工]；净损失率[2.345%]。");
   }
 
-  @Test void rendersSubmittedAmountsInsteadOfReferenceAmounts() throws Exception {
+  @Test void omitsBothSubmittedAndReferenceAmounts() throws Exception {
     var submission = fixture();
     submission.setModuleTypesJson("[\"AUXILIARY\",\"SALARY\"]");
-    assertThat(remarks.generate("P1", submission)).contains("0.28元/只", "1.25元/只", "0.3元/只")
-        .doesNotContain("9.99", "900.99", "9999");
+    for (String remark : List.of(remarks.generate("P1", submission), remarks.generateBrief("P1", submission))) {
+      assertThat(remark).contains("清洗剂", "直接人工", "辅助人工")
+          .doesNotContain("元", "0.28", "1.25", "0.3", "9.99", "900.99", "9999");
+    }
   }
 
-  @Test void keepsZeroAndFullDecimalPrecisionWithoutInventingAbsentValues() throws Exception {
+  @Test void keepsZeroRatesAndPreciseWeightsWithoutExposingPricesOrFees() throws Exception {
     var submission = fixture();
     submission.setModuleTypesJson("[\"NET_LOSS\",\"PRICE\"]");
     ObjectNode root = tree(submission);
@@ -199,8 +211,8 @@ class TechnicalDataSubmissionRemarkTest {
     ((ObjectNode) root.at("/supplements/prices/items/0")).put("unitPrice", new BigDecimal("123456789.123456789123"));
     ((ObjectNode) root.at("/supplements/prices/items/1/parameters")).putNull("netWeight");
     submission.setContentSnapshotJson(root.toString());
-    assertThat(remarks.generate("P1", submission)).contains("净损失率[0%]", "123456789.123456789123元/kg", "加工费0元/只")
-        .doesNotContain("净重0", "null");
+    assertThat(remarks.generate("P1", submission)).contains("净损失率[0%]", "下料重1.23456789克")
+        .doesNotContain("123456789.123456789123", "加工费0", "代理费0.002", "元", "净重0", "null");
   }
 
   @Test void usesOriginalQuantityUnitsWithoutApplyingPackagingParentQuantityTwice() throws Exception {
@@ -254,7 +266,7 @@ class TechnicalDataSubmissionRemarkTest {
     assertThat(remarks.generate("P1", submission)).contains("纸箱/BOX-M/20×30×2张/组件");
   }
 
-  @Test void uploadedSalaryUsesAlreadyConvertedYuanAndRetainsSeparateIndirectReference() throws Exception {
+  @Test void uploadedSalaryKeepsSeparateIndirectReferenceWithoutFenOrYuan() throws Exception {
     var submission = fixture();
     submission.setModuleTypesJson("[\"SALARY\"]");
     ObjectNode root = tree(submission);
@@ -263,7 +275,7 @@ class TechnicalDataSubmissionRemarkTest {
         """);
     submission.setContentSnapshotJson(root.toString());
     assertThat(remarks.generate("P1", submission)).isEqualTo(
-        "产品P1：工资[直接人工1.25元/只，辅助人工0.3元/只(参考料号SAL-REF)]。");
+        "产品P1：工资[直接人工，辅助人工(参考料号SAL-REF)]。");
   }
 
   @Test void drawingCanHaveUnmatchedMaterialsAndNoQuantityUnitAsInProduction() throws Exception {
@@ -294,8 +306,10 @@ class TechnicalDataSubmissionRemarkTest {
     String brief = remarks.generateBrief("1053900000078", submission);
     assertThat(full.codePointCount(0, full.length())).isGreaterThan(200);
     assertThat(brief.codePointCount(0, brief.length())).isLessThanOrEqualTo(200);
-    assertThat(brief).contains("属性新品", "工装1.2/模具0/认证2.3元/件",
-        "图号RFGB08-0.35-1528，25项明细", "清洗剂0.28元/只", "S001×0.0001kg/件");
+    assertThat(brief).contains("属性新品", "工装费、模具费、认证费",
+        "图号RFGB08-0.35-1528，25项明细", "清洗剂", "S001×0.0001kg/件").doesNotContain("元", "0.28", "认证2.3");
+    assertThat(remarks.generateDocument(List.of(new TechnicalDataSubmissionRemark.SubmittedProduct("1053900000078", submission))))
+        .isEqualTo(brief);
   }
 
   @Test void aFormulaDoesNotRequireUnfilledOptionalParameters() throws Exception {
@@ -303,8 +317,8 @@ class TechnicalDataSubmissionRemarkTest {
     ObjectNode root = tree(submission);
     ((ObjectNode) root.at("/supplements/prices/items/1")).putNull("parameters").put("formula", "铜价*0.002");
     submission.setContentSnapshotJson(root.toString());
-    assertThat(remarks.generate("P1", submission)).contains("不含税公式(元/只)=铜价*0.002")
-        .doesNotContain("下料重", "加工费0", "null");
+    assertThat(remarks.generate("P1", submission)).contains("不含税公式（按只）")
+        .doesNotContain("铜价*0.002", "下料重", "加工费0", "null");
   }
 
   @ParameterizedTest
@@ -334,21 +348,22 @@ class TechnicalDataSubmissionRemarkTest {
 
     String brief = remarks.generateBrief("1099999015001", submission);
     assertThat(brief.codePointCount(0, brief.length())).isLessThanOrEqualTo(200);
-    assertThat(brief).contains("属性非标品", "工装1.2/模具0/认证2.3元/件",
+    assertThat(brief).contains("属性非标品", "工装费、模具费、认证费",
         "RFGB08-0.35-1528，25项明细", "母件9830000025611×2，子件4项",
-        "其他辅料0.06元/只", "209900282×0.0005千克/件", "工资[直接12.583245/辅助0.3222元/只]");
+        "其他辅料", "209900282×0.0005千克/件", "工资[直接人工，辅助人工]")
+        .doesNotContain("元", "0.06", "12.583245", "0.3222");
     if (moduleCount >= 7) assertThat(brief).contains("净损失率[0.475%]");
     if (moduleCount == 8) assertThat(brief).contains("制造件原材料[1项原料]");
     assertThat(brief).doesNotContain("...", "省略", "参考料号");
   }
 
-  @Test void differentSalaryReferencesRemainAttachedToTheirOwnAmounts() throws Exception {
+  @Test void differentSalaryReferencesRemainAttachedToTheirLaborTypes() throws Exception {
     var submission = fixture(); submission.setModuleTypesJson("[\"SALARY\"]");
     ObjectNode root = tree(submission);
     ((ObjectNode) root.at("/details/salaryItems/1")).put("sourceSnapshotJson", "{\"reference\":{\"materialNo\":\"INDIRECT-REF\"}}");
     submission.setContentSnapshotJson(root.toString());
     assertThat(remarks.generate("P1", submission)).isEqualTo(
-        "产品P1：工资[直接人工1.25元/只(参考料号SAL-REF)，辅助人工0.3元/只(参考料号INDIRECT-REF)]。");
+        "产品P1：工资[直接人工(参考料号SAL-REF)，辅助人工(参考料号INDIRECT-REF)]。");
   }
 
   @Test void sourceMetadataAndUnsubmittedModulesDoNotLeakIntoRemark() throws Exception {
@@ -382,8 +397,8 @@ class TechnicalDataSubmissionRemarkTest {
     submission.setContentSnapshotJson(root.toString());
     assertThat(remarks.generate("ZJFR-A22168-023", submission)).hasSizeGreaterThan(200);
     var text = remarks.generateDocument(List.of(new TechnicalDataSubmissionRemark.SubmittedProduct("ZJFR-A22168-023", submission)));
-    assertThat(text).contains("焊料[不需要焊料，0元]").hasSizeLessThanOrEqualTo(200);
-    assertThat(remarks.generate("ZJFR-A22168-023", submission)).contains("焊料[不需要焊料，0元]");
+    assertThat(text).contains("焊料[不需要焊料]").doesNotContain("元").hasSizeLessThanOrEqualTo(200);
+    assertThat(remarks.generate("ZJFR-A22168-023", submission)).contains("焊料[不需要焊料]").doesNotContain("元");
   }
 
   @Test void emptyManualSolderIsStillMissingAndNoneCannotCarryRows() throws Exception {
@@ -455,13 +470,63 @@ class TechnicalDataSubmissionRemarkTest {
     assertThatThrownBy(() -> remarks.generate("P1", submission)).hasMessageContaining("amount数值缺失");
   }
 
-  @Test void normalizesLineBreaksButPreservesHumanNotesAndCurrency() throws Exception {
+  @Test void normalizesLineBreaksAndPreservesNonFinancialNotesAndUnits() throws Exception {
     var submission = fixture(); submission.setModuleTypesJson("[\"PRICE\"]");
     ObjectNode root = tree(submission);
     ((ObjectNode) root.at("/supplements/prices/items/0")).put("currency", "USD").put("notes", "试制\n 小批量\t报价");
     submission.setContentSnapshotJson(root.toString());
-    assertThat(remarks.generate(" P1\n ", submission)).startsWith("产品P1：").contains("USD/kg", "备注试制 小批量 报价")
-        .doesNotContain("\n", "\t");
+    assertThat(remarks.generate(" P1\n ", submission)).startsWith("产品P1：").contains("按kg", "备注试制 小批量 报价")
+        .doesNotContain("USD", "0.0000123", "\n", "\t");
+  }
+
+  @Test void directPackageMultipleAuxiliariesAndNoSolderKeepTheRateAndTheFrozenAmounts() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"PACKAGE\",\"AUXILIARY\",\"SOLDER\",\"NET_LOSS\"]");
+    var root = tree(submission);
+    root.withObject("/supplements").putObject("packaging")
+        .put("entryMode", "DIRECT_AMOUNT").put("directAmount", new BigDecimal("2.3"));
+    root.withObject("/supplements").putObject("solder").put("entryMode", "NONE").putArray("items");
+    root.withObject("/details").withArray("auxiliaryItems").addObject()
+        .put("auxiliaryName", "胶水").put("amount", new BigDecimal("0.14"));
+    submission.setContentSnapshotJson(root.toString());
+    var full = remarks.generate("1131900061207", submission);
+    var brief = remarks.generateBrief("1131900061207", submission);
+    assertThat(full).contains("清洗剂", "胶水");
+    assertThat(brief).contains("辅料[2项辅料]");
+    for (String text : List.of(full, brief)) {
+      assertThat(text).contains("产品1131900061207", "包装[直接填写包装费用]", "焊料[不需要焊料]", "净损失率[2.345%]")
+          .doesNotContain("元", "费用2.3", "0.14", "0.28", "0.42");
+    }
+    assertThat(submission.getContentSnapshotJson()).isEqualTo(root.toString());
+  }
+
+  @Test void singleFixedPriceAndFormulaConstantsDoNotExposeAmounts() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"PRICE\"]");
+    var root = tree(submission);
+    var prices = root.withObject("/supplements/prices").withArray("items");
+    ((ObjectNode) prices.get(1)).put("formula", "铜价*毛重+12.873").put("notes", "加工费8.456元/只");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("P1", submission)).contains("下料重1.23456789克", "净重1.1克", "不含税公式")
+        .doesNotContain("12.873", "8.456", "代理费0.002", "元");
+    prices.remove(1);
+    submission.setContentSnapshotJson(root.toString());
+    for (String text : List.of(remarks.generate("P1", submission), remarks.generateBrief("P1", submission))) {
+      assertThat(text).contains("R001", "不含税单价", "kg").doesNotContain("0.0000123", "元");
+    }
+  }
+
+  @Test void freeTextCannotReintroduceMarkedAmountsOrHideOrdinaryTechnicalNumbers() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"DRAWING_BOM\",\"AUXILIARY\",\"PRICE\"]");
+    var root = tree(submission);
+    root.withObject("/supplements/drawingBom/nodes/1").put("sourceRemark", "按图 0.16mm，单价￥1.045");
+    root.withObject("/details/auxiliaryItems/0").put("remark", "试制50件，费用 7.89");
+    root.withObject("/supplements/prices/items/0").put("notes", "CNY 987.65，厚度0.85mm");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("型号：RFGB08-0.35-1528", submission))
+        .contains("RFGB08-0.35-1528", "按图 0.16mm", "试制50件", "厚度0.85mm")
+        .doesNotContain("1.045", "7.89", "987.65", "￥", "CNY");
   }
 
   private ObjectNode tree(QuoteTechSubmission submission) throws Exception {

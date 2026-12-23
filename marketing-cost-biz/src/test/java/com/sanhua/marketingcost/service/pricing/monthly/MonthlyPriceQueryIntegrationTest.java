@@ -344,6 +344,63 @@ class MonthlyPriceQueryIntegrationTest {
   }
 
   @Test
+  void onlyCurrentQuotationProductsInTheActiveMonthCountRegardlessOfAdjustmentDates() throws Exception {
+    var fixture = fixture("1", "100000", false);
+    saveCompleted(fixture);
+    long price = householdId(fixture);
+    long version = fixture.version().getId();
+    var month = fixture.version().getPricingMonth();
+    var usage = new MonthlyQuoteUsage(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc),
+        query, unit -> month);
+    jdbc.execute("""
+        CREATE TABLE lp_quote_costing_workspace(id BIGINT PRIMARY KEY,oa_form_item_id BIGINT,
+          current_cost_version_id BIGINT,period_month VARCHAR(7),business_unit_type VARCHAR(24),workspace_status VARCHAR(32))
+        """);
+    jdbc.execute("""
+        CREATE TABLE lp_quote_final_submission(id BIGINT PRIMARY KEY AUTO_INCREMENT,oa_form_id BIGINT,
+          accounting_month VARCHAR(7),business_unit_type VARCHAR(24),status VARCHAR(24),cost_snapshot_json JSON)
+        """);
+    String insert = """
+        INSERT INTO lp_quote_final_submission(oa_form_id,accounting_month,business_unit_type,status,cost_snapshot_json)
+        VALUES(1,?,'COMMERCIAL',?,JSON_ARRAY(JSON_OBJECT('itemId',?)))
+        """;
+    jdbc.update("INSERT INTO lp_quote_costing_workspace VALUES(1,1,?,?,'COMMERCIAL','SUCCESS')", version, month);
+    jdbc.update("UPDATE oa_form_item SET confirmed_cost_version_id=?,spec='SPEC-1' WHERE id=1", version);
+    jdbc.update("UPDATE lp_quote_cost_run_version SET trial_finished_at='2030-01-03 10:00:00' WHERE id=?", version);
+    assertThat(usage.quotations("COMMERCIAL", price)).extracting(MonthlyQuoteUsage.Product::model)
+        .containsExactly("SPEC-1");
+    jdbc.update("UPDATE oa_form_item SET sunl_model='MODEL-1' WHERE id=1");
+    var nextMonth = new MonthlyQuoteUsage(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc),
+        query, unit -> "2040-01");
+    assertThatThrownBy(() -> nextMonth.quotations("COMMERCIAL", price)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(usage.affected("COMMERCIAL", "2029-11", Set.of(price))).isEmpty();
+    assertThat(usage.affected("COMMERCIAL", month, Set.of(Long.MAX_VALUE))).isEmpty();
+    assertThatThrownBy(() -> usage.quotations("HOUSEHOLD", price)).isInstanceOf(AccessDeniedException.class);
+    jdbc.update(insert, month, "PARTIAL", 2);
+    jdbc.update(insert, month, "REJECTED", 1);
+    jdbc.update(insert, month, "NOT_SENT", 1);
+    assertThat(usage.affected("COMMERCIAL", month, Set.of(price))).singleElement()
+        .satisfies(row -> {
+          assertThat(row.neverSubmitted()).isTrue();
+          assertThat(row.materialNo()).isEqualTo("TOP");
+          assertThat(row.model()).isEqualTo("MODEL-1");
+          assertThat(row.versionId()).isEqualTo(version);
+        });
+    assertThat(usage.pending("COMMERCIAL", month, 1, version)).isTrue();
+    assertThat(usage.pending("COMMERCIAL", month, 1, version + 1)).isFalse();
+    for (var status : List.of("PENDING", "UNKNOWN", "PARTIAL", "SUBMITTED", "COMPLETED", "RETURNED")) {
+      jdbc.update(insert, month, status, 1);
+      var row = usage.quotations("COMMERCIAL", price).getFirst();
+      assertThat(row.submissionStatus()).isEqualTo(status);
+      assertThat(row.neverSubmitted()).isFalse();
+      assertThat(usage.pending("COMMERCIAL", month, 1, version)).isFalse();
+    }
+    jdbc.update("UPDATE lp_quote_costing_workspace SET current_cost_version_id=NULL");
+    assertThat(usage.quotations("COMMERCIAL", price)).isEmpty();
+    assertThat(query.references("COMMERCIAL", price, 1, 20).total()).isEqualTo(1);
+  }
+
+  @Test
   void actualBoundQueriesUseLedgerAndMonthIndexes() throws Exception {
     var f = fixture("1", "100000", false);
     saveCompleted(f);

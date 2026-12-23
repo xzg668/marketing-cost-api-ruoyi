@@ -143,8 +143,11 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    return finalSubmission(f);
  }
  private FinalFixture finalSubmission(String f) {
+   return finalSubmission(f, "{}");
+ }
+ private FinalFixture finalSubmission(String f,String payload) {
    long form=jdbc.queryForObject("SELECT oa_form_id FROM lp_oa_quote_document WHERE external_document_id=?",Long.class,f);
-   String request="RS-"+f;long message=outgoing(request,"QUOTE_COST_SUBMIT");
+   String request="RS-"+f;long message=outgoing(request,"QUOTE_COST_SUBMIT",payload);
    String snapshot="[{\"costVersionId\":123}]";
    jdbc.update("INSERT INTO lp_quote_final_submission(oa_form_id,oa_no,accounting_month,submission_round,source_system,environment,external_document_id,business_unit_type,status,outbound_message_id,content_fingerprint,cost_snapshot_json,operator_user_id,operator_external_id) VALUES(?,?,'2026-09',1,'WEAVER','I01_TEST',?,'COMMERCIAL','PENDING',?,?,?,1,'001001')",form,f,f,message,"a".repeat(64),snapshot);
    long id=jdbc.queryForObject("SELECT id FROM lp_quote_final_submission WHERE outbound_message_id=?",Long.class,message);
@@ -357,6 +360,34 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    assertThat(receive(notice)).isEqualTo("SUCCEEDED");
    assertThat(flowVersion(f.flow())).isEqualTo(version);
  }
+ @ParameterizedTest @ValueSource(strings={"PENDING","UNKNOWN","PARTIAL"})
+ void nextCostingNodeKeepsPreviousDivisionsFrozenAndCannotFinishWholeOrder(String state) throws Exception {
+   String id=flow();quote(id);
+   String payload="""
+       {"payload":{"request":{"formData":{"module":"workflow","dataDetails":[
+         {"dataKey":"cbhsy","dataOptions":[{"optionId":"001002","type":"resource"}]}]}}}}
+       """;
+   var f=finalSubmission(id,payload);
+   jdbc.update("UPDATE lp_quote_final_submission SET status=? WHERE id=?",state,f.submissionId());
+   var original=jdbc.queryForMap("SELECT * FROM lp_quote_final_submission WHERE id=?",f.submissionId());
+   receive(event(f.flow(),"COSTING"));
+   receive(event(f.flow(),"COSTING").put("reason","同意"));
+   assertThatThrownBy(() -> receive(event(f.flow(),"COMPLETED"))).hasMessageContaining("未提交成本");
+   assertThat(jdbc.queryForMap("SELECT * FROM lp_quote_final_submission WHERE id=?",f.submissionId())).isEqualTo(original);
+ }
+
+ @ParameterizedTest @ValueSource(strings={"PENDING","UNKNOWN","PARTIAL"})
+ void householdPartialWithoutNextEmployeesCannotBeReturnedOrClosedByAnEarlyNotice(String state) throws Exception {
+   String id=flow();quote(id);
+   var f=finalSubmission(id,"""
+       {"payload":{"remainingProducts":6,"request":{"formData":{"dataDetails":[{"dataKey":"cbyxq","content":"3","dataIndex":7}]}}}}
+       """);
+   jdbc.update("UPDATE lp_quote_final_submission SET status=? WHERE id=?",state,f.submissionId());
+   receive(event(id,"COSTING").put("reason","同意"));
+   assertThatThrownBy(() -> receive(event(id,"COMPLETED"))).hasMessageContaining("未提交");
+   assertThat(jdbc.queryForObject("SELECT status FROM lp_quote_final_submission WHERE id=?",String.class,f.submissionId())).isEqualTo(state);
+ }
+
  @Test void sameCostingEventReturnsTheCostOnlyAfterACostWasSubmitted() throws Exception {
    var technical=technical();accepted(technical);
    var notice=event(technical.flow(),"COSTING").put("reason","同意");

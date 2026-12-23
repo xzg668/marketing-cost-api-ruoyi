@@ -12,11 +12,12 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-/** 将本人本次提交的冻结内容转成 OA 单字段说明；不读取当前草稿，不查询或发送 OA。 */
+/** 从本人本次提交的冻结内容生成 OA 说明。保留技术参数，费用和价格只说明项目与填报方式。 */
 @Component
 public class TechnicalDataSubmissionRemark {
   private static final Logger log = LoggerFactory.getLogger(TechnicalDataSubmissionRemark.class);
@@ -31,7 +32,7 @@ public class TechnicalDataSubmissionRemark {
     return generate(productLabel, submission, false);
   }
 
-  /** OA 意见长度不足以容纳全部明细时，保留本次实际值的概要；完整冻结明细由地址查看。 */
+  /** OA 意见长度不足时压缩技术明细，金额与完整记录保留在补录工作台。 */
   public String generateBrief(String productLabel, QuoteTechSubmission submission) {
     return generate(productLabel, submission, true);
   }
@@ -155,7 +156,7 @@ public class TechnicalDataSubmissionRemark {
         case PACKAGE -> packaging(details, object(supplements, "packaging"));
         case AUXILIARY -> auxiliary(details);
         case SOLDER -> solder(object(supplements, "solder"), false);
-        case SALARY -> salary(details);
+        case SALARY -> salary(details, false);
         case NET_LOSS -> netLoss(object(supplements, "netLoss"));
         case PRICE -> prices(details, object(supplements, "prices"));
       };
@@ -171,13 +172,7 @@ public class TechnicalDataSubmissionRemark {
 
   private String brief(TechnicalDataModuleType type, JsonNode details, JsonNode supplements) {
     return switch (type) {
-      case PROFILE -> {
-        var fees = optionalFees(supplements);
-        if (requestedProductFees(supplements)) yield unitFees(fees);
-        yield "属性" + requiredText(details, "productProperty") + "，工装" + optionalFee(fees, "unitToolingFee") + "/模具" + optionalFee(fees, "unitMouldFee")
-            + "/认证" + optionalFee(fees, "unitCertificationFee")
-            + (fees.hasNonNull("unitDepreciationFee") ? "/折旧" + optionalFee(fees, "unitDepreciationFee") : "") + "元/件" + plateMaterial(supplements);
-      }
+      case PROFILE -> profile(details, supplements);
       case DRAWING_BOM -> {
         if(supplements.hasNonNull("technicalBom")) yield completeBom(object(supplements,"technicalBom"),true);
         var drawing = object(supplements, "drawingBom");
@@ -200,14 +195,11 @@ public class TechnicalDataSubmissionRemark {
       case AUXILIARY -> {
         var items = rows(details, "auxiliaryItems");
         if (items.isEmpty()) throw invalid("辅料没有实际明细");
-        BigDecimal total = BigDecimal.ZERO;
-        for (JsonNode item : items) total = total.add(decimal(item, "amount"));
-        yield items.size() == 1
-            ? requiredText(items.get(0), "auxiliaryName") + number(items.get(0), "amount") + "元/只"
-            : items.size() + "项合计" + total.stripTrailingZeros().toPlainString() + "元/只";
+        for (JsonNode item : items) decimal(item, "amount");
+        yield items.size() == 1 ? requiredText(items.get(0), "auxiliaryName") : items.size() + "项辅料";
       }
       case SOLDER -> solder(object(supplements, "solder"), true);
-      case SALARY -> briefSalary(details);
+      case SALARY -> salary(details, true);
       case NET_LOSS -> decimal(object(supplements, "netLoss"), "rate")
           .movePointRight(2).stripTrailingZeros().toPlainString() + "%";
       case PRICE -> {
@@ -218,27 +210,10 @@ public class TechnicalDataSubmissionRemark {
         if (items.isEmpty()) throw invalid("价格没有实际明细");
         var first = items.get(0);
         yield items.size() == 1 && "FIXED".equals(requiredText(first, "entryMode"))
-            ? priceLabel(first) + "不含税" + number(first, "unitPrice")
-                + currency(first) + "/" + requiredText(first, "unit")
+            ? priceLabel(first) + fixedPriceDescription(first)
             : items.size() + "项价格，首项" + priceLabel(first);
       }
     };
-  }
-
-  private String briefSalary(JsonNode details) {
-    JsonNode salaries = rows(details, "salaryItems");
-    if (salaries.isEmpty()) throw invalid("工资没有实际明细");
-    List<String> amounts = new ArrayList<>();
-    for (JsonNode row : salaries) {
-      String label = switch (requiredText(row, "laborType")) {
-        case "DIRECT" -> "直接";
-        case "INDIRECT" -> "辅助";
-        default -> throw invalid("未知工资类型");
-      };
-      amounts.add(label + number(row, "amount"));
-    }
-    // 多板块时意见保留实际金额；参考来源仍在冻结详情中，避免重复说明挤占 OA 字段。
-    return String.join("/", amounts) + "元/只";
   }
 
   private boolean requestedProductFees(JsonNode supplements) {
@@ -250,19 +225,16 @@ public class TechnicalDataSubmissionRemark {
   }
 
   private String profile(JsonNode details, JsonNode supplements) {
-    String fees = unitFees(optionalFees(supplements));
-    if (requestedProductFees(supplements)) return fees;
-    return "属性" + requiredText(details, "productProperty") + "，" + fees + plateMaterial(supplements);
-  }
-
-  private String unitFees(JsonNode fees) {
-    List<String> fields = new ArrayList<>();
-    String unit = (fees.isNull() || fees.isMissingNode() ? "元" : currency(fees)) + "/件";
-    fields.add("工装" + optionalFee(fees, "unitToolingFee") + unit);
-    fields.add("模具" + optionalFee(fees, "unitMouldFee") + unit);
-    fields.add("认证" + optionalFee(fees, "unitCertificationFee") + unit);
-    fields.add("折旧" + optionalFee(fees, "unitDepreciationFee") + unit);
-    return join(fields);
+    var fees = supplements.path("productFees");
+    List<String> names = new ArrayList<>();
+    if (fees.hasNonNull("unitToolingFee")) names.add("工装费");
+    if (fees.hasNonNull("unitMouldFee")) names.add("模具费");
+    if (fees.hasNonNull("unitCertificationFee")) names.add("认证费");
+    if (fees.hasNonNull("unitDepreciationFee")) names.add("折旧费");
+    String categories = String.join("、", names);
+    if (requestedProductFees(supplements)) return names.isEmpty() ? "单件费用未填" : categories;
+    return "属性" + requiredText(details, "productProperty")
+        + (names.isEmpty() ? "" : "，" + categories) + plateMaterial(supplements);
   }
 
   private String plateMaterial(JsonNode supplements) {
@@ -288,7 +260,10 @@ public class TechnicalDataSubmissionRemark {
     if(nodes.isEmpty()) throw invalid("完整BOM没有实际明细");
     String source=switch(requiredText(content,"entryMode")) {
       case "REFERENCE" -> "参考成品"+requiredText(object(content,"reference"),"productCode");
-      case "UPLOAD" -> "上传"+requiredText(object(content,"upload"),"fileName");
+      case "UPLOAD" -> {
+        String fileName = requiredText(object(content, "upload"), "fileName");
+        yield "上传" + (MONEY_IN_TEXT.matcher(fileName).find() ? "BOM文件" : fileName);
+      }
       default -> throw invalid("未知完整BOM填写方式");
     };
     if(brief) return source+"，"+nodes.size()+"项明细";
@@ -333,7 +308,7 @@ public class TechnicalDataSubmissionRemark {
       fields.add("数量" + number(node, "quantityPerParent") + text(node, "unit") + "/母件");
       addNumber(fields, node, "sourceWeight", "重量", text(node, "sourceWeightUnit"));
       addText(fields, node, "sourceMaterial", "材质");
-      addText(fields, node, "sourceRemark", "备注");
+      addNote(fields, node, "sourceRemark");
       items.add(join(fields));
     }
     return items(items);
@@ -384,7 +359,8 @@ public class TechnicalDataSubmissionRemark {
   }
 
   private String directPackageAmount(JsonNode content) {
-    return "直接填写包装费用" + number(content, "directAmount") + "元/件";
+    decimal(content, "directAmount");
+    return "直接填写包装费用";
   }
 
   private String packageQuantityDescription(JsonNode content) {
@@ -403,14 +379,14 @@ public class TechnicalDataSubmissionRemark {
       addText(fields, row, "auxiliaryName", "");
       addText(fields, row, "subjectCode", "科目");
       if (!text(row, "subjectName").equals(text(row, "auxiliaryName"))) addText(fields, row, "subjectName", "");
-      fields.add(number(row, "amount") + "元/只");
+      decimal(row, "amount");
       JsonNode source = evidence(row);
       addText(fields, source.path("cms"), "materialNo", "参考料号");
       JsonNode uploaded = source.path("upload").path("item");
       addText(fields, uploaded, "partName", "部件");
       addText(fields, uploaded, "processName", "工序");
-      addText(fields, row, "remark", "备注");
-      items.add(join(fields));
+      addNote(fields, row, "remark");
+      items.add(fields.isEmpty() ? "已填写辅料费用" : join(fields));
     }
     return items(items);
   }
@@ -421,7 +397,7 @@ public class TechnicalDataSubmissionRemark {
       if (!items.isEmpty() || content.hasNonNull("reference")) {
         throw invalid("不需要焊料时不能填写焊料明细或参考成品");
       }
-      return "不需要焊料，0元";
+      return "不需要焊料";
     }
     if (items.isEmpty()) throw invalid("焊料没有实际明细");
     if (brief) {
@@ -439,26 +415,29 @@ public class TechnicalDataSubmissionRemark {
     return join(fields);
   }
 
-  private String salary(JsonNode details) {
-    JsonNode rows = rows(details, "salaryItems");
-    List<String> references = new ArrayList<>();
-    for (JsonNode row : rows) references.add(text(evidence(row).path("reference"), "materialNo"));
-    String sharedReference = !references.isEmpty() && !references.getFirst().isEmpty()
-        && references.stream().distinct().count() == 1 ? references.getFirst() : "";
+  private String salary(JsonNode details, boolean brief) {
+    JsonNode salaries = rows(details, "salaryItems");
+    if (salaries.isEmpty()) throw invalid("工资没有实际明细");
     List<String> items = new ArrayList<>();
-    for (int index = 0; index < rows.size(); index++) {
-      JsonNode row = rows.get(index);
-      String name = switch (requiredText(row, "laborType")) {
+    List<String> references = new ArrayList<>();
+    for (JsonNode row : salaries) {
+      decimal(row, "amount");
+      items.add(switch (requiredText(row, "laborType")) {
         case "DIRECT" -> "直接人工";
         case "INDIRECT" -> "辅助人工";
         default -> throw invalid("未知工资类型");
-      };
-      String item = name + number(row, "amount") + "元/只";
-      String reference = references.get(index);
-      if (sharedReference.isEmpty() && !reference.isEmpty()) item += "(参考料号" + reference + ")";
-      items.add(item);
+      });
+      if (!brief) references.add(text(evidence(row).path("reference"), "materialNo"));
     }
-    return (sharedReference.isEmpty() ? "" : "参考料号" + sharedReference + "，") + join(items);
+    if (brief) return join(items);
+    if (!references.getFirst().isEmpty() && references.stream().distinct().count() == 1) {
+      return "参考料号" + references.getFirst() + "，" + join(items);
+    }
+    for (int i = 0; i < references.size(); i++) {
+      String reference = references.get(i);
+      if (!reference.isEmpty()) items.set(i, items.get(i) + "(参考料号" + reference + ")");
+    }
+    return join(items);
   }
 
   private String netLoss(JsonNode content) {
@@ -468,28 +447,33 @@ public class TechnicalDataSubmissionRemark {
     return join(fields);
   }
 
+  private String fixedPriceDescription(JsonNode row) {
+    decimal(row, "unitPrice");
+    return "不含税单价（按" + requiredText(row, "unit") + "）";
+  }
+
   private String prices(JsonNode details, JsonNode content) {
     List<String> items = new ArrayList<>();
     for (JsonNode row : rows(content, "items")) {
       List<String> fields = new ArrayList<>();
       fields.add(priceLabel(row));
       addText(fields, row, "organizationCode", "组织");
-      String unit = currency(row) + "/" + requiredText(row, "unit");
       String mode = requiredText(row, "entryMode");
       if ("FIXED".equals(mode)) {
-        fields.add("不含税单价" + number(row, "unitPrice") + unit);
+        fields.add(fixedPriceDescription(row));
       } else if ("REFERENCE".equals(mode) || "MANUAL".equals(mode)) {
-        fields.add("不含税公式(" + unit + ")=" + requiredText(row, "formula"));
+        // 价格公式可直接写入无币种的金额常数。仅展示纯符号公式，重量仍取独立技术字段。
+        String formula = requiredText(row, "formula");
+        String label = "不含税公式（按" + requiredText(row, "unit") + "）";
+        fields.add(formula.codePoints().anyMatch(Character::isDigit) ? label : label + "=" + formula);
         addText(fields, row, "referenceMaterialNo", "参考料号");
         if (row.hasNonNull("parameters")) {
           JsonNode parameters = object(row, "parameters");
           addNumber(fields, parameters, "blankWeight", "下料重", text(parameters, "weightUnit"));
           addNumber(fields, parameters, "netWeight", "净重", text(parameters, "weightUnit"));
-          addNumber(fields, parameters, "processFee", "加工费", text(parameters, "feeUnit"));
-          addNumber(fields, parameters, "agentFee", "代理费", text(parameters, "feeUnit"));
         }
       } else throw invalid("未知价格填写方式");
-      addText(fields, row, "notes", "备注");
+      addNote(fields, row, "notes");
       items.add(join(fields));
     }
     var shared = sharedPrices(details);
@@ -596,26 +580,23 @@ public class TechnicalDataSubmissionRemark {
     return decimal(row, field).stripTrailingZeros().toPlainString();
   }
 
-  private static JsonNode optionalFees(JsonNode supplements) {
-    var fees = supplements.path("productFees");
-    if (!fees.isNull() && !fees.isMissingNode() && !fees.isObject()) throw invalid("产品费用格式错误");
-    return fees;
-  }
+  // 备注和文件名由人填写，可能再次写出「单价 0.16」或「2.3元」。保留其他技术说明。
+  private static final Pattern MONEY_IN_TEXT = Pattern.compile(
+      "(?i)(?:[￥¥$€]|CNY|RMB|USD|EUR|人民币|单价|价格|金额|费用|成本|加工费|代理费|工资)\\s*[:：=]?\\s*[+-]?\\s*\\p{Nd}"
+          + "|\\p{Nd}\\s*(?:万?元(?!件)|块钱|美元|欧元|CNY|RMB|USD|EUR)");
 
-  private static String optionalFee(JsonNode fees, String field) {
-    JsonNode value = fees.path(field);
-    if (value.isMissingNode() || value.isNull()) return "未填";
-    if (fees.path("encodingVersion").asInt(1) == 2 && value.isTextual()) {
-      var amount = com.sanhua.marketingcost.service.costing.ProductFeeContract.parseAmount(value.textValue());
-      if (amount == null) throw invalid(field + "数值缺失或格式错误");
-      return amount.toPlainString();
+  private static void addNote(List<String> fields, JsonNode row, String key) {
+    String note = text(row, key);
+    if (note.isEmpty()) return;
+    if (!MONEY_IN_TEXT.matcher(note).find()) {
+      fields.add("备注" + note);
+      return;
     }
-    return number(fees, field);
-  }
-
-  private static String currency(JsonNode row) {
-    String value = requiredText(row, "currency");
-    return "CNY".equals(value) ? "元" : value;
+    var parts = new ArrayList<String>();
+    for (String part : note.split("[，；;。]")) {
+      if (!part.isBlank() && !MONEY_IN_TEXT.matcher(part).find()) parts.add(part.strip());
+    }
+    if (!parts.isEmpty()) fields.add("备注" + join(parts));
   }
 
   private static String compact(String value) { return value.replaceAll("[\\p{Cntrl}\\s]+", " ").trim(); }

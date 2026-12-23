@@ -49,7 +49,7 @@ public class ProductCostingContextResolver {
       throw new QuoteIngestException("报价产品行不存在或不属于当前报价单");
     }
     String period = pricingPeriods.requireActiveMonth(request.periodMonth(), form.getBusinessUnitType());
-    requireOaCostingInputs(form);
+    requireOaCostingInputs(form, formMapper);
     if (QuoteModelBomProducts.modelOnly(item) && modelProducts != null) item = modelProducts.resolve(form, item, period);
     String productCode = QuoteProductIdentityUtils.resolveCostingCode(item);
     if (!StringUtils.hasText(productCode)) {
@@ -59,17 +59,18 @@ public class ProductCostingContextResolver {
         StringUtils.hasText(request.initiatedBy()) ? request.initiatedBy().trim() : "system", null);
   }
 
-  public static void requireOaCostingInputs(OaForm form) {
+  public static void requireOaCostingInputs(OaForm form, OaFormMapper forms) {
     if (!"WEAVER_OA".equals(form.getSourceType())) return;
-    // I01 允许保存未填全的原单，但不能让下游把缺值当作“否”或使用默认取率维度。
+    // I01 允许保存未填全的原单。核算只拦截当前流程确实需要的缺项。
+    String process = form.getProcessCode();
     if (form.getApplyDate() == null) throw new QuoteIngestException("OA需求缺少申请日期，请更正原单后重新推送");
-    if (!StringUtils.hasText(form.getSourceBusinessDivision())) {
+    if (!OaCostingDivision.domesticWhenMissing(process)
+        && !StringUtils.hasText(OaCostingDivision.resolve(form, forms))) {
       throw new QuoteIngestException("OA需求缺少产品事业部，请更正原单后重新推送");
     }
     if (!StringUtils.hasText(form.getApplicantDept()) && !StringUtils.hasText(form.getApplicantOffice())) {
       throw new QuoteIngestException("OA需求缺少申请部门或申请处室，不能确定费率");
     }
-    String process = form.getProcessCode();
     String salesMode = form.getOverseasSalesMode();
     // 商用历史单据的空值沿用费率计算的直销口径。SC020 表单本身没有这一独立字段。
     boolean commercialDefault = ("FI-SC-005".equals(process) || "FI-SC-006".equals(process))

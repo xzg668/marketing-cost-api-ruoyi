@@ -198,6 +198,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     if (!com.sanhua.marketingcost.security.BusinessUnitContext.isAdmin() && !Objects.equals(unit, form.getBusinessUnitType()))
       throw new QuoteIngestException("无权选择此报价单的成品");
     workflowAccess.requireCosting(form.getId());
+    workflowAccess.requireItemOpen(form.getId(), itemId);
     pricingPeriods.requireActiveMonth(month, form.getBusinessUnitType());
     monthLocks.requireOpen(form.getBusinessUnitType(), month, itemId);
     var match = modelProducts.inspect(form, item, month);
@@ -398,6 +399,12 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     response.setLatestPriceTypeRecognition(latestPriceTypeRecognition);
     response.setLatestPricePrepare(latestPricePrepare);
     response.setLatestCostRun(latestCostRun);
+    // 旧批次中的回收行仍属于原成本。当前委外件未确定回收依据时，不把旧负数当作本次用量。
+    if (latestPriceTypeRecognition != null && !latestPriceTypeRecognition.getPriceInputIssues().isEmpty()) {
+      var issues = latestPriceTypeRecognition.getPriceInputIssues();
+      rows = rows.stream().filter(row -> !"BYPRODUCT_EXTRA".equals(row.getSettlementRowType())
+          || issues.stream().noneMatch(issue -> issue.parentCode().equals(row.getParentCode()))).toList();
+    }
     response.setBomRows(toBomRows(rows));
     reflectChangedInputs(form, item, periodMonth, workspace, response);
     response.setTabs(tabs(workflowStatus));
@@ -494,6 +501,7 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     response.setTotalCount(summary.getPriceableCount());
     response.setConfirmedCount(summary.getCandidateSourceCount());
     response.setGapCount(summary.getMissingSourceCount());
+    response.setPriceInputIssues(recognition.getPriceInputIssues());
     response.setStatus("AUTO_READY");
     response.setMessage(positive(summary.getMissingSourceCount())
         ? "部分物料暂无候选来源，将在价格准备时按顺序检查" : "候选取价来源已识别");
@@ -896,7 +904,8 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       QuoteCostRunSummaryResponse costRun) {
     String quoteBomStatus = quoteBomStatus(rows, workspace);
     String priceTypeStatus = priceTypeStatus(quoteBomStatus, priceTypeRecognition);
-    String pricePrepareStatus = pricePrepareStatus(priceTypeStatus, workspace, pricePrepare);
+    String pricePrepareStatus = priceTypeRecognition != null && !priceTypeRecognition.getPriceInputIssues().isEmpty()
+        ? TAB_PARTIAL : pricePrepareStatus(priceTypeStatus, workspace, pricePrepare);
     String costRunStatus = costRunStatus(pricePrepareStatus, pricePrepare, costRun);
 
     QuoteCostingWorkflowStatusResponse response = new QuoteCostingWorkflowStatusResponse();

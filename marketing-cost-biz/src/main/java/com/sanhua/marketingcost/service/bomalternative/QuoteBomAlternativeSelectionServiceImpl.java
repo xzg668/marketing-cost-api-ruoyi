@@ -116,6 +116,7 @@ public class QuoteBomAlternativeSelectionServiceImpl
     validateExpectedBuildBatch(command.expectedBuildBatchId(), selected);
 
     if (current != null
+        && QuoteBomAlternativeSelection.isManualSource(current.getSelectionSource())
         && sameText(
             current.getSelectedMaterialCode(), selected.materialCode())) {
       refreshSource(current, selected);

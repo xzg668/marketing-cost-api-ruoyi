@@ -17,7 +17,9 @@ import org.springframework.util.StringUtils;
 /** 预览和核算共用同一分类。批量核算时所有数据只从该行已冻结的资料读取。 */
 public final class ProductPropertyResolver {
   public static final String OEM_STANDARD_REFERENCE = "OEM_DEFAULT:标准品";
-  public static final String OEM_STANDARD_REASON = "未取得标准品或非标品分类，OEM 按标准品核算，系数 1.0";
+  public static final String OEM_STANDARD_REASON = "报价行已选 OEM，按标准品核算，系数 1.0";
+  private static final Decision OEM_STANDARD = new Decision("标准品", BigDecimal.ONE,
+      OEM_STANDARD_REASON + "；属性=标准品", OEM_STANDARD_REFERENCE, null);
 
   private final CostRunCacheLookupService properties;
   private final MaterialMasterRawMapper materials;
@@ -35,16 +37,6 @@ public final class ProductPropertyResolver {
   }
 
   public record Decision(String attribute, BigDecimal coefficient, String remark, String reference, String problem) {
-    /** 对照表可能有记录但属性仅标记为 OEM。已选 OEM 的行同样无需再补标准或非标分类。 */
-    public Decision withOemDefault(QuoteItemOem option) {
-      if (!option.enabled() || classified()) return this;
-      // 查询冲突、规则异常仍需核实，不能用默认值消除。
-      if (problem != null && !ProductPropertyCoefficients.MISSING_MESSAGE.equals(problem)) return this;
-      String source = reference == null ? "" : "；原属性来源=" + reference;
-      return new Decision("标准品", BigDecimal.ONE, OEM_STANDARD_REASON + "；属性=标准品" + source,
-          OEM_STANDARD_REFERENCE, null);
-    }
-
     public boolean classified() {
       return problem == null && (ProductPropertyCoefficients.isStandardClassification(attribute)
           || "型号匹配（系数一致）".equals(attribute));
@@ -62,7 +54,8 @@ public final class ProductPropertyResolver {
     }
   }
 
-  public Decision resolve(String productCode, String productModel, String org, Long itemId) {
+  public Decision resolve(String productCode, String productModel, String org, Long itemId, QuoteItemOem option) {
+    if (option.enabled()) return OEM_STANDARD;
     if (ProductPropertyCoefficients.isPlateOrganization(org)) return plate("产品属性来源=板换组织");
     String model = StringUtils.hasText(productModel) ? productModel.trim() : null;
     String code = !StringUtils.hasText(productCode) || ProductPropertyCoefficients.isModelOnly(productCode, model)

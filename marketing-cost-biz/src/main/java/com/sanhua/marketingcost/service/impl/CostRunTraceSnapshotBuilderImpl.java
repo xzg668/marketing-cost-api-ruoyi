@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -472,7 +473,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
   }
 
   private String costSourceType(CostRunCostItem cost) {
-    if (cost != null && QuoteItemOem.isSavedExclusion(cost.getCostCode(), cost.getSourceTable())) {
+    if (cost != null && QuoteItemOem.SOURCE_TABLE.equals(cost.getSourceTable())) {
       return "QUOTE_ITEM_OEM";
     }
     if (cost != null
@@ -1603,8 +1604,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "sourceTable", cost.getSourceTable(),
         "sourceId", cost.getSourceId(),
         "sourceType", costSourceType(cost),
-        "sourceDescription", QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())
-            ? "本次报价行 OEM 工装大修费选择" : costSourceDescription(costCode),
+        "sourceDescription", costSourceDescription(cost),
         "category", cost.getCategory(),
         "remark", cost.getRemark());
   }
@@ -1617,6 +1617,9 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     if (cost != null && QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())) {
       formula = "0";
       display = QuoteItemOem.EXCLUSION_NOTE;
+    } else if (technical && FurnaceCostSheet.COST_CODE.equals(costCode)) {
+      formula = "sum(approvedFurnace.lines.after)";
+      display = "炉焊退火费用 = 有效技术辅料中各行上浮后金额之和";
     } else if (technical && isProductFee(costCode)) {
       formula = "effectiveProfile.unitFee";
       display = "单件费用 = 本次有效产品资料单件金额（不乘除数量或属性系数）";
@@ -1690,7 +1693,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "amount", costTraceAmount(cost),
         "sourceTable", cost.getSourceTable(),
         "sourceId", cost.getSourceId(),
-        "sourceDescription", costSourceDescription(trimToNull(cost.getCostCode())),
+        "sourceDescription", costSourceDescription(cost),
         "remark", cost.getRemark());
   }
 
@@ -1705,8 +1708,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "amount", costTraceAmount(cost),
         "sourceTable", cost.getSourceTable(),
         "sourceId", cost.getSourceId(),
-        "sourceDescription", QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())
-            ? "本次报价行 OEM 工装大修费选择" : costSourceDescription(costCode),
+        "sourceDescription", costSourceDescription(cost),
         "remark", cost.getRemark()));
   }
 
@@ -1814,7 +1816,12 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         ? item.getAmount().toPlainString() : item.getAmount();
   }
 
-  private String costSourceDescription(String costCode) {
+  private String costSourceDescription(CostRunCostItem cost) {
+    String costCode = trimToNull(cost.getCostCode());
+    if (QuoteItemOem.SOURCE_TABLE.equals(cost.getSourceTable())) {
+      return COST_ADJUSTED_MANUFACTURE_COST.equals(costCode) ? cost.getRemark() : "本次报价行 OEM 工装大修费选择";
+    }
+    if (FurnaceCostSheet.COST_CODE.equals(costCode)) return "技术辅料中的炉焊退火明细";
     if (isProductFee(costCode)) return "本次有效 PROFILE 单件费用";
     if (COST_DIRECT_LABOR.equals(costCode)) {
       return "CMS直接人工工资有效来源";

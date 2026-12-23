@@ -43,6 +43,8 @@ public class QuoteCostingGapExportService {
   private static final Pattern SUMMARY = Pattern.compile(
       "(缺少供货比率|供货比率不足|缺少原料价格|缺少废料价格|缺少可用价格|原料价格待核对|废料价格待核对|价格待核对|计价资料待完善|取价异常|价格待就绪)：([^；]+)");
   private static final Pattern ERROR_MATERIAL = Pattern.compile("(?:物料|料号|父件)[=:：]([^，；,\\s]+)");
+  // 单品核算可能只有工作区摘要。原委外异常和新缺项均把实际料号写在品名前。
+  private static final Pattern RECOVERY_MATERIAL = Pattern.compile("料号\\s*([^，；,\\s（]+)（");
   private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(QuoteCostingGapExportService.class);
   public static final List<String> RATIO_HEADERS = SupplierSupplyRatioWorkbook.HEADERS;
   private final QuoteRequestQueryService quotes;
@@ -226,6 +228,15 @@ public class QuoteCostingGapExportService {
   }
 
   static void addSummary(Map<String, Gap> result, QuoteRequestItemResponse item, Category requested, String message) {
+    if (requested == Category.OTHER && (message.contains("委外件") || message.contains("材料废料代码对应关系"))) {
+      var materials = RECOVERY_MATERIAL.matcher(message);
+      boolean found = false;
+      while (materials.find()) {
+        add(result, materials.group(1), item, message);
+        found = true;
+      }
+      if (found) return;
+    }
     var matcher = SUMMARY.matcher(message); boolean recognized = false;
     while (matcher.find()) {
       recognized = true;

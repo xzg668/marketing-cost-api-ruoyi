@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.integration.oa.OaPeer;
 import com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowResult;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -16,7 +17,7 @@ public class QuoteFinalSubmissionRepository {
   public record Submission(long id, long formId, String oaNo, String month, int round,
       OaPeer peer, String documentId, String businessUnit, String status, Long messageId,
       String fingerprint, String snapshotJson, long operatorId, String operatorExternalId,
-      long returnSequence, String returnReason, String error) {}
+      long returnSequence, String returnReason, String error, Long sourceVersion) {}
   private final JdbcTemplate jdbc;
 
   public QuoteFinalSubmissionRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
@@ -26,6 +27,70 @@ public class QuoteFinalSubmissionRepository {
   }
   public Submission latest(long formId) {
     return one("SELECT * FROM lp_quote_final_submission WHERE oa_form_id=? ORDER BY id DESC LIMIT 1", formId);
+  }
+  /** 再次提交被明确拒绝时保留失败记录，原成功轮次仍可接收审批、退回通知。 */
+  public Submission current(long formId) {
+    var latest = latest(formId);
+    if (latest == null || !Set.of("NOT_SENT", "REJECTED").contains(latest.status())) return latest;
+    if (Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS(SELECT 1 FROM lp_oa_integration_message
+          WHERE id=? AND raw_payload->'$.payload.resubmitOf' IS NOT NULL)
+        """, Boolean.class, latest.messageId()))) {
+      return one(com.sanhua.marketingcost.service.QuoteSubmittedProducts.LATEST_EFFECTIVE, formId);
+    }
+    return latest;
+  }
+
+  /** 快照是累计的，只有实际发出的 OA 明细行才能证明这款产品由本人提交。 */
+  public Set<Integer> submittedRows(Submission accepted, long userId, String employeeNo) {
+    return Set.copyOf(jdbc.queryForList("""
+        SELECT DISTINCT p.row_index FROM lp_quote_final_submission s
+        JOIN lp_oa_integration_message m ON m.id=s.outbound_message_id
+        JOIN JSON_TABLE(m.raw_payload, '$.payload.request.formData.dataDetails[*]'
+          COLUMNS (row_index INT PATH '$.dataIndex')) p
+        WHERE s.oa_form_id=? AND s.id<=? AND s.status IN ('PARTIAL','SUBMITTED')
+          AND s.operator_user_id=? AND s.operator_external_id=? AND s.accounting_month=?
+          AND s.source_form_version=? AND s.external_document_id=? AND p.row_index IS NOT NULL
+          AND s.id>COALESCE((SELECT MAX(id) FROM lp_quote_final_submission
+            WHERE oa_form_id=s.oa_form_id AND status='RETURNED' AND id<=?),0)
+        """, Integer.class, accepted.formId(), accepted.id(), userId, employeeNo, accepted.month(),
+        accepted.sourceVersion(), accepted.documentId(), accepted.id()));
+  }
+
+  /** 后续人员发送失败不撤销前一位已经成功的办理。退回或新一轮则终止原进度。 */
+  public Submission partial(Submission latest) {
+    if (latest == null) return null;
+    if (Set.of("NOT_SENT", "REJECTED").contains(latest.status())) {
+      latest = one(com.sanhua.marketingcost.service.QuoteSubmittedProducts.LATEST_EFFECTIVE, latest.formId());
+    }
+    return latest != null && "PARTIAL".equals(latest.status()) ? latest : null;
+  }
+  /** 按本轮实际提交账号判重。人员配置调整、他人后交或明确拒绝都不改变之前的成功。 */
+  public boolean alreadySubmitted(Submission partial, long userId) {
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS(SELECT 1 FROM lp_quote_final_submission s
+          WHERE s.oa_form_id=? AND s.id<=? AND s.operator_user_id=? AND s.status='PARTIAL'
+            AND s.id>COALESCE((SELECT MAX(id) FROM lp_quote_final_submission
+              WHERE oa_form_id=s.oa_form_id AND status='RETURNED' AND id<=?),0))
+        """, Boolean.class, partial.formId(), partial.id(), userId, partial.id()));
+  }
+  /** 家用没有下一批人员字段。以发送时冻结的剩余数量处理同步回执和先到的节点通知。 */
+  public boolean hasRemainingProducts(Submission submission) {
+    if ("PARTIAL".equals(submission.status())) return true;
+    Integer remaining = jdbc.queryForObject("""
+        SELECT raw_payload->>'$.payload.remainingProducts' FROM lp_oa_integration_message WHERE id=?
+        """, Integer.class, submission.messageId());
+    return remaining != null ? remaining > 0 : !recipients(submission).isEmpty();
+  }
+  /** 以后端实际写给 OA 的核算员工号为准，不采信前端自报人员。 */
+  public List<String> recipients(Submission sent) {
+    return jdbc.queryForList("""
+        SELECT p.employee FROM lp_oa_integration_message m
+        JOIN JSON_TABLE(m.raw_payload, '$.payload.request.formData.dataDetails[*]' COLUMNS (
+          field_key VARCHAR(64) PATH '$.dataKey', NESTED PATH '$.dataOptions[*]' COLUMNS (
+            employee VARCHAR(64) PATH '$.optionId'))) p
+        WHERE m.id=? AND p.field_key='cbhsy' AND p.employee IS NOT NULL
+        """, String.class, sent.messageId());
   }
   public Submission lock(long id) {
     return one("SELECT * FROM lp_quote_final_submission WHERE id=? FOR UPDATE", id);
@@ -38,6 +103,16 @@ public class QuoteFinalSubmissionRepository {
         SELECT s.* FROM lp_quote_final_submission s JOIN lp_oa_integration_message m ON m.id=s.outbound_message_id
         WHERE m.direction='OUTBOUND' AND m.interface_type='QUOTE_COST_SUBMIT' AND m.request_id=?
         """, requestId);
+  }
+  /** 商用单头只保存核算事业部，转交取当前原文的完整多选名单。 */
+  public List<String> selectedDivisions(long formId) {
+    return jdbc.queryForList("""
+        SELECT p.division_name FROM lp_oa_quote_document d
+        JOIN lp_oa_integration_message m ON m.id=d.latest_message_id
+        JOIN JSON_TABLE(m.raw_payload, '$.mainData.sybdx[*]' COLUMNS (
+          division_name VARCHAR(1000) PATH '$')) p
+        WHERE d.oa_form_id=? AND m.direction='INBOUND' AND m.interface_type='QUOTE_REQUEST'
+        """, String.class, formId);
   }
   public Map<Long, String> sourceRows(long formId) {
     return jdbc.queryForList("SELECT oa_form_item_id,field_value FROM lp_oa_form_item_extra_field WHERE oa_form_id=? AND field_code='OA_ROW_ID'", formId)
@@ -66,13 +141,13 @@ public class QuoteFinalSubmissionRepository {
   public void received(Submission submission, OaWorkflowResult result, String resultJson) {
     // I08 可能先到达，迟到的同步回执仅补日志，不能覆盖 RETURNED / COMPLETED。
     String next = switch (result.status()) {
-      case SUCCESS -> "SUBMITTED";
+      case SUCCESS -> hasRemainingProducts(submission) ? "PARTIAL" : "SUBMITTED";
       case REJECTED -> "REJECTED";
       case NOT_SENT -> "NOT_SENT";
       case UNKNOWN -> "UNKNOWN";
     };
     jdbc.update("""
-        UPDATE lp_quote_final_submission SET status=?,error_message=?,submitted_at=IF(?='SUBMITTED',NOW(3),submitted_at)
+        UPDATE lp_quote_final_submission SET status=?,error_message=?,submitted_at=IF(? IN ('SUBMITTED','PARTIAL'),NOW(3),submitted_at)
         WHERE id=? AND status IN ('PENDING','UNKNOWN')
         """, next, result.status() == OaWorkflowResult.Status.SUCCESS ? null : result.message(), next, submission.id());
     jdbc.update("""
@@ -86,7 +161,7 @@ public class QuoteFinalSubmissionRepository {
         resultJson, result.errorCode(), result.message(), submission.messageId());
   }
   public void state(long id, String status, String error) {
-    jdbc.update("UPDATE lp_quote_final_submission SET status=?,error_message=?,submitted_at=IF(?='SUBMITTED',NOW(3),submitted_at) WHERE id=?", status, error, status, id);
+    jdbc.update("UPDATE lp_quote_final_submission SET status=?,error_message=?,submitted_at=IF(? IN ('SUBMITTED','PARTIAL'),NOW(3),submitted_at) WHERE id=?", status, error, status, id);
   }
   public void returned(long id, long sequence, String reason) {
     jdbc.update("UPDATE lp_quote_final_submission SET status='RETURNED',error_message=NULL,return_sequence=?,return_reason=?,returned_at=NOW(3) WHERE id=?", sequence, reason, id);
@@ -101,6 +176,6 @@ public class QuoteFinalSubmissionRepository {
         r.getInt("submission_round"), new OaPeer(r.getString("source_system"), r.getString("environment"), Set.of(unit)),
         r.getString("external_document_id"), unit, r.getString("status"), r.getObject("outbound_message_id", Long.class),
         r.getString("content_fingerprint"), r.getString("cost_snapshot_json"), r.getLong("operator_user_id"), r.getString("operator_external_id"),
-        r.getLong("return_sequence"), r.getString("return_reason"), r.getString("error_message"));
+        r.getLong("return_sequence"), r.getString("return_reason"), r.getString("error_message"), r.getObject("source_form_version", Long.class));
   }
 }

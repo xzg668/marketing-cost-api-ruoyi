@@ -76,6 +76,7 @@ public class QuoteItemOemController {
       throw new IllegalArgumentException("报价产品行不属于当前业务单元");
     }
     workflow.requireCosting(item.formId());
+    workflow.requireItemOpen(item.formId(), itemId);
     var current = store.forItem(itemId);
     var savedDefault = defaults.lock(product);
     // 老窗口只改辅料时保留本行工装选择。未选行第一次开启时才参考产品默认值。

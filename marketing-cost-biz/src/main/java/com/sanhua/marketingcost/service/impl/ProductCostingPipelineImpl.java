@@ -21,10 +21,12 @@ import com.sanhua.marketingcost.service.QuoteCostRunWorkbenchService;
 import com.sanhua.marketingcost.service.QuoteCostingWorkbenchService;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
 import com.sanhua.marketingcost.service.costing.ProductCostingContext;
+import com.sanhua.marketingcost.service.costing.QuoteMaterialChoices;
 import com.sanhua.marketingcost.service.costing.ProductCostingContextResolver;
 import com.sanhua.marketingcost.service.costing.ProductCostingExecutionGuard;
 import com.sanhua.marketingcost.service.costing.ProductCostingFailurePolicy;
 import com.sanhua.marketingcost.service.costing.ProductCostingSuccessLookup;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotePriceRenewal;
 import com.sanhua.marketingcost.service.electronicdrawing.DrawingHierarchy;
 import com.sanhua.marketingcost.service.electronicdrawing.DrawingVerificationService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAvailability;
@@ -38,6 +40,8 @@ import org.springframework.util.StringUtils;
 public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   private com.sanhua.marketingcost.service.QuoteMonthCloseLocks monthCloseLocks;
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuoteUsage monthlyUsage;
 
   private static final org.slf4j.Logger log =
       org.slf4j.LoggerFactory.getLogger(ProductCostingPipelineImpl.class);
@@ -64,6 +68,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   private final MaterialMasterSyncService materialMasterSyncService;
   private final ProductCostingContextResolver contextResolver;
   private final ProductCostingSuccessLookup successLookup;
+  private final QuoteMaterialChoices materialChoices;
   private final DrawingVerificationService drawings;
   private final ProductCostingFailurePolicy failurePolicy;
   private final ProductCostingExecutionGuard executionGuard;
@@ -83,7 +88,9 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       ProductCostingFailurePolicy failurePolicy,
       TechnicalDataQuoteSourceReader technicalSources,
       com.sanhua.marketingcost.service.EffectiveTechnicalDataQueryService effectiveTechnicalData,
-      ProductCostingExecutionGuard executionGuard) {
+      ProductCostingExecutionGuard executionGuard,
+      QuoteMaterialChoices materialChoices) {
+    this.materialChoices = materialChoices;
     this.costingWorkbenchService = costingWorkbenchService;
     this.pricePrepareService = pricePrepareService;
     this.costRunService = costRunService;
@@ -107,7 +114,15 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         context,
         () -> {
           ProductCostingContext current = contextResolver.resolve(request);
+          if (request.replacedCostVersionId() != null && !monthlyUsage.pending(current.form().getBusinessUnitType(),
+              current.periodMonth(), current.itemId(), request.replacedCostVersionId())) {
+            var skipped = base(current);
+            skipped.setPipelineStatus("SKIPPED_CURRENT");
+            skipped.setMessage("已提交 OA 或成本版本已更新，跳过月价自动重算");
+            return skipped;
+          }
           oaWorkflowAccess.requireCosting(current.form().getId());
+          oaWorkflowAccess.requireItemOpen(current.form().getId(), current.itemId());
           requireOpenMonth(current);
           return withSourceCheck(current, executeResolved(current, request));
         });
@@ -122,6 +137,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
 
   private ProductCostingResult prepareResolved(ProductCostingContext context, ProductCostingRequest request) {
     oaWorkflowAccess.requireCosting(context.form().getId());
+    oaWorkflowAccess.requireItemOpen(context.form().getId(), context.itemId());
     requireOpenMonth(context);
     try {
       var rejected = drawingBlock(context);
@@ -131,6 +147,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       ProductCostingContext current = contextResolver.resolveRevision(context);
       var reusable = successLookup.find(current);
       if (reusable.isPresent()) {
+        var pending = choiceBlock(current);
+        if (pending != null) return pending;
         var check = technicalSources.afterCosting(current);
         var blocked = technicalBlock(current, check);
         if (blocked != null) return blocked;
@@ -164,7 +182,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
 
   private ProductCostingResult withSourceCheck(
       ProductCostingContext context, ProductCostingResult result) {
-    if (result.getTechnicalDataCheck() != null || DrawingHierarchy.ERROR.equals(result.getErrorCode())) return result;
+    if (result.getTechnicalDataCheck() != null || DrawingHierarchy.ERROR.equals(result.getErrorCode())
+        || QuoteMaterialChoices.REQUIRED.equals(result.getErrorCode())) return result;
     try {
       result.setTechnicalDataCheck(technicalSources.afterCosting(context));
     } catch (RuntimeException exception) {
@@ -189,6 +208,11 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         if (!request.preparedSourceRevision().equals(context.sourceRevision())) {
           throw new org.springframework.dao.ConcurrencyFailureException("本次检查后产品核算资料已变化，请重新核算");
         }
+        // 只在手动单品重算通过本轮检查后核价。队列、整单和历史查看都不触发二次换价。
+        if (successLookup.hasCurrentVersion(context)) {
+          var updated = recalculateChangedPrices(context, request);
+          if (updated != null) return updated;
+        }
       }
       // 新产品没有成功版本可复用，直接进入正式检查；价格和成本发布边界仍完整校验。
       if (request.force() || !successLookup.hasCurrentVersion(context)) return executeStages(context, false, request);
@@ -203,6 +227,33 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       return failure(context, "INPUT_CHECK", "checkInputsAndReuse", exception, false);
     }
     return executeStages(context, false, request);
+  }
+
+  private ProductCostingResult recalculateChangedPrices(ProductCostingContext context, ProductCostingRequest request) {
+    java.util.Optional<MonthlyQuotePriceRenewal.Result> change;
+    try {
+      change = pricePrepareService.renewMonthlyPrices(context.oaNo(), context.itemId(), context.periodMonth());
+    } catch (RuntimeException failure) {
+      // 换价事务已回滚。保留原成功成本供查阅，但不能把它当作本轮换价成功。
+      log.error("重新核算核对月价失败 oaNo={}, itemId={}, month={}",
+          context.oaNo(), context.itemId(), context.periodMonth(), failure);
+      var result = base(context);
+      result.setPipelineStatus("FAILED");
+      result.setCurrentStep(STEP_PRICE);
+      result.setErrorCode("MONTHLY_PRICE_REVIEW_FAILED");
+      result.setMessage("本次月价核对未完成，请刷新后重新核算");
+      result.setRetryable(true);
+      return result;
+    }
+    if (change.isEmpty()) return null;
+    // 换价已使本轮预检的旧备价失效，按新输入重新准备 BOM 和价格，再做发布前校验。
+    var fresh = new ProductCostingRequest(context.oaNo(), context.itemId(), context.periodMonth(),
+        context.initiatedBy(), request.force(), request.includeSavedCostRun());
+    var result = executeStages(contextResolver.resolveRevision(context), false, fresh);
+    int queued = change.get().queuedProducts();
+    result.setMonthlyPriceNotice("已更新 " + change.get().changedPrices() + " 条月价"
+        + (queued == 0 ? "" : "，另有 " + queued + " 个未提交 OA 的产品已排队重算"));
+    return result;
   }
 
   private ProductCostingResult executeStages(ProductCostingContext scope, boolean preparationOnly, ProductCostingRequest request) {
@@ -241,8 +292,11 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       if (bomBlocked != null) {
         return bomBlocked;
       }
-      // BOM 行生成后再同步本轮实际涉及的料号，避免前置同步读取上一轮成本行。
       if (!direct) {
+        trace.begin("checkMaterialChoices");
+        var pending = choiceBlock(scope);
+        if (pending != null) return pending;
+        // BOM 行生成后再同步本轮实际涉及的料号，避免前置同步读取上一轮成本行。
         trace.begin("syncProduct");
         materialMasterSyncService.syncProduct(scope.oaNo(), scope.itemId(), scope.periodMonth());
       }
@@ -510,12 +564,22 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     return result;
   }
 
+  private ProductCostingResult choiceBlock(ProductCostingContext scope) {
+    var pending = materialChoices.pending(scope);
+    if (pending.count() == 0) return null;
+    // 待选项由物料清单统计，写入资料缺口会在保存后留下错误的“待补资料”。
+    return blocked(scope, "WAIT_MATERIAL_CHOICE", STEP_BOM, QuoteMaterialChoices.REQUIRED,
+        pending.message(), 0);
+  }
+
   private ProductCostingResult reusableSuccess(ProductCostingContext scope) {
     oaWorkflowAccess.requireCostPublication(scope.form().getId(), scope.itemId());
     return successLookup
         .find(scope)
         .map(
             reused -> {
+              var pending = choiceBlock(scope);
+              if (pending != null) return pending;
               var check = technicalSources.afterCosting(scope);
               var blocked = technicalBlock(scope, check);
               if (blocked != null) return blocked;

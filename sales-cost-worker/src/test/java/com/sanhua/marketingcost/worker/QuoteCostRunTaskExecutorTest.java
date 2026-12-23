@@ -63,6 +63,20 @@ class QuoteCostRunTaskExecutorTest {
   }
 
   @Test
+  void monthlyChangeRestoresTheInitiatorAndProtectsTheExpectedVersionWithoutAnotherReview() {
+    var input = task();
+    input.setRequestSnapshotJson("{\"submittedBy\":\"quoter\",\"replacedCostVersionId\":\"81\"}");
+    var executor = new QuoteCostRunTaskExecutor(pipeline(request -> {
+      assertThat(request.initiatedBy()).isEqualTo("quoter");
+      assertThat(request.replacedCostVersionId()).isEqualTo(81L);
+      assertThat(request.preparedSourceRevision()).isNull();
+      return result("SKIPPED_CURRENT", "排队时已重新核算");
+    }), new ObjectMapper(), users);
+    var output = executor.execute(input, "worker-1");
+    assertThat(output.resultSummaryJson()).contains("SKIPPED_CURRENT");
+  }
+
+  @Test
   @DisplayName("T10：QUOTE worker 与单品入口调用同一个产品级流水线")
   void quoteWorkerUsesUnifiedProductPipeline() {
     AtomicReference<ProductCostingRequest> captured = new AtomicReference<>();

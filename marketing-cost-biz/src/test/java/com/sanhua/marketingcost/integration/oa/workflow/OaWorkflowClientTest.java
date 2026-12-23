@@ -254,13 +254,15 @@ class OaWorkflowClientTest {
     properties.getFinalCostSubFormIds().put("FI-SR-005_NEW", "1328371833677696778");
     properties.getFinalCostSubFormIds().put("FI-SR-005_MASS", "1328371833677696777");
     var adapter = new OaFinalCostSubmissionClient(json, client, properties);
-    var body = adapter.preview("00123", "0001", "FI-SR-005", List.of(
+    var body = adapter.forSubmission("00123", "0001", "FI-SR-005", List.of(
         new OaFinalCostSubmissionClient.Row(7, "292.15974237", "1.2345", businessType),
-        new OaFinalCostSubmissionClient.Row(3, "151.57419573", null, businessType)));
+        new OaFinalCostSubmissionClient.Row(3, "151.57419573", null, businessType)),
+        List.of(), Map.of(7, 6, 3, 1), new OaFinalCostSubmissionClient.ReviewRemark("两款产品均已复核"));
     assertThat(adapter.submit(body).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
     var sent = json.readTree(requestBody);
     var details = sent.at("/formData/dataDetails");
-    assertThat(details).hasSize(4);
+    assertThat(sent.path("remark").asText()).isEqualTo("两款产品均已复核");
+    assertThat(details).hasSize(6);
     for (var detail : details) {
       assertThat(detail.path("subFormId").isIntegralNumber()).isTrue();
       assertThat(detail.path("subFormId").asText()).isEqualTo(tableId);
@@ -269,8 +271,14 @@ class OaWorkflowClientTest {
     assertThat(details.get(1).path("dataKey").asText()).isEqualTo(withShipping);
     assertThat(details.get(0).path("content").asText()).isEqualTo("292.15974237");
     assertThat(details.get(1).path("content").asText()).isEqualTo("293.39424237");
-    assertThat(details.get(2).path("content").asText()).isEqualTo("151.57419573");
     assertThat(details.get(3).path("content").asText()).isEqualTo("151.57419573");
+    assertThat(details.get(4).path("content").asText()).isEqualTo("151.57419573");
+    for (int index : List.of(2, 5)) {
+      var validity = details.get(index);
+      assertThat(validity.get("dataKey").asText()).isEqualTo("批量品".equals(businessType) ? "cbyxq" : "xpjgyxq");
+      assertThat(validity.get("content").textValue()).isEqualTo(index == 2 ? "2" : "0");
+      assertThat(validity.get("matchByName").booleanValue()).isFalse();
+    }
     assertThat(sent).isEqualTo(body.deepCopy().put("formSaveFailInterdictFlow", true));
     assertThat(path).isEqualTo(OaWorkflowClient.SUBMIT_PATH);
     assertThat(calls.get()).isEqualTo(1);

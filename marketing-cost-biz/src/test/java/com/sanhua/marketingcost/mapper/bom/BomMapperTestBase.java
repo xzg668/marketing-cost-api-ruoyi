@@ -326,6 +326,7 @@ public abstract class BomMapperTestBase {
       runScriptViaMysqlCli("/db/V427__special_model_product_property.sql", "V427");
       runScriptViaMysqlCli("/db/V428__retire_oem_product_config_menu.sql", "V428");
       runScriptViaMysqlCli("/db/V431__oem_tooling_overhaul.sql", "V431");
+      runScriptViaMysqlCli("/db/V435__quote_division_quoter.sql", "V435");
       runScriptViaMysqlCli("/db/V392__quote_month_close.sql", "V392");
       runScriptViaMysqlCli("/db/V393__quote_month_close_revocation.sql", "V393");
       runScriptViaMysqlCli("/db/V406__monthly_first_quote.sql", "V406");

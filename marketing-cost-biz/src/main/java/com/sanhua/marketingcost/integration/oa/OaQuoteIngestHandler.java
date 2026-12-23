@@ -102,7 +102,8 @@ public class OaQuoteIngestHandler {
       throw OaIntegrationException.conflict("QUOTE_IDENTITY_CONFLICT", "原OA流程的单号或表单模板与已接收需求不一致");
     }
 
-    boolean headerChanged = !previous.path("mainData").equals(current.path("mainData"));
+    boolean headerChanged = !OaQuotationRequestMapper.normalizedMainData(previous)
+        .equals(OaQuotationRequestMapper.normalizedMainData(current));
     if (headerChanged || !previous.path("detailData").equals(current.path("detailData"))) {
       var priorRows = new HashMap<String, JsonNode>();
       previous.path("detailData").forEach(row -> priorRows.put(row.path("rowId").asText(), fields(row)));

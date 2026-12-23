@@ -50,9 +50,9 @@ public class OaWorkflowNotificationHandler {
   public Scope scope(OaWorkflowNotification event, OaWorkflowNotificationRepository.Document document) {
     if ("COSTING".equals(event.eventType())) return costingScope(document);
     if (!event.technical()) {
-      var ids = jdbc.queryForList("SELECT id FROM lp_quote_final_submission WHERE oa_form_id=? ORDER BY id DESC LIMIT 1", Long.class, document.id());
-      if (ids.isEmpty()) throw conflict("RESULT_NOT_FOUND", "本单尚无成本提交记录，不能确认整单完成");
-      return new Scope(List.of(), List.of(), ids.getFirst(), false);
+      var result = results.current(document.id());
+      if (result == null) throw conflict("RESULT_NOT_FOUND", "本单尚无成本提交记录，不能确认整单完成");
+      return new Scope(List.of(), List.of(), result.id(), false);
     }
     // 本次新增行还没有提交版本。同一人原有的已提交产品不能按人员级通知整批退回。
     if (additionBatch(event, document) != null) return initialScope(event, document);
@@ -83,7 +83,9 @@ public class OaWorkflowNotificationHandler {
   }
 
   private Scope costingScope(OaWorkflowNotificationRepository.Document document) {
-    var result = results.latest(document.id());
+    var result = results.current(document.id());
+    var partial = results.partial(result);
+    if (partial != null) result = partial;
     // 同一原流程可以多次补录、重提；去重绑定当前分派及提交版本，不把下一轮同意当成旧通知。
     var rows = jdbc.queryForList("""
         SELECT r.id,r.latest_submission_id FROM lp_quote_tech_oa_recipient r
@@ -307,6 +309,9 @@ public class OaWorkflowNotificationHandler {
     // COSTING 是节点，不是审批动作；未提交过成本（含明确发送失败）也可以进入待核算。
     // 此处不审批技术资料，资料是否齐全仍由既有核算检查判断。
     if (previous == null || Set.of("NOT_SENT", "REJECTED").contains(previous.status())) return "COSTING";
+    // 整单尚未报批，下一位仍是核算节点。reason 是可选备注，不能用来判定退回或推断未知回执成功。
+    if ("PARTIAL".equals(previous.status()) || (Set.of("PENDING", "UNKNOWN").contains(previous.status())
+        && results.hasRemainingProducts(previous))) return null;
     if ("RETURNED".equals(previous.status())) {
       // 已退回后又经历技术补录，只恢复核算节点，保留原成本退回原因、序号和冻结快照。
       return "RECOSTING".equals(flow.state()) ? null : "RECOSTING";
@@ -424,6 +429,9 @@ public class OaWorkflowNotificationHandler {
     requireVersion(result.id(), document.sourceVersion(), "lp_quote_final_submission");
     if (result.messageId() == null || !codec.read(result.snapshotJson()).isArray()
         || codec.read(result.snapshotJson()).isEmpty()) throw conflict("RESULT_NOT_SUBMITTED", "本单尚无已冻结并发送的成本提交");
+    if ("COMPLETED".equals(event.eventType()) && results.hasRemainingProducts(result)) {
+      throw conflict("RESULT_NOT_SUBMITTED", "仍有产品未提交成本，不能确认整单完成");
+    }
     if (!Set.of("PENDING", "UNKNOWN", "SUBMITTED").contains(result.status())) {
       throw conflict("RESULT_STATE_CONFLICT", "本轮成本提交已经退回或结束，须重新提交后再审批");
     }

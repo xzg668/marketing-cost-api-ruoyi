@@ -52,11 +52,22 @@ class MonthlyMaterialPriceControllerTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"?month=2026-10", "/12", "/12/references"})
+  @ValueSource(strings = {"?month=2026-10", "/12", "/12/references", "/12/quotations"})
   void noPermissionCannotRead(String path) throws Exception {
     login("unrelated");
     mvc.perform(get(BASE + path)).andExpect(status().isForbidden());
     verifyNoInteractions(service);
+  }
+
+  @Test
+  void noFilterUsesTheEffectiveQuotationMonthAndExplicitHistoryKeepsItsMonth() throws Exception {
+    login("price:monthly-material:list");
+    when(service.list(eq("COMMERCIAL"), any())).thenReturn(new Page<>(List.of(), 0, 1, 20));
+    mvc.perform(get(BASE)).andExpect(status().isOk()).andExpect(jsonPath("$.data.activeMonth").value("2031-01"));
+    verify(service).list(eq("COMMERCIAL"), argThat(q -> "2031-01".equals(q.month())));
+    mvc.perform(get(BASE).param("month", "2030-12")).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.activeMonth").value("2031-01"));
+    verify(service).list(eq("COMMERCIAL"), argThat(q -> "2030-12".equals(q.month())));
   }
 
   @Test
@@ -114,7 +125,18 @@ class MonthlyMaterialPriceControllerTest {
   void reverseReferencesRequireBothPermissions(String permission) throws Exception {
     login(permission);
     mvc.perform(get(BASE + "/12/references")).andExpect(status().isForbidden());
+    mvc.perform(get(BASE + "/12/quotations")).andExpect(status().isForbidden());
+    verifyNoInteractions(context.getBean(MonthlyQuoteUsage.class));
     verifyNoInteractions(service);
+  }
+
+  @Test
+  void quotationDetailsUseTheAuthenticatedUnitAndDoNotDisablePrices() throws Exception {
+    login("price:monthly-material:references", "ingest:quote:list");
+    mvc.perform(get(BASE + "/12/quotations").param("businessUnitType", "HOUSEHOLD"))
+        .andExpect(status().isOk());
+    verify(context.getBean(MonthlyQuoteUsage.class)).quotations("COMMERCIAL", 12);
+    verifyNoInteractions(context.getBean(VoidedSourceMonthlyPrices.class));
   }
 
   @Test
@@ -175,9 +197,14 @@ class MonthlyMaterialPriceControllerTest {
     }
 
     @Bean
+    MonthlyQuoteUsage usage() {
+      return mock(MonthlyQuoteUsage.class);
+    }
+
+    @Bean
     MonthlyMaterialPriceController controller(MonthlyPriceQueryService service,
-        VoidedSourceMonthlyPrices voidedPrices) {
-      return new MonthlyMaterialPriceController(service, voidedPrices);
+        VoidedSourceMonthlyPrices voidedPrices, MonthlyQuoteUsage usage) {
+      return new MonthlyMaterialPriceController(service, voidedPrices, usage, unit -> "2031-01");
     }
   }
 }

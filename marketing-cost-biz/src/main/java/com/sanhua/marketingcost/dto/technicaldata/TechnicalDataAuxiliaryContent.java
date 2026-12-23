@@ -1,5 +1,8 @@
 package com.sanhua.marketingcost.dto.technicaldata;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+
 /** 原始依据随明细冻结，本次金额单独保存，不能覆盖参考值。 */
 public final class TechnicalDataAuxiliaryContent {
   public static final String MANUAL_AMOUNT = "MANUAL_AMOUNT";
@@ -11,5 +14,14 @@ public final class TechnicalDataAuxiliaryContent {
       TechnicalDataAuxiliaryCmsSource.Item item) {}
   public record UploadEvidence(String fileName, String fileSha256, String sheetName,
       TechnicalDataAuxiliaryUploadResponse.Item item) {}
-  public record ItemEvidence(String itemKey, CmsEvidence cms, UploadEvidence upload) {}
+  /** 整份辅料随第一行保存一份可选的炉焊表，不占辅料行、金额或财务科目。 */
+  public record ItemEvidence(String itemKey, CmsEvidence cms, UploadEvidence upload,
+      @JsonInclude(JsonInclude.Include.NON_NULL) FurnaceCostSheet furnace) {
+    public ItemEvidence(String itemKey, CmsEvidence cms, UploadEvidence upload) {
+      this(itemKey, cms, upload, null);
+    }
+    public ItemEvidence withFurnace(FurnaceCostSheet sheet) {
+      return new ItemEvidence(itemKey, cms, upload, sheet);
+    }
+  }
 }

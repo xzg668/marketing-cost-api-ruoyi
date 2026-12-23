@@ -590,13 +590,17 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.submit(f.formId(),req,DING).batchId()).isEqualTo(result.batchId());
     var emptyDetails = JsonNodeFactory.instance.arrayNode();
     verify(oa,times(1)).submit(argThat(body -> body.path("userid").asText().equals("12211470")
-        && body.path("remark").asText().contains("2.5") && body.path("remark").asText().contains("3.5")
+        && body.path("remark").asText().lines().count() == 2
+        && body.path("remark").asText().lines().allMatch(line -> line.contains("属性非标品") && line.contains("工装费"))
+        && !body.path("remark").asText().contains("2.5") && !body.path("remark").asText().contains("3.5")
+        && !body.path("remark").asText().contains("元")
         && body.at("/formData/module").asText().equals("workflow")
         && body.at("/formData/dataDetails").equals(emptyDetails)));
     assertThat(batches.find(result.batchId(), false).request().at("/formData/dataDetails")).isEqualTo(emptyDetails);
     assertThat(documents.workbench(f.formId(),PAN).tasks()).hasSize(1);
     assertThat(documents.workbench(f.formId(),PAN).canSubmit()).isFalse();
     assertThat(views.detail(f.taskIds().getFirst(),ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
+    assertThat(views.detail(f.taskIds().get(1),ADMIN).products().getFirst().profile().unitToolingFee()).isEqualTo("3.5");
     assertThat(documents.submitted(f.formId(),result.batchId(),ADMIN).tasks()).hasSize(2);
     assertThatThrownBy(() -> documents.submitted(f.formId(),result.batchId(),PAN)).hasMessageContaining("无权");
     save(f.taskIds().getLast(),PAN,"4.50");

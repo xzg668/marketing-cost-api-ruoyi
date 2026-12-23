@@ -128,6 +128,7 @@ public class DrawingVerificationWorkspaceService {
       String oaNo, Long itemId, String month, Operation request) {
     var scope = scope(oaNo, itemId, month);
     access.requireCosting(scope.oaFormId());
+    access.requireItemOpen(scope.oaFormId(), itemId);
     reprice.assertCostRunAllowed(oaNo);
     if (request == null || request.action() == null) throw new IllegalArgumentException("请选择图库操作");
     if (request.action() == Action.CONTINUE) {

@@ -1,5 +1,8 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
+import com.sanhua.marketingcost.service.furnace.FurnaceCostWorkbook;
 import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT;
 import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_NAME;
 import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_SOURCE;
@@ -23,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 辅料补录事务边界，原始依据由服务端生成或核实。 */
 @Service
 public class TechnicalDataAuxiliaryApplicationService {
+  private final FurnaceCosts furnaceCosts;
   private final TechnicalDataUnchangedModuleReuse reuse;
   private final TechnicalDataReadPolicy readPolicy;
   private final TechnicalDataSharedModules sharedModules;
@@ -48,7 +52,9 @@ public class TechnicalDataAuxiliaryApplicationService {
   public TechnicalDataAuxiliaryApplicationService(QuoteTechnicalDataRepository repository,
       TechnicalDataTaskRepository tasks, TechnicalDataSourceSnapshotFactory snapshots,
       TechnicalDataVersionContentCodec codec, TechnicalDataAuxiliarySourceQuery sources,
-      TechnicalDataAuxiliaryUploadParser parser, TechnicalDataAttachmentLifecycle files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse) {
+      TechnicalDataAuxiliaryUploadParser parser, TechnicalDataAttachmentLifecycle files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse,
+      FurnaceCosts furnaceCosts) {
+    this.furnaceCosts = furnaceCosts;
     this.reuse = reuse;
     this.readPolicy=readPolicy;
     this.sharedModules = sharedModules;
@@ -71,7 +77,7 @@ public class TechnicalDataAuxiliaryApplicationService {
       BigDecimal original = evidence == null ? null : evidence.cms() != null ? evidence.cms().item().sourceAmount()
           : evidence.upload() != null ? evidence.upload().item().amountPerProduct() : null;
       return new TechnicalDataAuxiliaryResponse.Item(row.getId(), row.getLineNo(), row.getSourceReferenceId(),
-          row.getAuxiliaryName(), original, row.getAmount(), evidence);
+          row.getAuxiliaryName(), original, row.getAmount(), evidence == null ? null : evidence.withFurnace(null));
     }).toList();
     String mode = rows.isEmpty() ? scope.module().getEntryMode() : switch (rows.getFirst().getPricingMethod()) {
       case MANUAL_AMOUNT -> "MANUAL";
@@ -85,7 +91,24 @@ public class TechnicalDataAuxiliaryApplicationService {
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
         scope.product().getAccountingMonth(), selected, version == null ? null : version.getVersionNo(), version == null ? null : version.getVersionStatus(),
         scope.product().getRowVersion(), scope.module().getModuleStatus(), mode,
-        editable, historical, editable && manualAllowed(actor), total, items, issues);
+        editable, historical, editable && manualAllowed(actor), total, items, issues, codec.furnace(rows));
+  }
+
+  @Transactional(readOnly = true)
+  public FurnaceCostSheet calculateFurnace(Long productId, FurnaceCosts.Input input, TechnicalDataActor actor) {
+    return furnaceCosts.preview(furnaceUnit(productId, actor), input.parts());
+  }
+
+  @Transactional(readOnly = true)
+  public FurnaceCostSheet uploadFurnace(Long productId, byte[] bytes, TechnicalDataActor actor) {
+    String unit = furnaceUnit(productId, actor);
+    return furnaceCosts.preview(unit, FurnaceCostWorkbook.read(bytes));
+  }
+
+  private String furnaceUnit(Long productId, TechnicalDataActor actor) {
+    var scope = scope(productId, actor, null);
+    if (!actor.canTryAssignedModule(scope.task(), scope.module())) ensureEditable(scope, actor);
+    return scope.task().getBusinessUnitType();
   }
 
   @Transactional(readOnly = true)
@@ -129,7 +152,7 @@ public class TechnicalDataAuxiliaryApplicationService {
     checkManualRequest(request, actor);
     sharedModules.requireOwnership(productId, "AUXILIARY");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
-    var prepared=previewInput(scope.task(),scope.product(),request);
+    var prepared = prepare(scope.task(), scope.product(), request, true);
     var origins=prepared.origins();var items=prepared.items();var issues=prepared.issues();
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
@@ -267,6 +290,11 @@ public class TechnicalDataAuxiliaryApplicationService {
 
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataAuxiliarySaveRequest request) {
+    return prepare(task, product, request, false);
+  }
+
+  private Prepared prepare(QuoteTechTask task, QuoteTechProduct product,
+      TechnicalDataAuxiliarySaveRequest request, boolean saving) {
     if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>5000
         || !Set.of("REFERENCE", "UPLOAD", "MANUAL").contains(Objects.toString(request.getEntryMode(), "")))
       throw invalid("辅料请求不完整或包含未知字段");
@@ -289,6 +317,14 @@ public class TechnicalDataAuxiliaryApplicationService {
       TechnicalDataAuxiliaryRules.amount(input.getAmount());
     }
     if (!inputs.keySet().equals(origins.stream().map(ItemEvidence::itemKey).collect(java.util.stream.Collectors.toSet()))) throw invalid("请保留所选来源的完整明细，不能省略或拼接其他来源行");
+    var input = request.getFurnace();
+    var previous = product.getCurrentEditVersionId() == null || input != null && input.parts() != null && input.parts().isEmpty()
+        ? null : codec.furnace(repository.findAuxItems(product.getCurrentEditVersionId()));
+    var furnace = furnaceCosts.resolve(task.getBusinessUnitType(), input, previous, saving);
+    if (furnace != null && !origins.isEmpty()) {
+      origins = new ArrayList<>(origins);
+      origins.set(0, origins.getFirst().withFurnace(furnace));
+    }
     var items = new ArrayList<QuoteTechAuxItem>();
     for (var origin : origins) items.add(item(origin, inputs.get(origin.itemKey()).getAmount(), items.size() + 1));
     var issues = TechnicalDataAuxiliaryRules.validate(items, codec);

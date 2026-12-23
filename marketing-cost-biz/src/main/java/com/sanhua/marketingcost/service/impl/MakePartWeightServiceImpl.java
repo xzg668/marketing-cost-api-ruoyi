@@ -1,6 +1,5 @@
 package com.sanhua.marketingcost.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.MakePartWeightResult;
 import com.sanhua.marketingcost.entity.BomU9Source;
 import com.sanhua.marketingcost.entity.MakePartChildNetWeight;
@@ -11,6 +10,7 @@ import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.MakePartChildNetWeightMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.U9BomByproductMasterMapper;
+import com.sanhua.marketingcost.mapper.U9ByproductQuery;
 import com.sanhua.marketingcost.service.MakePartProcessTypePolicy;
 import com.sanhua.marketingcost.service.MakePartScrapMappingService;
 import com.sanhua.marketingcost.service.MakePartWeightService;
@@ -30,8 +30,6 @@ import org.springframework.util.StringUtils;
 public class MakePartWeightServiceImpl implements MakePartWeightService {
 
   private static final BigDecimal KG_TO_G = new BigDecimal("1000");
-  private static final String BOM_PURPOSE_MAIN_MANUFACTURING = "主制造";
-  private static final String STATUS_APPROVED = "已核准";
 
   private final MaterialMasterRawMapper materialMasterRawMapper;
   private final MakePartChildNetWeightMapper childNetWeightMapper;
@@ -222,23 +220,11 @@ public class MakePartWeightServiceImpl implements MakePartWeightService {
       String businessUnitType, String periodMonth) {
     String childCode = trim(child.getChildMaterialNo());
     LocalDate effectiveDate = asOfDate == null ? LocalDate.now() : asOfDate;
-    var query = Wrappers.lambdaQuery(U9BomByproductMaster.class)
-        .eq(U9BomByproductMaster::getPriceOrgCode, trim(child.getPriceOrgCode()))
-        .eq(U9BomByproductMaster::getParentMaterialNo, parentCode)
-        .eq(U9BomByproductMaster::getBomPurpose, BOM_PURPOSE_MAIN_MANUFACTURING)
-        .eq(U9BomByproductMaster::getStatus, STATUS_APPROVED)
-        .and(q -> q.le(U9BomByproductMaster::getEffectiveFrom, effectiveDate)
-            .or()
-            .isNull(U9BomByproductMaster::getEffectiveFrom))
-        .and(q -> q.ge(U9BomByproductMaster::getEffectiveTo, effectiveDate)
-            .or()
-            .isNull(U9BomByproductMaster::getEffectiveTo))
+    String bomVersion = trim(child.getBomVersion());
+    var query = U9ByproductQuery.approvedMainBom(
+            trim(child.getPriceOrgCode()), parentCode, bomVersion, effectiveDate)
         .orderByDesc(U9BomByproductMaster::getEffectiveFrom)
         .orderByDesc(U9BomByproductMaster::getId);
-    String bomVersion = trim(child.getBomVersion());
-    if (bomVersion != null) {
-      query.eq(U9BomByproductMaster::getVersionNo, bomVersion);
-    }
     List<U9BomByproductMaster> rows = byproductMapper.selectList(query);
     if (rows == null || rows.isEmpty()) {
       return ByproductWeightResolution.failure(

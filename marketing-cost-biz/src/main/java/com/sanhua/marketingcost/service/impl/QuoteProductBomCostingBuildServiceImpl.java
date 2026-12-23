@@ -32,6 +32,8 @@ import com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomRepository
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
 import com.sanhua.marketingcost.service.settlement.BomByproductSettlementAdapter;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
+import com.sanhua.marketingcost.service.materialshape.QuotationMaterialShapeGap;
 import com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult;
 import com.sanhua.marketingcost.service.settlement.BomSettlementBuildRequest;
 import com.sanhua.marketingcost.service.settlement.BomSettlementNode;
@@ -148,7 +150,7 @@ public class QuoteProductBomCostingBuildServiceImpl
   public Preview previewFromEffectiveBom(
       Long oaFormItemId, String effectiveBuildBatchId) {
     var plan = planFromEffectiveBom(oaFormItemId, effectiveBuildBatchId);
-    return new Preview(plan.rows().rows(), plan.pricingScope());
+    return plan.preview();
   }
 
   @Override
@@ -174,7 +176,7 @@ public class QuoteProductBomCostingBuildServiceImpl
             .collect(java.util.stream.Collectors.toMap(QuoteEffectiveBomNode::getNodePath, QuoteEffectiveBomNode::getMaterialUnit)),
         YearMonth.parse(context.accountingMonth()).atDay(1).atStartOfDay(),
         java.util.Objects.requireNonNull(manufacturing));
-    return new Preview(plan.rows().rows(), plan.pricingScope(),plan.inputIssues());
+    return plan.preview();
   }
 
   @Override
@@ -182,7 +184,7 @@ public class QuoteProductBomCostingBuildServiceImpl
   public Preview previewForReprice(com.sanhua.marketingcost.service.reprice.MonthlyRepriceCalculation input,
       String build) {
     var plan = planForReprice(input, build);
-    return new Preview(plan.rows().rows(), plan.pricingScope());
+    return plan.preview();
   }
 
   @Override
@@ -215,6 +217,10 @@ public class QuoteProductBomCostingBuildServiceImpl
     var plan = applyRules(record, input.priceAsOfTime().toLocalDate(), context.costPeriodMonth(), lines, build,
         nodes.stream().filter(n -> n.getMaterialUnit() != null && !n.getMaterialUnit().isBlank())
             .collect(java.util.stream.Collectors.toMap(QuoteEffectiveBomNode::getNodePath, QuoteEffectiveBomNode::getMaterialUnit)), input.priceAsOfTime());
+    // 月度调价不经过报价工作台，仍须在写入调价明细前阻断缺少回收依据的产品。
+    if (!plan.outsourceScrapIssues().isEmpty()) {
+      throw new QuotationMaterialShapeGap(plan.outsourceScrapIssues().getFirst());
+    }
     plan.rows().rows().forEach(row -> row.setCalculationScope(input.repriceNo()));
     return plan;
   }
@@ -562,7 +568,12 @@ public class QuoteProductBomCostingBuildServiceImpl
     BomSettlementRowBuildResult built = shapePricePaths.isEmpty() ? buildEngine.build(settlementRequest,householdPaths)
         : buildEngine.build(settlementRequest,householdPaths,shapePricePaths);
     monthlyPricing.stamp(built, pricing);
-    if(outsourceScrap!=null) built=outsourceScrap.add(record,nodes,built,settlementScope,periodMonth,priceAsOfTime);
+    List<OutsourceScrapIssue> outsourceScrapIssues = List.of();
+    if (outsourceScrap != null) {
+      var recovery = outsourceScrap.prepare(record, nodes, built, settlementScope, periodMonth, priceAsOfTime);
+      built = recovery.settlement();
+      outsourceScrapIssues = recovery.issues();
+    }
 
     List<BomCostingRow> costingRows = stampRowsForQuoteItem(record, built.costingRows());
     var refs = new ArrayList<>(built.subRefs());
@@ -608,7 +619,8 @@ public class QuoteProductBomCostingBuildServiceImpl
     warnings.addAll(byproductRead.warnings());
     warnings.addAll(built.warnings());
     return new BuildPlan(record, periodMonth, buildBatchId, aggregatedRows,
-        List.copyOf(refs), built.sourceRefs(), List.copyOf(warnings), pricing.scope(),byproductRead.inputIssues());
+        List.copyOf(refs), built.sourceRefs(), List.copyOf(warnings), pricing.scope(),
+        byproductRead.inputIssues(), outsourceScrapIssues);
   }
 
   private List<BomCostingRow> stampRowsForQuoteItem(
@@ -994,7 +1006,12 @@ public class QuoteProductBomCostingBuildServiceImpl
       List<BomSettlementSubRefCandidate> subRefs,
       List<BomSettlementSourceRefCandidate> sourceRefs,
       List<String> warnings,
-      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope,List<String> inputIssues) {}
+      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope,
+      List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues) {
+    Preview preview() {
+      return new Preview(rows.rows(), pricingScope, inputIssues, outsourceScrapIssues);
+    }
+  }
 
   private record SourceRefWriteResult(
       int sourceRefsWritten,

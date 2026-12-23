@@ -68,22 +68,26 @@ class TechnicalDataSourceCheckServiceTest {
     when(prices.calculate(any())).thenReturn(priceResult(List.of(), "READY"));
   }
 
-  @Test void oemDefaultsOnlyAnAbsentProfileAndNeverOverridesARealAttributeOrConflict() {
+  @Test void selectedOemIsStandardWithoutLookingUpClassificationOrReopeningSubmittedProfiles() {
     var selection = mock(com.sanhua.marketingcost.service.costing.QuoteItemOemStore.class);
     org.springframework.test.util.ReflectionTestUtils.setField(publicSources, "quoteItemOem", selection);
     var selected = java.util.Set.of(TechnicalDataModuleType.PROFILE);
     var option = new com.sanhua.marketingcost.service.costing.QuoteItemOem(true, true);
     when(selection.forItem(context.oaFormItemId())).thenReturn(option);
-    var fallback = publicSources.checkDataSources(context, selected).getFirst();
-    assertThat(fallback.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
-    assertThat(fallback.reason()).contains("OEM", "标准品");
     when(masters.selectActiveProductAttr("PRODUCT", "211")).thenReturn("102", null);
-    assertThat(publicSources.checkDataSources(context, selected).getFirst().reason()).contains("U9", "非标品");
     var standard = new com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute("MODEL", "211", "101");
     var nonstandard = new com.sanhua.marketingcost.mapper.MaterialMasterRawMapper.ModelAttribute("MODEL", "211", "102");
     when(masters.selectModelAttributes(anyList())).thenReturn(List.of(standard, nonstandard), List.of());
-    assertThat(publicSources.checkDataSources(context, selected).getFirst().reason()).contains("不一致");
+    var profile = publicSources.checkDataSources(context, selected).getFirst();
+    assertThat(profile.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    assertThat(profile.reason()).contains("OEM", "标准品", "1.0").doesNotContain("未取得");
+    assertThat(profile.sourceReference()).isEqualTo("OEM_DEFAULT:标准品");
+    verify(masters, never()).selectActiveProductAttr(anyString(), anyString());
+    verify(masters, never()).selectModelAttributes(anyList());
+    verify(shared, never()).find(any(), eq("PROFILE"));
     when(selection.forItem(context.oaFormItemId())).thenReturn(com.sanhua.marketingcost.service.costing.QuoteItemOem.ORDINARY);
+    assertThat(publicSources.checkDataSources(context, selected).getFirst().reason()).contains("U9", "非标品");
+    assertThat(publicSources.checkDataSources(context, selected).getFirst().reason()).contains("不一致");
     assertThat(publicSources.checkDataSources(context, selected).getFirst().availability())
         .isEqualTo(TechnicalDataAvailability.MISSING);
   }

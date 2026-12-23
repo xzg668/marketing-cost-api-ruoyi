@@ -74,6 +74,11 @@ class CostRunResultServiceImplTest {
     var applied = new com.sanhua.marketingcost.entity.CostRunCostItem();
     when(costs.selectList(any())).thenReturn(List.of(applied));
     assertThat(service.getResult(7L).getProductAttr()).isEqualTo("非标品");
+    applied.setSourceTable("lp_quote_item_oem");
+    applied.setRemark("报价行已选 OEM，按标准品核算，系数 1.0；属性=标准品");
+    assertThat(service.getResult(7L).getProductAttr()).isEqualTo("标准品");
+    frozen.setTechDataInputJson(null);
+    assertThat(service.getResult(7L).getProductAttr()).isEqualTo("标准品");
     when(costs.selectList(any())).thenReturn(List.of());
     assertThat(service.getResult(7L).getProductAttr()).isEqualTo("后来变更的 OA 属性");
   }

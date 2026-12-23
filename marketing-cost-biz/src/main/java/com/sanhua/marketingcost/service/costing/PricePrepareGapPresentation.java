@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareWorkbenchResponse;
 import com.sanhua.marketingcost.entity.PricePrepareGap;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceSelectionService;
 import com.sanhua.marketingcost.service.pricing.monthly.ManufacturingPriceLinkage;
@@ -30,7 +31,14 @@ public final class PricePrepareGapPresentation {
           && Objects.equals(code, r.scope().materialCode())
           && Set.of("PENDING", "WAIT_IMPORT").contains(text(r.status()))).findFirst().orElse(null);
       boolean priceGap = Set.of("MISSING_PRICE", "PRICE_SOURCE_ERROR").contains(text(gap.getGapType()));
-      if (ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode())) {
+      if (OutsourceScrapIssue.appliesTo(gap)) {
+        boolean mapping = "MISSING_SCRAP_MAPPING".equals(gap.getGapType());
+        boolean conflict = OutsourceScrapIssue.Reason.OUTSOURCE_MAPPING_CONFLICT.name().equals(gap.getReasonCode());
+        String type = !mapping ? "委外废料重量待核对" : conflict ? "回收废料映射不唯一" : "缺回收废料映射";
+        String action = !mapping ? "核对委外件净重和采购材料的报价重量"
+            : conflict ? "在「CMS 回收废料映射」核对适用的回收料号" : "在「CMS 回收废料映射」补充回收料号";
+        view(gap, gap.getReasonCode(), type, gap.getMessage(), action);
+      } else if (ManufacturingPriceLinkage.REQUIRED.equals(gap.getReasonCode())) {
         view(gap, ManufacturingPriceLinkage.REQUIRED, LINKAGE_LABEL, gap.getMessage(), "补录联动价格表");
       } else if (FEE_CONFIRMATION_REQUIRED.equals(gap.getReasonCode())) {
         view(gap, FEE_CONFIRMATION_REQUIRED, FEE_CONFIRMATION_LABEL, gap.getMessage(), "在「取价来源」确认加工费来源");
@@ -71,7 +79,12 @@ public final class PricePrepareGapPresentation {
     if (response == null || response.getGaps() == null || response.getGaps().getRecords() == null || response.getGaps().getRecords().isEmpty()) return fallback;
     Map<String, LinkedHashSet<String>> groups = new LinkedHashMap<>();
     var linkedNames = new LinkedHashMap<String, String>();
+    var recoveryIssues = new LinkedHashSet<String>();
     for (var gap : response.getGaps().getRecords()) {
+      if (OutsourceScrapIssue.appliesTo(gap)) {
+        recoveryIssues.add(gap.getDisplayMessage());
+        continue;
+      }
       String code = material(gap);
       groups.computeIfAbsent(gap.getDisplayGapType(), ignored -> new LinkedHashSet<>()).add(code);
       if (LINKAGE_LABEL.equals(gap.getDisplayGapType()) && !text(gap.getMaterialName()).isBlank())
@@ -89,13 +102,23 @@ public final class PricePrepareGapPresentation {
     if (groups.containsKey("待补供货比率")) message += canChoose(response, null)
         ? "；请选择供应商或导入供货比率" : "；请财务补齐供货比率后重新核算";
     if (groups.containsKey(FEE_CONFIRMATION_LABEL)) message += "；请财务在「取价来源」完成确认后再核算";
+    if (!recoveryIssues.isEmpty()) {
+      return recoverySummary(recoveryIssues) + (message.isEmpty() ? "" : "；" + message);
+    }
     return message;
+  }
+
+  public static String recoverySummary(java.util.Collection<String> issues) {
+    String details = issues.stream().limit(3).collect(Collectors.joining("；"));
+    if (issues.size() > 3) details += "等" + issues.size() + "项";
+    return details + "，请在第 4 步「价格源维护」处理";
   }
 
   public static String blockingCode(QuotePricePrepareWorkbenchResponse response) {
     enrich(response);
     var gaps = response == null || response.getGaps() == null ? null : response.getGaps().getRecords();
     if (gaps == null || gaps.isEmpty()) return "PRICE_MISSING";
+    if (gaps.stream().allMatch(OutsourceScrapIssue::appliesTo)) return "MATERIAL_SHAPE_INPUT_MISSING";
     if (gaps.stream().allMatch(gap -> FEE_CONFIRMATION_REQUIRED.equals(gap.getDisplayReasonCode())))
       return FEE_CONFIRMATION_REQUIRED;
     long ratios = gaps.stream().filter(g -> "SUPPLIER_RATIO_REVIEW_REQUIRED".equals(g.getDisplayReasonCode())).count();

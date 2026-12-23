@@ -13,6 +13,7 @@ import com.sanhua.marketingcost.dto.priceprepare.PricePrepareGenerateResult;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareItemPageResponse;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareItemQueryRequest;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareReadinessResult;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareDifferenceResponse;
 import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareDifferenceSummary;
@@ -38,6 +39,7 @@ import com.sanhua.marketingcost.service.PricePrepareQueryService;
 import com.sanhua.marketingcost.service.PricePrepareReadinessService;
 import com.sanhua.marketingcost.service.PricePrepareService;
 import com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotePriceRenewal;
 import com.sanhua.marketingcost.service.QuotePriceTypeRecognitionService;
 import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
 import com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader.MissingPublicationException;
@@ -131,6 +133,14 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
   }
 
   @Override
+  public java.util.Optional<MonthlyQuotePriceRenewal.Result> renewMonthlyPrices(
+      String oaNo, Long oaFormItemId, String periodMonth) {
+    Scope scope = resolveScope(oaNo, oaFormItemId, periodMonth);
+    verifyPriceRecognition(scope);
+    return pricePrepareService.renewMonthlyPrices(buildOaGenerateRequest(scope, null, true));
+  }
+
+  @Override
   @Transactional(readOnly = true)
   public QuotePricePrepareWorkbenchResponse currentForCosting(
       String oaNo, Long oaFormItemId, String periodMonth) {
@@ -150,7 +160,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
         || !java.util.Objects.equals(readiness.getPrepareNo(), pair.oaBatch().getPrepareNo())) return null;
     var asOf = pair.oaBatch().getPriceAsOfTime();
     if (asOf == null || !asOf.toLocalDate().equals(CostPricingPeriodUtils.currentPricingDate())) return null;
-    verifyPriceRecognition(scope);
+    if (!verifyPriceRecognition(scope).getPriceInputIssues().isEmpty()) return null;
     // 核算只需已验证的批次与修订；供应商展示、两侧明细和差额仍由页面查询加载。
     var response = baseResponse(scope);
     response.setReadiness(readiness);
@@ -164,8 +174,8 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
       String oaNo, Long oaFormItemId, QuotePricePrepareGenerateRequest request) {
     Scope scope =
         resolveScope(oaNo, oaFormItemId, request == null ? null : request.getPeriodMonth());
-    verifyPriceRecognition(scope);
-    if (request != null && request.isRefreshCandidates()) {
+    var recognition = verifyPriceRecognition(scope);
+    if (!recognition.getPriceInputIssues().isEmpty() || request != null && request.isRefreshCandidates()) {
       var response = baseResponse(scope);
       response.setBatches(loadBatches(scope));
       return previewResponse(scope, request,
@@ -246,8 +256,12 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
       boolean costingOnly) {
     Scope scope =
         resolveScope(oaNo, oaFormItemId, request == null ? null : request.getPeriodMonth(), true);
-    verifyPriceRecognition(scope);
+    var recognition = verifyPriceRecognition(scope);
     if (request != null && request.getScenarioType() == QuotePriceScenarioType.FINANCE_QUOTE_BASE) {
+      if (!recognition.getPriceInputIssues().isEmpty()) {
+        throw new QuoteIngestException(recognition.getPriceInputIssues().getFirst().message()
+            + "，请先在「价格源维护」补齐资料并重新生成价格");
+      }
       if (request.getVariableOverrides() != null && !request.getVariableOverrides().isEmpty()) {
         throw new QuoteIngestException("财务Cu价格必须读取当月财务基准，不接受页面传价");
       }
@@ -390,10 +404,11 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
         preview == null || !StringUtils.hasText(preview.getMessage())
             ? "价格源检查失败"
             : preview.getMessage();
+    boolean missingRecovery = gaps.getRecords().stream().anyMatch(OutsourceScrapIssue::appliesTo);
     return PricePrepareReadinessResult.notReady(
         status,
-        true,
-        false,
+        !missingRecovery,
+        missingRecovery,
         message,
         null,
         preview == null ? null : preview.getPeriodMonth(),
@@ -874,7 +889,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
             : "U9");
   }
 
-  private void verifyPriceRecognition(Scope scope) {
+  private QuotePriceTypeRecognitionResponse verifyPriceRecognition(Scope scope) {
     QuotePriceTypeRecognitionResponse current =
         priceTypeRecognitionService.getRecognition(
             scope.oaNo(), scope.oaFormItemId(), scope.periodMonth());
@@ -882,6 +897,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
       throw new QuoteIngestException("价格类型自动识别未返回结果，请稍后重试");
     }
     // 无可用来源应由价格准备记录真实缺价；不能把缺来源当成必须由财务导入类型配置。
+    return current;
   }
 
   private String resolveDefaultPeriod(OaForm form) {

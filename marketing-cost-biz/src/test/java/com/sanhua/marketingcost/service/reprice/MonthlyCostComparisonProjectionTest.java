@@ -2,8 +2,10 @@ package com.sanhua.marketingcost.service.reprice;
 
 import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.service.costing.MonthlyCostVersionService;
+import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -18,6 +20,27 @@ class MonthlyCostComparisonProjectionTest {
     return new MonthlyCostComparisonInputs.Loaded(new MonthlyCostVersionService.Stored(v,null,List.of(p),List.of()),null,
         savedPath?Map.of(77L,bom):Map.of(),List.of(),List.of(),Map.of());
   }
+  @Test void savedOemAdjustmentWinsOverAnUnappliedTechnicalClassificationOnlyOnThatVersion() {
+    var old = legacy(true);
+    var tech = new EffectiveTechnicalDataInput(1L, 22L, 1, "2026-10", "TECH", "approved", null,
+        false, false, false, null, null, null, List.of(), List.of(), List.of(), null, null,
+        "非标品", List.of(), List.of());
+    var calc = new MonthlyProductCost.Result("saved", "saved", null, null, List.of(), List.of(), Set.of(),
+        List.of(), List.of(), null, null, null, null, null, null, null, tech);
+    var snapshot = new MonthlyCostVersionService.Snapshot(1, "COMMERCIAL", 1L, "RUN1", "OA", 1L, "000A",
+        "2026-10", calc, List.of(), Map.of());
+    var adjusted = new CostRunCostItem();
+    adjusted.setCostCode("ADJUSTED_MANUFACTURE_COST");
+    adjusted.setSourceTable("lp_quote_item_oem");
+    adjusted.setRemark("报价行已选 OEM，按标准品核算，系数 1.0；属性=标准品");
+    var saved = new MonthlyCostVersionService.Stored(old.saved().version(), snapshot, old.saved().parts(), List.of(adjusted));
+    var input = new MonthlyCostComparisonInputs.Loaded(saved, null, old.bomRows(), List.of(), List.of(), Map.of());
+    assertThat(projection.product(input).productProperty()).isEqualTo("标准品");
+    adjusted.setSourceTable("lp_quote_tech_data_version");
+    adjusted.setRemark("补录资料；属性=非标品");
+    assertThat(projection.product(input).productProperty()).isEqualTo("非标品");
+  }
+
   @Test void missingHistoricalPathRetainsItsSavedAmountWithoutGuessingFromThePreparationId(){
     var result=projection.project(legacy(false));
     assertThat(result.lines()).singleElement().satisfies(line->{

@@ -2,6 +2,8 @@ package com.sanhua.marketingcost.service;
 
 import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareGenerateRequest;
 import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareWorkbenchResponse;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotePriceRenewal;
+import java.util.Optional;
 
 public interface QuotePricePrepareWorkbenchService {
 
@@ -16,6 +18,9 @@ public interface QuotePricePrepareWorkbenchService {
 
   /** Returns only a complete, still-current preparation; null means use normal preparation. */
   QuotePricePrepareWorkbenchResponse currentForCosting(
+      String oaNo, Long oaFormItemId, String periodMonth);
+
+  Optional<MonthlyQuotePriceRenewal.Result> renewMonthlyPrices(
       String oaNo, Long oaFormItemId, String periodMonth);
 
   QuotePricePrepareWorkbenchResponse generate(

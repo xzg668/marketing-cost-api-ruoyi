@@ -35,6 +35,7 @@ class OaFinalCostSubmissionClientTest {
             new OaFinalCostSubmissionClient.Row(3, "0.000000", null, businessType)));
     // 核验真实 JSON 序列化后的 19 位 ID，避免经浮点数而失真。
     var sent = json.readTree(json.writeValueAsBytes(body));
+    assertThat(sent.has("remark")).isFalse();
     assertThat(sent.path("userid").asText()).isEqualTo("001001");
     assertThat(sent.path("requestId").asText()).isEqualTo("1137224760702033922");
     assertThat(sent.at("/otherParams/src").asText()).isEqualTo("submit");

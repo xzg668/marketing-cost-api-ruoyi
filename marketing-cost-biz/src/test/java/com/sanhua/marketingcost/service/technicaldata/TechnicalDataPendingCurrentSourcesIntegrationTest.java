@@ -90,10 +90,12 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_task WHERE oa_form_id=?", Long.class, formId)).isZero();
   }
 
-  @Test void onlyUnassignedOemRechecksOldProfileGapAndKeepsSalaryAndOriginalCheck() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"请补录产品属性对照表", "U9 料品档案中型号 A 的产品属性不一致，请核实标准品或非标品分类"})
+  void onlyUnassignedOemRechecksOldProfileGapAndKeepsSalaryAndOriginalCheck(String reason) throws Exception {
     var now = LocalDateTime.now();
     var profile = new TechnicalDataModuleRequirement("PROFILE", true, "PRODUCT_PROPERTY_MISSING",
-        "请补录产品属性对照表", TechnicalDataAvailability.MISSING, "COMMERCIAL:2026:MODEL", now);
+        reason, TechnicalDataAvailability.MISSING, "COMMERCIAL:2026:MODEL", now);
     var salary = new TechnicalDataModuleRequirement("SALARY", true, "SALARY_SOURCE_MISSING",
         "本成品没有生效的直接人工工资，请补录并送审", TechnicalDataAvailability.MISSING, null, now);
     var old = new TechnicalDataSourceCheckResponse(itemId, "2026-11", "old-check", now,

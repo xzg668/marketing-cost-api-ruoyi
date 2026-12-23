@@ -37,6 +37,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   @Autowired private TechnicalDataVersionContentCodec codec;
   @Autowired private CmsCostSourceEffectiveMapper cms;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private org.mybatis.spring.SqlSessionTemplate sqlSession;
   private Long taskId, productId;
   private String key;
 
@@ -60,6 +61,122 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     }
     cmsSource("01", "清洗类", "10", "2026-08");
     cmsSource("02", "刀具类", "0.25", "2026-09");
+  }
+
+  private final com.sanhua.marketingcost.dto.FurnaceCostSheet.Part weld =
+      new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("接管", "001", "炉焊", "1");
+
+  private void reprice(String number, String month, boolean confirmed) {
+    jdbc.update("""
+        INSERT INTO lp_monthly_reprice_batch(reprice_no,pricing_month,price_as_of_time,business_unit_type,status,
+          contract_version,go_live_month,result_revision,check_status,checked_revision,checked_at,check_result_json,
+          confirmed_by,confirmed_at)
+        VALUES (?, ?,NOW(),'COMMERCIAL',?,1,'2026-12',1,'PASSED',1,NOW(),JSON_OBJECT(),?,?)
+        """, number, month, confirmed ? "CONFIRMED" : "WAIT_CONFIRM",
+        confirmed ? "director" : null, confirmed ? LocalDateTime.now() : null);
+  }
+
+  private void furnaceRate() {
+    reprice(key, "2026-12", true);
+    jdbc.update("DELETE FROM lp_furnace_shift_quota WHERE quota_year=2026");
+    jdbc.update("""
+        INSERT INTO lp_furnace_shift_quota VALUES
+        (2026,'不锈钢',140,75,1577,0.55,-5.13,195,3.5044,3,822.854945,683.358,274.284981666667,227.786,
+        NULL,NULL,NULL,1,1,NOW(),1,'test',NOW())
+        """);
+  }
+
+  @Test @org.springframework.test.context.jdbc.Sql("/db/V439__furnace_shift_quota.sql")
+  void januaryDraftDoesNotSwitchRatesButConfirmationDoesEvenWithSameRevision() {
+    furnaceRate();
+    jdbc.update("DELETE FROM lp_furnace_shift_quota WHERE quota_year=2027");
+    jdbc.update("""
+        INSERT INTO lp_furnace_shift_quota VALUES
+        (2027,'不锈钢',140,75,1577,0.54,15.61,195,3.5044,3,985,683.358,328,227.786,
+        NULL,NULL,NULL,1,1,NOW(),1,'test',NOW())
+        """);
+    reprice(key+"-JAN", "2027-01", false);
+    var before = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld));
+    var request = new TechnicalDataAuxiliarySaveRequest();
+    request.setEntryMode("MANUAL");
+    request.setExpectedVersion(0);
+    request.setItems(List.of(input("MANUAL_AUXILIARY", new BigDecimal("0.317"))));
+    request.setFurnace(before);
+    var december = service.calculateFurnace(productId, before, WANG);
+    assertThat(december.year()).isEqualTo("2026");
+    assertThat(december.total()).isEqualTo("0.0209");
+    jdbc.update("UPDATE lp_monthly_reprice_batch SET status='CONFIRMED',confirmed_by='director',confirmed_at=NOW() WHERE reprice_no=?",key+"-JAN");
+    // 本测试在同一回滚事务里用 JDBC 模拟另一请求的确认，下一次读取应使用新请求的会话。
+    sqlSession.clearCache();
+    var january = service.calculateFurnace(productId, before, WANG);
+    assertThat(january.year()).isEqualTo("2027");
+    assertThat(january.total()).isEqualTo("0.0231");
+    assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("年度定额已更新");
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2027", 1, List.of(weld)));
+    assertThat(service.save(productId, request, WANG).furnace()).isEqualTo(january);
+  }
+
+  @Test @org.springframework.test.context.jdbc.Sql("/db/V439__furnace_shift_quota.sql")
+  void furnaceFreezesWithoutChangingAuxiliaryAndAChangeAlonePreventsReuse() {
+    furnaceRate();
+    var ref = service.references(productId, key + "-REF", WANG).getFirst();
+    var request = reference(ref, "12", 0);
+    var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld));
+    assertThatThrownBy(() -> service.calculateFurnace(productId, input, LI)).isInstanceOf(TechnicalDataTaskException.class);
+    assertThat(service.calculateFurnace(productId, input, WANG).total()).isEqualTo("0.0209");
+    request.setFurnace(input);
+    var saved = service.save(productId, request, WANG);
+    assertThat(saved.totalAmount()).isEqualByComparingTo("12.25");
+    assertThat(saved.furnace().total()).isEqualTo("0.0209");
+    assertThat(saved.items()).hasSize(2);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var first = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    String content = content(first);
+    jdbc.update("update lp_furnace_shift_quota set revision=2,electricity_shift=328 where quota_year=2026");
+    assertThat(service.get(productId, first.getId(), WANG).furnace()).isEqualTo(saved.furnace());
+    versions.restore(repository.lockProduct(productId).orElseThrow(), recipient(), first.getId(), 101L);
+    request.setExpectedVersion(service.get(productId, null, WANG).expectedVersion());
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld, weld)));
+    assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("重新计算");
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 2, List.of(weld, weld)));
+    var next = service.save(productId, request, WANG);
+    assertThat(next.furnace().total()).isEqualTo("0.0462");
+    assertThat(next.totalAmount()).isEqualByComparingTo(saved.totalAmount());
+    assertThat(content(repository.findVersion(first.getId()).orElseThrow())).isEqualTo(content);
+    request.setExpectedVersion(next.expectedVersion());
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, List.of()));
+    assertThat(service.save(productId, request, WANG).furnace()).isNull();
+  }
+
+  @Test @org.springframework.test.context.jdbc.Sql("/db/V439__furnace_shift_quota.sql")
+  void uploadAndManualHaveNoExtraSubjectAndOnlyEnabledFeesRequireARate() throws Exception {
+    furnaceRate();
+    var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld));
+    byte[] bytes = auxiliaryWorkbook(false);
+    var parsed = service.preview(productId, "原始辅料.xlsx", bytes, WANG);
+    var uploaded = upload(parsed, 0);
+    uploaded.setFurnace(input);
+    var saved = service.save(productId, uploaded, WANG);
+    assertThat(saved.items()).hasSize(3);
+    assertThat(saved.furnace().total()).isEqualTo("0.0209");
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    assertThat(service.file(productId, null, WANG).bytes()).containsExactly(bytes);
+    var manual = new TechnicalDataAuxiliarySaveRequest();
+    manual.setEntryMode("MANUAL");
+    manual.setExpectedVersion(saved.expectedVersion());
+    manual.setItems(List.of(input("MANUAL_AUXILIARY", BigDecimal.ZERO)));
+    var oldClient = service.save(productId, manual, WANG);
+    assertThat(oldClient.furnace()).isEqualTo(saved.furnace());
+    assertThat(oldClient.totalAmount()).isEqualByComparingTo("0");
+    jdbc.update("delete from lp_furnace_shift_quota where quota_year=2026");
+    manual.setExpectedVersion(oldClient.expectedVersion());
+    manual.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, List.of()));
+    var off = service.save(productId, manual, WANG);
+    assertThat(off.furnace()).isNull();
+    manual.setExpectedVersion(off.expectedVersion());
+    manual.setFurnace(input);
+    assertThatThrownBy(() -> service.save(productId, manual, WANG)).hasMessageContaining("缺少 2026 年");
+    assertThat(service.get(productId, null, WANG).furnace()).isNull();
   }
 
   @Test void directlyEditedAmountAndOriginalRemainDistinctAcrossFreezeAndTargetedReturn() throws Exception {

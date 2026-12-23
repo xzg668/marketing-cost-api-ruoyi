@@ -24,6 +24,7 @@ import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.entity.PricePrepareBatch;
 import com.sanhua.marketingcost.entity.PricePrepareGap;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.entity.PricePrepareItem;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
@@ -329,7 +330,7 @@ public class PricePrepareQueryServiceImpl implements PricePrepareQueryService {
     Set<String> prepareNos = new LinkedHashSet<>();
     Set<String> parentMaterials = new LinkedHashSet<>();
     for (PricePrepareGap gap : gaps) {
-      if (gap == null) continue;
+      if (gap == null || OutsourceScrapIssue.appliesTo(gap)) continue;
       // 旧批次的失败缺口没有保存价格类型，且失败批次可能没有准备明细可供反查。
       if (LinkedPriceEnsureServiceImpl.LINKED_RULE_ERROR.equals(gap.getReasonCode())) {
         gap.setPriceType("LINKED");
@@ -389,6 +390,12 @@ public class PricePrepareQueryServiceImpl implements PricePrepareQueryService {
     }
     Map<String, String> periodByPrepareNo = loadPeriodByPrepareNo(gaps);
     for (PricePrepareGap gap : gaps) {
+      if (gap != null && OutsourceScrapIssue.appliesTo(gap)) {
+        // 「确认无废料」是自制件规则，不能绕过委外回收的毛净重检查。
+        gap.setCanConfirmNoScrap(false);
+        gap.setActionMaterialNo(gap.getGapMaterialCode());
+        continue;
+      }
       if (!isScrapMappingGap(gap)) {
         continue;
       }

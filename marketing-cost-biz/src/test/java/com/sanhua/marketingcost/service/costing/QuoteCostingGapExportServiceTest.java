@@ -15,6 +15,15 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class QuoteCostingGapExportServiceTest {
+  @Test void singleProductRecoveryMessagesKeepTheRawMaterialInOrderDetails() {
+    var gaps = new LinkedHashMap<String, QuoteCostingGapExportService.Gap>();
+    QuoteCostingGapExportService.addSummary(gaps, product("T1"), QuoteCostingGapExportService.Category.OTHER,
+        "料号1007000300163（密封圈）：缺少唯一的材料废料代码对应关系");
+    QuoteCostingGapExportService.addSummary(gaps, product("T2"), QuoteCostingGapExportService.Category.OTHER,
+        "委外件 201601164 的采购料号 1007000300163（密封圈）缺少回收废料映射，请在第 4 步「价格源维护」查看；缺少可用价格：P2");
+    assertThat(gaps).containsOnlyKeys("1007000300163");
+    assertThat(gaps.get("1007000300163").products).containsExactly("T1", "T2");
+  }
   @Test void wholeQuoteExportsUnifiedImportSheetWithoutLosingSuppliersRulesOrMaterialColumns() throws Exception {
     var quotes=org.mockito.Mockito.mock(com.sanhua.marketingcost.service.ingest.QuoteRequestQueryService.class);
     var prices=org.mockito.Mockito.mock(com.sanhua.marketingcost.service.QuotePricePrepareWorkbenchService.class);

@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
 import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources;
+import com.sanhua.marketingcost.service.costing.OaCostingDivision;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 
@@ -401,7 +403,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   record InputDimensions(int year, String unit, String organization, String model,
       String sourceDivision, String accountingMonth, ThreeExpenseMatchContext threeExpense,
       CostRunFeeQuery.CompressorOemSelection oemSelection, OemCompressorRates.Rate compressorRate,
-      boolean excludesToolingOverhaul) {}
+      boolean excludesToolingOverhaul) {
+    boolean needsPropertyLookup() {
+      return oemSelection == null && !ProductPropertyCoefficients.isPlateOrganization(organization);
+    }
+  }
 
   InputDimensions inputDimensions(CostRunContext context) {
     var selected = Objects.requireNonNull(context.getQuotationInput(), "批量准备缺少选定OA资料");
@@ -611,8 +617,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         coefficient,
         null,
         adjustedManufactureRemark,
-        coefficientLookup.technicalVersionId() == null ? null : "lp_quote_tech_data_version",
-        coefficientLookup.technicalVersionId()));
+        oem ? QuoteItemOem.SOURCE_TABLE : coefficientLookup.sourceTable(),
+        oem ? costSourceContext.propertyItemId : coefficientLookup.technicalVersionId()));
     items.add(buildItem(
         MGMT_EXP, "管理费用", null, mgmtRate, null, threeExpRemark));
     items.add(salesExpense(oem, compressorRate, threeExpLookup, productCodeValue));
@@ -1163,8 +1169,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         form.getExpenseProductCategory(),
         businessUnitType);
     // 不同 OA 单据字段名不同：FI-SC-020/FI-SC-006 取“事业部”，FI-SC-005 取“产品事业部”，家用取“所属事业部”；入库后统一落在 sourceBusinessDivision。
-    String sourceDivision = trimToNull(form.getSourceBusinessDivision());
-    String productLine = resolveThreeExpenseProductLine(sourceDivision);
+    String sourceDivision = trimToNull(OaCostingDivision.resolve(form, oaFormMapper));
+    String productLine = resolveThreeExpenseProductLine(processCode, sourceDivision);
     String sourceDepartment = trimToNull(form.getApplicantDept());
     String sourceOffice = normalizeOfficeForThreeExpense(form.getApplicantOffice());
     String commercialOverseasFlag = null;
@@ -1186,7 +1192,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     String missingReason = null;
     if (!StringUtils.hasText(productCategory)) {
       missingReason = "缺少流程编号或业务单元，无法推导产品口径";
-    } else if (!StringUtils.hasText(sourceDivision)) {
+    } else if (!StringUtils.hasText(productLine)) {
       missingReason = "缺少事业部字段，无法推导产线";
     } else if (!StringUtils.hasText(departmentMatchBase)) {
       missingReason = "缺少申请部门或申请处室，无法拼接匹配部门";
@@ -1260,9 +1266,9 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     return null;
   }
 
-  private String resolveThreeExpenseProductLine(String division) {
+  private String resolveThreeExpenseProductLine(String process, String division) {
     if (!StringUtils.hasText(division)) {
-      return null;
+      return OaCostingDivision.domesticWhenMissing(process) ? "国内产线" : null;
     }
     String text = division.trim();
     if (text.contains("越南")) {
@@ -2224,6 +2230,16 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
           lines.size() == 1 ? "lp_quote_tech_aux_item" : "lp_quote_tech_data_version",
           lines.size() == 1 ? first.id() : technicalData.sourceVersionId("AUXILIARY")));
     }
+    // 与普通辅料共用材料费及后续费用基数。炉焊按已上浮的逐行合计单列，不再加 CMS 上浮。
+    var furnace = technicalData.furnace();
+    if (furnace != null) {
+      var amount = new BigDecimal(furnace.total()).setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
+      var fee = buildItem(FurnaceCostSheet.COST_CODE, FurnaceCostSheet.COST_NAME, amount, null, amount,
+          technicalSourceRemark(technicalData, "AUXILIARY") + "；" + furnace.note(),
+          "lp_quote_tech_data_version", technicalData.sourceVersionId("AUXILIARY"));
+      fee.setComposition(furnace.composition());
+      items.add(fee);
+    }
     return items;
   }
 
@@ -2789,13 +2805,12 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     String org = ProductPropertyCoefficients.isPlateOrganization(organizationCode) ? MaterialOrganization.PLATE.getCode()
         : StringUtils.hasText(organizationCode) ? MaterialOrganization.fromCode(organizationCode).getCode() : null;
     var result = new ProductPropertyResolver(cacheLookup, materialMasterRawMapper, prepared, propertyYear, businessUnitType)
-        .resolve(productCode, model, org, itemId);
+        .resolve(productCode, model, org, itemId, oem);
     if (!result.classified() && technical != null && StringUtils.hasText(technical.productProperty())
         && (ProductPropertyCoefficients.usesSupplementalClassification(null, technical)
             || ProductPropertyCoefficients.MISSING_MESSAGE.equals(result.problem()))) {
       return supplementalCoefficient(technical, propertyYear, businessUnitType, prepared);
     }
-    result = result.withOemDefault(oem);
     if (result.problem() != null) {
       if (requireProductProperty || ProductPropertyCoefficients.isModelOnly(productCode, model)
           || !ProductPropertyCoefficients.MISSING_MESSAGE.equals(result.problem())) {
@@ -2870,7 +2885,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         ? "产品属性来源=lp_product_property；属性=" + property.getProductAttr() + "；规则年度=" + propertyYear : null, null);
   }
 
-  record ProductCoefficientLookup(BigDecimal coefficient, String remark, Long technicalVersionId) {}
+  record ProductCoefficientLookup(BigDecimal coefficient, String remark, Long technicalVersionId) {
+    String sourceTable() {
+      return technicalVersionId == null ? null : "lp_quote_tech_data_version";
+    }
+  }
 
   private record DepartmentFundLookup(DepartmentFundRate rate, String remark) {}
 

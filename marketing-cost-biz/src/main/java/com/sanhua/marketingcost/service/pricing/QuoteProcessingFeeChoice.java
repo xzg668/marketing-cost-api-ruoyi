@@ -51,6 +51,7 @@ public class QuoteProcessingFeeChoice {
         """, Long.class, oaNo, itemId, unit, unit).stream().findFirst()
         .orElseThrow(() -> new IllegalArgumentException("当前业务单元没有这条报价产品"));
     workflow.requireCosting(form);
+    workflow.requireItemOpen(form, itemId);
     var current = recognition.getRecognitionWithProcessingFeeReview(oaNo, itemId, month);
     if (!selection.bomBuildBatchId().equals(current.getBomBuildBatchId()))
       throw new IllegalArgumentException("报价物料已变化，请刷新后重新选择");

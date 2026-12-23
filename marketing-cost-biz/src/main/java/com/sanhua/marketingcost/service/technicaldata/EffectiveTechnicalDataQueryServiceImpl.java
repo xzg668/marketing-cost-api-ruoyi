@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput;
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
 import com.sanhua.marketingcost.entity.QuoteTechAuxItem;
 import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.entity.QuoteTechModule;
@@ -51,6 +53,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
   private final TechnicalDataAuxiliaryClassificationService auxiliaryClassification;
   private final TechnicalDataCostingSources costingSources;
   private final TechnicalPriceCostingSources priceSources;
+  private final FurnaceCosts furnaceCosts;
   private final com.sanhua.marketingcost.integration.oa.OaMessageCodec oaCodec;
 
   public EffectiveTechnicalDataQueryServiceImpl(
@@ -64,7 +67,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
       TechnicalDataVersionContentCodec contentCodec,
       com.sanhua.marketingcost.integration.oa.OaMessageCodec oaCodec,
       TechnicalDataAuxiliaryClassificationService auxiliaryClassification,
-      TechnicalDataCostingSources costingSources, TechnicalPriceCostingSources priceSources) {
+      TechnicalDataCostingSources costingSources, TechnicalPriceCostingSources priceSources,
+      FurnaceCosts furnaceCosts) {
     this.productMapper = productMapper;
     this.taskMapper = taskMapper;
     this.moduleMapper = moduleMapper;
@@ -77,6 +81,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
     this.auxiliaryClassification = auxiliaryClassification;
     this.costingSources = costingSources;
     this.priceSources = priceSources;
+    this.furnaceCosts = furnaceCosts;
   }
 
   @Override
@@ -220,8 +225,11 @@ public class EffectiveTechnicalDataQueryServiceImpl
     var packageContent = packaging == null ? null : contentCodec.packaging(packaging.version());
     var packageAmount = TechnicalDataPackageRules.isDirectAmount(packageContent) ? packageContent.directAmount() : null;
     var auxiliary = sources.get("AUXILIARY");
+    var auxiliaryRows = auxiliary == null ? List.<QuoteTechAuxItem>of()
+        : auxItemMapper.selectByVersionId(auxiliary.version().getId());
+    var furnace = furnaceForCost(selection, auxiliaryRows);
     List<EffectiveTechnicalDataInput.AuxiliaryLine> auxiliaryLines = auxiliary == null ? List.of()
-        : auxiliaryClassification.costingLines(auxiliary.version(), auxItemMapper.selectByVersionId(auxiliary.version().getId()),
+        : auxiliaryClassification.costingLines(auxiliary.version(), auxiliaryRows,
             selection.context().businessUnitType(), selection.context().oaFormItemId(),
             selection.context().accountingMonth());
     var salary = sources.get("SALARY");
@@ -241,6 +249,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
     // 各模块的提交版本与后处理映射进入输入指纹；取数时间不影响同输入复用。
     String fingerprint = oaCodec.canonicalHash(java.util.Arrays.asList(anchor.getContentFingerprint(), moduleSources,
         materials, auxiliaryLines, salaryLines, fees, lossRate, priceInputs));
+    if (furnace != null) fingerprint = oaCodec.canonicalHash(List.of(fingerprint, furnace));
     if (auxiliaryParent != null) fingerprint = oaCodec.canonicalHash(List.of(fingerprint, "AUX_CMS", auxiliaryParent));
     return new EffectiveTechnicalDataInput(anchor.getProductId(), anchor.getId(), anchor.getVersionNo(),
         selection.context().accountingMonth(), EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,
@@ -249,7 +258,20 @@ public class EffectiveTechnicalDataQueryServiceImpl
         salaryLines.stream().map(EffectiveTechnicalDataInput.SalaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add),
         List.of(), auxiliaryLines, salaryLines, fees, lossRate,
         profile == null ? null : profile.version().getProductProperty(), moduleSources, materials, priceInputs,
-        profile == null ? null : plateMaterialEvidence(profile.version()), auxiliaryParent);
+        profile == null ? null : plateMaterialEvidence(profile.version()), auxiliaryParent, furnace);
+  }
+
+  // 普通报价的月份由已确认调价决定，调价任务由批次指定。只沿用技术填写的四列，历史读数仍取快照。
+  private FurnaceCostSheet furnaceForCost(TechnicalDataCostingSources.Selection selection, List<QuoteTechAuxItem> rows) {
+    var saved = contentCodec.furnace(rows);
+    if (saved == null) return null;
+    var context = selection.context();
+    try {
+      return furnaceCosts.forCost(context.accountingMonth(), saved.parts());
+    } catch (IllegalArgumentException ex) {
+      throw error("TECH_DATA_FURNACE_QUOTA_MISSING", context.oaFormItemId(), context.accountingMonth(),
+          List.of("AUXILIARY"), ex.getMessage());
+    }
   }
 
   private EffectiveTechnicalDataInput.PlateMaterialEvidence plateMaterialEvidence(QuoteTechDataVersion version) {

@@ -1,7 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
-import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceNodeRepository;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowContextPort;
@@ -111,18 +110,6 @@ public class TechnicalDataPublicSourceCheck {
   public List<TechnicalDataSourceFact> previewDataSources(QuoteBomReadContext context,
       java.util.Set<TechnicalDataModuleType> selected) {
     return checkSelectedSources(context,java.util.Set.copyOf(selected),u9::preview);
-  }
-
-  private TechnicalDataSourceFact profile(QuoteBomReadContext context, QuoteItemOem option) {
-    var result = productMaterials.profile(context, true, option);
-    if (option.enabled() && ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(result.sourceReference())) {
-      // 公共资料缺失时，仍优先按已提交的技术属性校验并取数。未提交草稿不覆盖 OEM 缺省值。
-      var source = shared.find(TechnicalDataSharedModules.Scope.of(context), "PROFILE");
-      if (source != null && TechnicalDataSubmissionState.submitted(source.versionStatus())) {
-        return productMaterials.profile(context, true);
-      }
-    }
-    return result;
   }
 
   private List<TechnicalDataSourceFact> checkSelectedSources(QuoteBomReadContext context,
@@ -236,7 +223,7 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.SOLDER)) {
       if (!selected.contains(type)) continue;
       if (type == TechnicalDataModuleType.PROFILE) {
-        var profile = availability == TechnicalDataAvailability.ERROR ? null : profile(context, option);
+        var profile = availability == TechnicalDataAvailability.ERROR ? null : productMaterials.profile(context, true, option);
         boolean publicProfile = profile != null && profile.availability() == TechnicalDataAvailability.AVAILABLE;
         if (publicProfile && shared.requestedFees(context.oaFormItemId(), context.accountingMonth()) != null) {
           facts.add(fact(context, type, TechnicalDataAvailability.MISSING, TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES,

@@ -168,6 +168,129 @@ class OaQuotationIntegrationTest extends BomMapperTestBase {
   }
 
   @Test
+  void sc006FirstSelectedDivisionCanBeRevisedWithoutLosingAnyHandoffOrProduct() throws Exception {
+    var source = request(2);
+    var main = source.withObject("/mainData");
+    main.remove("syb");
+    main.putArray("sybdx").add("商用四通阀事业部").add("电子产品事业部").add("商用部品事业部");
+    var original = source.toString();
+    var receipt = service.receive(PEER, original);
+    assertThat(receipt.at("/data/inputStatus").asText()).isEqualTo("PENDING");
+    assertThat(service.receive(PEER, original)).isEqualTo(receipt);
+    long formId = receipt.at("/data/quoteId").asLong();
+    String division = "SELECT source_business_division FROM oa_form WHERE id=?";
+    assertThat(jdbc.queryForObject(division, String.class, formId)).isEqualTo("商用四通阀事业部");
+    var routing = new com.sanhua.marketingcost.service.quotefinal.QuoteFinalSubmissionRepository(jdbc);
+    assertThat(routing.selectedDivisions(formId))
+        .containsExactly("商用四通阀事业部", "电子产品事业部", "商用部品事业部");
+    assertThat(jdbc.queryForObject("SELECT raw_payload FROM lp_oa_integration_message WHERE request_id=?",
+        String.class, source.path("requestId").asText())).isEqualTo(original);
+
+    main.putArray("sybdx").add("电子产品事业部").add("商用四通阀事业部");
+    var updated = service.receive(PEER, source.toString());
+    assertThat(updated.at("/data/itemMappings")).isEqualTo(receipt.at("/data/itemMappings"));
+    assertThat(jdbc.queryForObject(division, String.class, formId)).isEqualTo("电子产品事业部");
+    assertThat(routing.selectedDivisions(formId)).containsExactly("电子产品事业部", "商用四通阀事业部");
+  }
+
+  @Test
+  void sc006AlreadyReceivedWithoutSybCanCostFromLatestOriginalWithoutReingestion() throws Exception {
+    var source = request(2);
+    var main = source.withObject("/mainData");
+    main.remove("syb");
+    main.putArray("sybdx").add("电子产品事业部").add("商用部品事业部");
+    var receipt = service.receive(PEER, source.toString());
+    long formId = receipt.at("/data/quoteId").asLong();
+    long itemId = receipt.at("/data/itemMappings/0/quoteItemId").asLong();
+    // 上一版保存了原文和产品行，单头事业部留空。重试核算不能要求营业重新发起。
+    jdbc.update("UPDATE oa_form SET source_business_division=NULL WHERE id=?", formId);
+    var request = new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(
+        source.path("formNo").asText(), itemId, "2026-10", "admin", false);
+    assertThat(costingContexts.resolve(request).item().getId()).isEqualTo(itemId);
+    assertThat(jdbc.queryForObject("SELECT source_business_division FROM oa_form WHERE id=?",
+        String.class, formId)).isNull();
+
+    main.putArray("sybdx");
+    var removed = service.receive(PEER, source.toString());
+    assertThat(removed.at("/data/inputStatus").asText()).isEqualTo("PENDING");
+    assertThat(costingContexts.resolve(request).item().getId()).isEqualTo(itemId);
+    assertThat(jdbc.queryForObject("SELECT source_business_division FROM oa_form WHERE id=?",
+        String.class, formId)).isNull();
+  }
+
+  @Test
+  void sc006WithoutEitherDivisionFieldCanEnterCostingAndRetainsItsOriginalHeader() throws Exception {
+    var source = request(2);
+    var main = source.withObject("/mainData");
+    main.remove("syb");
+    main.remove("sybdx");
+    main.put("sqbm", "亚太营销本部").put("sqcs", "华南业务部");
+    var original = source.toString();
+    var receipt = service.receive(PEER, original);
+    assertThat(receipt.at("/data/inputStatus").asText()).isEqualTo("PENDING");
+    long itemId = receipt.at("/data/itemMappings/0/quoteItemId").asLong();
+    var request = new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(
+        source.path("formNo").asText(), itemId, "2026-10", "admin", false);
+    assertThat(costingContexts.resolve(request).item().getId()).isEqualTo(itemId);
+    assertThat(jdbc.queryForObject("SELECT source_business_division FROM oa_form WHERE id=?",
+        String.class, receipt.at("/data/quoteId").asLong())).isNull();
+    assertThat(service.receive(PEER, original)).isEqualTo(receipt);
+  }
+
+  @Test
+  void srDivisionFormatChangesKeepTheSavedWorkspaceAndRealChangesInvalidateIt() throws Exception {
+    var source = OaQuotationRequestMapperTest.srBatchPush();
+    String id = "SR-DIV-" + UUID.randomUUID();
+    source.put("requestId", id).put("formNo", id);
+    var main = source.withObject("/mainData");
+    main.put("sftghwshxs", "否").putArray("sssybdx")
+        .add("电子产品事业部").add("商用部品事业部").add("商用四通阀事业部");
+    String raw = source.toString();
+    var response = http.perform(post(URL).header("Authorization", TOKEN)
+            .contentType("application/json").content(raw))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("0"))
+        .andExpect(jsonPath("$.data.status").value("SUCCEEDED")).andReturn();
+    var receipt = json.readTree(response.getResponse().getContentAsByteArray());
+    var rows = receipt.at("/data/itemMappings");
+    assertThat(rows).hasSize(3);
+    assertThat(service.receive(PEER, raw)).isEqualTo(receipt);
+    long formId = receipt.at("/data/quoteId").asLong();
+    long itemId = rows.get(0).path("quoteItemId").asLong();
+    String divisions = "SELECT source_business_division FROM oa_form WHERE id=?";
+    assertThat(jdbc.queryForObject(divisions, String.class, formId))
+        .isEqualTo("电子产品事业部、商用部品事业部、商用四通阀事业部");
+    assertThat(jdbc.queryForObject("SELECT raw_payload FROM lp_oa_integration_message WHERE request_id=?",
+        String.class, id)).isEqualTo(raw);
+    jdbc.update("""
+        INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,
+          business_unit_type,workspace_status,current_step,lock_version)
+        VALUES (?,?,?,'2026-10','COMMERCIAL','SUCCESS','DONE',1)
+        """, id, itemId, "SR-MATERIAL-1");
+    String state = "SELECT workspace_status,lock_version FROM lp_quote_costing_workspace WHERE oa_form_item_id=?";
+
+    main.put("sssybdx", "电子产品事业部、商用部品事业部、商用四通阀事业部");
+    assertThat(service.receive(PEER, source.toString()).at("/data/itemMappings")).isEqualTo(rows);
+    assertThat(jdbc.queryForMap(state, itemId)).containsEntry("workspace_status", "SUCCESS")
+        .containsEntry("lock_version", 1);
+
+    main.putArray("sssybdx").add("商用四通阀事业部").add(123);
+    http.perform(post(URL).header("Authorization", TOKEN).contentType("application/json").content(source.toString()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("REJECTED"))
+        .andExpect(jsonPath("$.data.errors[0].field").value("mainData.sssybdx[1]"));
+    assertThat(jdbc.queryForObject(divisions, String.class, formId))
+        .isEqualTo("电子产品事业部、商用部品事业部、商用四通阀事业部");
+
+    main.putArray("sssybdx").add("商用四通阀事业部");
+    var revised = service.receive(PEER, source.toString());
+    assertThat(revised.at("/data/quoteId").asLong()).isEqualTo(formId);
+    assertThat(revised.at("/data/itemMappings")).isEqualTo(rows);
+    assertThat(jdbc.queryForObject(divisions, String.class, formId)).isEqualTo("商用四通阀事业部");
+    assertThat(jdbc.queryForMap(state, itemId)).containsEntry("workspace_status", "STALE")
+        .containsEntry("lock_version", 2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM oa_form WHERE oa_no=?", Integer.class, id)).isOne();
+  }
+
+  @Test
   void srBatchOaPushPersistsThreeProductsOriginalFieldsAndOneStableReceipt() throws Exception {
     var source = OaQuotationRequestMapperTest.srBatchPush();
     String identity = UUID.randomUUID().toString();

@@ -70,6 +70,7 @@ final class TechnicalDataSavedModuleInput {
     if (saved.isEmpty() || !input.getUnknownFields().isEmpty()
         || com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(saved.getFirst().getPricingMethod())) return false;
     var origin = codec.auxiliaryEvidence(saved.getFirst());
+    if (input.getFurnace() != null && (origin == null || !input.getFurnace().matches(origin.furnace()))) return false;
     if (origin == null || !Objects.equals(input.getEntryMode(), origin.cms() == null ? "UPLOAD" : "REFERENCE")
         || !Objects.equals(input.getReferenceMaterialNo(), origin.cms() == null ? null : origin.cms().materialNo())
         || !Objects.equals(input.getReferenceFingerprint(), origin.cms() == null ? null : origin.cms().fingerprint())

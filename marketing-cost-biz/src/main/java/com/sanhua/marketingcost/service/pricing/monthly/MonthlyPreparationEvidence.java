@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sanhua.marketingcost.entity.PricePrepareItem;
 import com.sanhua.marketingcost.service.MakePartProcessTypePolicy;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapInputs;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Preserves existing calculator evidence while carrying its exact monthly price inputs. */
@@ -83,11 +86,20 @@ public final class MonthlyPreparationEvidence {
 
   /** 只收集实际参与毛坯或委外投料重量计算的联动原稿行，普通采购不依赖当前净重。 */
   MonthlyPreparationInputs read(PricePrepareItem row, Set<Long> weightRules) {
+    return read(row, weightRules, null);
+  }
+
+  MonthlyPreparationInputs read(PricePrepareItem row, Set<Long> weightRules,
+      List<Map<String, Object>> recoveries) {
     if (row.getInputSnapshotJson() == null || row.getInputSnapshotJson().isBlank()) return null;
     if (MonthlyPreparationPrice.KIND.equals(row.getResultRefType())) {
       var price = codec.decode(row.getInputSnapshotJson(), MonthlyPreparationPrice.class);
       var shape = price.materialShapeEvidence();
+      if (recoveries != null && shape != null && OutsourceScrapInputs.ZERO_RECOVERY.equals(shape.get("kind"))) {
+        recoveries.add(shape);
+      }
       if (weightRules != null && shape != null && "OUTSOURCE_SCRAP_V1".equals(shape.get("kind"))) {
+        if (recoveries != null) recoveries.add(shape);
         var quote = json.valueToTree(shape.get("weightQuote"));
         collectRule(quote.at("/selection/fact/evidence/json").asText(""), weightRules);
       }

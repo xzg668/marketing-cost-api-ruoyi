@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.QuoteDataOrganization;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
+import com.sanhua.marketingcost.entity.QuoteBomAlternativeSelection;
 import com.sanhua.marketingcost.entity.QuoteBomPreparationRecord;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
@@ -296,6 +297,7 @@ public class QuoteBomAlternativeRebuildServiceImpl
       QuoteBomAlternativeSelectionResult current,
       BomAlternativeCandidate selectedCandidate) {
     return current != null
+        && QuoteBomAlternativeSelection.isManualSource(current.selectionSource())
         && selectedCandidate != null
         && sameText(
             current.selectedMaterialCode(),

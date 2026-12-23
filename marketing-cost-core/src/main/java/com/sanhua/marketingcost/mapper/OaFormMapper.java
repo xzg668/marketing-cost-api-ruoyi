@@ -16,6 +16,16 @@ public interface OaFormMapper extends BaseMapper<OaForm> {
   @Select("SELECT COUNT(*) FROM lp_oa_quote_document WHERE oa_form_id=#{formId}")
   int countOaSourceBindings(@Param("formId") Long formId);
 
+  @Select("""
+      SELECT JSON_UNQUOTE(JSON_EXTRACT(m.raw_payload, '$.mainData.sybdx[0]'))
+      FROM lp_oa_quote_document d
+      JOIN lp_oa_integration_message m ON m.id = d.latest_message_id
+      WHERE d.oa_form_id = #{formId} AND m.direction = 'INBOUND' AND m.interface_type = 'QUOTE_REQUEST'
+        AND JSON_TYPE(JSON_EXTRACT(m.raw_payload, '$.mainData.sybdx')) = 'ARRAY'
+        AND JSON_TYPE(JSON_EXTRACT(m.raw_payload, '$.mainData.sybdx[0]')) = 'STRING'
+      """)
+  String firstSelectedDivision(@Param("formId") Long formId);
+
   /** V21：selectList 走数据隔离（按登录用户 business_unit_type 过滤） */
   @DataScope
   @Override

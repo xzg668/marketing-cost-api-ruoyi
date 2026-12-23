@@ -45,6 +45,9 @@ class QuoteFinalSubmissionPerformanceTest {
     auth.setDetails(Map.of("businessUnitType", "COMMERCIAL"));
     SecurityContextHolder.getContext().setAuthentication(auth);
     form.setId(9L); form.setOaNo("FI-SC-006-20261105-035"); form.setBusinessUnitType("COMMERCIAL");
+    form.setProcessCode("FI-SC-006"); form.setSourceBusinessDivision("电子产品事业部");
+    var quoters = mock(DivisionQuoters.class);
+    when(quoters.active("COMMERCIAL")).thenReturn(Map.of("电子产品事业部", new DivisionQuoters.Account(1,"俞俊毅","001001")));
     when(forms.selectOne(any())).thenReturn(form);
     when(jdbc.queryForList(startsWith("CHECKSUM TABLE "))).thenAnswer(call -> {
       publicScans.incrementAndGet();
@@ -61,7 +64,7 @@ class QuoteFinalSubmissionPerformanceTest {
     service = new QuoteFinalSubmissionService(repository, forms, items, contexts, successes,
         mock(OaMessageRepository.class), new OaMessageCodec(json), json, oaContext,
         mock(OaFinalCostSubmissionClient.class), mock(OaWorkflowAccessPolicy.class),
-        mock(PlatformTransactionManager.class), periods);
+        mock(PlatformTransactionManager.class), periods, quoters);
   }
 
   @AfterEach void clearIdentity() { SecurityContextHolder.clearContext(); }

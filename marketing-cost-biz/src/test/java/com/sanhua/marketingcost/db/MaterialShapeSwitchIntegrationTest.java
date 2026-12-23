@@ -162,6 +162,191 @@ class MaterialShapeSwitchIntegrationTest extends OriginalPricingIntegrationTestB
     assertThat(cost(original,"DIRECT_LABOR")).isEqualByComparingTo("3");
   }
 
+  @Test void singleInputWithoutByproductOrMappingKeepsMaterialAndProcessingFee() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    classify(s);
+    choose(s, "OUTSOURCE");
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=?", s.raw());
+    jdbc.update("DELETE FROM lp_u9_bom_byproduct_master WHERE parent_material_no=?", s.parent());
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight=NULL WHERE material_code=?", s.parent());
+
+    var result = calculate(s);
+    assertThat(result.path("pipelineStatus").asText()).as(result.path("message").asText()).isEqualTo("SUCCESS");
+    long saved = latest(s);
+    assertThat(part(saved, s.raw())).isEqualByComparingTo("25");
+    assertThat(part(saved, s.parent())).isEqualByComparingTo("7.5");
+    assertThat(part(saved, s.scrap())).isNull();
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+    assertThat(latest(s)).isEqualTo(saved);
+  }
+
+  @Test void zeroRecoveryIsRecheckedWhenTheParentOutputOrTheChildMappingChanges() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    classify(s);
+    choose(s, "OUTSOURCE");
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=?", s.raw());
+    jdbc.update("UPDATE lp_u9_bom_byproduct_master SET status='未核准' WHERE parent_material_no=?", s.parent());
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    long zero = latest(s);
+    assertThat(part(zero, s.scrap())).isNull();
+
+    jdbc.update("UPDATE lp_u9_bom_byproduct_master SET status='已核准' WHERE parent_material_no=?", s.parent());
+    var missing = calculate(s);
+    assertThat(missing.path("pipelineStatus").asText()).isEqualTo("BLOCKED");
+    assertThat(missing.path("message").asText()).contains(s.raw(), "回收废料映射");
+    assertThat(latest(s)).isEqualTo(zero);
+
+    jdbc.update("DELETE FROM lp_u9_bom_byproduct_master WHERE parent_material_no=?", s.parent());
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(material_code,scrap_code,business_unit_type,effective_month,origin) VALUES(?,?,'COMMERCIAL',?,'FINANCE')",
+        s.raw(), s.scrap(), s.month());
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    long recovered = latest(s);
+    assertThat(part(recovered, s.scrap())).isEqualByComparingTo("-2.5");
+    assertThat(part(zero, s.scrap())).isNull();
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=?", s.raw());
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    assertThat(part(latest(s), s.scrap())).isNull();
+    assertThat(part(recovered, s.scrap())).isEqualByComparingTo("-2.5");
+  }
+
+  @Test void onlyTheActiveByproductOfThisOutsourceLayerPreventsZeroRecovery() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    jdbc.update("UPDATE lp_material_master_raw SET shape_attr='委外加工件' WHERE material_code=?", s.parent());
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET shape_attr='委外加工件' WHERE top_product_code=? AND material_code=?",
+        s.product(), s.parent());
+    classify(s);
+    choose(s, "OUTSOURCE");
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=?", s.raw());
+    var date = java.time.YearMonth.parse(s.month()).atDay(1);
+    jdbc.update("UPDATE lp_u9_bom_byproduct_master SET effective_from=? WHERE parent_material_no=?",
+        date.plusDays(1), s.parent());
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    long saved = latest(s);
+    jdbc.update("UPDATE lp_u9_bom_byproduct_master SET effective_from=?,effective_to=? WHERE parent_material_no=?",
+        date.minusDays(5), date.minusDays(1), s.parent());
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+    jdbc.update("UPDATE lp_u9_bom_byproduct_master SET effective_to=?,version_no='OTHER' WHERE parent_material_no=?",
+        date.plusMonths(1), s.parent());
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+    jdbc.update("UPDATE lp_u9_bom_byproduct_master SET version_no='MPP12',price_org_code='220' WHERE parent_material_no=?", s.parent());
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+    assertThat(latest(s)).isEqualTo(saved);
+    assertThat(part(saved, s.scrap())).isNull();
+    assertThat(part(saved, s.raw())).isEqualByComparingTo("25");
+    assertThat(part(saved, s.parent())).isEqualByComparingTo("7.5");
+  }
+
+  @Test void missingOutsourceMappingKeepsTheBomAndSourcesAndBlocksOnlyPricing() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    classify(s);
+    choose(s, "OUTSOURCE");
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    long saved = latest(s);
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=?", s.raw());
+
+    var workbench = call(HttpMethod.GET, base(s) + "/costing-workbench", null);
+    assertThat(workbench.at("/item/materialNo").asText()).isEqualTo(s.product());
+    assertThat(workbench.path("periodMonth").asText()).isEqualTo(s.month());
+    assertThat(workbench.path("bomRows").findValuesAsText("childCode"))
+        .contains(s.parent(), s.raw()).doesNotContain(s.scrap());
+    assertThat(workbench.at("/latestPriceTypeRecognition/priceInputIssues/0/materialCode").asText())
+        .isEqualTo(s.raw());
+    assertThat(workbench.at("/workflowStatus/currentBlockedStep").asText()).isEqualTo("PRICE_PREPARE");
+    var sources = call(HttpMethod.GET, base(s) + "/price-type-recognition?periodMonth=" + s.month(), null);
+    assertThat(sources.path("rows").findValuesAsText("materialCode")).contains(s.parent(), s.raw());
+    var check = call(HttpMethod.GET, base(s) + "/price-prepare/gap-materials?periodMonth=" + s.month(), null);
+    assertThat(check.at("/readiness/gapCount").asInt()).isEqualTo(1);
+    assertThat(check.at("/readiness/blocking").asBoolean()).isTrue();
+    assertThat(check.at("/readiness/allowContinue").asBoolean(true)).isFalse();
+    var gap = check.at("/gaps/records/0");
+    assertThat(gap.path("materialCode").asText()).isEqualTo(s.parent());
+    assertThat(gap.path("gapMaterialCode").asText()).isEqualTo(s.raw());
+    assertThat(gap.path("gapType").asText()).isEqualTo("MISSING_SCRAP_MAPPING");
+    assertThat(gap.path("canConfirmNoScrap").asBoolean(true)).isFalse();
+    assertThat(gap.at("/financeMaterial/reason").asText()).contains("废料", s.raw());
+    var repeat = call(HttpMethod.POST, base(s) + "/price-prepare/check",
+        Map.of("periodMonth", s.month(), "refreshCandidates", true));
+    assertThat(repeat.at("/gaps/records/0/gapMaterialCode").asText()).isEqualTo(s.raw());
+    var generated = call(HttpMethod.POST, base(s) + "/price-prepare/generate", Map.of("periodMonth", s.month()));
+    assertThat(generated.at("/generatedResult/status").asText()).isEqualTo("PARTIAL");
+    assertThat(generated.at("/generatedResult/message").asText()).contains("价格源维护", s.raw());
+    assertThat(generated.at("/readiness/allowContinue").asBoolean(true)).isFalse();
+    assertThat(generated.at("/gaps/records/0/canConfirmNoScrap").asBoolean(true)).isFalse();
+    assertThat(part(saved, s.scrap())).isEqualByComparingTo("-2.5");
+
+    var blocked = calculate(s);
+    assertThat(blocked.path("pipelineStatus").asText()).isEqualTo("BLOCKED");
+    assertThat(blocked.path("currentStep").asText()).isEqualTo("PRICE_PREPARE");
+    assertThat(blocked.path("message").asText()).contains(s.raw(), "废料");
+    assertThat(latest(s)).isEqualTo(saved);
+    assertThat(part(saved, s.scrap())).isEqualByComparingTo("-2.5");
+  }
+
+  @Test void removedNetWeightBlocksReuseAndKeepsTheSavedRecovery() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    classify(s);
+    choose(s, "OUTSOURCE");
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    long saved = latest(s);
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight=NULL WHERE material_code=?", s.parent());
+    var gap = call(HttpMethod.GET, base(s) + "/price-prepare/gap-materials?periodMonth=" + s.month(), null)
+        .at("/gaps/records/0");
+    assertThat(gap.path("gapMaterialCode").asText()).isEqualTo(s.parent());
+    assertThat(gap.path("message").asText()).contains("U9理论净重");
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("BLOCKED");
+    assertThat(part(saved, s.scrap())).isEqualByComparingTo("-2.5");
+  }
+
+  @Test void checkingSourcesBeforeBuildingTheBomExplainsTheMissingStep() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    var headers = new HttpHeaders();
+    headers.setBearerAuth(token);
+    var response = rest.exchange("http://127.0.0.1:" + port + base(s)
+        + "/price-prepare/gap-materials?periodMonth=" + s.month(),
+        HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode().is5xxServerError()).isFalse();
+    var result = json.readTree(response.getBody());
+    assertThat(result.path("code").asInt()).isEqualTo(400);
+    assertThat(result.path("msg").asText()).contains("生成报价物料");
+  }
+
+  @Test void orderCheckAndGapDetailsIdentifyTheInputMaterial() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    classify(s);
+    choose(s, "OUTSOURCE");
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=?", s.raw());
+    var order = "/api/v1/quote-requests/" + s.oaNo();
+    var result = call(HttpMethod.POST, order + "/costing-preparation",
+        Map.of("itemId", s.itemId(), "periodMonth", s.month()));
+    assertThat(result.at("/preparation/message").asText()).contains(s.raw(), "价格源维护", "废料");
+    assertThat(result.at("/checks/0/message").asText()).doesNotContain("补录来源检查未完成");
+    var details = call(HttpMethod.GET, order + "/costing-gaps?category=OTHER", null);
+    assertThat(details.at("/records/0/materialCode").asText()).isEqualTo(s.raw());
+    assertThat(details.at("/records/0/reason").asText()).contains(s.parent(), "回收废料映射");
+  }
+
+  @Test void unavailableRecoveryIsReportedEvenOnTheFirstOutsourceBuild() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    classify(s);
+    choose(s, "OUTSOURCE");
+    jdbc.update("INSERT INTO lp_material_scrap_effective_ref(material_code,scrap_code,business_unit_type,effective_month,origin) VALUES(?,?,'COMMERCIAL',?,'FINANCE')",
+        s.raw(), s.scrap() + "-OTHER", s.month());
+    var blocked = calculate(s);
+    assertThat(blocked.path("message").asText()).contains(s.raw(), "多", "废料");
+    assertThat(blocked.path("currentStep").asText()).isEqualTo("PRICE_PREPARE");
+    var workbench = call(HttpMethod.GET, base(s) + "/costing-workbench", null);
+    assertThat(workbench.at("/workflowStatus/quoteBomStatus").asText()).isEqualTo("DONE");
+    assertThat(workbench.at("/workflowStatus/priceTypeConfirmationStatus").asText()).isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+        Integer.class, s.itemId())).isZero();
+    jdbc.update("DELETE FROM lp_material_scrap_effective_ref WHERE material_code=? AND scrap_code<>?", s.raw(), s.scrap());
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    assertThat(part(latest(s), s.scrap())).isEqualByComparingTo("-2.5");
+  }
+
   @Test void missingU9NetWeightNamesTheActualParentAndDoesNotSaveASuccess() throws Exception {
     var s=MaterialShapeSwitchTestData.create(jdbc,hierarchy,rules);classify(s);choose(s,"OUTSOURCE");
     jdbc.update("UPDATE lp_material_master_raw SET global_seg_3_theoretical_net_weight=NULL WHERE material_code=?",s.parent());

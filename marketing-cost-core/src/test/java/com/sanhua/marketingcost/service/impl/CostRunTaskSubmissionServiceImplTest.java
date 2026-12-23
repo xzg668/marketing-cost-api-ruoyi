@@ -24,6 +24,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class CostRunTaskSubmissionServiceImplTest {
+  private final com.sanhua.marketingcost.service.QuoteSubmittedProducts submittedProducts =
+      org.mockito.Mockito.mock(com.sanhua.marketingcost.service.QuoteSubmittedProducts.class);
 
   private static final String CURRENT_PERIOD = CostPricingPeriodUtils.currentPricingMonth();
 
@@ -35,7 +37,7 @@ class CostRunTaskSubmissionServiceImplTest {
     var service = new CostRunTaskSubmissionServiceImpl(batches.proxy(),tasks.proxy(),
         new FakeOaFormMapper(oaForm()).proxy(),new FakeOaFormItemMapper(rows).proxy(),
         emptyWorkspaceMapper(),emptyVersionMapper(),algorithmVersion(),revisions,
-        unit -> CostPricingPeriodUtils.currentPricingMonth());
+        unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
     var result = service.submitQuoteForPreparation("OA-001",CURRENT_PERIOD,"finance");
     assertThat(result.getTotalCount()).isEqualTo(107);
     assertThat(tasks.inserted).hasSize(107).allSatisfy(task -> {
@@ -55,7 +57,7 @@ class CostRunTaskSubmissionServiceImplTest {
     CostRunTaskSubmissionServiceImpl service =
         new CostRunTaskSubmissionServiceImpl(
             batchMapper.proxy(), taskMapper.proxy(), oaFormMapper.proxy(), oaFormItemMapper.proxy(),
-            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote(" OA-001 ");
 
@@ -95,7 +97,7 @@ class CostRunTaskSubmissionServiceImplTest {
             new FakeOaFormItemMapper(List.of(modelOnly, drawingOnly, noIdentity)).proxy(),
             emptyWorkspaceMapper(),
             emptyVersionMapper(),
-            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote("OA-001");
 
@@ -115,7 +117,7 @@ class CostRunTaskSubmissionServiceImplTest {
     CostRunTaskSubmissionServiceImpl service =
         new CostRunTaskSubmissionServiceImpl(
             batchMapper.proxy(), taskMapper.proxy(), oaFormMapper.proxy(), oaFormItemMapper.proxy(),
-            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     service.submitQuote("OA-001");
 
@@ -137,7 +139,7 @@ class CostRunTaskSubmissionServiceImplTest {
     CostRunTaskSubmissionServiceImpl service =
         new CostRunTaskSubmissionServiceImpl(
             batchMapper.proxy(), taskMapper.proxy(), oaFormMapper.proxy(), oaFormItemMapper.proxy(),
-            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote("OA-001");
 
@@ -170,7 +172,7 @@ class CostRunTaskSubmissionServiceImplTest {
     CostRunTaskSubmissionServiceImpl service =
         new CostRunTaskSubmissionServiceImpl(
             batchMapper.proxy(), taskMapper.proxy(), oaFormMapper.proxy(), oaFormItemMapper.proxy(),
-            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            emptyWorkspaceMapper(), emptyVersionMapper(), algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result =
         service.submitQuote(
@@ -209,7 +211,7 @@ class CostRunTaskSubmissionServiceImplTest {
             new FakeOaFormItemMapper(List.of(item(11L, "P-001", "BOX"))).proxy(),
             emptyWorkspaceMapper(),
             emptyVersionMapper(),
-            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote("OA-001");
 
@@ -238,7 +240,7 @@ class CostRunTaskSubmissionServiceImplTest {
             new FakeOaFormItemMapper(List.of(item(11L, "P-001", "BOX"))).proxy(),
             workspaceMapper(List.of(workspace)),
             emptyVersionMapper(),
-            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote("OA-001");
 
@@ -248,8 +250,9 @@ class CostRunTaskSubmissionServiceImplTest {
     assertThat(taskMapper.inserted).hasSize(1);
   }
 
-  @Test
-  void submitQuoteSkipsCurrentSuccessWithUnchangedInput() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void submitQuoteOnlySkipsUnchangedSuccessWithConfirmedMaterialChoices(boolean confirmed) {
     OaFormItem currentItem = item(11L, "P-001", "BOX");
     currentItem.setConfirmedCostVersionId(99L);
     QuoteCostingWorkspace workspace = new QuoteCostingWorkspace();
@@ -280,11 +283,18 @@ class CostRunTaskSubmissionServiceImplTest {
             new FakeOaFormItemMapper(List.of(currentItem)).proxy(),
             workspaceMapper(List.of(workspace)),
             versionMapper(List.of(version)),
-            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> confirmed, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote("OA-001");
 
     assertThat(result.getTotalCount()).isEqualTo(1);
+    if (!confirmed) {
+      assertThat(result.getQueuedCount()).isEqualTo(1);
+      assertThat(result.getSkippedCount()).isZero();
+      assertThat(taskMapper.inserted).singleElement().satisfies(task ->
+          assertThat(task.getStatus()).isEqualTo("PENDING"));
+      return;
+    }
     assertThat(result.getQueuedCount()).isZero();
     assertThat(result.getSkippedCount()).isEqualTo(1);
     assertThat(taskMapper.inserted).singleElement().satisfies(task -> {
@@ -332,7 +342,7 @@ class CostRunTaskSubmissionServiceImplTest {
                     List.of("PACKAGE"), "包装未生效");
               }
               return "SOURCE-1";
-            }, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            }, unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     var result = service.submitQuote("OA-001");
     assertThat(result.getQueuedCount()).isEqualTo(2);
@@ -374,7 +384,7 @@ class CostRunTaskSubmissionServiceImplTest {
             new FakeOaFormItemMapper(List.of(currentItem)).proxy(),
             workspaceMapper(List.of(workspace)),
             versionMapper(List.of(version)),
-            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            algorithmVersion(), (form, item) -> "SOURCE-1", unit -> CURRENT_PERIOD, (formValue, line, month) -> true, submittedProducts);
 
     CostRunTaskSubmissionResult result = service.submitQuote("OA-001");
 

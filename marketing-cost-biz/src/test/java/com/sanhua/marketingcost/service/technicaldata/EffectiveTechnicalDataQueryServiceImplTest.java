@@ -44,6 +44,8 @@ class EffectiveTechnicalDataQueryServiceImplTest {
   private EffectiveTechnicalDataQueryServiceImpl service;
   private TechnicalDataCostingSources costingSources;
   private TechnicalPriceCostingSources priceSources;
+  private final com.sanhua.marketingcost.service.furnace.FurnaceCosts furnaceCosts =
+      mock(com.sanhua.marketingcost.service.furnace.FurnaceCosts.class);
 
   private QuoteTechProduct product;
   private QuoteTechDataVersion v2;
@@ -75,7 +77,7 @@ class EffectiveTechnicalDataQueryServiceImplTest {
         salaryMapper,
         contentCodec,
         new com.sanhua.marketingcost.integration.oa.OaMessageCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()),
-        mock(TechnicalDataAuxiliaryClassificationService.class), costingSources, priceSources);
+        mock(TechnicalDataAuxiliaryClassificationService.class), costingSources, priceSources, furnaceCosts);
     product = product();
     v2 = version();
     modules = modules();
@@ -238,6 +240,40 @@ class EffectiveTechnicalDataQueryServiceImplTest {
     when(priceSources.select(any())).thenThrow(new EffectiveTechnicalDataException(
         "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED", ITEM_ID, MONTH, List.of("PRICE"), "原任务尚未确认"));
     assertError("TECH_DATA_FINANCE_CONFIRMATION_REQUIRED", "PRICE", () -> service.resolve(ITEM_ID, MONTH));
+  }
+
+  @Test void confirmedMonthGovernsNewQuoteAndRepricingWithoutMutatingApprovedInput() {
+    var part = new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("接管", "001", "炉焊", "1");
+    var saved = new com.sanhua.marketingcost.dto.FurnaceCostSheet("2026", 1, "228", "274", 28, "1380", 7, "0.05",
+        List.of(new com.sanhua.marketingcost.dto.FurnaceCostSheet.Line(part, "25200", "0.0090", "0.0109", "0.0199", "0.0209")), "0.0209");
+    var changed = new com.sanhua.marketingcost.dto.FurnaceCostSheet("2027", 1, "228", "328", 28, "1380", 7, "0.05",
+        List.of(new com.sanhua.marketingcost.dto.FurnaceCostSheet.Line(part, "25200", "0.0090", "0.0130", "0.0220", "0.0231")), "0.0231");
+    var source = new TechnicalDataCostingSources.Source("AUXILIARY", new QuoteTechTask(), product, v2, 201L);
+    when(auxMapper.selectByVersionId(v2.getId())).thenReturn(auxiliaries);
+    when(contentCodec.furnace(auxiliaries)).thenReturn(saved);
+    for (String target : List.of("2026-12","2027-01","2028-01")) {
+      var context = new com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext(
+          1L, ITEM_ID, "OA", target, "COMMERCIAL", "PRODUCT", null, null, null, "210", "COMMERCIAL",
+          java.time.LocalDate.now(), java.time.LocalDateTime.now());
+      when(costingSources.select(ITEM_ID, target)).thenReturn(new TechnicalDataCostingSources.Selection(
+          context, java.util.Map.of("AUXILIARY", source), List.of(), List.of()));
+    }
+    when(furnaceCosts.forCost("2026-12", saved.parts())).thenReturn(saved);
+    when(furnaceCosts.forCost("2027-01", saved.parts())).thenReturn(changed);
+    when(furnaceCosts.forCost("2028-01", saved.parts())).thenThrow(new IllegalArgumentException("缺少 2028 年炉焊单班能耗定额"));
+    var december = service.resolve(ITEM_ID, "2026-12");
+    var january = service.resolve(ITEM_ID, "2027-01");
+    assertThat(january.furnace()).isEqualTo(changed);
+    assertThat(january.contentFingerprint()).isNotEqualTo(december.contentFingerprint());
+    assertThat(december.furnace().total()).isEqualTo("0.0209");
+    assertThatThrownBy(() -> service.resolve(ITEM_ID, "2028-01"))
+        .isInstanceOfSatisfying(EffectiveTechnicalDataException.class, error -> {
+          assertThat(error.errorCode()).isEqualTo("TECH_DATA_FURNACE_QUOTA_MISSING");
+          assertThat(error.accountingMonth()).isEqualTo("2028-01");
+          assertThat(error.modules()).containsExactly("AUXILIARY");
+        });
+    when(contentCodec.furnace(auxiliaries)).thenReturn(null);
+    assertThat(service.resolve(ITEM_ID, "2028-01").furnace()).isNull();
   }
 
   @Test void sharedProfileKeepsItsSavedMaterialAndFeesInCostInput() throws Exception {

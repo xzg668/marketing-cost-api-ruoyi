@@ -51,7 +51,7 @@ public class MonthlyPriceQueryService {
         size);
   }
 
-  private MonthlyMaterialPriceRow own(String bu, long id) {
+  MonthlyMaterialPriceRow own(String bu, long id) {
     unit(bu);
     if (id <= 0) throw new IllegalArgumentException("月价ID必须大于0");
     var row = mapper.detail(bu, id);

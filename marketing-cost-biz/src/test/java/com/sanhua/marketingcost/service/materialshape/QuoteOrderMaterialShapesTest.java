@@ -25,7 +25,7 @@ class QuoteOrderMaterialShapesTest {
   private final QuoteProductBomPreparationService preparations = mock(QuoteProductBomPreparationService.class);
   private final QuoteOrderMaterialShapes service = new QuoteOrderMaterialShapes(requests, boms, sources, inputs,
       mock(QuoteCostingWorkspaceService.class), mock(QuoteCostRunVersionInvalidationService.class),
-      mock(JdbcTemplate.class), preparations);
+      mock(JdbcTemplate.class), preparations, unit -> "2026-11");
   private final QuoteMaterialShapeScope scope = new QuoteMaterialShapeScope("2026-11", "PRODUCT", "BOM-V1",
       List.of(new QuoteMaterialShapeScope.Material("210", "A", "共享自制件", "SPEC", "制造件")));
 

@@ -41,6 +41,7 @@ import com.sanhua.marketingcost.mapper.OaFormHeaderExtraFieldMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemExtraFieldMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
+import com.sanhua.marketingcost.service.costing.OaCostingDivision;
 import com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper;
 import com.sanhua.marketingcost.mapper.DrawingVerificationTaskMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomStatusMapper;
@@ -375,7 +376,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
     response.setApplyDate(form.getApplyDate());
     response.setCustomer(form.getCustomer());
     response.setSourceCompany(form.getSourceCompany());
-    response.setSourceBusinessDivision(form.getSourceBusinessDivision());
+    response.setSourceBusinessDivision(OaCostingDivision.resolve(form, oaFormMapper));
     response.setApplicantDept(form.getApplicantDept());
     response.setApplicantOffice(form.getApplicantOffice());
     response.setApplicantName(form.getApplicantName());

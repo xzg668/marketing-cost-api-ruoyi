@@ -53,14 +53,18 @@ public class QuoteCostRunTaskExecutor implements CostRunTaskExecutor {
     if (task.getOaFormItemId() == null || task.getOaFormItemId() <= 0) {
       throw new IllegalArgumentException("报价产品行 ID 必须大于0");
     }
-    String initiatedBy = firstText(submittedBy(task), workerId, "cost-run-worker");
+    var snapshot = snapshot(task);
+    String initiatedBy = firstText(snapshot.path("submittedBy").asText(null), workerId, "cost-run-worker");
     SecurityContext previousContext = SecurityContextHolder.getContext();
     SecurityContext taskContext = taskSecurityContext(initiatedBy, task.getBusinessUnitType());
     ProductCostingResult result;
     try {
       SecurityContextHolder.setContext(taskContext);
       var request = new ProductCostingRequest(oaNo, task.getOaFormItemId(), task.getPricingMonth(), initiatedBy, false);
-      result = preparesMaterials(task) ? preparation.prepareQueuedProduct(request)
+      if (snapshot.has("replacedCostVersionId")) {
+        request = request.forMonthlyRecalculation(snapshot.path("replacedCostVersionId").asLong());
+      }
+      result = snapshot.path("prepareMaterials").asBoolean(false) ? preparation.prepareQueuedProduct(request)
           : productCostingPipeline.execute(request);
     } catch (com.sanhua.marketingcost.service.reprice.MonthlyQuotationControl.QuotationBlocked blocked) {
       throw new CostRunTaskWaitingInputException(blocked.getMessage(),
@@ -72,7 +76,7 @@ public class QuoteCostRunTaskExecutor implements CostRunTaskExecutor {
       throw new IllegalStateException("产品核算流水线没有返回结果");
     }
     String summary = toJson(result);
-    if ("SUCCESS".equals(result.getPipelineStatus())) {
+    if ("SUCCESS".equals(result.getPipelineStatus()) || "SKIPPED_CURRENT".equals(result.getPipelineStatus())) {
       return new CostRunTaskExecutionResult(
           summary, result.getCostVersionId(), result.getCostRunNo());
     }
@@ -115,22 +119,13 @@ public class QuoteCostRunTaskExecutor implements CostRunTaskExecutor {
     }
   }
 
-  private String submittedBy(CostRunTask task) {
-    if (task == null || !StringUtils.hasText(task.getRequestSnapshotJson())) {
-      return null;
-    }
+  private com.fasterxml.jackson.databind.JsonNode snapshot(CostRunTask task) {
+    if (!StringUtils.hasText(task.getRequestSnapshotJson())) return objectMapper.createObjectNode();
     try {
-      return firstText(
-          objectMapper.readTree(task.getRequestSnapshotJson()).path("submittedBy").asText(null));
+      return objectMapper.readTree(task.getRequestSnapshotJson());
     } catch (JsonProcessingException exception) {
-      return null;
+      throw new IllegalArgumentException("核算任务请求格式不正确", exception);
     }
-  }
-
-  private boolean preparesMaterials(CostRunTask task) {
-    if (!StringUtils.hasText(task.getRequestSnapshotJson())) return false;
-    try { return objectMapper.readTree(task.getRequestSnapshotJson()).path("prepareMaterials").asBoolean(false); }
-    catch (JsonProcessingException invalid) { throw new IllegalArgumentException("核算任务请求格式不正确", invalid); }
   }
 
   private String required(String field, String value) {

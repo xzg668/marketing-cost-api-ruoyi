@@ -407,6 +407,27 @@ class CostRunTraceSnapshotBuilderImplTest {
   }
 
   @Test
+  void oemPropertyTraceIdentifiesTheSavedQuoteLineAndStillMultipliesByTheCoefficient() throws Exception {
+    var parts = mock(CostRunPartItemMapper.class);
+    var costs = mock(CostRunCostItemMapper.class);
+    var json = new ObjectMapper();
+    var builder = new CostRunTraceSnapshotBuilderImpl(parts, costs,
+        mock(PricePrepareItemMapper.class), mock(MakePartPriceCalcRowMapper.class),
+        mock(PriceLinkedCalcItemMapper.class), mock(PriceLinkedItemMapper.class),
+        mock(PriceFixedItemMapper.class), mock(PriceRangeItemMapper.class), json);
+    var adjusted = sourcedCost(37L, 1, "ADJUSTED_MANUFACTURE_COST", "调整后制造成本",
+        "12.345678", "1", "12.345678", "lp_quote_item_oem", 501L, "报价行已选 OEM，按标准品核算，系数 1.0；属性=标准品");
+    when(costs.selectList(any(Wrapper.class))).thenReturn(List.of(adjusted));
+    var trace = snapshot(builder.build(version()), "COST:ADJUSTED_MANUFACTURE_COST");
+    assertThat(trace.getSourceType()).isEqualTo("QUOTE_ITEM_OEM");
+    assertThat(trace.getSourceRefId()).isEqualTo(501L);
+    assertThat(trace.getFormulaSnapshotJson()).contains("制造成本 × 产品属性系数");
+    for (var details : List.of(trace.getSourceSnapshotJson(), trace.getVariablesJson(), trace.getStepsJson())) {
+      assertThat(details).contains("OEM", "标准品").doesNotContain("工装大修费", "产品属性系数配置");
+    }
+  }
+
+  @Test
   void optionalProductFeeTraceKeepsExactDecimalAndEffectiveProfileEvidence() throws Exception {
     var partMapper = mock(CostRunPartItemMapper.class);
     var costMapper = mock(CostRunCostItemMapper.class);

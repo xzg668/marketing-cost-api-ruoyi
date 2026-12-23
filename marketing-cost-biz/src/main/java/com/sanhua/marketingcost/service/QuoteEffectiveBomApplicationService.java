@@ -12,6 +12,9 @@ public interface QuoteEffectiveBomApplicationService {
 
   com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope materialShapeScope(String oaNo, Long oaFormItemId);
 
+  /** 只读查看已准备的树或当前可用的 U9 结构，不建卡、不写默认选择。 */
+  com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope previewMaterialChoices(String oaNo, Long itemId);
+
   QuoteEffectiveBomResponse getEffectiveBom(String oaNo, Long oaFormItemId);
 
   /** 浏览已准备的来源，不建立月度快照或补写明细。 */

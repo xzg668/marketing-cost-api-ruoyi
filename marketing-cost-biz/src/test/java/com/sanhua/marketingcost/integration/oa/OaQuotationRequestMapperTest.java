@@ -226,6 +226,68 @@ class OaQuotationRequestMapperTest {
   }
 
   @Test
+  void srDivisionsAcceptSingleAndMultipleNamesWithoutChangingTheOaPayload() throws Exception {
+    for (var source : java.util.List.of(srBatchPush(), srNewDetailPush(5), srNewDetailPush(6))) {
+      var main = source.withObject("/mainData");
+      main.put("sssybdx", "电子产品事业部");
+      assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+          .isEqualTo("电子产品事业部");
+      var names = main.putArray("sssybdx").add("电子产品事业部");
+      assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+          .isEqualTo("电子产品事业部");
+
+      names.add(" 商用部品事业部 ").add("商用四通阀事业部").add("商用部品事业部");
+      var before = source.deepCopy();
+      var mapped = mapper.map(source, PEER);
+      assertThat(mapped.quote().request().getHeader().getSourceBusinessDivision())
+          .isEqualTo("电子产品事业部、商用部品事业部、商用四通阀事业部");
+      assertThat(mapped.issues()).extracting(OaQuotationResponse.InputIssue::field)
+          .doesNotContain("mainData.sssybdx");
+      assertThat(source).isEqualTo(before);
+    }
+  }
+
+  @Test
+  void emptySrDivisionSelectionStillReportsMissingDivision() throws Exception {
+    var source = srBatchPush();
+    source.withObject("/mainData").putArray("sssybdx");
+    var mapped = mapper.map(source, PEER);
+    assertThat(mapped.quote().request().getHeader().getSourceBusinessDivision()).isNull();
+    assertThat(mapped.issues()).extracting(OaQuotationResponse.InputIssue::issueCode)
+        .contains("BUSINESS_DIVISION_UNRESOLVED");
+  }
+
+  @Test
+  void malformedSrDivisionsIdentifyTheBadEntryAndNeverDropOrTruncateNames() throws Exception {
+    var source = srBatchPush();
+    var main = source.withObject("/mainData");
+    for (var bad : java.util.List.of("null", "42", "true", "{}", "[]", "\"  \"")) {
+      main.putArray("sssybdx").add("电子产品事业部").add(JSON.readTree(bad));
+      var error = org.junit.jupiter.api.Assertions.assertThrows(
+          OaQuotationValidationException.class, () -> mapper.map(source, PEER));
+      assertThat(error.errors().getFirst().field()).isEqualTo("mainData.sssybdx[1]");
+    }
+    var names = main.putArray("sssybdx").add("甲".repeat(63)).add("乙".repeat(64));
+    assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+        .hasSize(128);
+    names.add("丙");
+    assertThatThrownBy(() -> mapper.map(source, PEER)).hasMessageContaining("128");
+  }
+
+  @Test
+  void divisionArraysAreScopedToTheSrDivisionField() throws Exception {
+    for (int n = 1; n <= 3; n++) {
+      var source = sample(n);
+      String key = source.path("processCode").asText().equals("FI-SC-005") ? "cpsyb" : "syb";
+      source.withObject("/mainData").putArray(key).add("事业部甲");
+      assertThatThrownBy(() -> mapper.map(source, PEER)).isInstanceOf(OaQuotationValidationException.class);
+    }
+    var sr = srBatchPush();
+    sr.withObject("/mainData").putArray("sqbm").add("营业三部");
+    assertThatThrownBy(() -> mapper.map(sr, PEER)).isInstanceOf(OaQuotationValidationException.class);
+  }
+
+  @Test
   void srBatchPushAcceptsOaNamesWithoutChangingCopperPriceOrSource() throws Exception {
     var source = srBatchPush();
     var before = source.deepCopy();
@@ -518,13 +580,97 @@ class OaQuotationRequestMapperTest {
   }
 
   @Test
-  void omittedBusinessInputsRemainNullAndReportGaps() throws Exception {
-    var r = sample(2);
-    ((ObjectNode) r.path("mainData")).remove("syb");
+  void sc006TakesFirstSelectedDivisionInOaOrderWithoutChangingTheHandoffList() throws Exception {
+    var source = sample(2);
+    var main = source.withObject("/mainData");
+    main.remove("syb");
+    main.putArray("sybdx").add(" 商用四通阀事业部 ").add("电子产品事业部").add("商用部品事业部");
+    var original = source.deepCopy();
+
+    var mapped = mapper.map(source, PEER);
+    assertThat(mapped.quote().request().getHeader().getSourceBusinessDivision()).isEqualTo("商用四通阀事业部");
+    assertThat(mapped.issues()).extracting(OaQuotationResponse.InputIssue::issueCode)
+        .doesNotContain("BUSINESS_DIVISION_UNRESOLVED");
+    assertThat(source).isEqualTo(original);
+
+    main.put("syb", "   ");
+    main.putArray("sybdx").add("电子产品事业部").add("商用四通阀事业部");
+    assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+        .isEqualTo("电子产品事业部");
+
+    main.put("syb", "商用四通阀事业部");
+    assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+        .isEqualTo("商用四通阀事业部");
+  }
+
+  @Test
+  void sc006CanCostDomesticallyWithoutInventingAnOaDivision() throws Exception {
+    var source = sample(2);
+    var main = source.withObject("/mainData");
+    main.put("syb", "电子产品事业部").putArray("sybdx");
+    assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+        .isEqualTo("电子产品事业部");
+    main.putNull("syb");
+    var empty = mapper.map(source, PEER);
+    assertThat(empty.quote().request().getHeader().getSourceBusinessDivision()).isNull();
+    assertThat(empty.issues()).extracting(OaQuotationResponse.InputIssue::issueCode)
+        .doesNotContain("BUSINESS_DIVISION_UNRESOLVED");
+    main.remove("sybdx");
+    main.remove("syb");
+    assertThat(mapper.map(source, PEER).issues()).extracting(OaQuotationResponse.InputIssue::issueCode)
+        .doesNotContain("BUSINESS_DIVISION_UNRESOLVED");
+    main.putArray("sybdx").add("商用部品事业部");
+    assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+        .isEqualTo("商用部品事业部");
+  }
+
+  @Test
+  void sc006DoesNotSilentlySubstituteAnotherDivisionForAnInvalidFirstName() throws Exception {
+    var source = sample(2);
+    var main = source.withObject("/mainData");
+    main.remove("syb");
+    for (var bad : java.util.List.of("null", "42", "{}", "[]", "\"  \"", JSON.writeValueAsString("甲".repeat(129)))) {
+      main.putArray("sybdx").add(JSON.readTree(bad)).add("电子产品事业部");
+      assertThatThrownBy(() -> mapper.map(source, PEER))
+          .isInstanceOfSatisfying(OaQuotationValidationException.class,
+              e -> assertThat(e.errors().getFirst().field()).isEqualTo("mainData.sybdx[0]"));
+    }
+  }
+
+  @Test
+  void sc005ProductDivisionWinsAndOnlyMissingValuesUseTheFirstSelection() throws Exception {
+    var source = sample(1);
+    var main = source.withObject("/mainData");
+    main.put("cpsyb", "电子产品事业部").putArray("sybdx").add("商用部品事业部").add("商用四通阀事业部");
+    assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+        .isEqualTo("电子产品事业部");
+
+    main.putNull("cpsyb");
+    var mapped = mapper.map(source, PEER);
+    assertThat(mapped.quote().request().getHeader().getSourceBusinessDivision()).isEqualTo("商用部品事业部");
+    assertThat(mapped.issues()).extracting(OaQuotationResponse.InputIssue::issueCode)
+        .doesNotContain("BUSINESS_DIVISION_UNRESOLVED");
+  }
+
+  @Test
+  void commercialDivisionSelectionDoesNotReplacePlateOrHouseholdDivision() throws Exception {
+    for (int n : new int[] {3, 4, 5, 6}) {
+      var source = sample(n);
+      var original = mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision();
+      source.withObject("/mainData").putArray("sybdx").add("其他事业部").add("电子产品事业部");
+      assertThat(mapper.map(source, PEER).quote().request().getHeader().getSourceBusinessDivision())
+          .isEqualTo(original);
+    }
+  }
+
+  @Test
+  void sc005WithoutEitherDivisionStillReportsTheMissingProductDivision() throws Exception {
+    var r = sample(1);
+    r.withObject("/mainData").remove(java.util.List.of("cpsyb", "sybdx"));
     var mapped = mapper.map(r, PEER);
     assertThat(mapped.quote().request().getHeader().getSourceBusinessDivision()).isNull();
     assertThat(mapped.issues()).extracting(OaQuotationResponse.InputIssue::field)
-        .contains("mainData.syb");
+        .contains("mainData.cpsyb");
   }
 
   @Test

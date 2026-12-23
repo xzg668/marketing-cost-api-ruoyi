@@ -84,6 +84,7 @@ public class TechnicalCmsProductSelection {
     var scope = context(itemId,request.accountingMonth(),actor);
     var context = scope.target().context();
     var productId = scope.identity().productId();
+    workflow.requireItemOpen(context.oaFormId(), itemId);
     if (productId == null) {
       workflow.requireCosting(context.oaFormId());
       periods.requireActiveMonth(context.accountingMonth(),context.businessUnitType());

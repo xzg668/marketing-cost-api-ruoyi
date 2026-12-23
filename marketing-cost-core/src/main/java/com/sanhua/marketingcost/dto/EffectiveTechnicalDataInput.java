@@ -33,7 +33,23 @@ public record EffectiveTechnicalDataInput(
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     PlateMaterialEvidence plateMaterial,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-    String auxiliaryProductCode) {
+    String auxiliaryProductCode,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    FurnaceCostSheet furnace) {
+
+  public EffectiveTechnicalDataInput(Long productId, Long versionId, Integer versionNo,
+      String accountingMonth, String sourceType, String contentFingerprint, LocalDateTime retrievedAt,
+      boolean packageRequired, boolean auxiliaryRequired, boolean salaryRequired,
+      BigDecimal packageTotalAmount, BigDecimal auxiliaryTotalAmount, BigDecimal salaryTotalAmount,
+      List<PackageLine> packageItems, List<AuxiliaryLine> auxiliaryItems, List<SalaryLine> salaryItems,
+      ProductFees productFees, BigDecimal netLossRate, String productProperty,
+      List<ModuleSource> moduleSources, List<MaterialLine> materialItems, List<PriceSource> priceSources,
+      PlateMaterialEvidence plateMaterial, String auxiliaryProductCode) {
+    this(productId,versionId,versionNo,accountingMonth,sourceType,contentFingerprint,retrievedAt,
+        packageRequired,auxiliaryRequired,salaryRequired,packageTotalAmount,auxiliaryTotalAmount,salaryTotalAmount,
+        packageItems,auxiliaryItems,salaryItems,productFees,netLossRate,productProperty,moduleSources,
+        materialItems,priceSources,plateMaterial,auxiliaryProductCode,null);
+  }
 
   public EffectiveTechnicalDataInput(Long productId, Long versionId, Integer versionNo,
       String accountingMonth, String sourceType, String contentFingerprint, LocalDateTime retrievedAt,

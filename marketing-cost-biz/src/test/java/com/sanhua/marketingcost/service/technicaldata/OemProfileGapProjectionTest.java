@@ -46,6 +46,18 @@ class OemProfileGapProjectionTest {
     assertThat(row.getInputChanged()).isTrue();
   }
 
+  @Test void verifiedOemClearsOnlyTheSpecificConflictFromItsOwnOriginalCheck() {
+    String conflict = "U9 料品档案中型号 A 的产品属性不一致，请核实标准品或非标品分类";
+    String saved = VERIFIED.replace("\"pending\":", """
+        "check":{"modules":[{"moduleType":"PROFILE","required":true,
+          "reasonCode":"PRODUCT_PROPERTY_MISSING","reason":"%s"}]},"pending":
+        """.formatted(conflict));
+    var row = project(saved, conflict + "；" + REST, 3);
+    assertThat(row.getGapCount()).isEqualTo(2);
+    assertThat(row.getLastErrorMessage()).isEqualTo(REST);
+    assertThat(project(saved, "其他冲突", 1).getLastErrorMessage()).isEqualTo("其他冲突");
+  }
+
   @Test void mismatchedIncompleteAndConflictingChecksCannotClearAGap() {
     for (String json : java.util.List.of(VERIFIED.replace(":3,", ":4,"), VERIFIED.replace("2026-12", "2026-11"),
         VERIFIED.replace("same", "new"), VERIFIED.replace("AVAILABLE", "MISSING"),

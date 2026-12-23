@@ -148,7 +148,7 @@ public class TechnicalDataPendingState {
           '$.pending.hoursRechecked',true,'$.pending.dirty',?,'$.pending.nextAttemptEpoch',0),updated_at=updated_at
         WHERE JSON_EXTRACT(technical_check_json,'$.pending.hoursRechecked') IS NULL AND
         """ + INDIRECT_ONLY + " AND " + ELIGIBLE, UUID.randomUUID().toString());
-    // 旧版把仅标为 OEM 的属性表行列为缺项。只排入未分派、仍缺分类的行，按原月份复核。
+    // 已选 OEM 的缺分类与分类冲突均可重查。只复核原月份、尚未分派的属性缺口。
     var oemProfiles = jdbc.query("""
         SELECT w.id,w.technical_check_fingerprint
         FROM lp_quote_item_oem o
@@ -157,10 +157,9 @@ public class TechnicalDataPendingState {
         WHERE w.workspace_status='WAIT_TECH_DATA' AND w.last_error_code='TECH_DATA_EFFECTIVE_VERSION_MISSING'
           AND JSON_EXTRACT(w.technical_check_json,'$.pending.dirty') IS NULL
           AND JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType','PROFILE',
-            'reasonCode','PRODUCT_PROPERTY_MISSING','reason',?,'required',CAST('true' AS JSON)),'$.pending.check.modules')
+            'reasonCode','PRODUCT_PROPERTY_MISSING','required',CAST('true' AS JSON)),'$.pending.check.modules')
           AND
-        """ + ELIGIBLE + " ORDER BY w.id", (row, index) -> new Target(row.getLong(1), row.getString(2)),
-        com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients.MISSING_MESSAGE);
+        """ + ELIGIBLE + " ORDER BY w.id", (row, index) -> new Target(row.getLong(1), row.getString(2)));
     return initialized + markChanged(oemProfiles);
   }
 

@@ -63,6 +63,7 @@ public class DrawingResultConsumptionService {
     var scope = product(context.oaFormItemId(), context.oaNo(), context.accountingMonth());
     return guard.execute(scope, () -> {
       access.requireCosting(context.oaFormId());
+      access.requireItemOpen(context.oaFormId(), context.oaFormItemId());
       var task = verifications.restart(context, drawingNo, expectedTaskId, () -> refresh.begin(scope));
       task.ifPresent(saved -> {
         if ("FAILED".equals(saved.getTaskState())) {
@@ -131,6 +132,7 @@ public class DrawingResultConsumptionService {
       // 确认可以作为历史接收；续接仍遵守报价单当前的 OA 办理范围。
       try {
         access.requireCosting(context.oaFormId());
+        access.requireItemOpen(context.oaFormId(), context.oaFormItemId());
       } catch (IllegalArgumentException blocked) {
         return fail(task, blocked.getMessage(), blocked);
       }

@@ -47,6 +47,10 @@ final class OrdinaryCostingTestSources {
             source_table,source_row_ids,amount_yuan,business_unit_type)
         VALUES(?,'AUX_SUBJECT',?,?,'0201','工具费','controlled','[]',0,'COMMERCIAL')
         """, month.getYear(), product, month.toString());
+    existingSolder(product, month);
+  }
+
+  void existingSolder(String product, YearMonth month) {
     String code = product + "-SOLDER";
     jdbc.update("""
         INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,

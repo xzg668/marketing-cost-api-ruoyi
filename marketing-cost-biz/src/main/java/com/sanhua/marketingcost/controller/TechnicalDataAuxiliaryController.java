@@ -4,6 +4,9 @@ import cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstant
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.dto.technicaldata.*;
 import com.sanhua.marketingcost.service.technicaldata.*;
+import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.service.furnace.FurnaceCostWorkbook;
+import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -76,6 +79,59 @@ public class TechnicalDataAuxiliaryController {
   @GetMapping("/file")
   public ResponseEntity<?> file(@PathVariable Long productId, @RequestParam(required = false) Long versionId) {
     return download(() -> applicationService.file(productId, versionId, actorProvider.current()));
+  }
+
+  @PreAuthorize(READ_PERMISSION)
+  @GetMapping("/furnace/template")
+  public ResponseEntity<?> furnaceTemplate(@PathVariable Long productId) {
+    return download(() -> {
+      applicationService.get(productId, null, actorProvider.current());
+      return new TechnicalDataAttachmentStore.StoredFile("炉焊退火填写模板.xlsx", null, FurnaceCostWorkbook.template());
+    });
+  }
+
+  @PreAuthorize(EDIT_PERMISSION)
+  @PostMapping(value = "/furnace/upload-preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public CommonResult<FurnaceCostSheet> furnaceUpload(@PathVariable Long productId, @RequestParam MultipartFile file) {
+    return execute(() -> {
+      if (file.isEmpty() || file.getSize() > TechnicalDataAuxiliaryUploadParser.MAX_BYTES
+          || file.getOriginalFilename() == null || !file.getOriginalFilename().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")) {
+        throw new IllegalArgumentException("请上传不超过 5 MB 的炉焊退火 .xlsx 文件");
+      }
+      try {
+        return applicationService.uploadFurnace(productId, file.getBytes(), actorProvider.current());
+      } catch (IOException e) {
+        throw new IllegalArgumentException("无法读取炉焊退火文件", e);
+      }
+    });
+  }
+
+  @PreAuthorize(EDIT_PERMISSION)
+  @PostMapping("/furnace/calculate")
+  public CommonResult<FurnaceCostSheet> furnaceCalculation(@PathVariable Long productId, @RequestBody FurnaceCosts.Input input) {
+    return execute(() -> applicationService.calculateFurnace(productId, input, actorProvider.current()));
+  }
+
+  @PreAuthorize(READ_PERMISSION)
+  @GetMapping("/furnace/file")
+  public ResponseEntity<?> furnaceFile(@PathVariable Long productId, @RequestParam(required = false) Long versionId) {
+    return download(() -> furnaceFile(applicationService.get(productId, versionId, actorProvider.current()).furnace()));
+  }
+
+  @PreAuthorize(EDIT_PERMISSION)
+  @PostMapping("/furnace/file")
+  public ResponseEntity<?> furnaceDraftFile(@PathVariable Long productId, @RequestBody FurnaceCosts.Input input) {
+    return download(() -> {
+      var sheet = applicationService.calculateFurnace(productId, input, actorProvider.current());
+      if (!input.matchesRate(sheet.year(), sheet.revision())) {
+        throw new IllegalArgumentException("年度定额已更新，请重新计算后下载");
+      }
+      return furnaceFile(sheet);
+    });
+  }
+
+  private TechnicalDataAttachmentStore.StoredFile furnaceFile(FurnaceCostSheet sheet) {
+    return new TechnicalDataAttachmentStore.StoredFile("炉焊费用计算表.xlsx", null, FurnaceCostWorkbook.detail(sheet));
   }
 
   @PreAuthorize(EDIT_PERMISSION)

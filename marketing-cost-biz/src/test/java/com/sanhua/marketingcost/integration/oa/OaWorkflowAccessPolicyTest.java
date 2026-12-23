@@ -37,7 +37,7 @@ class OaWorkflowAccessPolicyTest {
     SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
         "opened-account", null, List.of(new SimpleGrantedAuthority("ROLE_" + role))));
     var policy = new OaWorkflowAccessPolicy(jdbc, new OaMessageCodec(new ObjectMapper()),
-        new PermissionService(), mock(QuoteCostingSubmissionService.class));
+        new PermissionService(), mock(QuoteCostingSubmissionService.class), new com.sanhua.marketingcost.service.QuoteSubmittedProducts(jdbc));
 
     assertThat(policy.view(5).canCost()).as(role + " can calculate without an OA employee number").isTrue();
     assertThatCode(() -> policy.requireCosting(5)).doesNotThrowAnyException();

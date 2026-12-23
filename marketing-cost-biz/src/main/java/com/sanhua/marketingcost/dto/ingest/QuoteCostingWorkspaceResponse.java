@@ -38,9 +38,9 @@ public class QuoteCostingWorkspaceResponse {
         || current.lastErrorMessage == null || current.gapCount == null || current.gapCount < 1
         || workspace.getTechnicalCheckJson() == null || workspace.getTechnicalCheckFingerprint() == null) return;
     var reasons = new java.util.ArrayList<>(java.util.Arrays.asList(current.lastErrorMessage.split("；", -1)));
-    if (!reasons.remove(ProductPropertyCoefficients.MISSING_MESSAGE)) return;
     try {
-      var pending = JSON.readTree(workspace.getTechnicalCheckJson()).path("pending");
+      var saved = JSON.readTree(workspace.getTechnicalCheckJson());
+      var pending = saved.path("pending");
       var check = pending.path("check");
       if (pending.hasNonNull("dirty") || workspace.getOaFormItemId() == null || current.periodMonth == null
           || workspace.getOaFormItemId() != check.path("oaFormItemId").asLong()
@@ -50,6 +50,16 @@ public class QuoteCostingWorkspaceResponse {
         if (!"PROFILE".equals(module.path("moduleType").asText()) || module.path("required").asBoolean(true)
             || !"AVAILABLE".equals(module.path("availability").asText())
             || !ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(module.path("sourceReference").asText())) continue;
+        // 仅移除原检查中这一项的完整原因，保留其他模块的提示。
+        String originalReason = ProductPropertyCoefficients.MISSING_MESSAGE;
+        for (var original : saved.path("check").path("modules")) {
+          if ("PROFILE".equals(original.path("moduleType").asText()) && original.path("required").asBoolean()
+              && "PRODUCT_PROPERTY_MISSING".equals(original.path("reasonCode").asText())) {
+            originalReason = original.path("reason").asText();
+            break;
+          }
+        }
+        if (!reasons.remove(originalReason)) return;
         current.gapCount--;
         current.lastErrorMessage = String.join("；", reasons);
         if (current.gapCount == 0 && reasons.isEmpty()) {

@@ -2,19 +2,22 @@ package com.sanhua.marketingcost.service;
 
 import com.sanhua.marketingcost.dto.quotebom.QuoteBomCostingBuildResponse;
 import com.sanhua.marketingcost.entity.BomCostingRow;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope;
 import java.util.List;
 
 public interface QuoteProductBomCostingBuildService {
   Preview previewInput(com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext context,
       com.sanhua.marketingcost.service.effectivebom.EffectiveBomPreview bom,
       java.util.Map<String,com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input> manufacturing);
-  record Preview(List<BomCostingRow> rows,
-      com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope,List<String> inputIssues) {
-    public Preview(List<BomCostingRow> rows,com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope) {
-      this(rows,pricingScope,List.of());
+  record Preview(List<BomCostingRow> rows, MonthlyBomPricingScope.Scope pricingScope,
+      List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues) {
+    public Preview(List<BomCostingRow> rows, MonthlyBomPricingScope.Scope pricingScope) {
+      this(rows, pricingScope, List.of(), List.of());
     }
     public Preview {
       inputIssues=List.copyOf(inputIssues);
+      outsourceScrapIssues = List.copyOf(outsourceScrapIssues);
       rows = List.copyOf(rows);
       java.util.Objects.requireNonNull(pricingScope);
     }

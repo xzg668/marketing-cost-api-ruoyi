@@ -26,6 +26,8 @@ public class ProductCostingResult {
   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
   private QuoteCostRunWorkbenchResponse savedCostRun;
   private boolean reusedSuccess;
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private String monthlyPriceNotice;
   private boolean retryable;
   /** 保存本次检查的完整缺口，整单导出无需再次逐产品取价。 */
   private java.util.List<com.sanhua.marketingcost.entity.PricePrepareGap> priceGaps = java.util.List.of();

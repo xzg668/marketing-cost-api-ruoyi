@@ -114,28 +114,56 @@ public class MaterialPriceSourceService {
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW,rollbackFor=Exception.class)
   public void discoverForQuotation(String unit,String month,String organization,Collection<String> codes,
       Set<String> manufacturedCodes,String actor) {
+    scanQuotation(unit, month, organization, codes, manufacturedCodes, true, actor);
+  }
+
+  /** 与形态页使用同一批次、组织和来源定义，只读核对，不生成价格或采用月价。 */
+  @Transactional(readOnly = true)
+  public Set<String> multipleForQuotation(String unit, String month, String organization,
+      Collection<String> codes, Set<String> manufacturedCodes) {
+    return scanQuotation(unit, month, organization, codes, manufacturedCodes, false, null);
+  }
+
+  private Set<String> scanQuotation(String unit, String month, String organization,
+      Collection<String> codes, Set<String> manufacturedCodes, boolean publish, String actor) {
     var requested=new LinkedHashSet<String>();
     for(String code:codes) {
       String value=text(code);
       if(value.isEmpty() || value.length()>64) throw new IllegalArgumentException("缺少或无效取价料号");
       requested.add(value);
     }
-    if(requested.isEmpty()) return;
+    if(requested.isEmpty()) return Set.of();
+    var multipleCodes = new LinkedHashSet<String>();
     var all=new ArrayList<>(requested);
     var scope=quotationParameters(unit,month,organization,all.getFirst());
     scope.put("code","");
     // Bound placeholders across all original source branches and keep each request's scope local.
-    for(int start=0;start<all.size();start+=200) {
+    for(int start=0;start<all.size();start+=QUOTATION_SCAN_BATCH_SIZE) {
       var params=new HashMap<String,Object>(scope);
-      var members=List.copyOf(all.subList(start,Math.min(start+200,all.size())));
+      var members=List.copyOf(all.subList(start,Math.min(start+QUOTATION_SCAN_BATCH_SIZE,all.size())));
       params.put("materialCodes",members);
       var stored=repository.quotationRows(params);
+      stored.stream().collect(Collectors.groupingBy(Entry::materialCode,
+          Collectors.mapping(Entry::sourceType, Collectors.toSet()))).forEach((code, types) -> {
+        if (types.size() > 1) multipleCodes.add(code);
+      });
       var existingCodes=stored.stream().map(Entry::materialCode).collect(java.util.stream.Collectors.toSet());
       var needed=members.stream().filter(code -> !existingCodes.contains(code) || manufacturedCodes.contains(code)).toList();
       if(needed.isEmpty()) continue;
       params.put("materialCodes",needed);
       var scanned=scanner.scan(params).stream().collect(java.util.stream.Collectors.groupingBy(c -> c.key().materialCode()));
       var multiple=scanned.entrySet().stream().filter(e -> e.getValue().stream().map(c -> c.key().sourceType()).distinct().count()>1).toList();
+      multiple.forEach(entry -> multipleCodes.add(entry.getKey()));
+      if (!publish) {
+        // 未建立月度卡片时，来自真实 BOM 的制造件也算一种来源。
+        for (var entry : scanned.entrySet()) {
+          if (manufacturedCodes.contains(entry.getKey())
+              && entry.getValue().stream().anyMatch(row -> !"MAKE".equals(row.key().sourceType()))) {
+            multipleCodes.add(entry.getKey());
+          }
+        }
+        continue;
+      }
       if(multiple.isEmpty()) continue;
       long generation=repository.lock(params);
       // Recheck after acquiring the original monthly lock; finance attributes live in their own table.
@@ -151,6 +179,7 @@ public class MaterialPriceSourceService {
       }
       if(!added.isEmpty()) repository.append(params,added,generation,actor);
     }
+    return Set.copyOf(multipleCodes);
   }
 
   /** Publish a computed make price, or retain its unpriced BOM source, before offering a choice. */

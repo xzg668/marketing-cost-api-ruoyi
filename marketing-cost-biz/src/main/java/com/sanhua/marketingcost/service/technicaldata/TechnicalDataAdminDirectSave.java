@@ -84,6 +84,7 @@ public class TechnicalDataAdminDirectSave {
     var list = taskRepository.findProducts(taskId);
     if (list.size() != 1) throw new IllegalArgumentException("直接保存必须对应一个活动产品");
     var product = repository.lockProduct(list.getFirst().getId()).orElseThrow();
+    access.requireItemOpen(task.getOaFormId(), product.getOaFormItemId());
     var currentModules = repository.lockModules(product.getId());
     boolean feeEntry = feeProductId != null;
     if (feeEntry && (!Objects.equals(feeProductId, product.getId()) || !actor.canCoordinateTask(task)

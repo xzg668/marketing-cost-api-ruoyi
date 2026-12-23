@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.impl;
 
 import com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
+import com.sanhua.marketingcost.service.QuoteProductBomCostingBuildService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -83,7 +84,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
   private final PackageComponentSnapshotService packageSnapshotService;
   private final MakePartPriceGenerationService makePartPriceGenerationService;
   private final MakePartScrapMappingService makePartScrapMappingService;
-  private final com.sanhua.marketingcost.service.QuoteProductBomCostingBuildService costingBoms;
+  private final QuoteProductBomCostingBuildService costingBoms;
 
   public QuotePriceTypeRecognitionServiceImpl(
       OaFormMapper oaFormMapper,
@@ -99,7 +100,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
       PackageComponentSnapshotService packageSnapshotService,
       MakePartPriceGenerationService makePartPriceGenerationService,
       MakePartScrapMappingService makePartScrapMappingService,
-      com.sanhua.marketingcost.service.QuoteProductBomCostingBuildService costingBoms,
+      QuoteProductBomCostingBuildService costingBoms,
       QuotePricingPeriod pricingPeriods) {
     this.pricingPeriods = pricingPeriods;
     this.oaFormMapper = oaFormMapper;
@@ -135,7 +136,8 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
   private QuotePriceTypeRecognitionResponse buildRecognition(
       String oaNo, Long oaFormItemId, String periodMonth, boolean withFeeReview) {
     Scope scope = requireScope(oaNo, oaFormItemId, periodMonth);
-    List<BomCostingRow> rows = loadRows(scope);
+    var preview = loadRows(scope);
+    List<BomCostingRow> rows = preview.rows();
     var packageInputs = new java.util.IdentityHashMap<QuotePriceTypeRecognitionRow, PackagePriceBasis>();
     var currentRows = new java.util.IdentityHashMap<QuotePriceTypeRecognitionRow, BomCostingRow>();
     List<QuotePriceTypeRecognitionRow> resultRows = buildRows(scope, rows, packageInputs, currentRows);
@@ -150,6 +152,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     response.setPeriodMonth(scope.periodMonth());
     response.setBomBuildBatchId(scope.bomReferenceNo());
     response.setRows(resultRows);
+    response.setPriceInputIssues(preview.outsourceScrapIssues());
     response.setSummary(summary(rows.size(), resultRows));
     return response;
   }
@@ -221,17 +224,17 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     return pricingPeriods.currentMonth(form.getBusinessUnitType());
   }
 
-  private List<BomCostingRow> loadRows(Scope scope) {
+  private QuoteProductBomCostingBuildService.Preview loadRows(Scope scope) {
     // Recognition must use the same current monthly scope as preparation, including a
     // household parent published after the persisted settlement tree was generated.
-    var rows = costingBoms.previewFromEffectiveBom(scope.oaFormItemId(), scope.bomReferenceNo()).rows();
-    for (var row : rows) {
+    var preview = costingBoms.previewFromEffectiveBom(scope.oaFormItemId(), scope.bomReferenceNo());
+    for (var row : preview.rows()) {
       scope.bomRows().stream().filter(old -> java.util.Objects.equals(old.getPath(), row.getPath())
           && java.util.Objects.equals(old.getMaterialCode(), row.getMaterialCode())
           && java.util.Objects.equals(old.getSettlementRowType(), row.getSettlementRowType()))
           .findFirst().ifPresent(old -> row.setId(old.getId()));
     }
-    return rows;
+    return preview;
   }
 
   private String latestBuildBatchId(List<BomCostingRow> rows) {

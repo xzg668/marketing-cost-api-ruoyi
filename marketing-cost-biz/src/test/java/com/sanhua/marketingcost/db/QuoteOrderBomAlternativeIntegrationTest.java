@@ -87,6 +87,7 @@ class QuoteOrderBomAlternativeIntegrationTest extends MonthlyRepriceCostingFixtu
     jdbc.update("INSERT INTO oa_form_item(oa_form_id,material_no,product_name,business_type,shipping_fee,business_unit_type) VALUES(?,?,'标准替代验收','批量品',0,'COMMERCIAL')",form,product);
     long item=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=? AND material_no=?",Long.class,form,product);
     ordinarySources(product,stdLeaf,form,date);
+    new OrdinaryCostingTestSources(jdbc, rawHierarchy).existingAuxiliaryAndSolder(product, YearMonth.parse(month));
     jdbc.update("INSERT IGNORE INTO lp_product_property_rule(business_unit_type,property_year,product_attr,uplift_rate) VALUES('COMMERCIAL',?,'标准品',0)",date.getYear());
     jdbc.update("UPDATE lp_material_master_raw SET main_category_code='12',bare_code=? WHERE material_code=?",product+"-BARE",product);
     jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,organization_code,import_batch_id,active_flag,main_category_code,shape_attr,unit) VALUES(?,?,'COMMERCIAL',?,1,'11','制造件','件')",product+"-BARE",product+"-BARE",product);
@@ -115,12 +116,61 @@ class QuoteOrderBomAlternativeIntegrationTest extends MonthlyRepriceCostingFixtu
     return new Product(oa,item,product,quantity);
   }
 
+  @Test void automaticStandardCannotPublishUntilQuoterExplicitlyChoosesTheSameStandard() throws Exception {
+    var scenario = scenario();
+    var product = scenario.first();
+    var pending = call(HttpMethod.POST, base(product) + "/cost-runs", Map.of("periodMonth", month));
+    assertThat(pending.path("pipelineStatus").asText()).as(pending.toString()).isEqualTo("BLOCKED");
+    assertThat(pending.path("errorCode").asText()).as(pending.toString()).isEqualTo("MATERIAL_CHOICE_REQUIRED");
+    assertThat(pending.path("message").asText()).contains("标准", std);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+        Integer.class, product.id())).isZero();
+
+    var view = view(product);
+    assertThat(view.path("rows").get(0).path("choiceRequired").asBoolean()).isTrue();
+    var saved = call(HttpMethod.PATCH, order(product), choice(view, std));
+    assertThat(saved.path("changedOccurrences").asInt()).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT gap_count FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND period_month=?",
+        Integer.class, product.id(), month)).isZero();
+    assertThat(view(product).path("rows").get(0).path("choiceRequired").asBoolean(true)).isFalse();
+    assertThat(selections(product.oa())).filteredOn(row -> "MANUAL_STANDARD".equals(row.get("selection_source")))
+        .hasSize(2);
+    assertThat(amount(calculate(product), stdLeaf)).isEqualByComparingTo("4");
+    assertThat(amount(calculate(scenario.second()), stdLeaf)).isEqualByComparingTo("10");
+    var repeated = call(HttpMethod.PATCH, order(product), choice(view(product), std));
+    assertThat(repeated.path("changedOccurrences").asInt()).isZero();
+  }
+
+  @Test void readOnlyReminderCountsOneSharedRelationshipAndTwoAffectedProducts() throws Exception {
+    var scenario = scenario();
+    var first = scenario.first();
+    String url = "/api/v1/quote-requests/" + first.oa() + "/material-choices";
+    var before = selections(first.oa());
+    var preview = call(HttpMethod.GET, url, null);
+    assertThat(preview.path("shapeCount").asInt(-1)).isZero();
+    assertThat(preview.path("alternativeCount").asInt()).isOne();
+    assertThat(preview.path("products")).hasSize(2);
+    var single = call(HttpMethod.GET, url + "?itemId=" + first.id(), null);
+    assertThat(single.path("products")).hasSize(1);
+    assertThat(single.at("/products/0/itemId").asLong()).isEqualTo(first.id());
+    assertThat(call(HttpMethod.GET, url + "?itemId=" + scenario.other().id(), null).path("products")).isEmpty();
+    assertThat(preview.path("products").get(0).path("alternatives").get(0).asText()).isEqualTo(std);
+    assertThat(selections(first.oa())).isEqualTo(before);
+
+    choose(first, std);
+    assertThat(call(HttpMethod.GET, url, null).path("products")).isEmpty();
+    assertThat(call(HttpMethod.GET, "/api/v1/quote-requests/" + scenario.other().oa() + "/material-choices", null)
+        .path("alternativeCount").asInt()).isOne();
+  }
+
   @Test void allProductsSwitchAndRestoreWithOwnQuantitiesAndSavedExcelHistory() throws Exception {
     var s=scenario();
     jdbc.update("UPDATE oa_form SET accounting_period_month=? WHERE oa_no=?",YearMonth.parse(month).minusMonths(1).toString(),s.first().oa());
     var initial=view(s.first());assertThat(initial.path("problems")).as(initial.toString()).isEmpty();assertThat(initial.path("rows")).hasSize(1);assertThat(initial.path("rows").get(0).path("occurrences")).hasSize(2);
     assertThat(initial.path("rows").get(0).path("periodMonth").asText()).isEqualTo(month);
     var beforeRead=selections(s.first().oa());view(s.first());assertThat(selections(s.first().oa())).isEqualTo(beforeRead);
+    choose(s.first(), std);
+    choose(s.other(), std);
     long first=calculate(s.first()),second=calculate(s.second()),other=calculate(s.other());
     var firstParts=parts(first);var secondParts=parts(second);
     assertThat(amount(first,stdLeaf)).isEqualByComparingTo("4");assertThat(amount(second,stdLeaf)).isEqualByComparingTo("10");
@@ -177,6 +227,7 @@ class QuoteOrderBomAlternativeIntegrationTest extends MonthlyRepriceCostingFixtu
   void singleProductRetryRebuildsAlternativeAfterLegacyBomFailure() throws Exception {
     var scenario = scenario();
     var product = scenario.first();
+    choose(product, std);
     long original = calculate(product);
     var originalParts = parts(original);
     var groups = call(HttpMethod.GET, base(product) + "/costing-bom/alternative-groups?periodMonth=" + month, null);

@@ -84,7 +84,7 @@ class OaTechnicalSubmissionClientTest {
   @Test void previewUsesExistingRemarkGeneratorWithoutNetwork() {
     var body = client.preview(request());
     assertThat(body.path("remark").asText()).isEqualTo(
-        "产品I03测试产品A：工资[直接人工1.25元/只，辅助人工0.3元/只]。产品I03测试产品B：净损失率[2%]。");
+        "产品I03测试产品A：工资[直接人工，辅助人工]。产品I03测试产品B：净损失率[2%]。");
     assertThat(body.path("userid").asText()).isEqualTo("0012211470");
     assertThat(body.path("requestId").asText()).isEqualTo("0000123");
     assertThat(body.at("/formData/module").asText()).isEqualTo("workflow");

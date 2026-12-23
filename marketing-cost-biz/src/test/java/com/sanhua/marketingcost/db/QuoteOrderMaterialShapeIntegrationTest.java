@@ -3,6 +3,12 @@ package com.sanhua.marketingcost.db;
 import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.*;
 import com.sanhua.marketingcost.mapper.*;
+import com.sanhua.marketingcost.entity.OaForm;
+import com.sanhua.marketingcost.entity.OaFormItem;
+import com.sanhua.marketingcost.service.QuoteMaterialChoiceReview;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.sanhua.marketingcost.service.pricing.*;
 import java.math.BigDecimal;
 import java.util.*;
@@ -90,6 +96,141 @@ class QuoteOrderMaterialShapeIntegrationTest extends OriginalPricingIntegrationT
     boolean fixed=found.stream().anyMatch(r -> r.sourceType().equals("FIXED"));
     for(var source:found) if(!source.automatic()) catalog.change("COMMERCIAL",new MaterialPriceSourceCatalog.Change(s.month(),"210",s.parent(),source.sourceType(),fixed && source.sourceType().equals("LINKED")?"OUTSOURCE":"PURCHASE",source.version()),"finance");
   }
+  @Test void directOemCompressorKeepsReusableCostWithoutCheckingItsUnusedManufacturingTree(
+      @Autowired QuoteMaterialChoiceReview review,
+      @Autowired QuoteItemOemStore oem) {
+    var product = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    var order = new OaForm();
+    order.setId(jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?", Long.class, product.oaNo()));
+    order.setOaNo(product.oaNo());
+    order.setBusinessUnitType("COMMERCIAL");
+    var item = new OaFormItem();
+    item.setId(product.itemId());
+    jdbc.update("UPDATE oa_form_item SET product_name='变频压缩机' WHERE id=?", item.getId());
+    oem.save(order.getId(), item.getId(), new QuoteItemOem(true, false));
+    assertThat(review.canReuse(order, item, product.month())).isTrue();
+  }
+
+  @Test void missingProductDuringLegacyReuseCheckDoesNotRollBackTheOrder(
+      @Autowired QuoteMaterialChoiceReview review,
+      @Autowired TransactionTemplate transactions) {
+    var order = new OaForm();
+    order.setOaNo("MISSING-" + UUID.randomUUID());
+    var missing = new OaFormItem();
+    missing.setId(-1L);
+    transactions.executeWithoutResult(status -> {
+      assertThat(review.canReuse(order, missing, "2026-12")).isFalse();
+      assertThat(status.isRollbackOnly()).isFalse();
+    });
+  }
+
+  @Test void noTabVisitCannotSkipShapeChoiceAndExplicitDefaultSurvivesRecalculation() throws Exception {
+    var product = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    var first = calculate(product);
+    assertThat(first.path("pipelineStatus").asText()).as(first.toString()).isEqualTo("BLOCKED");
+    assertThat(first.path("errorCode").asText()).as(first.toString()).isEqualTo("MATERIAL_CHOICE_REQUIRED");
+    assertThat(first.path("message").asText()).contains("多源物料形态", product.parent());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+        Integer.class, product.itemId())).isZero();
+
+    assertThat(row(collect(product), product.parent()).path("choiceRequired").asBoolean()).isTrue();
+    assertThat(choose(product, null).path("changedMaterials").asInt()).isOne();
+    assertThat(jdbc.queryForObject("SELECT gap_count FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND period_month=?",
+        Integer.class, product.itemId(), product.month())).isZero();
+    assertThat(row(collect(product), product.parent()).path("choiceRequired").asBoolean(true)).isFalse();
+    var accepted = calculate(product);
+    assertThat(accepted.path("pipelineStatus").asText()).as(accepted.toString()).isEqualTo("SUCCESS");
+    assertThat(choose(product, null).path("changedMaterials").asInt()).isZero();
+    var repeat = calculate(product);
+    assertThat(repeat.path("pipelineStatus").asText()).as(repeat.toString()).isEqualTo("SUCCESS");
+    assertThat(repeat.path("reusedSuccess").asBoolean()).isTrue();
+    assertThat(repeat.path("costVersionId")).isEqualTo(accepted.path("costVersionId"));
+  }
+
+  @Test void oneProductNeedsBothDecisionsAndOnlyTheRemainingGroupIsShownAfterAPartialSave() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    MaterialShapeSwitchTestData.addAlternativeToParent(jdbc, hierarchy, s);
+    String root = "/api/v1/quote-requests/" + s.oaNo();
+    var both = call(HttpMethod.GET, root + "/material-choices", null);
+    assertThat(both.path("shapeCount").asInt()).as(both.toString()).isOne();
+    assertThat(both.path("alternativeCount").asInt()).as(both.toString()).isOne();
+    assertThat(both.path("products")).hasSize(1);
+    var first = calculate(s);
+    assertThat(first.path("errorCode").asText()).as(first.toString()).isEqualTo("MATERIAL_CHOICE_REQUIRED");
+    assertThat(first.path("message").asText()).contains("多源物料形态", "标准／替代料");
+
+    choose(s, null);
+    var partial = call(HttpMethod.GET, root + "/material-choices", null);
+    assertThat(partial.path("shapeCount").asInt()).isZero();
+    assertThat(partial.path("alternativeCount").asInt()).isOne();
+    var next = calculate(s);
+    assertThat(next.path("message").asText()).contains("标准／替代料").doesNotContain("多源物料形态");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=?",
+        Integer.class, s.itemId())).isZero();
+
+    var list = call(HttpMethod.GET, root + "/bom-alternatives", null);
+    call(HttpMethod.PATCH, root + "/bom-alternatives", Map.of("expectedFingerprint", list.path("fingerprint").asText(),
+        "selections", List.of(Map.of("key", list.at("/rows/0/key").asText(), "selectedMaterialCode", s.parent()))));
+    assertThat(call(HttpMethod.GET, root + "/material-choices", null).path("products")).isEmpty();
+    assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+  }
+
+  @Test void anExistingItemChoiceCoversOnlyThatProductUntilTheOrderSavesOneSharedChoice() throws Exception {
+    var first = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    var second = sharedConsumer(first, true, "5");
+    collect(first);
+    jdbc.update("""
+        INSERT INTO lp_quote_material_shape_selection
+          (business_unit_type, oa_form_item_id, period_month, price_org_code, material_code, selected_shape, row_version, updated_by)
+        VALUES ('COMMERCIAL', ?, ?, '210', ?, 'MANUFACTURE', 1, 'quoter')
+        """, first.itemId(), first.month(), first.parent());
+    String url = "/api/v1/quote-requests/" + first.oaNo() + "/material-choices";
+    var remaining = call(HttpMethod.GET, url, null);
+    assertThat(remaining.path("products")).as(remaining.toString()).hasSize(1);
+    assertThat(remaining.at("/products/0/itemId").asLong()).isEqualTo(second.itemId());
+    assertThat(row(collect(first), first.parent()).path("choiceRequired").asBoolean()).isTrue();
+    assertThat(calculate(first).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    assertThat(calculate(second).path("errorCode").asText()).isEqualTo("MATERIAL_CHOICE_REQUIRED");
+
+    jdbc.update("""
+        INSERT INTO lp_quote_material_shape_selection
+          (business_unit_type, oa_form_item_id, period_month, price_org_code, material_code, selected_shape, row_version, updated_by)
+        VALUES ('COMMERCIAL', ?, ?, '210', ?, NULL, 1, 'quoter')
+        """, second.itemId(), second.month(), second.parent());
+    assertThat(call(HttpMethod.GET, url, null).path("products")).isEmpty();
+    assertThat(row(collect(first), first.parent()).path("choiceRequired").asBoolean(true)).isFalse();
+    assertThat(calculate(second).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
+    choose(first, null);
+    assertThat(call(HttpMethod.GET, url, null).path("products")).isEmpty();
+  }
+
+  @Test void readOnlyReminderFindsUnpreparedShapesAndOnlyNewUnconfirmedChoices() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    var secondCode = MaterialShapeSwitchTestData.secondParent(jdbc, hierarchy, s);
+    String url = "/api/v1/quote-requests/" + s.oaNo() + "/material-choices";
+    var first = call(HttpMethod.GET, url, null);
+    assertThat(first.path("shapeCount").asInt()).as(first.toString()).isEqualTo(2);
+    assertThat(first.path("alternativeCount").asInt(-1)).isZero();
+    assertThat(first.path("products")).hasSize(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_bom_monthly_snapshot WHERE product_code=?",
+        Integer.class, s.product())).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_order_material_shape WHERE material_code=?",
+        Integer.class, s.parent())).isZero();
+
+    choose(s, null);
+    var after = call(HttpMethod.GET, url, null);
+    assertThat(after.path("shapeCount").asInt()).isOne();
+    assertThat(after.path("products").get(0).path("shapes").get(0).asText()).isEqualTo(secondCode);
+    var pending = calculate(s);
+    assertThat(pending.path("errorCode").asText()).isEqualTo("MATERIAL_CHOICE_REQUIRED");
+    assertThat(pending.path("message").asText()).contains(secondCode);
+    var fresh = collect(s);
+    call(HttpMethod.PATCH, order(s), Map.of("expectedFingerprint", fresh.path("fingerprint").asText(),
+        "selections", List.of(selection(row(fresh, secondCode), null))));
+    assertThat(call(HttpMethod.GET, url, null).path("products")).isEmpty();
+  }
+
   @Test void openingPreparedOrderScansAllNeededMaterialCodesTogether() throws Exception {
     var s=MaterialShapeSwitchTestData.create(jdbc,hierarchy,rules);
     collect(s);
@@ -184,6 +325,8 @@ class QuoteOrderMaterialShapeIntegrationTest extends OriginalPricingIntegrationT
     assertThat(part(latest(s),s.parent())).isEqualByComparingTo("7.5");
     assertThat(part(latest(second),s.parent())).isEqualByComparingTo("15");
     assertThat(part(old,s.parent())).isEqualByComparingTo("50");assertThat(part(oldSecond,s.parent())).isEqualByComparingTo("100");
+    assertThat(calculate(other).path("errorCode").asText()).isEqualTo("MATERIAL_CHOICE_REQUIRED");
+    choose(other, null);
     assertThat(calculate(other).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
     assertThat(part(latest(other),s.parent())).isEqualByComparingTo("9");
     var view=collect(s);assertThat(view.path("sourceSelectionSupported").asBoolean()).isFalse();
@@ -277,6 +420,7 @@ class QuoteOrderMaterialShapeIntegrationTest extends OriginalPricingIntegrationT
 
   @Test void calculatedMakeRemainsVisibleAfterPurchaseRebuildAndPublicRefresh() throws Exception {
     var s=MaterialShapeSwitchTestData.create(jdbc,hierarchy,rules);
+    choose(s, null);
     assertThat(calculate(s).path("pipelineStatus").asText()).isEqualTo("SUCCESS");
     var original=catalog.quotationSources("COMMERCIAL",s.month(),"210",s.parent()).stream().filter(r -> r.sourceType().equals("MAKE")).findFirst().orElseThrow();
     assertThat(original.prices()).hasSize(1);assertThat(original.prices().getFirst().value()).isEqualTo("9");
@@ -295,6 +439,7 @@ class QuoteOrderMaterialShapeIntegrationTest extends OriginalPricingIntegrationT
     long form=jdbc.queryForObject("SELECT oa_form_id FROM oa_form_item WHERE id=?",Long.class,s.itemId());
     jdbc.update("UPDATE oa_form_item SET oa_form_id=?,seq=2 WHERE id=?",form,unrelated.itemId());
     var other=new MaterialShapeSwitchTestData.Sample(s.oaNo(),unrelated.itemId(),unrelated.product(),unrelated.parent(),unrelated.raw(),unrelated.scrap(),unrelated.month());
+    choose(other, null);
     assertThat(calculate(other).path("pipelineStatus").asText()).isEqualTo("SUCCESS");long version=latest(other);
     collect(s);classifyPurchase(s);choose(s,"PURCHASE");
     assertThat(calculate(other).path("reusedSuccess").asBoolean()).isTrue();assertThat(latest(other)).isEqualTo(version);

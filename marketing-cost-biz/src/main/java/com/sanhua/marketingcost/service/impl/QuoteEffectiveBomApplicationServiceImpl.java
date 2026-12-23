@@ -6,12 +6,16 @@ import com.sanhua.marketingcost.service.costing.ProductCostingContextResolver;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.enums.QuoteMaterialShape;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
+import com.sanhua.marketingcost.service.quotebom.CurrentU9BomGateway;
+import com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingActorProvider;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.QuoteDataOrganization;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomAlternativeResponse;
+import com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope;
+import com.sanhua.marketingcost.service.bomalternative.BomChildType;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomExclusionSummaryResponse;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomIssueResponse;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse;
@@ -93,6 +97,8 @@ public class QuoteEffectiveBomApplicationServiceImpl
     implements QuoteEffectiveBomApplicationService {
   @org.springframework.beans.factory.annotation.Autowired
   private OemCompressorPricing compressors;
+  @org.springframework.beans.factory.annotation.Autowired
+  private CurrentU9BomGateway currentU9;
   private final QuotePricingPeriod pricingPeriods;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.materialshape.QuoteMaterialShapeInputs quoteShapeInputs;
@@ -273,11 +279,44 @@ public class QuoteEffectiveBomApplicationServiceImpl
 
   @Override
   @Transactional(rollbackFor = Exception.class)
-  public com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope materialShapeScope(String oaNo, Long itemId) {
+  public QuoteMaterialShapeScope materialShapeScope(String oaNo, Long itemId) {
     var context = requireContext(oaNo, itemId);
     var snapshot = findOrPrepareMonthlySnapshot(context);
     if (snapshot == null) throw failure("MONTHLY_BOM_NOT_READY", "本产品月度BOM尚未准备");
-    var raw = loadRawSnapshot(context, snapshot);
+    return materialScope(context, snapshot.getId(), loadRawSnapshot(context, snapshot));
+  }
+
+  @Override
+  // 旧整单入口也会在提交事务中预检。单品资料不可用时交给该产品的任务处理。
+  @Transactional(readOnly = true, noRollbackFor = {QuoteEffectiveBomQueryException.class, IllegalArgumentException.class})
+  public QuoteMaterialShapeScope previewMaterialChoices(String oaNo, Long itemId) {
+    var preparation = activePreparation(itemId);
+    var context = resolveContext(oaNo, itemId, preparation);
+    var input = readContext(context);
+    if (compressors.candidate(input)) {
+      // 整机直购已确定没有待选物料。返回空范围，避免将它当作尚未准备 BOM 的产品。
+      return new QuoteMaterialShapeScope(context.costPeriodMonth(), context.topProductCode(), null, List.of());
+    }
+    var source = currentU9.preview(input);
+    if (source.status() == CurrentU9BomResult.Status.AVAILABLE) {
+      var rows = source.monthlySnapshotId() == null
+          ? monthlyDetails.readU9(input, source.syncBatchId(), source.subtreeRootId())
+          : monthlyDetails.load(source.monthlySnapshotId());
+      return materialScope(context, source.monthlySnapshotId(),
+          new RawSnapshot(currentRawRows(context, rows), source.syncBatchId(), List.of(), List.of()));
+    }
+    if (source.status() != CurrentU9BomResult.Status.NOT_FOUND)
+      throw failure("U9_BOM_CHECK_FAILED", firstText(source.message(), "读取 U9 BOM 失败"));
+    if (preparation == null) return null;
+    var snapshot = completeBom.existingSnapshot(itemId, context.costPeriodMonth(), context.businessUnit(),
+        context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
+    if (snapshot == null) snapshot = drawingPreparation.previewSnapshot(itemId, context.costPeriodMonth(),
+        context.businessUnit(), context.organization().priceOrgCode(), context.customerKey(), context.packageMethod());
+    if (snapshot == null) snapshot = findApprovedDrawingSnapshot(context);
+    return snapshot == null ? null : materialScope(context, snapshot.getId(), loadRawSnapshot(context, snapshot, false));
+  }
+
+  private QuoteMaterialShapeScope materialScope(QueryContext context, Long snapshotId, RawSnapshot raw) {
     if (!raw.blockIssues().isEmpty()) throw failure("MONTHLY_BOM_NOT_READY", raw.blockIssues().getFirst().message());
     if (raw.rows().isEmpty()) throw failure("MONTHLY_BOM_NOT_READY", "本产品月度BOM明细为空");
     var groups = alternativeGroupResolver.resolve(raw.rows());
@@ -288,12 +327,28 @@ public class QuoteEffectiveBomApplicationServiceImpl
     var materials = selected.stream().filter(r -> StringUtils.hasText(r.getMaterialCode()))
         .filter(r -> !QuoteItemOem.COMPRESSOR.equals(r.getSourceType()))
         .filter(r -> !isShapeLessStructureRoot(context, r.getMaterialCode(), List.of(r)))
-        .map(r -> new com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope.Material(
+        .map(r -> new QuoteMaterialShapeScope.Material(
             firstText(r.getPriceOrgCode(), context.organization().priceOrgCode()), r.getMaterialCode(),
             r.getMaterialName(), r.getMaterialSpec(), r.getShapeAttr())).distinct().toList();
     String fingerprint = com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(
-        snapshot.getId()+"|"+materials+"|"+new java.util.TreeMap<>(selections.selectedMaterialByGroup()));
-    return new com.sanhua.marketingcost.dto.quotebom.QuoteMaterialShapeScope(context.costPeriodMonth(), context.topProductCode(), fingerprint, materials);
+        snapshotId+"|"+materials+"|"+new java.util.TreeMap<>(selections.selectedMaterialByGroup()));
+    // 只检查选中分支上仍能选择的关系，另一分支中隐藏的子组不要求确认。
+    var paths = selected.stream().map(BomRawHierarchy::getPath).collect(Collectors.toSet());
+    var confirmed = selections.responses().stream()
+        .filter(choice -> QuoteBomAlternativeSelection.isManualSource(choice.selectionSource()))
+        .map(QuoteEffectiveBomAlternativeResponse::alternativeGroupKey).collect(Collectors.toSet());
+    var pending = groups.groups().stream()
+        .filter(group -> !confirmed.contains(group.alternativeGroupKey()))
+        .filter(group -> group.candidates().stream().anyMatch(c -> c.childType() == BomChildType.ALTERNATIVE))
+        .filter(group -> group.candidates().stream().anyMatch(c -> paths.contains(c.path())))
+        .map(group -> {
+          String standard = group.standardCandidate().materialCode();
+          String key = QuoteMaterialShapeScope.Alternative.relationKey(context.costPeriodMonth(),
+              context.organization().priceOrgCode(), standard,
+              group.candidates().stream().map(c -> c.childType() + ":" + c.materialCode()).toList());
+          return new QuoteMaterialShapeScope.Alternative(key, standard);
+        }).distinct().toList();
+    return new QuoteMaterialShapeScope(context.costPeriodMonth(), context.topProductCode(), fingerprint, materials, pending);
   }
 
   @Override
@@ -717,7 +772,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
           String reason = "请点击“核算本产品”按料号或型号获取 OEM 压缩机整机价格。";
           String code = "OEM_COMPRESSOR_CHECK_REQUIRED";
           try {
-            ProductCostingContextResolver.requireOaCostingInputs(oaFormMapper.selectById(input.oaFormId()));
+            ProductCostingContextResolver.requireOaCostingInputs(oaFormMapper.selectById(input.oaFormId()), oaFormMapper);
           } catch (QuoteIngestException missing) {
             code = "OA_COSTING_INPUT_REQUIRED";
             reason = missing.getMessage();

@@ -50,7 +50,7 @@ class QuoteOrderBomAlternativesTest {
   }
   static QuoteBomAlternativeGroupResponse group(String key, String selected, int version, String qty) {
     return new QuoteBomAlternativeGroupResponse(key, "PARENT-" + key, "父件", "/PRODUCT/" + key + "/", 20, "010", "主制造", "F009",
-        version, "MANUAL", "ACTIVE", selected, "STD".equals(selected) ? "STANDARD" : "ALTERNATIVE", "BUILD-" + key, false, true,
+        version, "STD".equals(selected) ? "MANUAL_STANDARD" : "MANUAL_ALTERNATIVE", "ACTIVE", selected, "STD".equals(selected) ? "STANDARD" : "ALTERNATIVE", "BUILD-" + key, false, true,
         List.of(new QuoteBomAlternativeCandidateResponse("STD", "标准", "STD-SPEC", "STANDARD", new BigDecimal(qty), "IMPORT", "BUILD-" + key, selected.equals("STD")),
             new QuoteBomAlternativeCandidateResponse("ALT", "替代", "ALT-SPEC", "ALTERNATIVE", new BigDecimal(qty), "IMPORT", "BUILD-" + key, selected.equals("ALT"))));
   }

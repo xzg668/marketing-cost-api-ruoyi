@@ -310,6 +310,43 @@ class CostRunCostItemServiceImplTest {
           assertThat(row.getSourceId()).isEqualTo(9010L);
         });
     assertThat(findItem(withManualAuxiliary, "MATERIAL").getAmount()).isEqualByComparingTo("3.817");
+    var manual = context.getEffectiveTechnicalData();
+    var sheet = new com.sanhua.marketingcost.dto.FurnaceCostSheet("2026", 1, "228", "274", 28, "1380", 7, "0.05",
+        List.of(new com.sanhua.marketingcost.dto.FurnaceCostSheet.Line(
+            new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("接管", "001", "炉焊", "1"),
+            "25200", "0.0090", "0.0109", "0.0199", "0.0209")), "0.0209");
+    context.setEffectiveTechnicalData(new EffectiveTechnicalDataInput(
+        manual.productId(), manual.versionId(), manual.versionNo(), manual.accountingMonth(),
+        manual.sourceType(), manual.contentFingerprint(), manual.retrievedAt(),
+        manual.packageRequired(), manual.auxiliaryRequired(), manual.salaryRequired(),
+        manual.packageTotalAmount(), manual.auxiliaryTotalAmount(), manual.salaryTotalAmount(),
+        manual.packageItems(), manual.auxiliaryItems(), manual.salaryItems(), manual.productFees(), manual.netLossRate(),
+        manual.productProperty(), manual.moduleSources(), manual.materialItems(), manual.priceSources(), null, null, sheet));
+    var combined = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(), Set.of(formItem.getMaterialNo()),
+        context, null, false, ignored -> {});
+    assertThat(combined).filteredOn(row -> row.getCostCode().startsWith("AUX_"))
+        .extracting(CostRunCostItemDto::getCostName).containsExactly("辅料合计（直接填写）", "炉焊退火费用-汇总");
+    assertThat(findItem(combined, "AUX_TECH_LINE_1").getAmount()).isEqualByComparingTo("0.317");
+    var furnace = findItem(combined, "AUX_FURNACE_ANNEAL");
+    assertThat(furnace.getAmount()).isEqualByComparingTo("0.0209");
+    assertThat(furnace.getComposition().rows().getFirst()).containsEntry("seconds", "1");
+    assertThat(findItem(combined, "MATERIAL").getAmount()).isEqualByComparingTo("3.8379");
+    // 用同额普通辅料作对照，所有下游基数及结果都要一样。
+    context.setEffectiveTechnicalData(new EffectiveTechnicalDataInput(
+        manual.productId(), manual.versionId(), manual.versionNo(), manual.accountingMonth(),
+        manual.sourceType(), manual.contentFingerprint(), manual.retrievedAt(),
+        manual.packageRequired(), manual.auxiliaryRequired(), manual.salaryRequired(),
+        manual.packageTotalAmount(), new BigDecimal("0.3379"), manual.salaryTotalAmount(),
+        manual.packageItems(), List.of(new EffectiveTechnicalDataInput.AuxiliaryLine(9010L, 1, null, null,
+            "辅料合计（直接填写）", null, null, null, null, new BigDecimal("0.3379"))), manual.salaryItems(),
+        manual.productFees(), manual.netLossRate()));
+    var control = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(), Set.of(formItem.getMaterialNo()),
+        context, null, false, ignored -> {});
+    for (String code : List.of("MATERIAL", "LOSS", "MANUFACTURE", "MANUFACTURE_COST", "MGMT_EXP", "SALES_EXP", "FIN_EXP", "TOTAL")) {
+      var expected = findItem(control, code);
+      assertThat(findItem(combined, code).getBaseAmount()).as(code).isEqualTo(expected.getBaseAmount());
+      assertThat(findItem(combined, code).getAmount()).as(code).isEqualTo(expected.getAmount());
+    }
     context.setEffectiveTechnicalData(original);
     var withoutFees = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(),
         Set.of(formItem.getMaterialNo()), context, null, false, ignored -> {});
@@ -1039,8 +1076,8 @@ class CostRunCostItemServiceImplTest {
   }
 
   @Test
-  @DisplayName("TER-06 三项费用上下文：缺关键字段时返回明确原因")
-  void threeExpenseMatchContextMissingDivisionHasReason() {
+  @DisplayName("商用 006 单选和多选均空时按国内产线匹配，不替换原事业部或其他单据口径")
+  void sc006WithNoDivisionUsesDomesticLineOnlyForThreeExpenses() {
     CostRunCostItemServiceImpl svc = buildForCalculation(
         mock(OaFormMapper.class),
         mock(OaFormItemMapper.class),
@@ -1050,12 +1087,31 @@ class CostRunCostItemServiceImplTest {
         mock(MaterialMasterMapper.class),
         mock(MaterialMasterRawMapper.class),
         mock(BomRawHierarchyMapper.class));
-    OaForm form = threeExpenseForm("FI-SC-006", null, "否");
-
-    CostRunCostItemServiceImpl.ThreeExpenseMatchContext context =
-        svc.buildThreeExpenseMatchContext(form);
-
-    assertThat(context.missingReason).contains("缺少事业部字段");
+    OaForm form = threeExpenseForm("FI-SC-006", null, null);
+    form.setApplicantDept("亚太营销本部");
+    form.setApplicantOffice("华南业务部");
+    var context = svc.buildThreeExpenseMatchContext(form);
+    assertThat(context.missingReason).isNull();
+    assertThat(context.productLine).isEqualTo("国内产线");
+    assertThat(context.productCategory).isEqualTo("商用直销产品");
+    assertThat(context.matchedDepartment).isEqualTo("华南业务部-直销");
+    var south = threeExpenseCandidate("华南业务部", "亚太营销本部", "0.100000");
+    var north = threeExpenseCandidate("华北业务部", "亚太营销本部", "0.080000");
+    assertThat(svc.matchThreeExpenseRateCandidate(context, List.of(north, south))).isSameAs(south);
+    assertThat(form.getSourceBusinessDivision()).isNull();
+    for (String division : List.of("商用四通阀事业部", "商用部品事业部", "电子产品事业部")) {
+      form.setSourceBusinessDivision(division);
+      var explicit = svc.buildThreeExpenseMatchContext(form);
+      assertThat(explicit.selection("COMMERCIAL")).isEqualTo(context.selection("COMMERCIAL"));
+    }
+    form.setSourceBusinessDivision("越南事业部");
+    assertThat(svc.buildThreeExpenseMatchContext(form).productLine).isEqualTo("越南事业部");
+    form.setSourceBusinessDivision("墨西哥事业部");
+    assertThat(svc.buildThreeExpenseMatchContext(form).productLine).isEqualTo("墨西哥产线");
+    for (String process : List.of("FI-SC-005", "FI-SC-020", "FI-SR-005")) {
+      var missing = svc.buildThreeExpenseMatchContext(threeExpenseForm(process, null, "否"));
+      assertThat(missing.missingReason).contains("缺少事业部字段");
+    }
   }
 
   @Test

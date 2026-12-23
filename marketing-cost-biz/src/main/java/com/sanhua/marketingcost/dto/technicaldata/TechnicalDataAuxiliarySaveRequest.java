@@ -1,11 +1,15 @@
 package com.sanhua.marketingcost.dto.technicaldata;
 
+import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 public class TechnicalDataAuxiliarySaveRequest {
+  private FurnaceCosts.Input furnace;
+  public FurnaceCosts.Input getFurnace() { return furnace; }
+  public void setFurnace(FurnaceCosts.Input value) { furnace = value; }
   private Integer expectedVersion;
   private String entryMode;
   private String referenceMaterialNo;

@@ -117,7 +117,7 @@ public final class CostRunPublicInputPreparation {
       manufacture.addAll(costing.manufactureRequests(product, request.materialCodes(), scope, materialFacts));
       other.add(new CostRunFeeQuery.OtherExpense(product));
       var master = materialFacts.one(new CostRunFeeQuery.Material(product, scope.organization()), MaterialMasterRaw.class);
-      propertyCodes.add(ProductPropertyCoefficients.isPlateOrganization(scope.organization())
+      propertyCodes.add(!scope.needsPropertyLookup()
           || ProductPropertyCoefficients.isModelOnly(product, scope.model()) ? List.of()
           : ProductPropertyCoefficients.lookupCodes(product, master == null ? null : master.getBareCode()).stream()
               .map(code -> new CostRunFeeQuery.Property(propertyYear, code, scope.unit())).toList());
@@ -151,7 +151,7 @@ public final class CostRunPublicInputPreparation {
       var scope = dimensions.get(i);
       var selected = propertyCodes.get(i).stream().filter(query -> !facts.get(query).isEmpty()).findFirst();
       properties.add(selected.orElse(null));
-      if (selected.isEmpty() && !ProductPropertyCoefficients.isPlateOrganization(scope.organization())
+      if (selected.isEmpty() && scope.needsPropertyLookup()
           && StringUtils.hasText(scope.model()) && StringUtils.hasText(scope.unit())) {
         propertyModels.add(new CostRunFeeQuery.PropertyModel(propertyYear, scope.model().trim(), scope.unit()));
       }
@@ -160,7 +160,7 @@ public final class CostRunPublicInputPreparation {
     var propertyContexts = new LinkedHashSet<CostRunFeeQuery.PropertyContext>();
     for (int i = 0; i < stable.size(); i++) {
       var scope = dimensions.get(i);
-      if (!ProductPropertyCoefficients.isPlateOrganization(scope.organization())) {
+      if (scope.needsPropertyLookup()) {
         propertyContexts.add(new CostRunFeeQuery.PropertyContext(stable.get(i).context().getOaFormItemId(),
             scope.unit(), scope.model()));
       }
@@ -174,8 +174,7 @@ public final class CostRunPublicInputPreparation {
     var modelLookups = new LinkedHashSet<CostRunFeeQuery.U9PropertyModel>();
     for (int i = 0; i < stable.size(); i++) {
       var scope = dimensions.get(i);
-      if (ProductPropertyCoefficients.isPlateOrganization(scope.organization())
-          || !StringUtils.hasText(scope.model())) continue;
+      if (!scope.needsPropertyLookup() || !StringUtils.hasText(scope.model())) continue;
       var raw = propertyCodes.get(i).isEmpty() ? null : materialFacts.one(
           new CostRunFeeQuery.Material(stable.get(i).context().getProductCode().trim(), scope.organization()), MaterialMasterRaw.class);
       if (raw == null || ProductPropertyCoefficients.u9Classification(raw.getProductAttr()) == null) {
@@ -201,7 +200,7 @@ public final class CostRunPublicInputPreparation {
     for (int i = 0; i < stable.size(); i++) {
       var context = stable.get(i).context(); var scope = dimensions.get(i);
       var propertyQuery = properties.get(i);
-      if (ProductPropertyCoefficients.isPlateOrganization(scope.organization())) continue;
+      if (!scope.needsPropertyLookup()) continue;
       for (String attr : List.of("标准品", "非标品")) {
         propertyRules.add(new CostRunFeeQuery.PropertyRule(propertyYear, attr, scope.unit()));
       }

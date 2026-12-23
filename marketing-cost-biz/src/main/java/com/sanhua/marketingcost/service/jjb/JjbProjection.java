@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Stored
 import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import com.sanhua.marketingcost.service.costing.ProductFeeContract;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
+import com.sanhua.marketingcost.service.costing.SavedProductProperty;
 import com.sanhua.marketingcost.service.costing.TechnicalAmountReferenceReader;
 import java.math.*;
 import java.util.*;
@@ -36,19 +37,6 @@ public class JjbProjection {
     this.processingFees = new JjbProcessingFees(this.json, archives);
   }
 
-  private static String savedProductProperty(List<CostRunCostItem> adjustments) {
-    var clause = java.util.regex.Pattern.compile("(?:^|[；;])\\s*属性=([^；;]+)");
-    String attribute = null;
-    for (var adjustment : adjustments) {
-      if (adjustment.getRemark() == null) continue;
-      var matcher = clause.matcher(adjustment.getRemark());
-      while (matcher.find()) {
-        String value = matcher.group(1).trim();
-        if (!value.isEmpty()) attribute = value;
-      }
-    }
-    return attribute;
-  }
   private static final Map<String, String> LABELS = Map.ofEntries(
       Map.entry("MATERIAL", "材料费"), Map.entry("DIRECT_LABOR", "直接人工工资"),
       Map.entry("INDIRECT_LABOR", "辅助人工工资"), Map.entry("LOSS", "净损失"),
@@ -204,7 +192,8 @@ public class JjbProjection {
     String coefficient = calc == null ? costMap.getOrDefault("ADJUSTED_MANUFACTURE_COST",List.of()).stream()
         .map(CostRunCostItem::getRate).filter(Objects::nonNull).map(JjbProjection::decimal).findFirst().orElse(null)
         : decimal(calc.ordinaryInputs().coefficient());
-    String property = savedProductProperty(costMap.getOrDefault("ADJUSTED_MANUFACTURE_COST", List.of()));
+    String property = costMap.getOrDefault("ADJUSTED_MANUFACTURE_COST", List.of()).stream()
+        .map(SavedProductProperty::fromAdjustment).filter(Objects::nonNull).reduce((first, last) -> last).orElse(null);
     if (property == null) property = calc == null ? text(tech,"productProperty")
         : calc.technicalInput() == null ? null : calc.technicalInput().productProperty();
     String propertyLabel = property == null

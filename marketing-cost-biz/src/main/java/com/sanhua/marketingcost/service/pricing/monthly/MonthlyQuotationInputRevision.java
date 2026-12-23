@@ -21,6 +21,7 @@ import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService
 import com.sanhua.marketingcost.service.impl.OriginalLinkedPublicationSource;
 import com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapInputs;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -44,6 +45,7 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
   private final PriceLinkedItemMapper linkedItems;
   private final ElectronicDrawingU9UsageMapper drawingUsage;
   private final TechnicalNetWeights netWeights;
+  private final OutsourceScrapInputs outsourceScrap;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.financefactor.FinanceFactorPriceReader financeFactors;
 
@@ -52,7 +54,8 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
       MonthlyMaterialPrices prices, MonthlyPriceDocumentCodec codec, OaFormItemExtraFieldMapper extraFields,
       U9BomQuantityBasis quantityBasis, MonthlyBomSnapshotDetailService snapshots,
       BomCostingRowMapper costingRows, MonthlyQuotationPrices quotationPrices, PriceLinkedItemMapper linkedItems,
-      ElectronicDrawingU9UsageMapper drawingUsage, TechnicalNetWeights netWeights) {
+      ElectronicDrawingU9UsageMapper drawingUsage, TechnicalNetWeights netWeights, OutsourceScrapInputs outsourceScrap) {
+    this.outsourceScrap = outsourceScrap;
     this.netWeights = netWeights;
     this.drawingUsage = drawingUsage;
     this.preparations = preparations;
@@ -91,8 +94,9 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
     var rows = new LinkedHashMap<PricePrepareItem, MonthlyPreparationInputs>();
     var ids = new TreeSet<Long>();
     var weightRules = new TreeSet<Long>();
+    var recoveries = new ArrayList<Map<String, Object>>();
     for (var row : prepared) {
-      var input = evidence.read(row, weightRules);
+      var input = evidence.read(row, weightRules, recoveries);
       rows.put(row, input);
       if (input != null) input.prices().forEach(price -> {
         if (price.selection().monthlyPriceId() == null)
@@ -114,6 +118,11 @@ public final class MonthlyQuotationInputRevision implements QuotationMonthlyPric
         extraFields.selectAnnualVolumeUnit(item.getId())).piecesIfKnown() : null;
     var canonical = new TreeSet<String>();
     if (quantityRevision != null) canonical.add(quantityRevision);
+    for (var recovery : recoveries) {
+      if (!outsourceScrap.matches(item.getBusinessUnitType(), month, recovery)) {
+        canonical.add("OUTSOURCE_RECOVERY_CHANGED:" + recovery.get("parentMaterialCode"));
+      }
+    }
     if (!weightRules.isEmpty()) {
       for (var rule : linkedItems.correctedWeights(item.getBusinessUnitType(), weightRules)) {
         canonical.add("LINKED_NET_WEIGHT:" + rule.getId() + ":" + rule.getNetWeight().stripTrailingZeros().toPlainString());

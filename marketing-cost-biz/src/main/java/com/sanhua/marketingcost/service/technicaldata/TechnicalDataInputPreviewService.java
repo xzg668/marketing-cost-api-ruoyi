@@ -69,7 +69,12 @@ public class TechnicalDataInputPreviewService {
             auxiliary.checkManualRequest(input.auxiliary(), actor);
             aux=auxiliary.previewInput(task,product,input.auxiliary());
             issues=aux.issues();
-            evidence="MANUAL".equals(input.auxiliary().getEntryMode()) ? aux.items().getFirst().getAmount() : aux.origins();
+            evidence = aux.origins();
+            if ("MANUAL".equals(input.auxiliary().getEntryMode())) {
+              var amount = aux.items().getFirst().getAmount();
+              var furnace = aux.origins().getFirst().furnace();
+              evidence = furnace == null ? amount : Arrays.asList(amount, furnace);
+            }
           }
           case SOLDER -> { weld=solder.previewInput(task,product,input.solder());issues=weld.issues();
             evidence=Arrays.asList(weld.content().reference(),weld.content().items().stream().map(row->row.evidence()).toList()); }

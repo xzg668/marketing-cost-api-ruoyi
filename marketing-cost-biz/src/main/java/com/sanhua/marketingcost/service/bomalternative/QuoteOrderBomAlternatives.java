@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.bomalternative;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.sanhua.marketingcost.dto.ingest.QuoteRequestDetailResponse;
 import com.sanhua.marketingcost.dto.quotebom.*;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
@@ -23,7 +24,13 @@ public class QuoteOrderBomAlternatives {
   public record Occurrence(long itemId, String productCode, String productName, QuoteBomAlternativeGroupResponse group) {}
   public record Row(String key, String periodMonth, String organization, String standardMaterialCode,
       String materialName, String materialSpec, List<Candidate> candidates, List<Occurrence> occurrences,
-      String selectedMaterialCode, boolean mixedSelection, boolean reviewRequired) {}
+      String selectedMaterialCode, boolean mixedSelection, boolean reviewRequired) {
+    @JsonProperty
+    public boolean choiceRequired() {
+      return occurrences.stream().anyMatch(occurrence -> occurrence.group().choiceRequired());
+    }
+  }
+
   public record Problem(long itemId, String productCode, String message, boolean preparable, boolean blocking) {}
   public record View(long formId, String fingerprint, boolean enabled, List<Row> rows, List<Problem> problems) {}
   public record Selection(String key, String selectedMaterialCode) {}
@@ -74,9 +81,9 @@ public class QuoteOrderBomAlternatives {
           if (group.candidates().stream().noneMatch(candidate -> "ALTERNATIVE".equals(candidate.childType()))) continue;
           var standard = standard(group);
           // Deliberately exclude product path and quantity: both remain local to each occurrence.
-          var identity = inspection.periodMonth() + "|" + inspection.organization() + "|" + standard.materialCode()
-              + "|" + group.candidates().stream().map(candidate -> candidate.childType() + ":" + candidate.materialCode()).sorted().toList();
-          String key = MonthlyPriceDocumentCodec.sha256(identity);
+          String key = QuoteMaterialShapeScope.Alternative.relationKey(inspection.periodMonth(),
+              inspection.organization(), standard.materialCode(),
+              group.candidates().stream().map(c -> c.childType() + ":" + c.materialCode()).toList());
           grouped.computeIfAbsent(key, ignored -> new ArrayList<>())
               .add(new Occurrence(item.getId(), item.getMaterialNo(), item.getProductName(), group));
           scopes.putIfAbsent(key, inspection);
@@ -137,7 +144,7 @@ public class QuoteOrderBomAlternatives {
       var live = alternatives.inspectAlternativeGroups(oaNo, occurrence.itemId(), target.row().periodMonth()).groups().stream()
           .filter(group -> group.alternativeGroupKey().equals(expected.alternativeGroupKey())).findFirst().orElseThrow(QuoteOrderBomAlternatives::conflict);
       if (!live.equals(expected)) throw conflict();
-      if (Objects.equals(live.selectedMaterialCode(), target.selectedMaterialCode()) && !live.reviewRequired()) continue;
+      if (Objects.equals(live.selectedMaterialCode(), target.selectedMaterialCode()) && !live.choiceRequired()) continue;
       if (live.reviewRequired()) {
         live = alternatives.getAlternativeGroups(oaNo, occurrence.itemId(), target.row().periodMonth()).groups().stream()
             .filter(group -> group.alternativeGroupKey().equals(expected.alternativeGroupKey())).findFirst().orElseThrow(QuoteOrderBomAlternatives::conflict);

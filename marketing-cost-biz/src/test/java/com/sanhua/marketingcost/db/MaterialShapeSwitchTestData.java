@@ -36,6 +36,7 @@ final class MaterialShapeSwitchTestData {
     raw.setShapeAttr("采购件");raw.setBomPurpose("主制造");raw.setBomVersion("MPP12");raw.setIsLeaf(1);raw.setU9IsCostFlag(1);
     raw.setEffectiveFrom(date.toLocalDate());raw.setEffectiveTo(LocalDate.of(2099,1,1));raw.setBomStatus("已核准");raw.setSourceType("U9");
     raw.setSourceImportBatchId(p);raw.setBuildBatchId(p);raw.setBuiltAt(date);raw.setPriceOrgCode("210");raw.setBusinessUnitType("COMMERCIAL");hierarchy.insert(raw);
+    ordinary.existingSolder(p, YearMonth.parse(month));
     j.update("UPDATE lp_bom_raw_hierarchy SET child_type='STANDARD' WHERE top_product_code=? AND level>0",p);
     j.update("""
         INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,
@@ -53,7 +54,7 @@ final class MaterialShapeSwitchTestData {
           VALUES(?,'210','COMMERCIAL',?,?,?,'MRP11-S1','形态验收供应商',?,?,0,?,'2099-01-01','PUBLIC','LEGACY',0,'LEGACY',NOW(),NOW())
           """,month,pair[0],pair[0],pair[0].equals(b)?"只":"件",pair[1],pair[0].equals(b)?new BigDecimal("300"):null,date.toLocalDate());
     j.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) VALUES('COMMERCIAL',?,?,'铜废料','FIXED',20,'{}','IMPORT',?,?,'SHAPE_TEST',NOW(),'SHAPE_TEST',NOW())",month,s,month,"c".repeat(64));
-    j.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,?,'KG',1,'COMMERCIAL')",b,s);
+    j.update("INSERT INTO lp_material_scrap_effective_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type,effective_month,origin) VALUES(?,?,'KG',1,'COMMERCIAL',?,'FINANCE')",b,s,month);
     j.update("INSERT INTO lp_u9_bom_byproduct_master(price_org_code,parent_material_no,bom_purpose,version_no,output_type,byproduct_material_no,output_qty,unit,status,effective_from,effective_to) VALUES('210',?,'主制造','MPP12','副产品',?,0.05,'kg','已核准',?,'2099-01-01')",a,s,date.toLocalDate());
     var rule=new BomSettlementRule();rule.setRuleCode(p);rule.setRuleName(p);rule.setRuleCategory("SPECIAL_PURCHASE_ROLLUP");
     rule.setSettlementAction("ROLLUP_TO_PARENT");rule.setSettlementRowType("SPECIAL_ROLLUP_PARENT");rule.setSubRefType("SPECIAL_ROLLUP_CHILD");
@@ -62,6 +63,34 @@ final class MaterialShapeSwitchTestData {
     cms(j,p,a,month,date.getYear());
     return new Sample(p,item,p,a,b,s,month);
   }
+  static void addAlternativeToParent(JdbcTemplate jdbc, BomRawHierarchyMapper hierarchy, Sample s) {
+    var parent = hierarchy.selectOne(com.baomidou.mybatisplus.core.toolkit.Wrappers.<BomRawHierarchy>lambdaQuery()
+        .eq(BomRawHierarchy::getTopProductCode, s.product()).eq(BomRawHierarchy::getMaterialCode, s.parent()));
+    parent.setAlternativeGroupKey("MIX-" + s.product());
+    parent.setChildType("STANDARD");
+    hierarchy.updateById(parent);
+    var alternative = new BomRawHierarchy();
+    org.springframework.beans.BeanUtils.copyProperties(parent, alternative);
+    alternative.setId(null);
+    alternative.setMaterialCode(s.raw());
+    alternative.setMaterialName("替代采购件");
+    alternative.setChildType("ALTERNATIVE");
+    alternative.setPath("/" + s.product() + "/" + s.raw() + "/");
+    alternative.setSourceLineKey("ALT-" + s.product());
+    alternative.setShapeAttr("采购件");
+    alternative.setIsLeaf(1);
+    hierarchy.insert(alternative);
+    jdbc.update("UPDATE lp_bom_u9_source SET child_type='STANDARD' WHERE import_batch_id=? AND child_material_no=?",
+        s.product(), s.parent());
+    jdbc.update("""
+        INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,
+          child_material_name,stock_unit,bom_purpose,bom_version,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,child_type)
+        SELECT import_batch_id,source_type,imported_at,price_org_code,parent_material_no,?,'替代采购件','只',bom_purpose,bom_version,
+          child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,'ALTERNATIVE'
+        FROM lp_bom_u9_source WHERE import_batch_id=? AND child_material_no=?
+        """,s.raw(),s.product(),s.parent());
+  }
+
   static String secondParent(JdbcTemplate j,BomRawHierarchyMapper hierarchy,Sample s) {
     String second=s.parent()+"-SECOND";
     var master=j.queryForMap("SELECT * FROM lp_material_master_raw WHERE material_code=? AND organization_code='COMMERCIAL'",s.parent());

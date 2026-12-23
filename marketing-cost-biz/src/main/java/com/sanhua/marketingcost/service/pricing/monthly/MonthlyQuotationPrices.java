@@ -231,11 +231,7 @@ public final class MonthlyQuotationPrices {
           missing.addAll(variants);
       });
       if (missing.isEmpty()) continue;
-      var sourceContext = purpose == Purpose.PACKAGE
-          ? new Context(context.businessUnitType(), context.oaNo(), context.oaFormItemId(), context.productCode(),
-              context.month(), context.priceAsOfTime(), context.actor(), context.consumerOrg(),
-              context.supplierReviews().forSupplementalPackaging(), context.annualUsage())
-          : context;
+      var sourceContext = purpose == Purpose.PACKAGE ? packagingContext(context) : context;
       var candidates = purpose == Purpose.SCRAP
           ? prices.resolveScrapCandidates(sourceContext, missing) : prices.resolveCandidates(sourceContext, missing);
       candidates.values().forEach((request, candidate) -> {
@@ -247,6 +243,12 @@ public final class MonthlyQuotationPrices {
       problems.putAll(candidates.problems());
     }
     return bind(requests, found, problems, false);
+  }
+
+  static Context packagingContext(Context context) {
+    return new Context(context.businessUnitType(), context.oaNo(), context.oaFormItemId(), context.productCode(),
+        context.month(), context.priceAsOfTime(), context.actor(), context.consumerOrg(),
+        context.supplierReviews().forSupplementalPackaging(), context.annualUsage());
   }
 
   /** Reads saved types and household candidates only; ordinary gaps belong to later preparation. */

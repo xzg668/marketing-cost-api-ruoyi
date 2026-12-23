@@ -164,6 +164,7 @@ public class QuoteCostingPreparationService {
     long actorId = scope.actorId();
     transaction.executeWithoutResult(status -> {
       jdbc.queryForObject("SELECT id FROM oa_form WHERE id=? AND deleted=0 FOR UPDATE", Long.class, formId);
+      access.requireItemOpen(formId, itemId);
       // GET 只判断是否可复查。核算时锁住原单，按最新公开资料复查后仍须通过全部提交及审批校验。
       if (technicalSubmissions.hasPendingSubmissions(formId, itemId)) {
         var supplements = gaps.forForm(formId, itemId, month);
@@ -179,6 +180,7 @@ public class QuoteCostingPreparationService {
     boolean adoptedInputs = Boolean.TRUE.equals(transaction.execute(status -> {
       jdbc.queryForObject("SELECT id FROM oa_form WHERE id=? AND deleted=0 FOR UPDATE", Long.class, formId);
       access.requireCosting(formId);
+      access.requireItemOpen(formId, itemId);
       if (!items.equals(activeItems(formId)) || !scope.equals(access.costingScope(formId))) {
         throw new IllegalArgumentException("整单需求或报价员办理状态已变化，请重新检查");
       }
@@ -209,6 +211,10 @@ public class QuoteCostingPreparationService {
     boolean failed = "FAILED".equals(checkResult.getPipelineStatus());
     String message = failed ? "1 个产品检查发生系统错误，请重试核算；具体原因见产品检查结果"
         : "本产品资料尚未齐全，请处理缺口；需补录时可到补录工作台分派";
+    if (QuoteMaterialChoices.REQUIRED.equals(checkResult.getErrorCode())
+        || !failed && "WAIT_PRICE".equals(checkResult.getBlockingStatus()) && !checkResult.getPriceGaps().isEmpty()) {
+      message = checkResult.getMessage();
+    }
     var technical = checkResult.getTechnicalDataCheck();
     boolean needsEntry = technical != null && technical.modules().stream().anyMatch(module -> module.required());
     return new Outcome(

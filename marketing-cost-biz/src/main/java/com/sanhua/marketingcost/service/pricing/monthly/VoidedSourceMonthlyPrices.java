@@ -35,7 +35,7 @@ public class VoidedSourceMonthlyPrices {
     if (scope.isEmpty()) throw new AccessDeniedException("月价不存在或不属于当前业务单元");
     var target = scope.getFirst();
     if (target.getValue()) return 0;
-    return disableMonth(unit, target.getKey(), Set.of(id));
+    return disableMonth(unit, target.getKey(), Set.of(id)).size();
   }
 
   /** 同一产品的包装固定价重新确认后，只撤下由该产品旧版本产生的不同金额。 */
@@ -56,10 +56,10 @@ public class VoidedSourceMonthlyPrices {
           AND revised.technical_publication_status='AVAILABLE'
           AND revised.fixed_price<>m.unit_price
         """, Map.of("unit",unit,"month",month,"product",productId,"version",versionId,"keys",itemKeys), Long.class);
-    return ids.isEmpty() ? 0 : disableMonth(unit, month, Set.copyOf(ids));
+    return ids.isEmpty() ? 0 : disableMonth(unit, month, Set.copyOf(ids)).size();
   }
 
-  private int disableMonth(String unit, String month, Set<Long> ids) {
+  Set<Long> disableMonth(String unit, String month, Set<Long> ids) {
     // Saved dependencies share the price month. The range lock also covers a concurrent adoption
     // that would otherwise add a dependent between reading the graph and disabling its inputs.
     var rows = jdbc.query("""
@@ -209,7 +209,7 @@ public class VoidedSourceMonthlyPrices {
     return new Adopted(id, selected, dependencies);
   }
 
-  private int disable(String unit, List<Adopted> rows) {
+  private Set<Long> disable(String unit, List<Adopted> rows) {
     var dependents = new HashMap<Long, List<Long>>();
     var retired = new LinkedHashSet<Long>();
     for (var row : rows) {
@@ -228,6 +228,6 @@ public class VoidedSourceMonthlyPrices {
           WHERE id=:id AND business_unit_type=:unit AND disabled=0
           """,
           updates.toArray(Map[]::new));
-    return retired.size();
+    return retired;
   }
 }

@@ -338,7 +338,7 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
               @Override public void beforeCommit(boolean readOnly){committing.set(true);}
             });
         try {
-          return persist(context,planned);
+          return adoptInTransaction(context,planned);
         } catch (MonthlyPriceProblem | org.springframework.dao.DataIntegrityViolationException
             | org.springframework.dao.InvalidDataAccessResourceUsageException knownFailure) {
           throw knownFailure;
@@ -404,7 +404,10 @@ public class MonthlyMaterialPriceService implements MonthlyMaterialPrices {
         sql == null ? null : sql.getSQLState(), sql == null ? null : sql.getErrorCode());
   }
 
-  private AdoptionResult persist(Context context,MonthlyAdoptionPlan planned) {
+  /** 调价换用新价时与旧价停用、关联产品入队共用已有事务。 */
+  AdoptionResult adoptInTransaction(Context context,MonthlyAdoptionPlan planned) {
+    scope(context,planned.selections().keySet());
+    scope(context,planned.ordinaryScopeRequests());
     if(specialPolicies!=null) {
       var rules=specialPolicies.read(planned.selections().keySet(),true);
       for(var entry:planned.selections().entrySet()) if(!specialPolicies.accepts(entry.getKey(),entry.getValue(),rules.get(entry.getKey())))

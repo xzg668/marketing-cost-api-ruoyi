@@ -70,6 +70,7 @@ public class JjbProductFeeScope {
     if (quotation.blocked(owned.businessUnit())) return new Result(owned, "月度调价期间暂停办理新品费用");
     try {
       workflow.requireCosting(owned.form().getId());
+      workflow.requireItemOpen(owned.form().getId(), itemId);
     } catch (IllegalArgumentException closed) {
       return new Result(owned, closed.getMessage());
     }

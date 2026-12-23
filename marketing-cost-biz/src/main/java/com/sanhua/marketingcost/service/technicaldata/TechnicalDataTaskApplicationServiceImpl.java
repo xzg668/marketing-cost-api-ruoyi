@@ -177,6 +177,7 @@ public class TechnicalDataTaskApplicationServiceImpl
       var source = sourceReader.readChecked(itemId, accountingMonth);
       if (!actor.canAccessForm(source.product().oaFormId())) throw forbidden("无权访问该报价范围的单据");
       oaWorkflowAccess.requireCosting(source.product().oaFormId());
+      oaWorkflowAccess.requireItemOpen(source.product().oaFormId(), itemId);
       var task = repository.lockActiveTask(itemId, accountingMonth).orElse(null);
       if (task != null) {
         requireSameContext(task, source.product());

@@ -27,6 +27,8 @@ import com.sanhua.marketingcost.service.PricePrepareScenarioContext;
 import com.sanhua.marketingcost.service.PricePrepareService;
 import com.sanhua.marketingcost.service.PricePrepareSettlementKeyGenerator;
 import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
+import com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation;
+import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
@@ -86,6 +88,7 @@ public class PricePrepareServiceImpl implements PricePrepareService {
   private final MonthlyQuotationSessions monthlySessions;
   private final MonthlyAdoptionExecutor monthlyAdoption;
   private final MonthlyPriceStorage monthlyStorage;
+  @Autowired private MonthlyQuotePriceRenewal priceRenewal;
   private final MonthlyPriceDocumentCodec monthlyCodec;
   private final com.sanhua.marketingcost.service.effectivebom.QuoteEffectiveBomRepository effectiveBoms;
   private final com.sanhua.marketingcost.service.QuoteProductBomCostingBuildService costingBoms;
@@ -150,6 +153,16 @@ public class PricePrepareServiceImpl implements PricePrepareService {
       isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
   public PricePrepareCalculationResult calculate(PricePrepareGenerateRequest request) {
     return execute(request, false);
+  }
+
+  @Override
+  @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+  public java.util.Optional<MonthlyQuotePriceRenewal.Result> renewMonthlyPrices(PricePrepareGenerateRequest request) {
+    var input = normalize(request, currentTime());
+    var preview = execute(input, false);
+    var session = input.scenarioContext().monthlyPrices().get();
+    if (session == null || !STATUS_SUCCESS.equals(preview.getSummary().getStatus())) return java.util.Optional.empty();
+    return priceRenewal.review(session);
   }
 
   @Override
@@ -414,7 +427,16 @@ public class PricePrepareServiceImpl implements PricePrepareService {
                 persist);
     int successCount = 0;
     int warningCount = 0;
-    int gapCount = 0;
+    // 回收金额未确定时保留其余物料的查价结果。与普通缺价共用 PARTIAL 和月价采用门禁。
+    for (var issue : preview.outsourceScrapIssues()) {
+      var gap = issue.toPriceGap();
+      applyBatchScope(gap, batch);
+      gap.setTopProductCode(req.topProductCode());
+      gap.setBusinessUnitType(batch.getBusinessUnitType());
+      gap.setOaPushStatus(GAP_PUSH_PENDING);
+      saveGap(gap, execution);
+    }
+    int gapCount = preview.outsourceScrapIssues().size();
     for (PricePreparePlanItem planItem : planItems) {
       PricePrepareItem item = buildPrepareItem(batch, planItem);
       if (ITEM_STATUS_MISSING_MASTER.equals(planItem.getStatus())) {
@@ -464,6 +486,10 @@ public class PricePrepareServiceImpl implements PricePrepareService {
     batch.setSupplierPriceReviews(req.scenarioContext().supplierReviews().reviews());
     String status = gapCount > 0 ? STATUS_PARTIAL : STATUS_SUCCESS;
     String message = gapCount > 0 ? "已读取BOM结算明细并完成价格准备，存在待补充缺口" : "已读取BOM结算明细并完成价格准备";
+    if (!preview.outsourceScrapIssues().isEmpty()) {
+      message = PricePrepareGapPresentation.recoverySummary(
+          preview.outsourceScrapIssues().stream().map(OutsourceScrapIssue::message).toList());
+    }
     setBatchSummary(batch, planItems.size(), successCount, warningCount, gapCount, status, message);
     return finishExecution(batch, execution);
   }

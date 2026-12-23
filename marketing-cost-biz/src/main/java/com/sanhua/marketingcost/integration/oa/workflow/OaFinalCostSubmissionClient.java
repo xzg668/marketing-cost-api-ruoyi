@@ -6,13 +6,25 @@ import com.sanhua.marketingcost.integration.oa.OaInterfaceLog;
 import java.math.BigDecimal;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import com.sanhua.marketingcost.integration.oa.OaCostValidity;
 import java.util.Objects;
 import org.springframework.stereotype.Component;
 
-/** I07 黄色报文：整单成本写入与核算节点提交只发送一次。 */
+/** I07 一次写入所选成本、有效期和下一批人员，同时提交当前核算节点。 */
 @Component
 public class OaFinalCostSubmissionClient {
   public record Row(Integer sourceRowIndex, String cost, String shippingFee, String businessType) {}
+  public record ReviewRemark(String value) {
+    public ReviewRemark {
+      value = value == null ? "" : value.replaceAll("^[\\s\\p{Z}\\uFEFF]+|[\\s\\p{Z}\\uFEFF]+$", "");
+      if (value.isEmpty()) throw new IllegalArgumentException("请填写评审意见。若未显示输入框，请刷新页面");
+      if (value.codePointCount(0, value.length()) > OaWorkflowClient.REMARK_MAX_LENGTH) {
+        throw new IllegalArgumentException("评审意见最多填写 " + OaWorkflowClient.REMARK_MAX_LENGTH + " 字");
+      }
+    }
+  }
+
   private final ObjectMapper json;
   private final OaWorkflowClient workflow;
   private final OaWorkflowProperties properties;
@@ -23,7 +35,25 @@ public class OaFinalCostSubmissionClient {
     this.properties = properties;
   }
 
+  /** 只有新品和标准品/批量品这两张商用流程需要逐个事业部办理。 */
+  public static boolean routesByDivision(String processCode) {
+    return "FI-SC-005".equals(processCode) || "FI-SC-006".equals(processCode);
+  }
+
   public ObjectNode preview(String requestId, String employeeNo, String processCode, List<Row> rows) {
+    return build(requestId, employeeNo, processCode, rows, List.of(), null);
+  }
+
+  /** 读取成本时可预检位置和金额，出站时只能使用本次明确选择的月份。 */
+  public ObjectNode forSubmission(String requestId, String employeeNo, String processCode, List<Row> rows,
+      List<String> nextEmployees, Map<Integer,Integer> monthsByRow, ReviewRemark remark) {
+    if (monthsByRow == null) throw new IllegalArgumentException("请为本次提交的产品选择成本有效期");
+    return build(requestId, employeeNo, processCode, rows, nextEmployees, monthsByRow)
+        .put("remark", remark.value());
+  }
+
+  private ObjectNode build(String requestId, String employeeNo, String processCode, List<Row> rows,
+      List<String> nextEmployees, Map<Integer,Integer> monthsByRow) {
     if (requestId == null || !requestId.matches("[A-Za-z0-9._:-]{1,100}")) {
       throw new IllegalArgumentException("缺少有效的原 OA requestId");
     }
@@ -42,9 +72,13 @@ public class OaFinalCostSubmissionClient {
     var body = json.createObjectNode();
     body.put("userid", employeeNo);
     body.put("requestId", requestId);
-    body.put("remark", "报价系统回写最终成本结果");
     body.putObject("otherParams").put("src", "submit");
     var details = body.putObject("formData").put("module", "workflow").putArray("dataDetails");
+    if (routesByDivision(processCode) && !nextEmployees.isEmpty()) {
+      if (nextEmployees.contains(employeeNo)) throw new IllegalArgumentException("下一批核算员不能包含本人");
+      OaPeopleField.append(details, "cbhsy", nextEmployees);
+    }
+    var validity = OaCostValidity.fieldFor(processCode, businessType);
     var positions = new HashSet<Integer>();
     for (var row : rows) {
       if (row.sourceRowIndex() == null || row.sourceRowIndex() < 1) {
@@ -59,6 +93,11 @@ public class OaFinalCostSubmissionClient {
           .put("subFormId", subFormId).put("dataIndex", row.sourceRowIndex());
       details.addObject().put("dataKey", withShippingKey).put("content", cost.add(shipping).toPlainString())
           .put("subFormId", subFormId).put("dataIndex", row.sourceRowIndex());
+      if (validity != null && monthsByRow != null) {
+        var content = validity.content(monthsByRow.get(row.sourceRowIndex()), row.sourceRowIndex());
+        details.addObject().put("dataKey", validity.field()).put("content", content)
+            .put("matchByName", validity.matchByName()).put("subFormId", subFormId).put("dataIndex", row.sourceRowIndex());
+      }
     }
     return body;
   }
@@ -96,7 +135,9 @@ public class OaFinalCostSubmissionClient {
   public OaWorkflowResult submit(ObjectNode body) {
     try (var call = OaInterfaceLog.start("I07_FINAL_COST_SUBMISSION")) {
       var positions = new HashSet<Integer>();
-      body.at("/formData/dataDetails").forEach(field -> positions.add(field.path("dataIndex").asInt()));
+      body.at("/formData/dataDetails").forEach(field -> {
+        if (field.has("dataIndex")) positions.add(field.get("dataIndex").asInt());
+      });
       call.business(body).field("productCount", positions.size());
       try {
         var result = workflow.submit(body);

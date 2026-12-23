@@ -47,17 +47,26 @@ class SinteredOutsourceGoldIntegrationTest extends QuoteOrderMaterialShapeIntegr
     if(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_master_raw WHERE material_code=?",Integer.class,code)==0) {
       jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,active_flag,main_category_code,shape_attr) VALUES(?,?,'只','COMMERCIAL',?,1,'15','采购件')",code,raw.getMaterialName(),s.product());
       new OrdinaryCostingTestSources(jdbc,hierarchy).comparisonFixedPrice(code,price,date);
+      jdbc.update("UPDATE lp_price_fixed_item SET unit='只' WHERE material_code=?",code);
     }
     jdbc.update("INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,child_material_name,stock_unit,bom_purpose,bom_version,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,child_type) VALUES(?,'U9',NOW(),'210',?,?,?,'只','主制造','MPP12',?,?,1,?,'2099-01-01','NORMAL')",s.product(),parent,code,raw.getMaterialName(),seq,new BigDecimal(quantity),date.toLocalDate());
   }
   @Test void manufactureOutsourceRestoreKeepsBlankCostsAndOnlyConfiguredGoldChanges() throws Exception {
-    var s=assembly();var first=calculate(s);
+    var s=assembly();
+    collect(s);
+    classifyPurchase(s);
+    var view=collect(s);
+    var manufacture=List.of(selection(row(view,s.parent()),"MANUFACTURE"),
+        selection(row(view,s.raw()),"MANUFACTURE"));
+    call(HttpMethod.PATCH,order(s),Map.of("expectedFingerprint",view.path("fingerprint").asText(),
+        "selections",manufacture));
+    var first=calculate(s);
     assertThat(first.path("pipelineStatus").asText()).as(first.toString()).isEqualTo("SUCCESS");
     long manufactured=latest(s);var original=bom(s);
     var goldBefore=part(manufactured,GOLD);assertThat(goldBefore).isEqualByComparingTo("1");
     var blankC=part(manufactured,s.raw()+"-C");var blankD=part(manufactured,s.raw()+"-D");
     assertThat(blankC).isPositive();assertThat(blankD).isPositive();
-    collect(s);classifyPurchase(s);choose(s,"OUTSOURCE");
+    choose(s,"OUTSOURCE");
     var switched=bom(s);
     assertThat(switched.path("nodes")).anySatisfy(n->{
       assertThat(n.path("materialCode").asText()).isEqualTo(s.raw());
