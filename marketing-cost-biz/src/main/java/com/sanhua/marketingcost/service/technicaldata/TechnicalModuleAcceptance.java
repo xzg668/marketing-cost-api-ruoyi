@@ -25,7 +25,7 @@ public class TechnicalModuleAcceptance {
   private record Submission(long item, Approval decision) {}
 
   /**
-   * 上传或参考 BOM 要整份审批，独立补录的直接工资也要核对本轮。
+   * 上传或参考 BOM 要整份审批，独立补录的直接工资和板换真空炉也要核对本轮。
    * 普通模块保留原有报价员提前核对能力。图库用料单独核实图纸版本及办理范围。
    */
   public Set<Long> awaitingApproval(long formId, Long itemId) {
@@ -42,9 +42,12 @@ public class TechnicalModuleAcceptance {
           AND s.recipient_id=r.id AND s.submission_round=r.submission_round
           AND s.product_id=p.id AND s.submission_status IN ('SENT','APPROVED')
           AND (e.technical_bom_json IS NOT NULL OR EXISTS (
-            SELECT 1 FROM lp_quote_tech_module wage
-            WHERE wage.product_id=p.id AND wage.module_type='SALARY' AND wage.required_flag=1
-              AND wage.current_version_id=s.technical_version_id AND wage.assignee_user_id=r.assignee_user_id))
+            SELECT 1 FROM lp_quote_tech_module m
+            WHERE m.product_id=p.id AND m.required_flag=1
+              AND (m.module_type='SALARY' OR (m.module_type IN ('AUXILIARY','SOLDER')
+                AND m.requirement_reason_code IN ('PLATE_VACUUM_ONLY','PLATE_VACUUM_AND_AUXILIARY','PLATE_VACUUM_KEEP_AUXILIARY',
+                  'PLATE_VACUUM_AND_SOLDER','PLATE_VACUUM_KEEP_SOLDER')))
+              AND m.current_version_id=s.technical_version_id AND m.assignee_user_id=r.assignee_user_id))
         LEFT JOIN lp_oa_technical_flow f ON f.id=t.oa_flow_id AND f.oa_form_id=t.oa_form_id
         LEFT JOIN lp_oa_quote_document d ON d.oa_form_id=f.oa_form_id AND d.source_system=f.source_system
           AND d.environment=f.environment AND d.external_document_id=f.external_document_id

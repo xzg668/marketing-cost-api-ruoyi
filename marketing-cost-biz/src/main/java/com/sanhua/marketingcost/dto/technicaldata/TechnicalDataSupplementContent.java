@@ -196,7 +196,13 @@ public final class TechnicalDataSupplementContent {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       String entryMode,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      TechnicalDataSolderSource.ReferenceEvidence reference) {
+      TechnicalDataSolderSource.ReferenceEvidence reference,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry vacuum) {
+    public Solder(List<SolderItem> items, String entryMode, TechnicalDataSolderSource.ReferenceEvidence reference) {
+      this(items, entryMode, reference, null);
+    }
+
     public Solder { items = immutable(items); }
   }
 

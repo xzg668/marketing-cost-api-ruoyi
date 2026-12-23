@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.jjb;
 
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+
 import com.fasterxml.jackson.databind.*;
 import com.sanhua.marketingcost.dto.costing.ProductFeeCode;
 import com.sanhua.marketingcost.dto.jjb.JjbReadModel;
@@ -124,7 +126,16 @@ public class JjbProjection {
     // Keep every legitimate ordinary detail, including historical public non-product expenses.
     for (var cost : stored.costs()) if (!reserved.contains(cost.getCostCode()) && !feeIds.contains(cost.getId())) {
       if ("OTHER_INDEPENDENT".equals(cost.getCostCode()) && cost.getAmount() != null && BigDecimal.ZERO.compareTo(cost.getAmount()) == 0) continue;
-      rows.add(cost(cost, "MATERIAL_DETAIL").cmsSourceNote(cmsSourceNotes.get(cost.getCostCode())).build());
+      var detail = cost(cost, "MATERIAL_DETAIL").cmsSourceNote(cmsSourceNotes.get(cost.getCostCode()));
+      if (PlateVacuumPower.CODE.equals(cost.getCostCode())) {
+        detail.unitPrice(money(cost.getAmount())).quantity("1").unit("只");
+        // 费用名称列容纳不下长型号时，同样从已保存的本次核算明细还原。
+        if (calc != null) calc.ordinaryInputs().details().stream()
+            .filter(d -> PlateVacuumPower.CODE.equals(d.costCode()) && d.composition() != null)
+            .flatMap(d -> d.composition().rows().stream()).map(r -> r.get("model"))
+            .filter(java.util.Objects::nonNull).findFirst().ifPresent(model -> detail.name(model + "真空炉用电"));
+      }
+      rows.add(detail.build());
     }
     rows = packagingDetails(rows, preparations, traces, warnings, stored);
     for (String code : ORDINARY) addCost(rows, costMap, code, "ORDINARY", calc, warnings, cmsSourceNotes);

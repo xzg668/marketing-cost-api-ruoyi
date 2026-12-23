@@ -5,6 +5,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import static com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationTest.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Solder;
 import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -58,6 +61,10 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    return technical(existing,userId,employee,send,true);
  }
  private TechnicalFixture technical(String existing, long userId, String employee, boolean send, boolean prepare) throws Exception {
+   return technical(existing,userId,employee,send,prepare,null);
+ }
+ private TechnicalFixture technical(String existing, long userId, String employee, boolean send, boolean prepare, PlateVacuumEntry power) throws Exception {
+   String scope=power==null?"[\"PROFILE\"]":"[\"SOLDER\"]";
    String f=existing==null?flow():existing;
    if(existing==null) quote(f);
    jdbc.update("INSERT IGNORE INTO sys_user(user_id,user_name,nick_name,employee_no,status,del_flag) VALUES(?,?,'回调验收技术员',?,'0','0')",userId,"callback-user-"+userId,employee);
@@ -67,25 +74,28 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
      jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,product_name,business_unit_type,deleted) VALUES(?,99,?,'回调产品','COMMERCIAL',0)",form,"P-"+UUID.randomUUID());
      long item=jdbc.queryForObject("SELECT MAX(id) FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
      jdbc.update("INSERT INTO lp_oa_technical_batch(id,operation,oa_form_id,actor_user_id,request_key,input_fingerprint,status,request_json) VALUES(?,'I02',?,1,?,?,'SUCCESS','{}')",UUID.randomUUID().toString(),form,UUID.randomUUID().toString(),"a".repeat(64));
+     if (power!=null) jdbc.update("UPDATE oa_form_item SET sunl_model=? WHERE id=?",power.model(),item);
      var task=new com.sanhua.marketingcost.entity.QuoteTechTask();task.setTaskNo("T-"+UUID.randomUUID());task.setOaFormId(form);task.setOaFormItemId(item);task.setOaNo(f);task.setAccountingMonth("2026-09");task.setBusinessUnitType("COMMERCIAL");task.setApplicableOrgCode("210");task.setAssigneeUserId(userId);task.setAssigneeName("测试技术员");task=persistence.createTask(task);
      var flow=technicalFlows.bindFlow(task,PEER);
      jdbc.update("UPDATE lp_oa_technical_flow SET external_flow_id=? WHERE id=?",f,flow.id());
      jdbc.update("UPDATE lp_quote_tech_task SET oa_flow_id=?,external_task_status='PUBLISHED',oa_assignment_version=1 WHERE id=?",flow.id(),task.getId());
-     var product=new com.sanhua.marketingcost.entity.QuoteTechProduct();product.setTaskId(task.getId());product.setOaFormItemId(item);product.setQuoteNo(f);product.setAccountingMonth("2026-09");product.setContentSchemaVersion(2);product.setSourceModel("TEST");product.setSourceSnapshotJson("{\"businessUnitType\":\"COMMERCIAL\",\"materialOrganizationCode\":\"COMMERCIAL\"}");product.setSourceFingerprint("b".repeat(64));product=persistence.createProduct(product);
-     var draft=new com.sanhua.marketingcost.entity.QuoteTechDataVersion();draft.setProductId(product.getId());draft.setVersionNo(1);draft.setContentSchemaVersion(2);draft.setProductModel("TEST");draft.setProductProperty("标准品");draft.setNewProductFlag(0);
+     var product=new com.sanhua.marketingcost.entity.QuoteTechProduct();product.setTaskId(task.getId());product.setOaFormItemId(item);product.setQuoteNo(f);product.setAccountingMonth("2026-09");product.setContentSchemaVersion(2);product.setSourceModel(power==null?"TEST":power.model());product.setSourceSnapshotJson("{\"businessUnitType\":\"COMMERCIAL\",\"materialOrganizationCode\":\"COMMERCIAL\"}");product.setSourceFingerprint("b".repeat(64));product=persistence.createProduct(product);
+     var draft=new com.sanhua.marketingcost.entity.QuoteTechDataVersion();draft.setProductId(product.getId());draft.setVersionNo(1);draft.setContentSchemaVersion(2);draft.setProductModel(product.getSourceModel());draft.setProductProperty("标准品");draft.setNewProductFlag(0);
      draft.setProductFeesJson("{\"includesNewToolingMouldCertificationFee\":false,\"unitToolingFee\":0,\"unitMouldFee\":0,\"unitCertificationFee\":0,\"currency\":\"CNY\"}");var plateDecision=plateMaterials.current(List.of(product)).get(product.getId());
+     if (power!=null) draft.setSolderItemsJson(technicalCodec.solderJson(new Solder(List.of(),"PLATE_VACUUM_ONLY",null,power)));
      draft.setPlateMaterialJson(technicalCodec.plateMaterialJson(plateMaterials.save(product,null,plateDecision.revision())));draft=persistence.createVersion(draft);
      jdbc.update("UPDATE lp_quote_tech_product SET current_edit_version_id=? WHERE id=?",draft.getId(),product.getId());product.setCurrentEditVersionId(draft.getId());
-     var module=new com.sanhua.marketingcost.entity.QuoteTechModule();module.setProductId(product.getId());module.setModuleType("PROFILE");module.setRequiredFlag(1);module.setRequirementReasonCode("TEST");module.setRequirementReason("测试补录");module.setSourceAvailability("MISSING");module.setSourceCheckedAt(java.time.LocalDateTime.now());module=persistence.createModule(module);
+     var module=new com.sanhua.marketingcost.entity.QuoteTechModule();module.setProductId(product.getId());module.setModuleType(power==null?"PROFILE":"SOLDER");module.setRequiredFlag(1);module.setRequirementReasonCode(power==null?"TEST":"PLATE_VACUUM_ONLY");module.setRequirementReason("测试补录");module.setSourceAvailability("MISSING");module.setSourceCheckedAt(java.time.LocalDateTime.now());module=persistence.createModule(module);
      jdbc.update("UPDATE lp_quote_tech_module SET current_version_id=?,module_status='READY',entry_mode='MANUAL',last_validation_code='VALID',assignee_user_id=?,assignee_name='测试技术员' WHERE id=?",draft.getId(),userId,module.getId());
      long dispatch=outgoing("DISPATCH-"+UUID.randomUUID(),"TASK_DISPATCH");String key="T-PERSON-"+UUID.randomUUID();
-     jdbc.update("INSERT INTO lp_quote_tech_oa_recipient(task_id,assignment_version,assignee_user_id,assignee_name,external_user_id,module_types_json,outbound_message_id,external_task_id,dispatch_status,todo_status,active_flag,integration_task_id) VALUES(?,1,?,'测试技术员',?,'[\"PROFILE\"]',?,'WI-OLD','CONFIRMED','OPEN',1,?)",task.getId(),userId,employee,dispatch,key);
+     jdbc.update("INSERT INTO lp_quote_tech_oa_recipient(task_id,assignment_version,assignee_user_id,assignee_name,external_user_id,module_types_json,outbound_message_id,external_task_id,dispatch_status,todo_status,active_flag,integration_task_id) VALUES(?,1,?,'测试技术员',?,?,?,'WI-OLD','CONFIRMED','OPEN',1,?)",task.getId(),userId,employee,scope,dispatch,key);
      long person=jdbc.queryForObject("SELECT id FROM lp_quote_tech_oa_recipient WHERE integration_task_id=?",Long.class,key);
      if (!prepare) return new TechnicalFixture(f,key,task.getId(),product.getId(),person,0,null,0,draft.getId());
      var frozen=versions.freeze(product,people.findById(person),product.getRowVersion(),1L);
      String requestId="TS-"+UUID.randomUUID();long sent=outgoing(requestId,"TECH_SUBMIT");
-     jdbc.update("INSERT INTO lp_quote_tech_submission(task_id,product_id,technical_version_id,submission_round,request_id,expected_task_version,expected_product_version,content_schema_version,content_fingerprint,content_snapshot_json,summary_json,assignee_user_id,submitted_by,prepared_at,recipient_id,module_types_json,outbound_message_id) VALUES(?,?,?,1,?,0,0,2,?,'{}','{}',?,?,NOW(6),?,'[\"PROFILE\"]',?)",task.getId(),product.getId(),frozen.getId(),requestId,frozen.getContentFingerprint(),userId,userId,person,sent);
+     jdbc.update("INSERT INTO lp_quote_tech_submission(task_id,product_id,technical_version_id,submission_round,request_id,expected_task_version,expected_product_version,content_schema_version,content_fingerprint,content_snapshot_json,summary_json,assignee_user_id,submitted_by,prepared_at,recipient_id,module_types_json,outbound_message_id) VALUES(?,?,?,1,?,0,0,2,?,'{}','{}',?,?,NOW(6),?,?,?)",task.getId(),product.getId(),frozen.getId(),requestId,frozen.getContentFingerprint(),userId,userId,person,scope,sent);
      long submission=jdbc.queryForObject("SELECT id FROM lp_quote_tech_submission WHERE outbound_message_id=?",Long.class,sent);
+     if(power!=null) jdbc.update("UPDATE lp_quote_tech_submission SET source_form_version=(SELECT source_version FROM lp_oa_quote_document WHERE oa_form_id=?) WHERE id=?",form,submission);
      people.prepared(person,submission,1);
      if(send) technicalFlows.markSending(submission);
      return new TechnicalFixture(f,key,task.getId(),product.getId(),person,submission,requestId,frozen.getId(),draft.getId());
@@ -483,6 +493,29 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM oa_form_item WHERE oa_form_id=?",Long.class,form)).isEqualTo(lines);
    assertThat(access.view(form).canArrange()).isFalse();
    assertThatThrownBy(()->access.quoterNode(form)).isInstanceOf(IllegalArgumentException.class);
+ }
+ @Autowired PlateVacuumCatalog vacuumCatalog;
+ @ParameterizedTest @ValueSource(booleans={true,false})
+ void vacuumApprovalPublishesBothDecisionsOnceAfterCostingNotice(boolean required) throws Exception {
+   var power=new PlateVacuumEntry(null,"S11AH-"+UUID.randomUUID(),required,required?240:null);
+   var f=technical(null,1,"001001",true,true,power);
+   accepted(f);
+   assertThat(vacuumCatalog.find(power.model())).isNull();
+   var notice=event(f.flow(),"COSTING");
+   assertThat(receive(notice)).isEqualTo("SUCCEEDED");
+   var entry=vacuumCatalog.find(power.model());
+   assertThat(entry).isNotNull();
+   assertThat(entry.required()).isEqualTo(required);
+   assertThat(entry.quantity()).isEqualTo(power.quantity());
+   assertThat(receive(notice)).isEqualTo("SUCCEEDED");
+   assertThat(vacuumCatalog.find(power.model())).isEqualTo(entry);
+ }
+ @Test void vacuumTechnicalReturnNeverPublishesSubmittedQuantity() throws Exception {
+   var power=new PlateVacuumEntry(null,"S11AH-"+UUID.randomUUID(),true,240);
+   var f=technical(null,1,"001001",true,true,power);
+   accepted(f);
+   assertThat(receive(event(f.flow(),"TECHNICAL","001001"))).isEqualTo("SUCCEEDED");
+   assertThat(vacuumCatalog.find(power.model())).isNull();
  }
  @Test void concurrentCostingNodeNotificationsApplyOnce() throws Exception {
    var f=technical();accepted(f);var notice=event(f.flow(),"COSTING");

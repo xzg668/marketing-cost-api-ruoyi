@@ -50,8 +50,13 @@ public class TechnicalDataSavedInputPreviewService {
             issues=manufacturing.validateCurrent(product,codec.manufacturing(version));evidence=codec.manufacturing(version); }
           case PACKAGE -> { if(codec.packaging(version)==null) continue;
             issues=packaging.validateCurrent(product,version);evidence=Arrays.asList(codec.packaging(version),repository.findPackageItems(id)); }
-          case AUXILIARY -> { var rows=repository.findAuxItems(id);if(rows.isEmpty()) continue;
-            issues=auxiliary.validateCurrent(product,version);evidence=rows; }
+          case AUXILIARY -> {
+            var rows=repository.findAuxItems(id);
+            var power=codec.auxiliaryVacuum(version,module);
+            if(rows.isEmpty() && power==null) continue;
+            issues=auxiliary.validateCurrent(product,version);
+            evidence=power==null ? rows : List.of(rows,power);
+          }
           case SOLDER -> { if(codec.solder(version)==null) continue;
             issues=solder.validateCurrent(product,version);evidence=codec.solder(version); }
           case SALARY -> { var rows=repository.findSalaryItems(id);if(rows.isEmpty()) continue;

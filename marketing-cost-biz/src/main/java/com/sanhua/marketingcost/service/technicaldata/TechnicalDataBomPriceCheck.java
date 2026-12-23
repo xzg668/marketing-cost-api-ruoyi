@@ -81,6 +81,7 @@ public class TechnicalDataBomPriceCheck {
     if (!Set.of("NOT_REQUIRED", "PENDING", "EDITING", "READY", "RETURNED").contains(price.getModuleStatus())) return false;
     boolean changed = false;
     for (var input : modules) {
+      if (TechnicalVacuumPower.onlyPower(input.getRequirementReasonCode())) continue;
       if (!Integer.valueOf(1).equals(input.getRequiredFlag())
           || !Set.of("DRAWING_BOM", "MANUFACTURING", "PACKAGE", "SOLDER").contains(input.getModuleType())) continue;
       if (input.getCurrentVersionId() == null

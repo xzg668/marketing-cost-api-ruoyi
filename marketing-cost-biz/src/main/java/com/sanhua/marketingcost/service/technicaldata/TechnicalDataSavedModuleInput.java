@@ -28,6 +28,7 @@ final class TechnicalDataSavedModuleInput {
 
   private static boolean solder(TechnicalDataSolderSaveRequest input, TechnicalDataSupplementContent.Solder saved) {
     if (saved == null || !input.getUnknownFields().isEmpty() || !Objects.equals(input.getEntryMode(), saved.entryMode())) return false;
+    if (!TechnicalVacuumPower.unchanged(input, saved.vacuum())) return false;
     var source = saved.reference();
     if (!Objects.equals(input.getReferenceMaterialNo(), source == null ? null : source.materialNo())
         || !Objects.equals(input.getReferenceFingerprint(), source == null ? null : source.fingerprint())) return false;

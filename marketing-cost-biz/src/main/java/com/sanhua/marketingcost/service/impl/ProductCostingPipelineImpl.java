@@ -1,5 +1,8 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPower;
+
 import com.sanhua.marketingcost.dto.ingest.QuoteBomStatusItemResponse;
 import com.sanhua.marketingcost.dto.priceprepare.PricePrepareReadinessResult;
 import com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest;
@@ -50,6 +53,8 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
   private com.sanhua.marketingcost.service.CostRunCostItemService costItems;
   @org.springframework.beans.factory.annotation.Autowired
   private com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem;
+  @org.springframework.beans.factory.annotation.Autowired
+  private PlateVacuumPower vacuumPower;
 
   @org.springframework.beans.factory.annotation.Autowired
   public void setOaWorkflowAccess(
@@ -597,6 +602,20 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         .orElse(null);
   }
 
+  private ProductCostingResult vacuumBlock(ProductCostingContext scope) {
+    if (vacuumPower == null) return null;
+    var query = vacuumPower.forQuote(scope.form(), scope.item(), scope.periodMonth());
+    if (query == null) return null;
+    try {
+      if (vacuumPower.charge(query.model(), query.year()) == null)
+        return blocked(scope, "WAIT_TECH_DATA", "TECHNICAL_DATA", "TECH_SOURCE_NOT_READY",
+            "请在焊料下补录型号 " + query.model() + " 的真空炉用电资料", 1);
+      return null;
+    } catch (PlateVacuumPower.MissingConfig missing) {
+      return blocked(scope, "WAIT_PRICE", STEP_PRICE, "PLATE_VACUUM_CONFIG_MISSING", missing.getMessage(), 1);
+    }
+  }
+
   private ProductCostingResult technicalBlock(
       ProductCostingContext scope, TechnicalDataSourceCheckResponse check) {
     if (check == null) throw new IllegalStateException("补录来源检查没有返回有效结论");
@@ -609,7 +628,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
                         || "SALARY".equals(module.moduleType())
                             && module.availability() == TechnicalDataAvailability.UNCONFIRMED)
             .toList();
-    if (gaps.isEmpty()) return null;
+    if (gaps.isEmpty()) return vacuumBlock(scope);
     boolean queryError =
         gaps.stream().anyMatch(module -> module.availability() == TechnicalDataAvailability.ERROR)
             || check.sharedModules().stream().anyMatch(source -> "ERROR".equals(source.status()));
@@ -622,12 +641,14 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
                     com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.ModuleSource
                         ::moduleType)
                 .toList();
-        boolean allSupplied = gaps.stream().allMatch(gap -> {
+        gaps = gaps.stream().filter(gap -> {
+          // 已采用的焊料不能替代满炉数；其余有效资料不重复列作缺项。
+          if (TechnicalVacuumPower.requested(gap.reasonCode())) return true;
           boolean feeRequest = "PROFILE".equals(gap.moduleType())
               && TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(gap.reasonCode());
-          return supplied.contains(feeRequest ? "PRODUCT_FEES" : gap.moduleType());
-        });
-        if (allSupplied) return null;
+          return !supplied.contains(feeRequest ? "PRODUCT_FEES" : gap.moduleType());
+        }).toList();
+        if (gaps.isEmpty()) return vacuumBlock(scope);
       }
     }
     var result =

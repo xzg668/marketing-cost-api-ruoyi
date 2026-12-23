@@ -30,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class TechnicalDataQuoteSourceReader {
   @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog;
+  @org.springframework.beans.factory.annotation.Autowired
   private QuoteModelBomProducts modelProducts;
 
   private final OaFormItemExtraFieldMapper extraFields;
@@ -97,7 +99,13 @@ public class TechnicalDataQuoteSourceReader {
     var selected = saved.modules().stream().filter(row -> (row.required() || TechnicalDataSalarySupplement.indirectOnly(row)
         || legacyMaterialExemption(row)) && !"DRAWING_BOM".equals(row.moduleType())
         || TechnicalDataSharedModuleQuery.legacyReference(row.reasonCode()))
-        .map(row -> TechnicalDataModuleType.valueOf(row.moduleType())).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        .map(row -> TechnicalDataModuleType.valueOf(row.moduleType()))
+        .collect(java.util.stream.Collectors.toCollection(() -> java.util.EnumSet.noneOf(TechnicalDataModuleType.class)));
+    if (!mixedPrice && !selected.contains(TechnicalDataModuleType.AUXILIARY)
+        && com.sanhua.marketingcost.service.costing.PlateVacuumPower.applies(
+            product(context.form(), context.item()).materialOrganizationCode())) {
+      selected.add(TechnicalDataModuleType.AUXILIARY);
+    }
     return inspect(context.form(), context.item(), month, workspace, mixedPrice ? null : selected, true).source().check();
   }
 
@@ -166,6 +174,21 @@ public class TechnicalDataQuoteSourceReader {
     }
     if (check.modules().stream().anyMatch(row -> TechnicalDataSharedModuleQuery.legacyReference(row.reasonCode()))) {
       return check(context.form(), context.item(), context.month(), context.workspace());
+    }
+    // 旧报价的已存检查可能早于用电功能。按本单月份只读复核辅料，不重查价格或写回历史核算。
+    if (com.sanhua.marketingcost.service.costing.PlateVacuumPower.applies(context.product().materialOrganizationCode())) {
+      var selected = java.util.EnumSet.of(TechnicalDataModuleType.AUXILIARY);
+      if (check.modules().stream().anyMatch(m -> "SOLDER".equals(m.moduleType())
+          && TechnicalVacuumPower.requested(m.reasonCode()))) selected.add(TechnicalDataModuleType.SOLDER);
+      var current = inspect(context.form(), context.item(), month, context.workspace(), selected, true).source();
+      var refreshed = new java.util.LinkedHashMap<String, TechnicalDataModuleRequirement>();
+      for (var row : current.check().modules()) {
+        if (selected.contains(TechnicalDataModuleType.valueOf(row.moduleType()))) refreshed.put(row.moduleType(), row);
+      }
+      var merged = check.modules().stream().map(row -> refreshed.getOrDefault(row.moduleType(), row)).toList();
+      var entry = new TechnicalDataSourceCheckResponse(itemId, month, check.fingerprint(), check.checkedAt(), merged,
+          check.taskUpdateMessage(), check.sharedModules());
+      return new Source(context.product(), current.facts().stream().filter(f -> selected.contains(f.moduleType())).toList(), entry);
     }
     return new Source(context.product(), List.of(), check);
   }
@@ -245,8 +268,11 @@ public class TechnicalDataQuoteSourceReader {
     var checked = technicalPreview ? checks.preview(context, workspace, selected)
         : prepareNo == null ? checks.check(context, workspace)
             : checks.check(context, workspace, prepareNo, sourceRevision);
-    var shared = sharedSources.describe(product, month, checked.facts());
-    var requirements = TechnicalDataSharedModuleQuery.applySharedSources(evaluator.evaluate(checked.facts()), shared);
+    var review = TechnicalVacuumPower.check(context, vacuumCatalog, evaluator.evaluate(checked.facts()),
+        sharedSources.describe(product, month, checked.facts()),
+        () -> sharedSources.submittedAuxiliary(context.oaFormItemId(), month));
+    var shared = review.shared();
+    var requirements = review.requirements();
     String fingerprint = codec.canonicalHash(Map.of("product", snapshots.create(product).fingerprint(), "month", month, "sharedModules", shared,
         "facts", requirements.stream().map(row -> List.of(row.moduleType(), row.availability().name(), row.reasonCode(),
             Objects.toString(row.sourceReference(), ""))).toList()));

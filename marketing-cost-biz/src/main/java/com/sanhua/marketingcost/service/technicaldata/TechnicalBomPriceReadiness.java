@@ -26,6 +26,7 @@ final class TechnicalBomPriceReadiness {
     var missing = new ArrayList<String>();
     for (String type : INPUTS) {
       var row = modules.stream().filter(m -> type.equals(m.getModuleType())).findFirst().orElse(null);
+      if (row != null && TechnicalVacuumPower.onlyPower(row.getRequirementReasonCode())) continue;
       if (row != null && ("AVAILABLE".equals(row.getSourceAvailability()) && !Integer.valueOf(1).equals(row.getRequiredFlag())
           || DONE.contains(Objects.toString(row.getModuleStatus(),"")) && row.getCurrentVersionId() != null)) continue;
       missing.add(switch (type) {

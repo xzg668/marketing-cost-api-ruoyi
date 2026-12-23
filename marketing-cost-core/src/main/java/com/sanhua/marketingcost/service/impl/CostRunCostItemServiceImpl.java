@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.impl;
 
 import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumCharge;
 import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources;
 import com.sanhua.marketingcost.service.costing.OaCostingDivision;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
@@ -180,6 +182,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
   @Autowired(required=false) private com.sanhua.marketingcost.service.QuotationMaterialShapeInputs quoteShapeInputs;
   @Autowired(required=false) private com.sanhua.marketingcost.service.costing.CmsShapeCostAdjustment cmsShapeAdjustment;
   @Autowired private QuoteItemOemStore quoteItemOem;
+  @Autowired private PlateVacuumPower vacuumPower;
 
   @Autowired
   public CostRunCostItemServiceImpl(
@@ -563,8 +566,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
             .add(amountOrZero(feeResult.tooling.amount()))
             .add(amountOrZero(feeResult.water.amount()))
             .add(amountOrZero(feeResult.other.amount()));
+    // 独立于 CMS 辅料、焊料和部门水电费。使用已经上浮的 AK 金额，只加一次。
+    var power = costSourceContext.vacuumCharge;
     BigDecimal materialTotal =
         partTotal
+            .add(power == null ? BigDecimal.ZERO : power.amount())
             .add(auxTotal)
             .add(deptTotal)
             .add(packageAmount)
@@ -597,6 +603,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     List<CostRunCostItemDto> items = new ArrayList<>();
     items.add(buildItem(MATERIAL, "材料费", null, null, materialTotal));
     items.addAll(auxItems);
+    if (power != null) items.add(vacuumItem(power));
     items.add(buildItem(
         DIRECT_LABOR, "直接人工工资", null, null, directTotal, laborResult.directRemark,
         laborResult.financeWage == null ? laborResult.sourceTable : laborResult.financeWage.sourceTable(),
@@ -931,6 +938,16 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     return partCodes;
   }
 
+  private CostRunCostItemDto vacuumItem(PlateVacuumCharge power) {
+    var evidence = PlateVacuumPower.composition(power);
+    String name = power.entry().model() + "真空炉用电";
+    // 费用名称列最多 120 字，完整型号始终随本次核算的用电参数保存。
+    var item = buildItem(PlateVacuumPower.CODE, name.length() <= 120 ? name : "真空炉用电",
+        power.amount(), null, power.amount(), evidence.note(), PlateVacuumPower.SOURCE, power.entry().id());
+    item.setComposition(evidence);
+    return item;
+  }
+
   /** T24：构造一行 BOM_BUCKET 汇总 DTO（rate/baseAmount 留空，只填金额 + category 标记） */
   private CostRunCostItemDto buildBucketItem(String code, String name, BigDecimal amount) {
     CostRunCostItemDto dto = new CostRunCostItemDto();
@@ -1047,10 +1064,22 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       query.eq(StringUtils.hasText(productCode), OaFormItem::getMaterialNo, productCode);
     }
     var rows = oaFormItemMapper.selectList(query);
+    // 仅有型号的报价可选择 BOM 料号。该料号只用于核算，查满炉数仍按本单原行。
+    var source = itemId != null && rows.size() == 1 ? rows.getFirst() : null;
     if (itemId != null) {
       rows = rows.stream().filter(row -> productCode.equals(QuoteProductIdentityUtils.resolveCostingCode(row))).toList();
     }
-    return resolveCostSourceContext(form, rows, productCode, context, materialOrganizationCode);
+    var resolved = resolveCostSourceContext(form, rows, productCode, context, materialOrganizationCode);
+    if (context != null && CostRunContext.SCENE_QUOTE.equals(context.getScene())) {
+      PlateVacuumPower.Query power = null;
+      if (PlateVacuumPower.applies(materialOrganizationCode)) {
+        power = new PlateVacuumPower.Query(source == null ? resolved.productModel : source.getSunlModel(), resolved.costYear);
+      } else if (source != null && !StringUtils.hasText(source.getProductName()) && vacuumPower != null) {
+        power = vacuumPower.forQuote(form, source, context.getPricingMonth());
+      }
+      if (power != null) resolved.vacuumCharge = vacuumPower.inspect(power).requireCharge();
+    }
+    return resolved;
   }
 
   private CostSourceContext resolveCostSourceContext(
@@ -2928,6 +2957,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
 
   private static class CostSourceContext {
     private QuoteItemOem oemOption = QuoteItemOem.ORDINARY;
+    private PlateVacuumCharge vacuumCharge;
     private CostRunFeeQuery.CompressorOemSelection oemSelection;
     private OemCompressorRates.Rate compressorRate;
     private boolean compressorPurchase;

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
 import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
 import com.sanhua.marketingcost.service.furnace.FurnaceCostWorkbook;
 import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT;
@@ -70,8 +71,13 @@ public class TechnicalDataAuxiliaryApplicationService {
     if (version != null && !Objects.equals(version.getProductId(), productId)) throw forbidden("不能读取其他产品的辅料版本");
     var rows = version == null ? List.<QuoteTechAuxItem>of() : repository.findAuxItems(version.getId());
     boolean historical = versionId != null || version != null && !"DRAFT".equals(version.getVersionStatus());
+    var reason = scope.module().getRequirementReasonCode();
+    var vacuum = codec.auxiliaryVacuum(version, scope.module());
+    String model = vacuum != null ? vacuum.model() : !historical && TechnicalVacuumPower.requested(reason)
+        ? scope.product().getSourceModel() : null;
+    boolean only = historical ? vacuum != null && rows.isEmpty() : TechnicalVacuumPower.onlyPower(reason);
     var issues = !historical && Objects.equals(scope.module().getRequiredFlag(), 1)
-        ? TechnicalDataAuxiliaryRules.validate(rows, codec) : List.<String>of();
+        ? issues(scope.product(), reason, rows, vacuum) : List.<String>of();
     var items = rows.stream().map(row -> {
       var evidence = codec.auxiliaryEvidence(row);
       BigDecimal original = evidence == null ? null : evidence.cms() != null ? evidence.cms().item().sourceAmount()
@@ -91,7 +97,7 @@ public class TechnicalDataAuxiliaryApplicationService {
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
         scope.product().getAccountingMonth(), selected, version == null ? null : version.getVersionNo(), version == null ? null : version.getVersionStatus(),
         scope.product().getRowVersion(), scope.module().getModuleStatus(), mode,
-        editable, historical, editable && manualAllowed(actor), total, items, issues, codec.furnace(rows));
+        editable, historical, editable && manualAllowed(actor), total, items, issues, codec.furnace(rows), model, only, vacuum);
   }
 
   @Transactional(readOnly = true)
@@ -144,27 +150,61 @@ public class TechnicalDataAuxiliaryApplicationService {
   @Transactional
   @com.sanhua.marketingcost.service.technicaldata.RefreshPendingInputs(modules={"AUXILIARY","PRICE"},productArgument=0)
   public TechnicalDataAuxiliaryResponse save(Long productId, TechnicalDataAuxiliarySaveRequest request, TechnicalDataActor actor) {
-    if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
-        || !request.getUnknownFields().isEmpty() || request.getItems() == null || request.getItems().size() > 5000
-        || !Set.of("REFERENCE", "UPLOAD", "MANUAL").contains(Objects.toString(request.getEntryMode(), "")))
-      throw invalid("辅料请求不完整或包含未知字段");
-    var scope = scope(productId, actor, request.getExpectedVersion()); ensureEditable(scope, actor);
+    if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0)
+      throw invalid("辅料请求缺少产品版本");
+    var scope = scope(productId, actor, request.getExpectedVersion());
+    ensureEditable(scope, actor);
     checkManualRequest(request, actor);
-    sharedModules.requireOwnership(productId, "AUXILIARY");
-    if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
-    var prepared = prepare(scope.task(), scope.product(), request, true);
-    var origins=prepared.origins();var items=prepared.items();var issues=prepared.issues();
+    var module = scope.module();
+    String reason = module.getRequirementReasonCode();
+    var vacuum = decision(scope.product(), reason, request);
+    boolean only = TechnicalVacuumPower.onlyPower(reason);
+    if (!only) sharedModules.requireOwnership(productId, "AUXILIARY");
+    if (vacuum == null && reuse.save(scope.product(), module, request, actor.userId())) return get(productId, null, actor);
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
-    repository.deleteAllAuxItemsIfDraft(draft.getId());
-    if (repository.insertAuxItemsIfDraft(draft.getId(), items) != items.size()) throw conflict("辅料草稿保存失败");
-    // 完整金额才用于后续汇总；不完整草稿由模块状态和逐行校验阻挡送审。
-    draft.setAuxiliaryTotalAmount(items.stream().filter(row -> row.getAmount() != null).map(QuoteTechAuxItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add));
+    List<String> issues;
+    if (only) {
+      // 已有辅料或另有来源时，沿用原金额、上传证据及炉焊退火数据。
+      var rows = repository.findAuxItems(draft.getId());
+      issues = issues(scope.product(), reason, rows, vacuum);
+      if (!issues.isEmpty()) throw invalid(String.join("；", issues));
+      if (rows.isEmpty()) {
+        module.setEntryMode("MANUAL");
+        module.setReferenceSourceType(null);
+        module.setReferenceSourceId(null);
+        module.setReferenceSourceVersion(null);
+        module.setReferenceFingerprint(null);
+        module.setReferenceSnapshotJson(null);
+      }
+    } else {
+      var prepared = prepare(scope.task(), scope.product(), request, true);
+      var items = prepared.items();
+      repository.deleteAllAuxItemsIfDraft(draft.getId());
+      if (repository.insertAuxItemsIfDraft(draft.getId(), items) != items.size()) throw conflict("辅料草稿保存失败");
+      draft.setAuxiliaryTotalAmount(items.stream().map(QuoteTechAuxItem::getAmount)
+          .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add));
+      setOrigin(module, request, prepared.origins().getFirst(), scope.product().getAccountingMonth());
+      issues = prepared.issues();
+    }
     draft.setUpdatedBy(actor.userId());
     if (repository.updateDraftVersion(draft, draft.getRowVersion(), now) != 1) throw conflict("辅料草稿已变化，请刷新后保存");
-    var origin = origins.getFirst(); var module = scope.module();
-    module.setEntryMode(request.getEntryMode()); module.setCurrentVersionId(draft.getId());
+    module.setCurrentVersionId(draft.getId());
     module.setModuleStatus(issues.isEmpty() ? "READY" : "EDITING");
+    module.setReferenceSnapshotJson(codec.auxiliarySnapshot(module.getReferenceSnapshotJson(), vacuum));
+    module.setReferencedAt(now);
+    module.setLastValidationCode(issues.isEmpty() ? "AUXILIARY_VERIFIED" : "AUXILIARY_INCOMPLETE");
+    module.setLastValidationMessage(!issues.isEmpty() ? String.join("；", issues)
+        : only ? "已确认板换真空炉用电" : "辅料明细及本次金额完整");
+    if (repository.updateModule(module, module.getRowVersion(), now) != 1) throw conflict("辅料模块已变化，请刷新后保存");
+    scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
+    if (repository.updateProductPointers(scope.product(), request.getExpectedVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后保存");
+    repository.markTaskInProgress(scope.task().getId(), actor.userId(), now);
+    return get(productId, null, actor);
+  }
+
+  private void setOrigin(QuoteTechModule module, TechnicalDataAuxiliarySaveRequest request, ItemEvidence origin, String month) {
+    module.setEntryMode(request.getEntryMode());
     if ("MANUAL".equals(request.getEntryMode())) {
       module.setReferenceSourceType(MANUAL_SOURCE);
       module.setReferenceSourceId(null);
@@ -173,23 +213,41 @@ public class TechnicalDataAuxiliaryApplicationService {
     } else {
       module.setReferenceSourceType(origin.cms() != null ? "CMS_AUX_SUBJECT" : "EXCEL_UPLOAD");
       module.setReferenceSourceId(origin.cms() != null ? origin.cms().materialNo() : origin.upload().fileSha256());
-      module.setReferenceSourceVersion(origin.cms() != null ? scope.product().getAccountingMonth() : origin.upload().fileSha256());
+      module.setReferenceSourceVersion(origin.cms() != null ? month : origin.upload().fileSha256());
       module.setReferenceFingerprint(origin.cms() != null ? origin.cms().fingerprint() : origin.upload().fileSha256());
     }
-    module.setReferenceSnapshotJson(codec.auxiliaryEvidenceJson(origin)); module.setReferencedAt(now);
-    module.setLastValidationCode(issues.isEmpty() ? "AUXILIARY_VERIFIED" : "AUXILIARY_INCOMPLETE");
-    module.setLastValidationMessage(issues.isEmpty() ? "辅料明细及本次金额完整" : String.join("；", issues));
-    if (repository.updateModule(module, module.getRowVersion(), now) != 1) throw conflict("辅料模块已变化，请刷新后保存");
-    scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
-    if (repository.updateProductPointers(scope.product(), request.getExpectedVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后保存");
-    repository.markTaskInProgress(scope.task().getId(), actor.userId(), now);
-    return get(productId, null, actor);
+    module.setReferenceSnapshotJson(codec.auxiliaryEvidenceJson(origin));
+  }
+
+  private PlateVacuumEntry decision(QuoteTechProduct product, String reason, TechnicalDataAuxiliarySaveRequest input) {
+    if (!input.getUnknownFields().isEmpty() || input.getItems() == null || input.getItems().size() > 5000)
+      throw invalid("辅料请求不完整或包含未知字段");
+    boolean only = TechnicalVacuumPower.onlyPower(reason);
+    if (only != TechnicalVacuumPower.ONLY.equals(input.getEntryMode()))
+      throw invalid(only ? "辅料已有依据，本次只需确认真空炉用电" : "请先确认辅料资料");
+    if (only && (!input.getItems().isEmpty() || input.getFurnace() != null || input.getReferenceMaterialNo() != null
+        || input.getReferenceFingerprint() != null || input.getFileSha256() != null))
+      throw invalid("本次只需确认真空炉用电，请保留原辅料资料");
+    return TechnicalVacuumPower.decision(reason, product.getSourceModel(), input.getVacuumChoice(), input.getVacuumQuantity());
+  }
+
+  List<String> issues(QuoteTechProduct product, String reason, List<QuoteTechAuxItem> rows, PlateVacuumEntry vacuum) {
+    if (TechnicalVacuumPower.requested(reason)) {
+      if (vacuum == null) return List.of("请选择是否需要真空炉用电，并保存");
+      if (!vacuum.model().equals(Objects.toString(product.getSourceModel(), "").strip()))
+        return List.of("报价产品型号已变化，请重新核对真空炉用电");
+      if (TechnicalVacuumPower.ONLY.equals(reason)) return List.of();
+    }
+    return TechnicalDataAuxiliaryRules.validate(rows, codec);
   }
 
   public List<String> validateCurrent(QuoteTechProduct product, QuoteTechDataVersion version) {
+    var module = tasks.findModules(product.getId()).stream().filter(m -> "AUXILIARY".equals(m.getModuleType()))
+        .findFirst().orElseThrow(() -> invalid("产品没有辅料模块"));
     var rows = repository.findAuxItems(version.getId());
-    var issues = new ArrayList<>(TechnicalDataAuxiliaryRules.validate(rows, codec));
-    if (!issues.isEmpty() || MANUAL_AMOUNT.equals(rows.getFirst().getPricingMethod())) return List.copyOf(issues);
+    var issues = new ArrayList<>(issues(product, module.getRequirementReasonCode(), rows, codec.auxiliaryVacuum(version, module)));
+    if (!issues.isEmpty() || TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode())
+        || MANUAL_AMOUNT.equals(rows.getFirst().getPricingMethod())) return List.copyOf(issues);
     if (reuse.unchanged(product, version, "AUXILIARY")) return List.copyOf(issues);
     try {
       var first = codec.auxiliaryEvidence(rows.getFirst());
@@ -290,6 +348,10 @@ public class TechnicalDataAuxiliaryApplicationService {
 
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataAuxiliarySaveRequest request) {
+    var module = tasks.findModules(product.getId()).stream().filter(m -> "AUXILIARY".equals(m.getModuleType()))
+        .findFirst().orElseThrow(() -> invalid("产品没有辅料模块"));
+    decision(product, module.getRequirementReasonCode(), request);
+    if (TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode())) return new Prepared(List.of(), List.of(), List.of());
     return prepare(task, product, request, false);
   }
 

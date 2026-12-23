@@ -25,10 +25,13 @@ public class TechnicalDataOaSubmissionLifecycle {
   private final TechnicalDataOaRecipientRepository recipients;
   private final TechnicalDataAuditLogService audit;
   private final TechnicalDataPricePublication prices;
+  private final TechnicalVacuumPublication vacuum;
 
   public TechnicalDataOaSubmissionLifecycle(JdbcTemplate jdbc, QuoteTechnicalDataRepository products, TechnicalDataParticipantVersions versions,
       QuoteTechSubmissionMapper submissions, QuoteTechTaskMapper tasks, TechnicalDataOaWorkflowRepository workflow,
-      TechnicalDataOaRecipientRepository recipients, TechnicalDataAuditLogService audit, TechnicalDataPricePublication prices) {
+      TechnicalDataOaRecipientRepository recipients, TechnicalDataAuditLogService audit, TechnicalDataPricePublication prices,
+      TechnicalVacuumPublication vacuum) {
+    this.vacuum = vacuum;
     this.jdbc = jdbc;
     this.prices = prices;
     this.products = products; this.versions = versions; this.submissions = submissions; this.tasks = tasks;
@@ -125,6 +128,7 @@ public class TechnicalDataOaSubmissionLifecycle {
           """, product.getId());
     }
     versions.restoreSubmitted(product, person, operator);
+    if (person.processingModules().contains("AUXILIARY")) vacuum.returned(task, product);
     workflow.invalidateFinance(task.getOaFlowId());
   }
 

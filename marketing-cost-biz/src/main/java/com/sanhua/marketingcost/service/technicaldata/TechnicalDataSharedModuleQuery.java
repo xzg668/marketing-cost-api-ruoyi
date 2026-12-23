@@ -65,6 +65,7 @@ public class TechnicalDataSharedModuleQuery {
     List<TechnicalDataSharedModuleInfo> result = new ArrayList<>();
     for (var fact : publicFacts) {
       if (fact.availability() != TechnicalDataAvailability.MISSING || fact.moduleType() == TechnicalDataModuleType.PRICE
+          || TechnicalVacuumPower.requested(fact.reasonCode())
           || TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(fact.reasonCode())) continue;
       String type = fact.moduleType().name();
       try {
@@ -101,6 +102,16 @@ public class TechnicalDataSharedModuleQuery {
     return List.copyOf(result);
   }
 
+  /** 同一报价原已提交的辅料不出现在跨单列表中。补真空炉用电时保留其原始明细。 */
+  boolean submittedAuxiliary(Long itemId, String month) {
+    var product = versions.findActiveProduct(itemId, month).orElse(null);
+    if (product == null || product.getEffectiveVersionId() == null) return false;
+    return tasks.findModules(product.getId()).stream().anyMatch(row -> "AUXILIARY".equals(row.getModuleType())
+        && TechnicalDataSubmissionState.submitted(row.getModuleStatus())
+        && row.getCurrentVersionId() != null && !TechnicalBomModuleCoverage.covered(row)
+        && !TechnicalVacuumPower.ONLY.equals(row.getRequirementReasonCode()));
+  }
+
   static boolean legacyReference(String reason) {
     return reason != null && (reason.startsWith("SHARED_MODULE_")
         || "PRICE_SHARED_SAVED".equals(reason) || "PRICE_WAIT_ORIGINAL_OWNER".equals(reason));
@@ -110,6 +121,7 @@ public class TechnicalDataSharedModuleQuery {
   public static List<TechnicalDataModuleRequirement> applySharedSources(
       List<TechnicalDataModuleRequirement> requirements, List<TechnicalDataSharedModuleInfo> shared) {
     return requirements.stream().map(requirement -> {
+      if (TechnicalVacuumPower.requested(requirement.reasonCode())) return requirement;
       if ("PRICE".equals(requirement.moduleType()) && (Set.of("PRICE_SHARED_SAVED","PRICE_WAIT_ORIGINAL_OWNER").contains(Objects.toString(requirement.reasonCode(),""))
           || Objects.toString(requirement.reasonCode(),"").startsWith("SHARED_MODULE_"))) {
         return new TechnicalDataModuleRequirement("PRICE",true,"PRICE_RECHECK","重新检查本单适用价格，缺项可在本单补录",TechnicalDataAvailability.MISSING,null,requirement.checkedAt());

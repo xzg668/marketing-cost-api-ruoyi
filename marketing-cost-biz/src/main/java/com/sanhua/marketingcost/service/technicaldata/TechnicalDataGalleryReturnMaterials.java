@@ -13,6 +13,8 @@ import org.springframework.stereotype.Component;
 public class TechnicalDataGalleryReturnMaterials {
   static final Set<TechnicalDataModuleType> TYPES = Set.of(TechnicalDataModuleType.AUXILIARY, TechnicalDataModuleType.SOLDER);
   static final String MISSING = "BARE_GALLERY_MATERIAL_MISSING";
+  private final com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog;
+  private final TechnicalVacuumPublication vacuum;
   private final TechnicalDataCostingSources costing;
   private final TechnicalDataPublicSourceCheck sources;
   private final TechnicalDataSharedModules shared;
@@ -23,7 +25,10 @@ public class TechnicalDataGalleryReturnMaterials {
 
   public TechnicalDataGalleryReturnMaterials(TechnicalDataCostingSources costing, TechnicalDataPublicSourceCheck sources,
       TechnicalDataSharedModules shared, QuoteTechModuleMapper modules, TechnicalDataOaRecipientRepository recipients,
-      TechnicalDataPriceRequirements prices, QuoteTechnicalDataRepository products) {
+      TechnicalDataPriceRequirements prices, QuoteTechnicalDataRepository products,
+      com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog, TechnicalVacuumPublication vacuum) {
+    this.vacuumCatalog = vacuumCatalog;
+    this.vacuum = vacuum;
     this.prices = prices;
     this.products = products;
     this.costing = costing;
@@ -45,19 +50,49 @@ public class TechnicalDataGalleryReturnMaterials {
     if (!Integer.valueOf(1).equals(task.getActiveFlag()) || !"PUBLISHED".equals(task.getExternalTaskStatus())
         || !Set.of("PENDING", "IN_PROGRESS", "PARTIALLY_RETURNED", "RETURNED").contains(task.getTaskStatus())) return List.of();
     var people = recipients.current(taskId);
-    if (people.size() != 1) return List.of();
+    // 旧版已派发辅料时，不增删办理人或 OA 板块，只在本人的原辅料中补齐用电问题。
+    var updated = new ArrayList<String>();
+    if (com.sanhua.marketingcost.service.costing.PlateVacuumPower.applies(task.getApplicableOrgCode())
+        && !legacySolderPower(rows)) {
+      for (var row : rows) {
+        if (!"AUXILIARY".equals(row.getModuleType()) || row.getAssigneeUserId() == null
+            || TechnicalVacuumPower.requested(row.getRequirementReasonCode())
+            || !actor.canEditModule(task, row) || !Set.of("PENDING","EDITING","READY","RETURNED").contains(row.getModuleStatus())) continue;
+        boolean open = people.stream().anyMatch(p -> Objects.equals(p.userId(), row.getAssigneeUserId())
+            && "CONFIRMED".equals(p.dispatchStatus()) && "OPEN".equals(p.todoStatus()) && p.processingModules().contains("AUXILIARY"));
+        if (open && vacuum.addToOpenModule(row, products.lockProduct(row.getProductId()).orElseThrow())) updated.add("AUXILIARY");
+      }
+    }
+    if (people.size() != 1) return updated;
     var person = people.getFirst();
     if (!"OPEN".equals(person.todoStatus())
         || person.latestSubmissionId() == null && person.revisionModules() != null
         || !"CONFIRMED".equals(person.dispatchStatus()) || !actor.admin() && !Objects.equals(actor.userId(), person.userId()))
-      return List.of();
+      return updated;
     var confirmed = missing(task, rows, people);
     var additions = assignMissing(task, person, rows, confirmed, confirmed.keySet());
     if (!additions.isEmpty()) {
       if (person.latestSubmissionId() == null) recipients.extendOpenScope(taskId, person.userId(), additions);
       else recipients.extendReturnedScope(person, person.processingModules(), additions);
     }
-    return additions;
+    updated.addAll(additions);
+    return updated;
+  }
+
+  private static boolean legacySolderPower(List<com.sanhua.marketingcost.entity.QuoteTechModule> rows) {
+    return rows.stream().anyMatch(row -> "SOLDER".equals(row.getModuleType()) && row.getAssigneeUserId() != null
+        && TechnicalVacuumPower.requested(row.getRequirementReasonCode()));
+  }
+
+  String returnLabel(QuoteTechTask task, com.sanhua.marketingcost.entity.QuoteTechProduct product, String type) {
+    if ("AUXILIARY".equals(type) && missingPower(task.getApplicableOrgCode(), product.getSourceModel()))
+      return "辅料（请确认 " + product.getSourceModel() + " 真空炉用电）";
+    return TechnicalDataModuleType.valueOf(type).displayName();
+  }
+
+  private boolean missingPower(String organization, String model) {
+    return com.sanhua.marketingcost.service.costing.PlateVacuumPower.applies(organization)
+        && model != null && !model.isBlank() && vacuumCatalog.find(model) == null;
   }
 
   Map<String,TechnicalDataModuleRequirement> missing(QuoteTechTask task, List<QuoteTechModule> rows, List<Recipient> people) {
@@ -103,6 +138,10 @@ public class TechnicalDataGalleryReturnMaterials {
       if (owner == null || owner.taskId() == task.getId())
         result.put(type, new TechnicalDataModuleRequirement(type, true, fact.reasonCode(), fact.reason(),
             fact.availability(), fact.sourceReference(), fact.checkedAt()));
+    }
+    if (eligible.contains(TechnicalDataModuleType.AUXILIARY) && !legacySolderPower(rows)
+        && missingPower(context.materialOrganizationCode(), context.productModel())) {
+      result.put("AUXILIARY", TechnicalVacuumPower.missing(result.containsKey("AUXILIARY"), context.productModel(), context.scanAt()));
     }
     return result;
   }

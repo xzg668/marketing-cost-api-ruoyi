@@ -43,6 +43,7 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
   @Autowired private BomRawHierarchyMapper hierarchy;
   @Autowired private MaterialMasterRawMapper materials;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private org.mybatis.spring.SqlSessionTemplate sqlSession;
   private Long taskId, productId, rootId, weldId;
   private String key;
 
@@ -53,6 +54,7 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     task.setAssigneeUserId(101L); task.setAssigneeName("王工"); taskId = persistence.createTask(task).getId();
     var product = new QuoteTechProduct(); product.setTaskId(taskId); product.setOaFormItemId(task.getOaFormItemId()); product.setQuoteNo(key);
     product.setAccountingMonth("2026-09"); product.setContentSchemaVersion(2); product.setMaterialNo(key);
+    product.setSourceModel("OA-MODEL");
     product.setSourceFingerprint("a".repeat(64)); product.setSourceSnapshotJson("{\"sourceModel\":\"OA-MODEL\"}");
     productId = persistence.createProduct(product).getId();
     for (String type : TechnicalDataModuleType.orderedCodes()) {
@@ -168,6 +170,120 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L)).hasMessageContaining("校验");
     assertThat(repository.findVersion(saved.draftVersionId()).orElseThrow().getUpdatedBy()).isEqualTo(101L);
     assertThatThrownBy(() -> service.save(productId, manual("WELD", "0.02", 0), WANG)).hasMessageContaining("其他会话");
+  }
+
+  @Autowired TechnicalVacuumPublication vacuum;
+
+  @Test void newPowerQuestionsSkipWeldWhileLegacyAssignedWeldDraftRemainsEditable() {
+    var first=service.save(productId,manual("WELD","0.01",0),WANG);
+    var row=repository.lockModules(productId).stream().filter(module -> "SOLDER".equals(module.getModuleType())).findFirst().orElseThrow();
+    assertThat(vacuum.addToOpenModule(row,repository.lockProduct(productId).orElseThrow())).isFalse();
+    assertThat(service.get(productId,null,WANG).vacuumModel()).isNull();
+    // 仅模拟上一版已有的焊料办理范围，新任务不得写入这个原因。
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code=? WHERE product_id=? AND module_type='SOLDER'",
+        TechnicalVacuumPower.BOTH,productId);
+    sqlSession.clearCache();
+    var view=service.get(productId,null,WANG);
+    assertThat(view.vacuumOnly()).isFalse();
+    assertThat(view.vacuumModel()).isEqualTo("OA-MODEL");
+    assertThat(view.content()).isEqualTo(first.content());
+    assertThat(view.issues()).isNotEmpty();
+    var edited=manual("WELD","0.01",view.expectedVersion());
+    edited.setVacuumChoice("NO");
+    var saved=service.save(productId,edited,WANG);
+    assertThat(saved.content().vacuum().required()).isFalse();
+    assertThat(saved.content().items()).isEqualTo(first.content().items());
+    assertThat(validation.validate(taskId,101L,WANG).issues()).isEmpty();
+  }
+
+  @Test void oldSubmissionRetainsExactWeldEvidenceAndOnlyAsksOriginalTechnicianForPowerAfterReturn() {
+    var saved=service.save(productId,reference(source(),0),WANG);
+    var first=versions.freeze(repository.lockProduct(productId).orElseThrow(),recipient(),saved.expectedVersion(),101L);
+    var product=repository.lockProduct(productId).orElseThrow();
+    versions.restore(product,recipient(),first.getId(),101L);
+    // 上一版已退回并保留焊料的任务仍按原办理范围提交。
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code=? WHERE product_id=? AND module_type='SOLDER'",
+        TechnicalVacuumPower.RETAINED,productId);
+    sqlSession.clearCache();
+    // 公共来源已更替，退回仅补用电应保留原始焊料依据。
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET build_batch_id=? WHERE top_product_code=?",key+"-NEXT",key+"-TOP");
+    var view=service.get(productId,null,WANG);
+    assertThat(view.vacuumOnly()).isTrue();
+    assertThat(view.content()).isEqualTo(saved.content());
+    assertThat(view.issues()).isNotEmpty();
+    assertThat(validation.validate(taskId,101L,WANG).valid()).isFalse();
+    var input=new TechnicalDataSolderSaveRequest();
+    input.setEntryMode(TechnicalVacuumPower.ONLY);
+    input.setExpectedVersion(view.expectedVersion());
+    input.setItems(List.of());
+    input.setVacuumChoice("YES");
+    input.setVacuumQuantity(new BigDecimal("240"));
+    var edited=service.save(productId,input,WANG);
+    assertThat(edited.priceRequirements()).isEmpty();
+    assertThat(edited.content().items()).isEqualTo(saved.content().items());
+    assertThat(edited.content().reference()).isEqualTo(saved.content().reference());
+    assertThat(edited.content().entryMode()).isEqualTo("REFERENCE");
+    assertThat(edited.content().vacuum().quantity()).isEqualTo(240);
+    assertThat(validation.validate(taskId,101L,WANG).issues()).isEmpty();
+    var second=versions.freeze(repository.lockProduct(productId).orElseThrow(),recipient(),edited.expectedVersion(),101L);
+    assertThat(codec.solder(versions.verified(first.getId(),productId))).isEqualTo(saved.content());
+    assertThat(codec.solder(versions.verified(second.getId(),productId))).isEqualTo(edited.content());
+  }
+
+  @Test void vacuumOnlyAvoidsWeldLinesAndSupportsTechnicalReturnWithoutChangingFirstSubmission() {
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code=? WHERE product_id=? AND module_type='SOLDER'",
+        TechnicalVacuumPower.ONLY,productId);
+    var view=service.get(productId,null,WANG);
+    assertThat(view.vacuumOnly()).isTrue();
+    assertThat(view.vacuumModel()).isEqualTo("OA-MODEL");
+    var input=new TechnicalDataSolderSaveRequest();
+    input.setExpectedVersion(view.expectedVersion());
+    input.setEntryMode(TechnicalVacuumPower.ONLY);
+    input.setItems(List.of());
+    input.setVacuumChoice("YES");
+    input.setVacuumQuantity(new BigDecimal("240"));
+    assertThatThrownBy(()->service.save(productId,input,LI)).hasMessageContaining("未分派");
+    var saved=service.save(productId,input,WANG);
+    assertThat(saved.moduleStatus()).isEqualTo("READY");
+    assertThat(saved.priceRequirements()).isEmpty();
+    assertThat(saved.content().items()).isEmpty();
+    assertThat(saved.content().vacuum().quantity()).isEqualTo(240);
+    assertThat(validation.validate(taskId,101L,WANG).issues()).isEmpty();
+    var first=versions.freeze(repository.lockProduct(productId).orElseThrow(),recipient(),saved.expectedVersion(),101L);
+    versions.restore(repository.lockProduct(productId).orElseThrow(),recipient(),first.getId(),101L);
+    var restored=service.get(productId,null,WANG);
+    assertThat(restored.content()).isEqualTo(saved.content());
+    input.setExpectedVersion(restored.expectedVersion());
+    input.setVacuumChoice("NO");
+    input.setVacuumQuantity(null);
+    var edited=service.save(productId,input,WANG);
+    assertThat(edited.content().vacuum().required()).isFalse();
+    var second=versions.freeze(repository.lockProduct(productId).orElseThrow(),recipient(),edited.expectedVersion(),101L);
+    assertThat(codec.solder(versions.verified(first.getId(),productId))).isEqualTo(saved.content());
+    assertThat(codec.solder(versions.verified(second.getId(),productId))).isEqualTo(edited.content());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_plate_vacuum_model WHERE model='OA-MODEL'",Long.class)).isZero();
+  }
+
+  @Test void unrequestedVacuumDecisionCannotBeAddedToAnOrdinaryWeldQuestion() {
+    var input=manual("WELD","0.01",0);
+    input.setVacuumChoice("NO");
+    assertThatThrownBy(()->service.save(productId,input,WANG)).hasMessageContaining("无需补录");
+  }
+
+  @Test void vacuumAndWeldAreIndependentChoices() {
+    var input=new TechnicalDataSolderSaveRequest();
+    input.setExpectedVersion(0);
+    input.setEntryMode("NONE");
+    input.setItems(List.of());
+    input.setVacuumChoice("YES");
+    input.setVacuumQuantity(new BigDecimal("240"));
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code=? WHERE product_id=? AND module_type='SOLDER'",
+        TechnicalVacuumPower.BOTH,productId);
+    var saved=service.save(productId,input,WANG);
+    assertThat(saved.content().entryMode()).isEqualTo("NONE");
+    assertThat(saved.content().vacuum().required()).isTrue();
+    assertThat(saved.vacuumOnly()).isFalse();
+    assertThat(validation.validate(taskId,101L,WANG).issues()).isEmpty();
   }
 
   @Test void choosingNoSolderReplacesEarlierRowsAndSurvivesSubmission() {

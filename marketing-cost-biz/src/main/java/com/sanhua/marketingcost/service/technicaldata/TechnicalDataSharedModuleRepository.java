@@ -50,7 +50,7 @@ public class TechnicalDataSharedModuleRepository {
   private static final String ACTIVE_MODULE = """
       WHERE p.content_schema_version=2 AND p.active_flag=1 AND t.active_flag=1
         AND t.task_status<>'CANCELLED' AND m.module_type=?
-        AND COALESCE(m.requirement_reason_code,'')<>'JJB_PRODUCT_FEES_REQUESTED'
+        AND COALESCE(m.requirement_reason_code,'') NOT IN ('JJB_PRODUCT_FEES_REQUESTED','PLATE_VACUUM_ONLY')
       """;
 
   public List<Owner> working(Scope scope, String type) {

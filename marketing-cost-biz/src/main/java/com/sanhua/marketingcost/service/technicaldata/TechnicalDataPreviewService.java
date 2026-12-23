@@ -16,6 +16,8 @@ import org.springframework.transaction.annotation.Transactional;
 @lombok.RequiredArgsConstructor
 @lombok.extern.slf4j.Slf4j
 public class TechnicalDataPreviewService {
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog;
   public static final String RULE_REVISION = "TECHNICAL_PREVIEW_V2";
   private final TechnicalDataPreviewContext contexts;
   private final TechnicalDataPublicSourceCheck sources;
@@ -56,12 +58,19 @@ public class TechnicalDataPreviewService {
     var product=new TechnicalDataProductSource(context.oaFormId(),context.oaNo(),itemId,null,null,context.productCode(),
         context.productName(),context.productModel(),context.productSpec(),null,null,null,null,null,
         context.businessUnitType(),context.priceOrgCode(),context.materialOrganizationCode());
-    var sharedFacts=shared.describe(product,context.accountingMonth(),List.copyOf(facts.values()));
-    var requirements=TechnicalDataSharedModuleQuery.applySharedSources(
-        new TechnicalDataModuleRequirementEvaluator().evaluate(List.copyOf(facts.values())),sharedFacts);
+    var review=TechnicalVacuumPower.check(context,vacuumCatalog,
+        new TechnicalDataModuleRequirementEvaluator().evaluate(List.copyOf(facts.values())),
+        shared.describe(product,context.accountingMonth(),List.copyOf(facts.values())),
+        () -> shared.submittedAuxiliary(itemId, context.accountingMonth()));
+    var requirements=review.requirements();
+    var sharedFacts=review.shared();
     var modules=new EnumMap<TechnicalDataModuleType,Module>(TechnicalDataModuleType.class);
     requirements.forEach(row->{
       var type=TechnicalDataModuleType.valueOf(row.moduleType());
+      if (TechnicalVacuumPower.requested(row.reasonCode())) {
+        facts.put(type, new TechnicalDataSourceFact(type, row.availability(), row.reasonCode(),
+            row.reason(), row.sourceReference(), row.checkedAt()));
+      }
       State state="SOURCE_NOT_CHECKED".equals(row.reasonCode())?State.NOT_CHECKED:switch(row.availability()) {
         case AVAILABLE->State.AVAILABLE;case MISSING->State.MISSING;case UNCONFIRMED->State.WAITING;case ERROR->State.ERROR;
       };

@@ -344,7 +344,10 @@ public class QuoteTechnicalDataPersistenceServiceImpl
         }
       }
       requireDetailModule(draftId, byType.get("PACKAGE"), packages.size());
-      requireDetailModule(draftId, byType.get("AUXILIARY"), auxiliaries.size());
+      var auxiliary = byType.get("AUXILIARY");
+      boolean powerOnly = TechnicalVacuumPower.ONLY.equals(auxiliary.getRequirementReasonCode())
+          && contentCodec.auxiliaryVacuum(draft, auxiliary) != null;
+      requireDetailModule(draftId, auxiliary, auxiliaries.size() + (powerOnly ? 1 : 0));
       requireDetailModule(draftId, byType.get("SALARY"), salaries.size());
       return;
     }

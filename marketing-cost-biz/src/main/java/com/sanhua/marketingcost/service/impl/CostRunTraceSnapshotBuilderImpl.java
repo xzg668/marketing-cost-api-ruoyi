@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+
 import com.sanhua.marketingcost.dto.FurnaceCostSheet;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 
@@ -368,9 +370,10 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     snapshot.setAmount(cost.getAmount());
     snapshot.setSummary(costSummary(cost));
     snapshot.setSourceSnapshotJson(json(costSourceSnapshot(cost)));
-    snapshot.setFormulaSnapshotJson(json(costFormula(cost)));
+    var formula = costFormula(cost, allCosts);
+    snapshot.setFormulaSnapshotJson(json(formula));
     snapshot.setVariablesJson(json(costVariables(cost)));
-    snapshot.setStepsJson(json(costSteps(cost, costCode)));
+    snapshot.setStepsJson(json(costSteps(cost, costCode, formula)));
     if (costHasChildren(costCode)) {
       snapshot.setChildrenJson(json(costChildren(costCode, allCosts)));
     }
@@ -473,6 +476,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
   }
 
   private String costSourceType(CostRunCostItem cost) {
+    if (cost != null && PlateVacuumPower.CODE.equals(cost.getCostCode())) return PlateVacuumPower.CODE;
     if (cost != null && QuoteItemOem.SOURCE_TABLE.equals(cost.getSourceTable())) {
       return "QUOTE_ITEM_OEM";
     }
@@ -1609,7 +1613,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "remark", cost.getRemark());
   }
 
-  private Map<String, Object> costFormula(CostRunCostItem cost) {
+  private Map<String, Object> costFormula(CostRunCostItem cost, List<CostRunCostItem> allCosts) {
     String costCode = trimToNull(cost == null ? null : cost.getCostCode());
     boolean technical = "QUOTE_TECH_EFFECTIVE_VERSION".equals(costSourceType(cost));
     String formula;
@@ -1617,6 +1621,9 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     if (cost != null && QuoteItemOem.isSavedExclusion(costCode, cost.getSourceTable())) {
       formula = "0";
       display = QuoteItemOem.EXCLUSION_NOTE;
+    } else if (PlateVacuumPower.CODE.equals(costCode)) {
+      formula = "ROUND(kwh / quantity * unitPrice * 1.05, 4)";
+      display = PlateVacuumPower.FORMULA;
     } else if (technical && FurnaceCostSheet.COST_CODE.equals(costCode)) {
       formula = "sum(approvedFurnace.lines.after)";
       display = "炉焊退火费用 = 有效技术辅料中各行上浮后金额之和";
@@ -1629,6 +1636,10 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     } else if (COST_MATERIAL.equals(costCode)) {
       formula = "sum(part.amount) + sum(aux.amount) + departmentFees + packageAmount";
       display = "材料费 = 部品金额 + 辅料 + 部门经费 + 包装";
+      if (allCosts.stream().anyMatch(row -> PlateVacuumPower.CODE.equals(row.getCostCode()))) {
+        formula += " + plateVacuumPower";
+        display += " + 真空炉用电";
+      }
     } else if (COST_DIRECT_LABOR.equals(costCode)) {
       formula = technical ? "sum(effectiveTechnicalSalary.directAmount)" : "cms.directLaborAmount";
       display = technical
@@ -1697,8 +1708,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
         "remark", cost.getRemark());
   }
 
-  private List<Map<String, Object>> costSteps(CostRunCostItem cost, String costCode) {
-    Map<String, Object> formula = costFormula(cost);
+  private List<Map<String, Object>> costSteps(CostRunCostItem cost, String costCode, Map<String, Object> formula) {
     return List.of(mapOf(
         "step", costCode == null ? "COST_ITEM" : costCode,
         "formula", formula.get("formula"),
@@ -1773,7 +1783,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
   }
 
   private boolean materialChildCost(String costCode) {
-    return startsWith(costCode, "AUX_")
+    return PlateVacuumPower.CODE.equals(costCode) || startsWith(costCode, "AUX_")
         || COST_OVERHAUL.equals(costCode)
         || COST_TOOLING_REPAIR.equals(costCode)
         || COST_WATER_POWER.equals(costCode)
@@ -1821,6 +1831,7 @@ public class CostRunTraceSnapshotBuilderImpl implements CostRunTraceSnapshotBuil
     if (QuoteItemOem.SOURCE_TABLE.equals(cost.getSourceTable())) {
       return COST_ADJUSTED_MANUFACTURE_COST.equals(costCode) ? cost.getRemark() : "本次报价行 OEM 工装大修费选择";
     }
+    if (PlateVacuumPower.CODE.equals(costCode)) return "板换真空炉用电费用一览表，" + cost.getRemark();
     if (FurnaceCostSheet.COST_CODE.equals(costCode)) return "技术辅料中的炉焊退火明细";
     if (isProductFee(costCode)) return "本次有效 PROFILE 单件费用";
     if (COST_DIRECT_LABOR.equals(costCode)) {

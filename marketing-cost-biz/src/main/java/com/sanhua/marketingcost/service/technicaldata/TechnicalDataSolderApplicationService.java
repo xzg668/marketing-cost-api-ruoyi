@@ -46,12 +46,17 @@ public class TechnicalDataSolderApplicationService {
     if (version != null && !Objects.equals(version.getProductId(), productId)) throw forbidden("不能读取其他产品的焊料版本");
     boolean historical = versionId != null || version != null && !"DRAFT".equals(version.getVersionStatus());
     var content = codec.solder(version);
+    String reason = scope.module().getRequirementReasonCode();
     var issues = !historical && Integer.valueOf(1).equals(scope.module().getRequiredFlag())
-        ? TechnicalDataSolderRules.validate(content) : List.<String>of();
+        ? issues(scope.product(), reason, content) : List.<String>of();
+    var power = content == null ? null : content.vacuum();
+    String model = power != null ? power.model() : !historical && TechnicalVacuumPower.requested(reason)
+        ? scope.product().getSourceModel() : null;
+    boolean only = TechnicalVacuumPower.onlyPower(historical && content != null ? content.entryMode() : reason);
     return new TechnicalDataSolderResponse(scope.task().getId(), productId, scope.product().getRowVersion(),
         selected, version == null ? null : version.getVersionStatus(), scope.module().getModuleStatus(),
         !historical && actor.canEditModule(scope.task(), scope.module()), historical, content, issues,
-        historical ? List.of() : prices.check(scope.task(), scope.product(), content));
+        historical || only ? List.of() : prices.check(scope.task(), scope.product(), content), model, only);
   }
 
   @Transactional(readOnly = true)
@@ -75,11 +80,12 @@ public class TechnicalDataSolderApplicationService {
     if (!Integer.valueOf(2).equals(scope.product().getContentSchemaVersion()) || !Integer.valueOf(1).equals(scope.product().getActiveFlag())
         || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前焊料模块未分派给本人或已送审");
     sharedModules.requireOwnership(productId, "SOLDER");
-    if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
+    if (!TechnicalVacuumPower.onlyPower(scope.module().getRequirementReasonCode())
+        && reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的焊料缺口");
-    var prepared=previewInput(scope.task(),scope.product(),request);
-    var content=prepared.content();var issues=prepared.issues();var source=prepared.source();
-    boolean reference="REFERENCE".equals(request.getEntryMode());
+    var prepared = prepare(scope.task(), scope.product(), request, scope.module());
+    var content=prepared.content();var issues=prepared.issues();
+    boolean reference="REFERENCE".equals(content.entryMode());
     // 草稿允许尚未填写用量；已填写的料号、来源和数量必须有效。
     var invalid = issues.stream().filter(message -> !message.endsWith("请填写用量") && !message.equals("请至少填写一条焊料明细")).toList();
     if (!invalid.isEmpty()) throw invalid(String.join("；", invalid));
@@ -87,16 +93,20 @@ public class TechnicalDataSolderApplicationService {
     var draft = draft(scope.product(), actor, now);
     draft.setSolderItemsJson(codec.solderJson(content)); draft.setUpdatedBy(actor.userId());
     if (repository.updateDraftVersion(draft, draft.getRowVersion(), now) != 1) throw conflict("焊料草稿已变化，请刷新后保存");
-    var module = scope.module(); module.setCurrentVersionId(draft.getId()); module.setEntryMode(request.getEntryMode());
+    var module = scope.module();
+    module.setCurrentVersionId(draft.getId());
+    boolean vacuumOnly = TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode());
+    module.setEntryMode(TechnicalVacuumPower.ONLY.equals(content.entryMode()) ? "MANUAL" : content.entryMode());
     module.setModuleStatus(issues.isEmpty() ? "READY" : "EDITING");
     module.setReferenceSourceType(reference ? "U9_BOM" : null);
-    module.setReferenceSourceId(reference ? source.evidence().materialNo() : null);
-    module.setReferenceSourceVersion(reference ? source.evidence().fingerprint() : null);
-    module.setReferenceFingerprint(reference ? source.evidence().fingerprint() : null);
+    module.setReferenceSourceId(reference ? content.reference().materialNo() : null);
+    module.setReferenceSourceVersion(reference ? content.reference().fingerprint() : null);
+    module.setReferenceFingerprint(reference ? content.reference().fingerprint() : null);
     module.setReferenceSnapshotJson(reference ? codec.solderJson(content) : null);
     module.setReferencedAt(reference ? now : null);
     module.setLastValidationCode(issues.isEmpty() ? "SOLDER_VERIFIED" : "SOLDER_INCOMPLETE");
     module.setLastValidationMessage(!issues.isEmpty() ? String.join("；", issues)
+        : vacuumOnly ? "已确认板换真空炉用电"
         : TechnicalDataSolderRules.NONE.equals(content.entryMode()) ? "已确认不需要焊料" : "焊料与每产品用量已核实");
     if (repository.updateModule(module, module.getRowVersion(), now) != 1) throw conflict("焊料模块已变化，请刷新后保存");
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
@@ -104,11 +114,24 @@ public class TechnicalDataSolderApplicationService {
     return get(productId, null, actor);
   }
 
+  private List<String> issues(QuoteTechProduct product, String reason, Solder content) {
+    if (TechnicalVacuumPower.requested(reason)) {
+      if (content == null || content.vacuum() == null) return List.of("请选择是否需要真空炉用电，并保存");
+      if (!Objects.equals(content.vacuum().model(), Objects.toString(product.getSourceModel(), "").strip()))
+        return List.of("报价产品型号已变化，请重新核对真空炉用电");
+      if (!TechnicalVacuumPower.ONLY.equals(reason) && TechnicalVacuumPower.ONLY.equals(content.entryMode()))
+        return List.of("本次还需确认是否使用焊料");
+    }
+    return TechnicalDataSolderRules.validate(content);
+  }
+
   public List<String> validateCurrent(QuoteTechProduct product, QuoteTechDataVersion version) {
     var content = codec.solder(version);
-    var issues = new ArrayList<>(TechnicalDataSolderRules.validate(content));
+    var module = solderModule(tasks.findModules(product.getId()));
+    var issues = new ArrayList<>(issues(product, module.getRequirementReasonCode(), content));
     if (!issues.isEmpty()) return List.copyOf(issues);
-    if (reuse.unchanged(product, version, "SOLDER")) return List.copyOf(issues);
+    if (TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode()) || reuse.unchanged(product, version, "SOLDER"))
+      return List.copyOf(issues);
     try {
       var task = repository.findTask(product.getTaskId()).orElseThrow();
       if ("REFERENCE".equals(content.entryMode())) {
@@ -144,9 +167,14 @@ public class TechnicalDataSolderApplicationService {
     if (expected != null && product.getCurrentEditVersionId() != null) repository.lockVersion(product.getCurrentEditVersionId()).orElseThrow();
     var modules = expected == null ? tasks.findModules(productId) : repository.lockModules(productId);
     if (actor == null || !actor.canReadTask(task, modules)) throw forbidden("无权读取此补录产品");
-    var module = modules.stream().filter(row -> "SOLDER".equals(row.getModuleType())).findFirst().orElseThrow(() -> invalid("产品没有焊料模块"));
+    var module = solderModule(modules);
     if (expected != null && !Objects.equals(product.getRowVersion(), expected)) throw conflict("资料已被其他会话修改，请刷新后重试");
     return new Scope(task, product, module);
+  }
+
+  private static QuoteTechModule solderModule(List<QuoteTechModule> modules) {
+    return modules.stream().filter(row -> "SOLDER".equals(row.getModuleType())).findFirst()
+        .orElseThrow(() -> invalid("产品没有焊料模块"));
   }
 
   private QuoteTechDataVersion draft(QuoteTechProduct product, TechnicalDataActor actor, LocalDateTime now) {
@@ -171,12 +199,24 @@ public class TechnicalDataSolderApplicationService {
 
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSolderSaveRequest request) {
+    return prepare(task, product, request, solderModule(tasks.findModules(product.getId())));
+  }
+
+  private Prepared prepare(QuoteTechTask task, QuoteTechProduct product, TechnicalDataSolderSaveRequest request,
+      QuoteTechModule module) {
     if(request==null || !request.getUnknownFields().isEmpty() || request.getItems()==null || request.getItems().size()>500
         || !TechnicalDataSolderRules.supportsMode(request.getEntryMode())) throw invalid("焊料输入不完整或包含不支持的字段");
-    if (TechnicalDataSolderRules.NONE.equals(request.getEntryMode())) {
+    var vacuum = TechnicalVacuumPower.input(module.getRequirementReasonCode(), product.getSourceModel(), request);
+    if (TechnicalVacuumPower.ONLY.equals(request.getEntryMode()) || TechnicalDataSolderRules.NONE.equals(request.getEntryMode())) {
       if (!request.getItems().isEmpty() || request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null)
         throw invalid("不需要焊料时不能填写焊料明细或参考成品");
-      return new Prepared(new Solder(List.of(), TechnicalDataSolderRules.NONE, null), null, List.of());
+      if (TechnicalVacuumPower.RETAINED.equals(module.getRequirementReasonCode())) {
+        var old = codec.solder(repository.findVersion(module.getCurrentVersionId()).orElseThrow());
+        if (old == null || TechnicalVacuumPower.ONLY.equals(old.entryMode()))
+          throw invalid("原焊料依据缺失，请核实后再补录用电");
+        return new Prepared(new Solder(old.items(), old.entryMode(), old.reference(), vacuum), null, List.of());
+      }
+      return new Prepared(new Solder(List.of(), request.getEntryMode(), null, vacuum), null, List.of());
     }
     var scope=new Scope(task,product,null);
     Long productId=product.getId();
@@ -200,7 +240,7 @@ public class TechnicalDataSolderApplicationService {
             "MATERIAL_MASTER:" + master.id(), master.name(), new ItemEvidence(master, null, null)));
       }
     }
-    var content = new Solder(items, request.getEntryMode(), source == null ? null : source.evidence());
+    var content = new Solder(items, request.getEntryMode(), source == null ? null : source.evidence(), vacuum);
     var issues = TechnicalDataSolderRules.validate(content);
     if ("UPLOAD".equals(request.getEntryMode()) && !issues.isEmpty()) throw invalid(String.join("；", issues));
     return new Prepared(content,source,issues);

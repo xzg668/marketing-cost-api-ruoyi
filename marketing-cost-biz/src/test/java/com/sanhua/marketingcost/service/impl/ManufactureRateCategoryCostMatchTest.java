@@ -30,6 +30,9 @@ import com.sanhua.marketingcost.mapper.OtherExpenseRateMapper;
 import com.sanhua.marketingcost.mapper.QualityLossRateMapper;
 import com.sanhua.marketingcost.mapper.ThreeExpenseRateMapper;
 import com.sanhua.marketingcost.service.CostRunCacheLookupService;
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumCharge;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
 import java.math.BigDecimal;
 import java.time.Year;
 import java.util.List;
@@ -37,8 +40,47 @@ import java.util.Set;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 class ManufactureRateCategoryCostMatchTest {
+  private final PlateVacuumPower power = mock(PlateVacuumPower.class);
+
+  @org.junit.jupiter.api.BeforeEach
+  void noVacuumChargeForRateFixtures() {
+    var exempt = new PlateVacuumEntry(18L, "S60BH-126HZ-04", false, null);
+    var charge = PlateVacuumCharge.calculate(exempt, 2026, null, null);
+    when(power.inspect(any())).thenAnswer(invocation ->
+        new PlateVacuumPower.Input(invocation.getArgument(0), charge, null));
+  }
+
+  @Test
+  void addsApprovedPlateElectricityOnceToMaterialWithOriginalModelAndCostingYear() {
+    var rates = mock(ManufactureRateMapper.class);
+    var model = "S60BH-126HZ-04";
+    var query = new PlateVacuumPower.Query(model, 2026);
+    var entry = new PlateVacuumEntry(18L, model, true, 240);
+    var charge = PlateVacuumCharge.calculate(entry, 2026, new BigDecimal("2232.7"), new BigDecimal("0.55"));
+    when(power.inspect(query)).thenReturn(new PlateVacuumPower.Input(query, charge, null));
+    var costs = calculate(rates, null, "板换事业部", List.of());
+    var adopted = calculate(rates, null, "板换事业部", List.of(), null, model, "1053100052698");
+    assertThat(adopted).filteredOn(c -> PlateVacuumPower.CODE.equals(c.getCostCode())).singleElement()
+        .satisfies(row -> assertThat(row.getCostName()).isEqualTo(model + "真空炉用电"));
+    assertThat(costs).filteredOn(c -> PlateVacuumPower.CODE.equals(c.getCostCode())).singleElement()
+        .satisfies(row -> {
+          assertThat(row.getCostName()).isEqualTo(model + "真空炉用电");
+          assertThat(row.getAmount()).isEqualByComparingTo("5.3724");
+          assertThat(row.getSourceId()).isEqualTo(18L);
+          assertThat(row.getComposition().note()).contains("2026", "2232.7", "240", "0.55", "1.05", "5.3724");
+        });
+    assertThat(costs).filteredOn(c -> "MATERIAL".equals(c.getCostCode())).singleElement()
+        .satisfies(row -> assertThat(row.getAmount()).isEqualByComparingTo("5.3724"));
+    var exempt = PlateVacuumCharge.calculate(new PlateVacuumEntry(18L, model, false, null), 2026, null, null);
+    when(power.inspect(query)).thenReturn(new PlateVacuumPower.Input(query, exempt, null));
+    var waived = calculate(rates, null, "板换事业部", List.of());
+    assertThat(waived).noneMatch(c -> PlateVacuumPower.CODE.equals(c.getCostCode()));
+    assertThat(waived).filteredOn(c -> "MATERIAL".equals(c.getCostCode())).singleElement()
+        .satisfies(row -> assertThat(row.getAmount()).isZero());
+  }
 
   static {
     TableInfoHelper.initTableInfo(
@@ -282,6 +324,11 @@ class ManufactureRateCategoryCostMatchTest {
 
   private List<CostRunCostItemDto> calculate(ManufactureRateMapper rateMapper, MaterialMasterRaw raw,
       String oaDivision, List<MaterialMasterRaw> byModel, String inputCode, String inputModel) {
+    return calculate(rateMapper, raw, oaDivision, byModel, inputCode, inputModel, null);
+  }
+
+  private List<CostRunCostItemDto> calculate(ManufactureRateMapper rateMapper, MaterialMasterRaw raw,
+      String oaDivision, List<MaterialMasterRaw> byModel, String inputCode, String inputModel, String adoptedCode) {
     OaFormMapper formMapper = mock(OaFormMapper.class);
     OaFormItemMapper formItemMapper = mock(OaFormItemMapper.class);
     MaterialMasterRawMapper rawMapper = mock(MaterialMasterRawMapper.class);
@@ -299,6 +346,7 @@ class ManufactureRateCategoryCostMatchTest {
       item.setSunlModel(inputModel);
       item.setMaterialNo(inputCode);
       materialCode = inputCode == null ? "MODEL:" + inputModel : inputCode;
+      if (adoptedCode != null) materialCode = adoptedCode;
       when(rawMapper.selectManufactureModels(any())).thenReturn(byModel);
     }
     item.setBusinessUnitType("COMMERCIAL");
@@ -330,6 +378,7 @@ class ManufactureRateCategoryCostMatchTest {
             rawMapper,
             mock(BomRawHierarchyMapper.class),
             lookup);
+    ReflectionTestUtils.setField(service, "vacuumPower", power);
     CostRunContext context =
         CostRunContext.quote(
             form.getOaNo(), 1L, materialCode, null, null, "COMMERCIAL", "2026-08", "TEST");

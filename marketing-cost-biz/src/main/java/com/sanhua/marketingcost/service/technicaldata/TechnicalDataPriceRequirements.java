@@ -188,7 +188,9 @@ public class TechnicalDataPriceRequirements {
     addBom(task, product, demands, issues, true);
     var supplementalSolder = tasks.findModules(product.getId()).stream().anyMatch(module ->
         "SOLDER".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag())
-        && TechnicalDataGalleryReturnMaterials.MISSING.equals(module.getRequirementReasonCode()));
+        && (TechnicalDataGalleryReturnMaterials.MISSING.equals(module.getRequirementReasonCode())
+            || TechnicalVacuumPower.BOTH.equals(module.getRequirementReasonCode())
+            || TechnicalVacuumPower.RETAINED.equals(module.getRequirementReasonCode())));
     addModules(product, demands, supplementalSolder ? Set.of("PACKAGE", "SOLDER") : Set.of("PACKAGE"));
     var revisions = ownedRevisions(task, product);
     revisions.values().forEach(row -> { if(row.materialNo()!=null && !row.materialNo().isBlank()) add(demands, row.materialNo(), "SOURCE_REVISION"); });

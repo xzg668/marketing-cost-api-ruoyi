@@ -82,6 +82,9 @@ public class TechnicalDataDependencies {
     List<Issue> result = new ArrayList<>();
     for (var dependency : dependencies) {
       var source = module(modules, dependency.sourceModuleType());
+      // 旧版本价格可能引用未要求单独填写的焊料。仅补用电不会新增或更改用料。
+      if ("PRICE".equals(dependency.moduleType()) && source != null
+          && TechnicalVacuumPower.ONLY.equals(source.getRequirementReasonCode())) continue;
       Object currentBasis = ready(source) ? sourceBasis.apply(dependency.moduleType(), source) : null;
       String currentHash = currentBasis == null ? null : json.dataFingerprint(currentBasis);
       if (!ready(source)
@@ -103,7 +106,10 @@ public class TechnicalDataDependencies {
   }
 
   private List<String> inputs(List<QuoteTechModule> modules, String type) {
-    return TechnicalBomModuleCoverage.covered(module(modules, type)) ? List.of("DRAWING_BOM") : INPUTS.getOrDefault(type, List.of());
+    if (TechnicalBomModuleCoverage.covered(module(modules, type))) return List.of("DRAWING_BOM");
+    return INPUTS.getOrDefault(type, List.of()).stream()
+        .filter(input -> !"SOLDER".equals(input) || modules.stream().noneMatch(row ->
+            TechnicalVacuumPower.ONLY.equals(row.getRequirementReasonCode()))).toList();
   }
 
   private Object basis(String target, QuoteTechModule source) {

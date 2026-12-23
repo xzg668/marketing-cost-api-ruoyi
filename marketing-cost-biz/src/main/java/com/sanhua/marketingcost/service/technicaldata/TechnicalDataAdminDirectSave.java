@@ -94,6 +94,10 @@ public class TechnicalDataAdminDirectSave {
     }
     if (isPublished(task) && product.getEffectiveVersionId() != null)
       return new Result(taskId, product.getEffectiveVersionId(), null);
+    if (currentModules.stream().anyMatch(row -> TechnicalVacuumPower.requested(row.getRequirementReasonCode())
+        && !TechnicalDataSubmissionState.submitted(row.getModuleStatus()))) {
+      throw new IllegalArgumentException("板换真空炉用电须由技术员提交、领导审批，或先在费用一览表维护型号后重新检查");
+    }
     boolean assignedDirect = !feeEntry && actor.canSubmitAssignedDirect(task);
     if (!assignedDirect) requireUnassigned(task, currentModules, actor, feeEntry);
     String previousStatus = task.getTaskStatus();

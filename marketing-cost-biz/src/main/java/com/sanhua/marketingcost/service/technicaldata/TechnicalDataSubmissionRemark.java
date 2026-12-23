@@ -154,7 +154,7 @@ public class TechnicalDataSubmissionRemark {
             : drawing(object(supplements, "drawingBom"));
         case MANUFACTURING -> manufacturing(object(supplements, "manufacturing"), false);
         case PACKAGE -> packaging(details, object(supplements, "packaging"));
-        case AUXILIARY -> auxiliary(details);
+        case AUXILIARY -> auxiliary(details, false);
         case SOLDER -> solder(object(supplements, "solder"), false);
         case SALARY -> salary(details, false);
         case NET_LOSS -> netLoss(object(supplements, "netLoss"));
@@ -192,12 +192,7 @@ public class TechnicalDataSubmissionRemark {
             : "母件" + requiredText(packageContent, "parentMaterialNo") + "×" + number(packageContent, "parentQuantity")) + "，子件"
             + rows(details, "packageItems").size() + "项";
       }
-      case AUXILIARY -> {
-        var items = rows(details, "auxiliaryItems");
-        if (items.isEmpty()) throw invalid("辅料没有实际明细");
-        for (JsonNode item : items) decimal(item, "amount");
-        yield items.size() == 1 ? requiredText(items.get(0), "auxiliaryName") : items.size() + "项辅料";
-      }
+      case AUXILIARY -> auxiliary(details, true);
       case SOLDER -> solder(object(supplements, "solder"), true);
       case SALARY -> salary(details, true);
       case NET_LOSS -> decimal(object(supplements, "netLoss"), "rate")
@@ -371,7 +366,29 @@ public class TechnicalDataSubmissionRemark {
     return "母件" + parent + "×" + number(content, "parentQuantity") + "/产品";
   }
 
-  private String auxiliary(JsonNode details) {
+  private String auxiliary(JsonNode details, boolean brief) {
+    var items = rows(details, "auxiliaryItems");
+    String decision = "";
+    for (var module : rows(details, "modules")) {
+      if (!"AUXILIARY".equals(text(module, "moduleType"))) continue;
+      String saved = text(module, "referenceSnapshotJson");
+      if (saved.contains("\"vacuum\"")) decision = vacuum(object(read(saved), "vacuum"));
+    }
+    if (items.isEmpty()) {
+      if (decision.isEmpty()) throw invalid("辅料没有实际明细");
+      return decision;
+    }
+    String materials;
+    if (brief) {
+      for (JsonNode item : items) decimal(item, "amount");
+      materials = items.size() == 1 ? requiredText(items.get(0), "auxiliaryName") : items.size() + "项辅料";
+    } else {
+      materials = auxiliaryMaterials(details);
+    }
+    return decision.isEmpty() ? materials : materials + "，" + decision;
+  }
+
+  private String auxiliaryMaterials(JsonNode details) {
     List<String> items = new ArrayList<>();
     for (JsonNode row : rows(details, "auxiliaryItems")) {
       List<String> fields = new ArrayList<>();
@@ -391,7 +408,19 @@ public class TechnicalDataSubmissionRemark {
     return items(items);
   }
 
+  private String vacuum(JsonNode power) {
+    return power.path("required").asBoolean()
+        ? "真空炉用电，满炉数" + number(power, "quantity") : "无需真空炉用电";
+  }
+
   private String solder(JsonNode content, boolean brief) {
+    if (!content.hasNonNull("vacuum")) return solderMaterials(content, brief);
+    String decision = vacuum(object(content, "vacuum"));
+    if (TechnicalVacuumPower.ONLY.equals(text(content, "entryMode"))) return decision;
+    return solderMaterials(content, brief) + "，" + decision;
+  }
+
+  private String solderMaterials(JsonNode content, boolean brief) {
     var items = rows(content, "items");
     if (TechnicalDataSolderRules.NONE.equals(text(content, "entryMode"))) {
       if (!items.isEmpty() || content.hasNonNull("reference")) {

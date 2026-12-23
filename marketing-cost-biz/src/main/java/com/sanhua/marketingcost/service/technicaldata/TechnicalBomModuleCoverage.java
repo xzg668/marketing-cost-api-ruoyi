@@ -21,10 +21,13 @@ public class TechnicalBomModuleCoverage {
   private final OaMessageCodec json;
   private final com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem;
   private final TechnicalDataProductMaterialCheck materialChecks;
+  private final TechnicalDataSharedModules shared;
 
   public TechnicalBomModuleCoverage(QuoteTechnicalDataRepository repository, QuoteTechModuleMapper modules,
       TechnicalDataVersionContentCodec content, OaMessageCodec json,
-      com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem, TechnicalDataProductMaterialCheck materialChecks) {
+      com.sanhua.marketingcost.service.costing.QuoteItemOemStore oem, TechnicalDataProductMaterialCheck materialChecks,
+      TechnicalDataSharedModules shared) {
+    this.shared = shared;
     this.oem = oem;
     this.materialChecks = materialChecks;
     this.repository = repository;
@@ -36,7 +39,8 @@ public class TechnicalBomModuleCoverage {
   public record Evidence(Long productId, String bomFingerprint) {}
 
   public static boolean covered(QuoteTechModule module) {
-    return module != null && TYPES.contains(module.getModuleType()) && SOURCE.equals(module.getReferenceSourceType());
+    return module != null && TYPES.contains(module.getModuleType()) && SOURCE.equals(module.getReferenceSourceType())
+        && !TechnicalVacuumPower.requested(module.getRequirementReasonCode());
   }
 
   /** Caller holds task/product/module locks. Never changes an assignee or a frozen module. */
@@ -60,6 +64,23 @@ public class TechnicalBomModuleCoverage {
       }
       var missing = fact != null && fact.availability() == TechnicalDataAvailability.MISSING
           || "PACKAGE".equals(module.getModuleType()) && !completePackaging(bom);
+      if (TechnicalVacuumPower.requested(module.getRequirementReasonCode())) {
+        if (!"AUXILIARY".equals(module.getModuleType()) || TechnicalVacuumPower.AUX_RETAINED.equals(module.getRequirementReasonCode())) continue;
+        // BOM 只能补齐辅料。独立的用电选择仍由原技术员办理。
+        var s = bom.scope();
+        if (missing) {
+          var owner = shared.find(new TechnicalDataSharedModules.Scope(bom.product().code(),
+              s.oaFormItemId(), s.businessUnit(), s.priceOrgCode(), s.accountingMonth()), "AUXILIARY");
+          if (owner != null && owner.productId() != draft.getProductId()) missing = false;
+        }
+        var next = TechnicalVacuumPower.missing(missing, bom.product().model(), now);
+        if (!next.reasonCode().equals(module.getRequirementReasonCode())) {
+          if (modules.refreshRequirement(module.getId(), module.getRowVersion(), next,
+              module.getCurrentVersionId() == null ? "PENDING" : "EDITING") != 1)
+            throw conflict("辅料来源已变化，请刷新并核实真空炉用电");
+        }
+        continue;
+      }
       if (missing) {
         String message = fact == null ? "当前BOM不再包含完整包装，请核对保留的包装输入" : fact.reason();
         if (module.getAssigneeUserId() == null) {

@@ -155,6 +155,7 @@ public class TechnicalDataReturnService {
       var currentPeople = recipients.current(id);
       boolean pending = currentPeople.stream().anyMatch(person -> "RETURN_PENDING".equals(person.todoStatus()));
       var productModules = modules.selectByTaskId(id);
+      var product = products.findActiveProduct(task.getOaFormItemId(), task.getAccountingMonth()).orElseThrow();
       var last =
           jdbc.queryForList(
               """
@@ -186,7 +187,7 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
             choices.add(
                 new Module(
                     module.getModuleType(),
-                    TechnicalDataModuleType.valueOf(module.getModuleType()).displayName(),
+                    galleryMaterials.returnLabel(task, product, module.getModuleType()),
                     person.name(),
                     person.externalUserId(),
                     person.id(),
@@ -194,10 +195,6 @@ WHERE r.task_id=? AND r.active_flag=1 AND m.technical_batch_id IS NOT NULL ORDER
           }
         }
       }
-      var product =
-          products
-              .findActiveProduct(task.getOaFormItemId(), task.getAccountingMonth())
-              .orElseThrow();
       result.add(
           new Candidate(
               id,

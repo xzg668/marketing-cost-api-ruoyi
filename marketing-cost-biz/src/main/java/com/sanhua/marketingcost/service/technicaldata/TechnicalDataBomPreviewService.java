@@ -96,7 +96,12 @@ public class TechnicalDataBomPreviewService {
     Set<Long> deferredRawParents = Set.of();
     List<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail> drawingDetails=List.of();
     var currentMake=current.manufacturing()!=null && current.manufacturing().issues().isEmpty()?current.manufacturing():null;
-    var changedMaterials=request.inputs()==null?Set.<TechnicalDataModuleType>of():request.inputs().supplied();
+    var changedMaterials=java.util.EnumSet.noneOf(TechnicalDataModuleType.class);
+    if (request.inputs()!=null) {
+      changedMaterials.addAll(request.inputs().supplied());
+      if (current.solder()!=null && TechnicalVacuumPower.ONLY.equals(current.solder().content().entryMode()))
+        changedMaterials.remove(TechnicalDataModuleType.SOLDER);
+    }
     var purchase = compressors == null ? null : compressors.resolve(c);
     if (purchase != null) {
       return new Result(scope.identity(), State.AVAILABLE, com.sanhua.marketingcost.service.costing.QuoteItemOem.COMPRESSOR,

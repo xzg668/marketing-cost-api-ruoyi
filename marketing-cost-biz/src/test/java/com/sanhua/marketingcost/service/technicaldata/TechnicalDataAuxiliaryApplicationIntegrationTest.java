@@ -33,6 +33,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   @Autowired private QuoteTechnicalDataRepository repository;
   @Autowired private TechnicalDataSubmissionValidationService validation;
   @Autowired private TechnicalDataParticipantVersions versions;
+  @Autowired private TechnicalVacuumPublication vacuum;
   @Autowired private TechnicalDataSubmissionSummary summaries;
   @Autowired private TechnicalDataVersionContentCodec codec;
   @Autowired private CmsCostSourceEffectiveMapper cms;
@@ -48,7 +49,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     task.setAssigneeUserId(101L); task.setAssigneeName("王工"); taskId = persistence.createTask(task).getId();
     var product = new QuoteTechProduct(); product.setTaskId(taskId); product.setOaFormItemId(task.getOaFormItemId()); product.setQuoteNo(key);
     product.setAccountingMonth("2026-09"); product.setContentSchemaVersion(2); product.setMaterialNo(key);
-    product.setSourceFingerprint("a".repeat(64)); product.setSourceSnapshotJson("{\"sourceModel\":\"OA-MODEL\"}");
+    product.setSourceModel("OA-MODEL"); product.setSourceFingerprint("a".repeat(64)); product.setSourceSnapshotJson("{\"sourceModel\":\"OA-MODEL\"}");
     productId = persistence.createProduct(product).getId();
     for (String type : TechnicalDataModuleType.orderedCodes()) {
       boolean required = Set.of("AUXILIARY", "PROFILE").contains(type);
@@ -61,6 +62,106 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     }
     cmsSource("01", "清洗类", "10", "2026-08");
     cmsSource("02", "刀具类", "0.25", "2026-09");
+  }
+
+  @Test void oldPlateReturnAddsPowerToTheReturnedAuxiliaryOnly() {
+    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var saved = service.save(productId, reference(source, "12", 0), WANG);
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    var product = repository.lockProduct(productId).orElseThrow();
+    versions.restore(product, recipient(), frozen.getId(), 101L);
+    var task = repository.findTask(taskId).orElseThrow();
+    task.setApplicableOrgCode("220");
+    vacuum.returned(task, product);
+    var view = service.get(productId, null, WANG);
+    assertThat(view.vacuumOnly()).isTrue();
+    assertThat(view.items()).hasSize(2);
+    assertThat(view.totalAmount()).isEqualByComparingTo("12.25");
+    assertThat(view.issues()).anyMatch(i -> i.contains("真空炉用电"));
+    var input = new TechnicalDataAuxiliarySaveRequest();
+    input.setExpectedVersion(view.expectedVersion());
+    input.setEntryMode(TechnicalVacuumPower.ONLY);
+    input.setItems(List.of());
+    input.setVacuumChoice("YES");
+    input.setVacuumQuantity(BigDecimal.valueOf(240));
+    var edited = service.save(productId, input, WANG);
+    assertThat(edited.items()).isEqualTo(view.items());
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var second = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), edited.expectedVersion(), 101L);
+    assertThat(codec.frozenVacuum(versions.verified(frozen.getId(), productId))).isNull();
+    assertThat(codec.frozenVacuum(versions.verified(second.getId(), productId)).quantity()).isEqualTo(240);
+  }
+
+  private void requirePower(String reason) {
+    jdbc.update("UPDATE lp_quote_tech_module SET requirement_reason_code=? WHERE product_id=? AND module_type='AUXILIARY'",
+        reason, productId);
+    sqlSession.clearCache();
+  }
+
+  @Test void powerOnlyHasNoAuxiliaryItemAndFreezesTheDecisionWithTheOwnersModule() {
+    requirePower(TechnicalVacuumPower.ONLY);
+    var view = service.get(productId, null, WANG);
+    assertThat(view.vacuumModel()).isEqualTo("OA-MODEL");
+    assertThat(view.vacuumOnly()).isTrue();
+    var request = new TechnicalDataAuxiliarySaveRequest();
+    request.setExpectedVersion(view.expectedVersion());
+    request.setEntryMode(TechnicalVacuumPower.ONLY);
+    request.setItems(List.of());
+    assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("请选择是否需要真空炉用电");
+    request.setVacuumChoice("YES");
+    request.setVacuumQuantity(new BigDecimal("1.25"));
+    assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("正整数");
+    request.setVacuumQuantity(new BigDecimal("240"));
+    assertThatThrownBy(() -> service.save(productId, request, LI)).isInstanceOf(TechnicalDataTaskException.class);
+    var saved = service.save(productId, request, WANG);
+    assertThat(saved.items()).isEmpty();
+    assertThat(saved.furnace()).isNull();
+    assertThat(saved.totalAmount()).isEqualByComparingTo("0");
+    assertThat(saved.vacuum().quantity()).isEqualTo(240);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    assertThat(codec.frozenVacuum(frozen)).isEqualTo(saved.vacuum());
+    assertThat(codec.solder(frozen)).isNull();
+    assertThat(repository.findAuxItems(frozen.getId())).isEmpty();
+    versions.restore(repository.lockProduct(productId).orElseThrow(), recipient(), frozen.getId(), 101L);
+    request.setExpectedVersion(service.get(productId, null, WANG).expectedVersion());
+    request.setVacuumChoice("NO");
+    assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("不能填写");
+    request.setVacuumQuantity(null);
+    var edited = service.save(productId, request, WANG);
+    assertThat(edited.vacuum().required()).isFalse();
+    assertThat(edited.vacuum().quantity()).isNull();
+    assertThat(codec.frozenVacuum(versions.verified(frozen.getId(), productId)).quantity()).isEqualTo(240);
+  }
+
+  @Test void auxiliaryAndVacuumFreezeSeparatelyAndReturnDoesNotRepriceTheOriginalAuxiliary() {
+    requirePower(TechnicalVacuumPower.AUX_BOTH);
+    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var input = reference(source, "12", 0);
+    input.setVacuumChoice("NO");
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.vacuumOnly()).isFalse();
+    assertThat(saved.vacuum().required()).isFalse();
+    assertThat(saved.totalAmount()).isEqualByComparingTo("12.25");
+    assertThat(saved.items()).hasSize(2);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    versions.restore(repository.lockProduct(productId).orElseThrow(), recipient(), frozen.getId(), 101L);
+    requirePower(TechnicalVacuumPower.AUX_RETAINED);
+    var restored = service.get(productId, null, WANG);
+    var keep = new TechnicalDataAuxiliarySaveRequest();
+    keep.setExpectedVersion(restored.expectedVersion());
+    keep.setEntryMode(TechnicalVacuumPower.ONLY);
+    keep.setVacuumChoice("YES");
+    keep.setVacuumQuantity(new BigDecimal("240"));
+    keep.setItems(List.of(input("MANUAL_AUXILIARY", BigDecimal.ZERO)));
+    assertThatThrownBy(() -> service.save(productId, keep, WANG)).hasMessageContaining("保留原辅料");
+    keep.setItems(List.of());
+    var edited = service.save(productId, keep, WANG);
+    assertThat(edited.vacuum().quantity()).isEqualTo(240);
+    assertThat(edited.items()).isEqualTo(restored.items());
+    assertThat(edited.totalAmount()).isEqualByComparingTo("12.25");
+    assertThat(codec.frozenVacuum(versions.verified(frozen.getId(), productId)).required()).isFalse();
   }
 
   private final com.sanhua.marketingcost.dto.FurnaceCostSheet.Part weld =

@@ -75,6 +75,8 @@ public class TechnicalDataInputPreviewService {
               var furnace = aux.origins().getFirst().furnace();
               evidence = furnace == null ? amount : Arrays.asList(amount, furnace);
             }
+            if (input.auxiliary().getVacuumChoice() != null)
+              evidence = Arrays.asList(evidence, input.auxiliary().getVacuumChoice(), input.auxiliary().getVacuumQuantity());
           }
           case SOLDER -> { weld=solder.previewInput(task,product,input.solder());issues=weld.issues();
             evidence=Arrays.asList(weld.content().reference(),weld.content().items().stream().map(row->row.evidence()).toList()); }

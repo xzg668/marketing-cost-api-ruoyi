@@ -57,6 +57,38 @@ class TechnicalDataSubmissionRemarkTest {
     assertThat(remarks.generateBrief("型号：YCQC06H802", submission)).contains("制造件原材料[1项供货确认]");
   }
 
+  @ParameterizedTest @ValueSource(booleans={true,false})
+  void plateVacuumRemarkShowsTheTechnicianDecisionWithoutAnyPrices(boolean required) throws Exception {
+    var submission=fixture();
+    submission.setModuleTypesJson("[\"SOLDER\"]");
+    var root=tree(submission);
+    var solder=((ObjectNode)root.path("supplements")).putObject("solder").put("entryMode",TechnicalVacuumPower.ONLY);
+    solder.putArray("items");
+    var decision=solder.putObject("vacuum").put("model","S11AH-62L").put("required",required);
+    if (required) decision.put("quantity",240);
+    submission.setContentSnapshotJson(root.toString());
+    var expected=required?"真空炉用电，满炉数240":"无需真空炉用电";
+    assertThat(remarks.generate("S11AH-62L",submission)).contains(expected).doesNotContain("元","单价");
+    assertThat(remarks.generateBrief("S11AH-62L",submission)).contains(expected).doesNotContain("元","单价");
+  }
+
+  @Test void auxiliarySnapshotReportsPowerEvenWhenNoAuxiliaryAmountIsRequested() throws Exception {
+    var submission = fixture();
+    submission.setModuleTypesJson("[\"AUXILIARY\"]");
+    var root = tree(submission);
+    for (var module : root.at("/details/modules")) {
+      if ("AUXILIARY".equals(module.path("moduleType").asText())) {
+        var snapshot = ((ObjectNode)module).objectNode();
+        snapshot.putObject("vacuum").put("model","S60BH-126HZ-04").put("required",true).put("quantity",240);
+        ((ObjectNode) module).put("referenceSnapshotJson", snapshot.toString());
+      }
+    }
+    ((ObjectNode)root.path("details")).putArray("auxiliaryItems");
+    submission.setContentSnapshotJson(root.toString());
+    assertThat(remarks.generate("P1", submission)).contains("辅料[真空炉用电，满炉数240]").doesNotContain("焊料", "元");
+    assertThat(remarks.generateBrief("P1", submission)).contains("辅料[真空炉用电，满炉数240]");
+  }
+
   @Test void coveredModulesUseFrozenBomEvidenceWithoutRequiringDuplicateInputs() throws Exception {
     var submission=fixture();submission.setModuleTypesJson("[\"MANUFACTURING\",\"AUXILIARY\",\"SOLDER\"]");var root=tree(submission);
     ((ObjectNode)root.path("supplements")).remove(List.of("manufacturing","solder"));

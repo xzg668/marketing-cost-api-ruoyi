@@ -70,7 +70,8 @@ public class TechnicalDataSolderController {
       @RequestBody TechnicalDataSolderSaveRequest request) {
     return execute(() -> {
       var actor = actorProvider.current();
-      applicationService.save(productId, request, actor);
+      var saved = applicationService.save(productId, request, actor);
+      if (saved.vacuumOnly()) return saved;
       bomCheck.afterSaved(productId, actor);
       return applicationService.get(productId, null, actor);
     });

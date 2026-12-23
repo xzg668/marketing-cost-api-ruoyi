@@ -12,6 +12,13 @@ public class TechnicalDataSolderSaveRequest {
   private String referenceMaterialNo;
   private String referenceFingerprint;
   private List<Item> items;
+  private String vacuumChoice;
+  private BigDecimal vacuumQuantity;
+
+  public String getVacuumChoice() { return vacuumChoice; }
+  public void setVacuumChoice(String choice) { vacuumChoice = choice; }
+  public BigDecimal getVacuumQuantity() { return vacuumQuantity; }
+  public void setVacuumQuantity(BigDecimal quantity) { vacuumQuantity = quantity; }
   private final Map<String, Object> unknownFields = new LinkedHashMap<>();
 
   public Integer getExpectedVersion() { return expectedVersion; }

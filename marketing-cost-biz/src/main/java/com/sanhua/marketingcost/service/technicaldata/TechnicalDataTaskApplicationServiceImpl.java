@@ -183,7 +183,10 @@ public class TechnicalDataTaskApplicationServiceImpl
         requireSameContext(task, source.product());
         if (!accountingMonth.equals(task.getAccountingMonth())) requireSupplementGap(source);
         if (!actor.canFillUnassigned(task)) throw forbidden("产品已分派或已提交，管理员不能直接补录");
-        if (!source.facts().isEmpty()) requirementRefresh.refresh(task, source.check().modules());
+        if (!source.facts().isEmpty()) {
+          var refreshed = source.facts().stream().map(f -> f.moduleType().name()).collect(java.util.stream.Collectors.toSet());
+          requirementRefresh.refresh(task, source.check().modules().stream().filter(m -> refreshed.contains(m.moduleType())).toList());
+        }
         return assemble(task, actor);
       }
       requireSupplementGap(source);

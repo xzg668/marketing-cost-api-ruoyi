@@ -78,6 +78,7 @@ class CostRunWorkerApplicationTest {
     assertThat(QuotePreparationWorkerConfiguration.class.getAnnotation(Import.class).value())
         .contains(
             com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPublication.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomSubtree.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomUploadResolver.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomManufacturing.class);
@@ -95,6 +96,8 @@ class CostRunWorkerApplicationTest {
   void workerPreparationRegistersTheRealPendingSourceReaderDependency() {
     // Use the worker's explicit registration list: technicaldata package scanning is excluded.
     try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+      context.registerBean(com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog.class,
+          () -> org.mockito.Mockito.mock(com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog.class));
       context.registerBean(com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts.class,
           () -> org.mockito.Mockito.mock(com.sanhua.marketingcost.service.quotebom.QuoteModelBomProducts.class));
       context.registerBean(com.sanhua.marketingcost.service.technicaldata.BareQuoteMaterialPreparation.class,

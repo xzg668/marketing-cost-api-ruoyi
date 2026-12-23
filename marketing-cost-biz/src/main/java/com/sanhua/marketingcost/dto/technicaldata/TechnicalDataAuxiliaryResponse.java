@@ -9,7 +9,8 @@ public record TechnicalDataAuxiliaryResponse(Long taskId, Long productId, String
     String productName, String productModel, String accountingMonth, Long draftVersionId,
     Integer draftVersionNo, String draftVersionStatus, Integer expectedVersion, String moduleStatus,
     String entryMode, boolean editable, boolean historical, boolean manualEntryAllowed, BigDecimal totalAmount,
-    List<Item> items, List<String> issues, FurnaceCostSheet furnace) {
+    List<Item> items, List<String> issues, FurnaceCostSheet furnace,
+    String vacuumModel, boolean vacuumOnly, com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry vacuum) {
   public record Item(Long id, Integer lineNo, String itemKey, String name,
       BigDecimal sourceAmount, BigDecimal amount, ItemEvidence source) {}
 }

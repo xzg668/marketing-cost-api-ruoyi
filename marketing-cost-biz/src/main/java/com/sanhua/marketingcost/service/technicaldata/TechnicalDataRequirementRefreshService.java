@@ -117,6 +117,8 @@ public class TechnicalDataRequirementRefreshService {
     // 费用申请固定属于报价行和月份；公共来源变化可以阻断核算，但不能把该模块改为共享资料。
     if (TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(module.getRequirementReasonCode())
         && !TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(next.reasonCode())) return false;
+    if (TechnicalVacuumPower.requested(next.reasonCode())
+        && !next.reasonCode().equals(module.getRequirementReasonCode())) return true;
     return !Objects.equals(module.getSourceAvailability(), next.availability().name())
         || !sameReference(module.getSourceReference(), next.sourceReference());
   }

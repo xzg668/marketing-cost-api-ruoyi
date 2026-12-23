@@ -15,7 +15,7 @@ public final class TechnicalDataSolderRules {
   private TechnicalDataSolderRules() {}
 
   static boolean supportsMode(String mode) {
-    return mode != null && Set.of("REFERENCE", "MANUAL", "UPLOAD", NONE).contains(mode);
+    return mode != null && Set.of("REFERENCE", "MANUAL", "UPLOAD", NONE, TechnicalVacuumPower.ONLY).contains(mode);
   }
 
   public static boolean eligible(String category) {
@@ -44,6 +44,10 @@ public final class TechnicalDataSolderRules {
   public static List<String> validate(Solder content) {
     if (content == null || !supportsMode(content.entryMode())) {
       return List.of("请选择是否需要焊料，并保存");
+    }
+    if (TechnicalVacuumPower.ONLY.equals(content.entryMode())) {
+      return content.vacuum() != null && content.reference() == null && content.items().isEmpty()
+          ? List.of() : List.of("单独补录真空炉用电时请保留原焊料来源");
     }
     if (NONE.equals(content.entryMode())) {
       return content.reference() == null && content.items().isEmpty()

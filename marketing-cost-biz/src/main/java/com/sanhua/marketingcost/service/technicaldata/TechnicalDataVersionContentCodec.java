@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -70,6 +72,34 @@ public class TechnicalDataVersionContentCodec {
     return read(item.getSourceSnapshotJson(), com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence.class);
   }
   public String auxiliaryEvidenceJson(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence value) { return write(value); }
+
+  /** 用电决定跟随辅料模块快照冻结，不制造零金额辅料行，也不改变原有明细和来源指纹。 */
+  String auxiliarySnapshot(String source, PlateVacuumEntry power) {
+    if (power == null) return source;
+    var snapshot = source == null ? canonicalMapper.createObjectNode() : read(source, ObjectNode.class);
+    snapshot.set("vacuum", canonicalMapper.valueToTree(power));
+    return write(snapshot);
+  }
+
+  private PlateVacuumEntry vacuum(String snapshot) {
+    if (snapshot == null || !snapshot.contains("\"vacuum\"")) return null;
+    var value = read(snapshot, ObjectNode.class).get("vacuum");
+    return value == null ? null : canonicalMapper.convertValue(value, PlateVacuumEntry.class);
+  }
+
+  PlateVacuumEntry frozenVacuum(QuoteTechDataVersion version) {
+    if (version == null || version.getReferenceSnapshotJson() == null) return null;
+    return readReferenceSnapshot(version.getReferenceSnapshotJson()).stream()
+        .filter(m -> "AUXILIARY".equals(m.moduleType())).map(ModuleSnapshot::referenceSnapshotJson)
+        .filter(java.util.Objects::nonNull).findFirst().map(this::vacuum).orElse(null);
+  }
+
+  PlateVacuumEntry auxiliaryVacuum(QuoteTechDataVersion version, QuoteTechModule module) {
+    if (version == null) return null;
+    if (!"DRAFT".equals(version.getVersionStatus())) return frozenVacuum(version);
+    return TechnicalVacuumPower.requested(module.getRequirementReasonCode())
+        && java.util.Objects.equals(version.getId(), module.getCurrentVersionId()) ? vacuum(module.getReferenceSnapshotJson()) : null;
+  }
 
   public FurnaceCostSheet furnace(List<QuoteTechAuxItem> rows) {
     if (rows.isEmpty()) return null;
@@ -242,7 +272,8 @@ public class TechnicalDataVersionContentCodec {
       case "DRAWING_BOM" -> content.technicalBom() != null ? size(content.technicalBom().nodes())
           : content.drawingBom() == null ? 0 : size(content.drawingBom().nodes());
       case "MANUFACTURING" -> content.manufacturing() == null ? 0 : size(content.manufacturing().items());
-      case "SOLDER" -> content.solder() == null ? 0 : size(content.solder().items());
+      case "SOLDER" -> content.solder() == null ? 0
+          : size(content.solder().items()) + (content.solder().vacuum() == null ? 0 : 1);
       case "NET_LOSS" -> content.netLoss() == null ? 0 : 1;
       case "PRICE" -> content.prices() == null ? 0 : size(content.prices().items());
       default -> 0;

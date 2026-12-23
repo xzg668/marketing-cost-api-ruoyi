@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.integration.oa;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPublication;
 import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.Set;
@@ -14,8 +15,11 @@ public class OaWorkflowNotificationService {
   private final OaWorkflowNotificationRepository repository;
   private final OaWorkflowNotificationHandler handler;
   private final OaMessageCodec codec;
+  private final TechnicalVacuumPublication vacuum;
+
   public OaWorkflowNotificationService(OaMessageRepository messages, OaWorkflowNotificationRepository repository,
-      OaWorkflowNotificationHandler handler, OaMessageCodec codec) {
+      OaWorkflowNotificationHandler handler, OaMessageCodec codec, TechnicalVacuumPublication vacuum) {
+    this.vacuum = vacuum;
     this.messages = messages; this.repository = repository; this.handler = handler; this.codec = codec;
   }
 
@@ -62,13 +66,19 @@ public class OaWorkflowNotificationService {
         if (Set.of("COMPLETED", "CANCELLED", "TERMINATED").contains(flow.state())) {
           throw conflict("FLOW_CLOSED", "流程已经结束，不能再次退回或审批");
         }
-        if (handler.apply(message, event, document, flow, scope)) {
+        boolean applied = handler.apply(message, event, document, flow, scope);
+        if (applied) {
           repository.associate(flow, message.id(), hash);
         }
         String reply = codec.write(OaWorkflowReply.success());
         if (Set.of("WAITING_HANDLER", "REJECTED").contains(messages.findById(message.id()).status())) {
           repository.acknowledgePendingReturn(message.id(), reply);
-        } else repository.complete(message.id(), reply);
+        } else {
+          repository.complete(message.id(), reply);
+          if (applied && "COSTING".equals(event.eventType()) && !scope.submissionIds().isEmpty()) {
+            vacuum.approved(document.id());
+          }
+        }
         call.result("HANDLED", null, "0");
         return codec.read(reply);
       } catch (RuntimeException exception) {

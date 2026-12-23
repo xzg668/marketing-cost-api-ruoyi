@@ -290,8 +290,9 @@ public class TechnicalDataSubmissionValidationService {
     List<QuoteTechAuxItem> items = repository.findAuxItems(version.getId());
     if (!requiredModule(module)) return validateNotRequired(product, module, "AUXILIARY", issues);
     int before = issues.size();
-    validateModule(product, version, module, "AUXILIARY", issues, frozen, items.size());
-    for (String message : frozen ? TechnicalDataAuxiliaryRules.validate(items, codec) : auxiliary.validateCurrent(product, version)) {
+    var power = codec.auxiliaryVacuum(version, module);
+    validateModule(product, version, module, "AUXILIARY", issues, frozen, items.size() + (power == null ? 0 : 1));
+    for (String message : frozen ? auxiliary.issues(product, module.getRequirementReasonCode(), items, power) : auxiliary.validateCurrent(product, version)) {
       add(issues, product, "AUXILIARY", "amount", null, "AUXILIARY_INPUT_INVALID", message, anchor(product, "AUXILIARY"));
     }
     return issues.size() == before;
@@ -453,7 +454,8 @@ public class TechnicalDataSubmissionValidationService {
   static boolean pendingBomPriceCheck(QuoteTechModule price, List<QuoteTechModule> own) {
     if (price == null || !("TECHNICAL_BOM_PRICE_FAILED".equals(price.getRequirementReasonCode())
         || "PRICE_BOM_NOT_READY".equals(price.getRequirementReasonCode()))) return false;
-    return own.stream().anyMatch(module -> (Set.of("MANUFACTURING", "PACKAGE", "SOLDER").contains(module.getModuleType())
+    return own.stream().filter(module -> !TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode()))
+        .anyMatch(module -> (Set.of("MANUFACTURING", "PACKAGE", "SOLDER").contains(module.getModuleType())
         || "DRAWING_BOM".equals(module.getModuleType()) && TechnicalBomPreparationSource.isTechnical(module.getReferenceSourceType()))
         && !TechnicalDataSubmissionState.submitted(module.getModuleStatus()));
   }

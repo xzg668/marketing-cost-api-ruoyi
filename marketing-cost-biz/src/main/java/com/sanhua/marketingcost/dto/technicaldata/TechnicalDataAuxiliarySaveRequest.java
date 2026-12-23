@@ -7,6 +7,14 @@ import java.util.List;
 import java.util.Map;
 
 public class TechnicalDataAuxiliarySaveRequest {
+  private String vacuumChoice;
+  private java.math.BigDecimal vacuumQuantity;
+
+  public String getVacuumChoice() { return vacuumChoice; }
+  public void setVacuumChoice(String value) { vacuumChoice = value; }
+  public java.math.BigDecimal getVacuumQuantity() { return vacuumQuantity; }
+  public void setVacuumQuantity(java.math.BigDecimal value) { vacuumQuantity = value; }
+
   private FurnaceCosts.Input furnace;
   public FurnaceCosts.Input getFurnace() { return furnace; }
   public void setFurnace(FurnaceCosts.Input value) { furnace = value; }

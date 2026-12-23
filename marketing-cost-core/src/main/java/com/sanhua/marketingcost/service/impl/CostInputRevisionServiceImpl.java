@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+
 import com.sanhua.marketingcost.entity.OaForm;
 import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
@@ -217,6 +219,8 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
   private com.sanhua.marketingcost.service.QuotationMaterialShapeInputs materialShapes;
   @Autowired
   private QuoteItemOemStore quoteItemOem;
+  @Autowired
+  private PlateVacuumPower vacuumPower;
   @Autowired(required=false)
   private NetLossRateQuery netLossRates;
   @Autowired
@@ -334,6 +338,11 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "blankQuoteGrossWeightPolicy", "SELECTED_QUOTE_EXPLICIT_NET_WEIGHT_V2");
     append(canonical, "productPropertyPolicy", "U9_FINISHED_TO_BARE_ANNUAL_PROPERTY_V1");
     appendProductRevisions(canonical, form, item, oem != null && oem.enabled());
+    // 仅本型号、本年度的有效输入改变时重新核算，不把整张表放入全局校验。
+    if (pricingMonth != null && vacuumPower != null) {
+      var query = vacuumPower.forQuote(form, item, pricingMonth);
+      if (query != null) append(canonical, "plateVacuumPower", vacuumPower.inspect(query));
+    }
     if (!direct) appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",
         com.sanhua.marketingcost.service.pricing.CustomerMaterialPrices.fromQuotation(form).quotationVersion());
