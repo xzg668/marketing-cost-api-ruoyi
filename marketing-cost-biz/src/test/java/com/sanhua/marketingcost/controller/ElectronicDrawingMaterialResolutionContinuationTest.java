@@ -32,7 +32,8 @@ class ElectronicDrawingMaterialResolutionContinuationTest {
   void setup() {
     controller =
         new ElectronicDrawingMaterialResolutionController(
-            resolutions, workflow, corrections, pipeline, contexts);
+            resolutions, workflow, corrections, pipeline, contexts,
+            mock(com.sanhua.marketingcost.service.technicaldata.TechnicalRecipeHistory.class));
   }
 
   @ParameterizedTest
@@ -74,6 +75,21 @@ class ElectronicDrawingMaterialResolutionContinuationTest {
     arrangeContinuation(ElectronicDrawingWorkflowStage.COMPOSED);
 
     assertThat(controller.correctBom(11L, request, "2026-10").getData()).isEqualTo(saved);
+    verifyPreparationOnly();
+  }
+
+  @Test
+  void recipeUsagePreparesOnlyAfterLastPendingGroupAndNeverCreatesACost() {
+    var request = new com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingRecipeUsageRequest(
+        4, 501L, java.util.List.of());
+    var partial = state(false);
+    var saved = state(true);
+    when(corrections.saveRecipeUsage(11L, request, "2026-10")).thenReturn(partial, saved);
+    assertThat(controller.saveRecipeUsage(11L, request, "2026-10").getData()).isEqualTo(partial);
+    verifyNoInteractions(workflow, contexts, pipeline);
+    when(resolutions.state(11L, "2026-10")).thenReturn(saved);
+    arrangeContinuation(ElectronicDrawingWorkflowStage.COMPOSED);
+    assertThat(controller.saveRecipeUsage(11L, request, "2026-10").getData()).isEqualTo(saved);
     verifyPreparationOnly();
   }
 

@@ -3,7 +3,6 @@ package com.sanhua.marketingcost.service.electronicdrawing;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.BomRawHierarchy;
 import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse.DrawingUsage;
-import java.util.Map;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomMonthlySnapshot;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
@@ -14,6 +13,7 @@ import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomService.DraftChange;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher.PublicationContext;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataCostingSources;
@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,9 +46,7 @@ public class ElectronicDrawingPreparationSource {
   private final DrawingVerificationService verifications;
   private final MaterialMasterRawMapper materials;
   private final OaFormItemMapper items;
-  private final ElectronicDrawingMaterialMatcher matcher;
-  @org.springframework.beans.factory.annotation.Autowired
-  private ElectronicDrawingHybridBomService hybrid;
+  private final ElectronicDrawingHybridBomService hybrid;
   @org.springframework.beans.factory.annotation.Autowired
   private ElectronicDrawingU9UsageMapper usage;
 
@@ -63,7 +62,7 @@ public class ElectronicDrawingPreparationSource {
       DrawingVerificationService verifications,
       MaterialMasterRawMapper materials,
       OaFormItemMapper items,
-      ElectronicDrawingMaterialMatcher matcher) {
+      ElectronicDrawingHybridBomService hybrid) {
     this.verifications = verifications;
     this.technicalSources = technicalSources;
     this.content = content;
@@ -75,7 +74,7 @@ public class ElectronicDrawingPreparationSource {
     this.converter = converter;
     this.materials = materials;
     this.items = items;
-    this.matcher = matcher;
+    this.hybrid = hybrid;
   }
 
   /** 已有月度快照可直接查看；主动核算产生的新核验未完成时，禁止退回旧快照。 */
@@ -93,7 +92,7 @@ public class ElectronicDrawingPreparationSource {
         || !Objects.equals(current.getConsumedResultId(), current.getCurrentResultId()))
       return "最新图库明细已接收，等待处理明细变化及对应补录资料";
     if (!context.published() && (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
-        || draftRulesChanged(context)))
+        || hybrid.draftChange(context) == DraftChange.MATERIAL_MATCH))
       return "最新图库明细尚未形成完整 BOM，请处理变化节点的料号或补录资料";
     return null;
   }
@@ -118,9 +117,11 @@ public class ElectronicDrawingPreparationSource {
       Long itemId, String month, String businessUnit, String org, String customer, String packageMethod,
       boolean persist) {
     var context = contexts.load(itemId, businessUnit, org, month);
-    if (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
-        || context.published() || draftRulesChanged(context)) return null;
-    String batch = batch(context);
+    var draft = draft(context);
+    if (draft == null) return null;
+    if (persist && draft.projected() != null)
+      throw new IllegalStateException("图库制造件的下级已更新，请重新核算本产品");
+    String batch = draft.batch();
     if (persist) items.selectForCostingWrite(itemId);
     var existing =
         snapshots.selectList(
@@ -133,7 +134,8 @@ public class ElectronicDrawingPreparationSource {
                 .likeRight(QuoteBomMonthlySnapshot::getBomBatchId, PREFIX)
                 .orderByAsc(QuoteBomMonthlySnapshot::getId)
                 .last(persist ? "FOR UPDATE" : ""));
-    var current = existing.stream().filter(row -> batch.equals(row.getBomBatchId())).findFirst();
+    var current = existing.stream().filter(row -> batch.equals(row.getBomBatchId())
+        && draft.fingerprint().equals(row.getStructureFingerprint())).findFirst();
     if (persist) {
       var retired = existing.stream().filter(row -> current.orElse(null) != row)
           .map(QuoteBomMonthlySnapshot::getId).toList();
@@ -152,7 +154,7 @@ public class ElectronicDrawingPreparationSource {
     result.setCustomerCode(customer);
     result.setPackageMethod(packageMethod);
     result.setCostPeriodMonth(month);
-    result.setBomSource(versions.selectById(context.sourceVersionId()).getBomSource());
+    result.setBomSource(draft.version().getBomSource());
     result.setBomPurpose("主制造");
     result.setBomVersion("ED-" + context.sourceVersionId());
     result.setSyncType("TECH_PREPARATION");
@@ -162,17 +164,11 @@ public class ElectronicDrawingPreparationSource {
     result.setSourceOaNo(context.oaNo());
     result.setSourceOaFormItemId(itemId);
     result.setBomBatchId(batch);
-    result.setStructureFingerprint(
-        versions.selectById(context.sourceVersionId()).getCompositionFingerprint());
-    result.setLineCount(preview(context, batch).size());
+    result.setStructureFingerprint(draft.fingerprint());
+    result.setLineCount(draftRows(context, draft).size());
     result.setActiveFlag(1);
     if (persist) snapshots.insert(result);
     return result;
-  }
-
-  private boolean draftRulesChanged(ElectronicDrawingWorkContext context) {
-    return !matcher.changedAutomaticMatches(context.materialOrgCode(),
-        sourceNodes.findByVersionId(context.sourceVersionId())).isEmpty();
   }
 
   public void restorePricingUnits(String batch, List<BomRawHierarchy> rows) {
@@ -334,14 +330,12 @@ public class ElectronicDrawingPreparationSource {
             snapshot.getBusinessUnitType(),
             snapshot.getPriceOrgCode(),
             snapshot.getCostPeriodMonth());
-    if (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
-        || !Objects.equals(batch(context), snapshot.getBomBatchId())
-        || !Objects.equals(
-            versions.selectById(context.sourceVersionId()).getCompositionFingerprint(),
-            snapshot.getStructureFingerprint())) {
+    var draft = draft(context);
+    if (draft == null || !Objects.equals(draft.batch(), snapshot.getBomBatchId())
+        || !Objects.equals(draft.fingerprint(), snapshot.getStructureFingerprint())) {
       throw new IllegalStateException("电子图库草稿已变化，请重新检查 BOM");
     }
-    return preview(context, snapshot.getBomBatchId());
+    return draftRows(context, draft);
   }
 
   /** Uses the original scoped conversion without allocating a draft monthly snapshot. */
@@ -373,7 +367,7 @@ public class ElectronicDrawingPreparationSource {
 
   private boolean composed(ElectronicDrawingWorkContext context) {
     return context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
-        && !draftRulesChanged(context);
+        && hybrid.draftChange(context) == DraftChange.NONE;
   }
 
   public PreviewRows previewRows(Long itemId, String month, String businessUnit, String org) {
@@ -412,8 +406,8 @@ public class ElectronicDrawingPreparationSource {
         }
       }
       var partial=hybrid.preview(context,manufacturing==null?List.of():manufacturing);
-      var rows=partial.details().isEmpty()?List.<BomRawHierarchy>of():converter.preview(new PublicationContext(context.sourceVersionId(),context.quoteProductCode(),
-          context.temporaryProductKey(),context.priceOrgCode(),context.businessUnitType(),context.accountingMonth()),"ED_PREVIEW:"+context.sourceVersionId(),partial.details());
+      var rows=partial.details().isEmpty()?List.<BomRawHierarchy>of():converter.preview(publication(context),
+          "ED_PREVIEW:" + context.sourceVersionId(), partial.details());
       // 组树器已校验所有传入原料的父节点身份。计价母件有缺口时，同分支已填的兄弟件也会暂时退出预览。
       var deferred = new java.util.HashSet<Long>();
       if (manufacturing != null && !rows.isEmpty() && !partial.issues().isEmpty()) {
@@ -471,14 +465,29 @@ public class ElectronicDrawingPreparationSource {
         + fingerprint.substring(0, Math.min(24, fingerprint.length()));
   }
 
-  private String batch(ElectronicDrawingWorkContext context) {
+  private record Draft(QuoteBomSupplementVersion version, String fingerprint,
+      List<QuoteBomSupplementDetail> projected) {
+    String batch() {
+      // 沿用核算链 64 字符批次契约，读取时还要核验完整指纹。
+      return PREFIX + version.getId() + ":" + fingerprint.substring(0, Math.min(32, fingerprint.length()));
+    }
+  }
+
+  /** 旧草稿只变更了下级来源时，可预览当前整树，不复用旧批次或提前写月度卡片。 */
+  private Draft draft(ElectronicDrawingWorkContext context) {
+    if (!ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()) || context.published()) return null;
+    var change = hybrid.draftChange(context);
+    if (change == DraftChange.MATERIAL_MATCH) return null;
     var version = requireVersion(context, false);
-    // 沿用核算链 64 字符批次契约；完整指纹另存并在每次读取时核验。
-    String fingerprint = version.getCompositionFingerprint();
-    return PREFIX
-        + version.getId()
-        + ":"
-        + fingerprint.substring(0, Math.min(32, fingerprint.length()));
+    if (change != DraftChange.U9_CHILDREN) return new Draft(version, version.getCompositionFingerprint(), null);
+    var preview = hybrid.preview(context, List.of());
+    if (!preview.issues().isEmpty()) throw new IllegalStateException(preview.issues().getFirst().message());
+    return new Draft(version, preview.fingerprint(), preview.details());
+  }
+
+  private List<BomRawHierarchy> draftRows(ElectronicDrawingWorkContext context, Draft draft) {
+    if (draft.projected() == null) return preview(context, draft.batch());
+    return converter.preview(publication(context), draft.batch(), draft.projected());
   }
 
   private QuoteBomSupplementVersion requireVersion(
@@ -502,14 +511,11 @@ public class ElectronicDrawingPreparationSource {
   }
 
   private List<BomRawHierarchy> preview(ElectronicDrawingWorkContext context, String batch) {
-    return converter.preview(
-        new PublicationContext(
-            context.sourceVersionId(),
-            context.quoteProductCode(),
-            context.temporaryProductKey(),
-            context.priceOrgCode(),
-            context.businessUnitType(),
-            context.accountingMonth()),
-        batch);
+    return converter.preview(publication(context), batch);
+  }
+
+  private PublicationContext publication(ElectronicDrawingWorkContext context) {
+    return new PublicationContext(context.sourceVersionId(), context.quoteProductCode(), context.temporaryProductKey(),
+        context.priceOrgCode(), context.businessUnitType(), context.accountingMonth());
   }
 }

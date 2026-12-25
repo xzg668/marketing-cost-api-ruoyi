@@ -1,13 +1,13 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.service.costing.CmsProductLookup;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
 import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.mapper.AuxCostItemMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
-import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomService;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkContext;
 import com.sanhua.marketingcost.service.CostRunCacheLookupService;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
 import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
@@ -36,15 +36,15 @@ public class TechnicalDataProductMaterialCheck {
   private final MaterialMasterRawMapper materials;
   private final AuxCostItemMapper auxiliaryCosts;
   private final MonthlyBomSnapshotDetailService monthly;
-  private final QuoteBomSupplementDetailMapper drawingDetails;
+  private final ElectronicDrawingHybridBomService drawings;
 
   public TechnicalDataProductMaterialCheck(CostRunCacheLookupService properties, MaterialMasterRawMapper materials,
-      AuxCostItemMapper auxiliaryCosts, MonthlyBomSnapshotDetailService monthly, QuoteBomSupplementDetailMapper drawingDetails) {
+      AuxCostItemMapper auxiliaryCosts, MonthlyBomSnapshotDetailService monthly, ElectronicDrawingHybridBomService drawings) {
     this.properties = properties;
     this.materials = materials;
     this.auxiliaryCosts = auxiliaryCosts;
     this.monthly = monthly;
-    this.drawingDetails = drawingDetails;
+    this.drawings = drawings;
   }
 
   TechnicalDataSourceFact profile(QuoteBomReadContext context) {
@@ -138,7 +138,7 @@ public class TechnicalDataProductMaterialCheck {
   private record Line(String code, String category, BigDecimal quantity, String unit, String organization) {}
 
   TechnicalDataSourceFact solder(QuoteBomReadContext context, CurrentU9BomResult original,
-      TechnicalBomSavedSourceQuery.Saved complete, Long drawingVersion, List<QuoteBomSupplementDetail> savedRows) {
+      TechnicalBomSavedSourceQuery.Saved complete, ElectronicDrawingWorkContext drawing, List<QuoteBomSupplementDetail> savedRows) {
     var type = TechnicalDataModuleType.SOLDER;
     try {
       List<Line> lines;
@@ -152,10 +152,10 @@ public class TechnicalDataProductMaterialCheck {
       } else if (complete != null) {
         return completeSolder(context, complete.bom(), "TECH_BOM:" + complete.version().getId());
       } else {
-        reference = "DRAWING:" + drawingVersion;
-        var rows = savedRows != null ? savedRows : drawingVersion == null ? List.<QuoteBomSupplementDetail>of()
-            : drawingDetails.selectList(Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
-                .eq(QuoteBomSupplementDetail::getSupplementVersionId, drawingVersion));
+        boolean composed = drawing != null && drawing.compositionFingerprint() != null;
+        reference = "DRAWING:" + (composed ? drawing.sourceVersionId() : null);
+        var rows = savedRows != null ? savedRows
+            : composed ? drawings.materialDetails(drawing) : List.<QuoteBomSupplementDetail>of();
         lines = rows.stream().filter(row -> row.getLevel() != null && row.getLevel() > 0)
             .map(row -> new Line(row.getMaterialCode(), row.getMainCategoryCode(), row.getQtyPerTop(),
                 row.getUnit(), context.materialOrganizationCode())).toList();

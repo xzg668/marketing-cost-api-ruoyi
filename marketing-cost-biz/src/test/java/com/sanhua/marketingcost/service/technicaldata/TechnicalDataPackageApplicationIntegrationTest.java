@@ -525,6 +525,32 @@ class TechnicalDataPackageApplicationIntegrationTest extends OriginalPricingInte
     }
   }
 
+  @Test void slashAndExplicitDrawingReopenAsTheSameBoxWithItsSubmittedUnitPrice() {
+    quoteForPackagePricing();
+    String drawing = key + "-02-109";
+    var input = manual(drawing, "1");
+    input.setEntryMode("UPLOAD");
+    var box = input.getItems().getFirst();
+    box.setConfirmedUnitPrice(new BigDecimal("2.933"));
+    for (String code : List.of(" / ", "／", drawing)) {
+      box.setComponentMaterialNo(code);
+      var saved = service.save(productId, input, WANG);
+      assertThat(saved.issues()).isEmpty();
+      input.setExpectedVersion(saved.expectedVersion());
+      var reopened = service.get(productId, null, WANG).items();
+      assertThat(reopened).hasSize(1);
+      var row = reopened.getFirst();
+      assertThat(row.componentMaterialNo()).isEqualTo(drawing);
+      assertThat(row.componentModel()).isEqualTo(drawing);
+      assertThat(row.evidence().confirmedUnitPrice()).isEqualByComparingTo("2.933");
+      assertThat(row.quantity()).isEqualByComparingTo("0.5");
+    }
+    box.setComponentMaterialNo("/");
+    box.setComponentModel(" ");
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("图号");
+    assertThat(service.get(productId, null, WANG).items().getFirst().componentMaterialNo()).isEqualTo(drawing);
+  }
+
   @Test void uploadedCodeTakesPrecedenceOverItsModelWithNoMaster() {
     var input = manual("BZ-DRAWING", "10");
     input.setEntryMode("UPLOAD");

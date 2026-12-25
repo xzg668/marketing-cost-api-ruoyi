@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.dto.electronicdrawing;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Component;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -62,9 +64,11 @@ public record ElectronicDrawingMaterialResolutionResponse(
       boolean canModify,
       String quantityUnit,
       Long correctedFromSourceNodeId,
-      List<U9Child> u9Children, List<U9Child> technicalChildren, String technicalItemNo, PricingUsage pricingUsage) {
+      List<U9Child> u9Children, List<U9Child> technicalChildren, String technicalItemNo, PricingUsage pricingUsage,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Component> recipeComponents) {
     public Item {
       u9Children = u9Children == null ? List.of() : List.copyOf(u9Children);
+      recipeComponents = recipeComponents == null ? List.of() : List.copyOf(recipeComponents);
     }
   }
 

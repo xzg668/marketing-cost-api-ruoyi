@@ -52,9 +52,9 @@ public class TechnicalDataGalleryReturnMaterials {
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, "无权处理该补录任务");
     if (!Integer.valueOf(1).equals(task.getActiveFlag()) || !"PUBLISHED".equals(task.getExternalTaskStatus())
         || !Set.of("PENDING", "IN_PROGRESS", "PARTIALLY_RETURNED", "RETURNED").contains(task.getTaskStatus())) return List.of();
+    var updated = new ArrayList<>(retireReplacedInputs(task, rows, actor));
     var people = recipients.current(taskId);
-    // 旧版已派发辅料时，不增删办理人或 OA 板块，只在本人的原辅料中补齐用电问题。
-    var updated = new ArrayList<String>();
+    // 旧版已派发辅料时，只在本人的原辅料中补齐用电问题。
     if (com.sanhua.marketingcost.service.costing.PlateVacuumPower.applies(task.getApplicableOrgCode())
         && !legacySolderPower(rows)) {
       for (var row : rows) {
@@ -83,6 +83,44 @@ public class TechnicalDataGalleryReturnMaterials {
     }
     updated.addAll(additions);
     return updated;
+  }
+
+  /** 旧待办保留原办理人和其它模块。只移除已由 BOM 带出的焊料或尚未填过的旧配方要求。 */
+  List<String> retireReplacedInputs(QuoteTechTask task, List<QuoteTechModule> rows, TechnicalDataActor actor) {
+    var retired = new ArrayList<String>();
+    for (var module : rows) {
+      if (module.getAssigneeUserId() == null || !actor.canEditModule(task, module)) continue;
+      String name = module.getModuleType();
+      boolean solder = "SOLDER".equals(name) && MISSING.equals(module.getRequirementReasonCode());
+      boolean recipe = "MANUFACTURING".equals(name) && "DRAWING_RECIPE_NEEDED".equals(module.getRequirementReasonCode())
+          && "PENDING".equals(module.getModuleStatus()) && module.getCurrentVersionId() == null
+          && "NONE".equals(module.getEntryMode());
+      if (!solder && !recipe) continue;
+      var person = recipients.current(task.getId()).stream().filter(p -> Objects.equals(p.userId(), module.getAssigneeUserId())
+          && "CONFIRMED".equals(p.dispatchStatus()) && "OPEN".equals(p.todoStatus())
+          && p.latestSubmissionId() == null && p.revisionModules() == null && p.modules().contains(name)
+          && p.modules().stream().anyMatch(type -> !name.equals(type) && !"PRICE".equals(type))).findFirst().orElse(null);
+      if (person == null) continue;
+      var type = TechnicalDataModuleType.valueOf(name);
+      var context = costing.context(task.getOaFormItemId(), task.getAccountingMonth());
+      var fact = sources.previewDataSources(context, Set.of(type)).stream()
+          .filter(row -> row.moduleType() == type && supersedesOpenInput(row)).findFirst().orElse(null);
+      if (fact == null) continue;
+      if (modules.retireDraftRequirement(module, fact) != 1)
+        throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, type.displayName() + "资料已变化，请刷新后重试");
+      recipients.removeDraftModule(task.getId(), person.userId(), name);
+      retired.add(name);
+    }
+    return retired;
+  }
+
+  private static boolean supersedesOpenInput(TechnicalDataSourceFact fact) {
+    if (fact.moduleType() == TechnicalDataModuleType.SOLDER)
+      return fact.availability() == TechnicalDataAvailability.AVAILABLE && "BOM_SOLDER_AVAILABLE".equals(fact.reasonCode());
+    // 若还缺原材料、供货方式或来源异常，保留制造件办理范围。
+    return fact.availability() == TechnicalDataAvailability.AVAILABLE
+        || fact.availability() == TechnicalDataAvailability.UNCONFIRMED
+            && TechnicalDataPublicSourceCheck.MANUFACTURING_WAIT_FINANCE.equals(fact.reasonCode());
   }
 
   private static boolean legacySolderPower(List<com.sanhua.marketingcost.entity.QuoteTechModule> rows) {

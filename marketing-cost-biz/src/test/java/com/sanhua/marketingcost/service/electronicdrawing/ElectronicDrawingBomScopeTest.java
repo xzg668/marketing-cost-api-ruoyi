@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class ElectronicDrawingBomScopeTest {
@@ -128,6 +129,7 @@ class ElectronicDrawingBomScopeTest {
     when(usage.directIssues(eq(Set.of("201850157")), eq("210"), any(), any())).thenReturn(List.of(
          new ElectronicDrawingU9UsageMapper.DirectIssue("201850157", "1145000300486", "导针", null, null,
              "kg", "g", "kg", new BigDecimal("0.260"), new BigDecimal("2"), LocalDate.of(2026, 12, 4), 50L)));
+    when(u9.query(any())).thenReturn(SubBomResult.failure(Status.NOT_FOUND, "201850157", "无可用子树"));
     var pin = node(2, "1145000300486", "1");
     pin.setQty(new BigDecimal("4"));
     pin.setReferenceWeight(null);
@@ -195,12 +197,56 @@ class ElectronicDrawingBomScopeTest {
     verifyNoInteractions(u9);
   }
 
-  @Test void drawingChildrenStillRequireMatchingWhenU9DoesNotHaveThePackagingPair() {
+  @ParameterizedTest
+  @ValueSource(strings = {ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL})
+  void matchedValveCoverUsesU9BarOnceInsteadOfItsDrawingBlank(String status) {
+    var cover = node(1, "201290557", null);
+    cover.setMatchStatus(status);
+    cover.setQty(new BigDecimal("2"));
+    var part = material("201290557", "制造件");
+    part.setUnit("只");
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(
+        part, material("1001000300085", "采购件")));
+    var bar = new U9Node("BAR", null, 1L, null, "301220152", "不锈钢六角棒", null, null, null,
+        "采购件", null, null, null, "主制造", "F007", new BigDecimal("0.06962"), BigDecimal.ONE, "千克", 1);
+    when(u9.query(any())).thenReturn(SubBomResult.available("201290557", "210", "COMMERCIAL", List.of(bar)));
+    var day = LocalDate.of(2026, 12, 25);
+    var plan = scope.inspect(context, List.of(cover, node(2, "1001000300085", "1"), node(3, null, "2")), day);
+    assertThat(plan.pendingIds()).isEmpty();
+    assertThat(plan.branches().get(1L).state()).isEqualTo(ElectronicDrawingBomScope.State.U9_READY);
+    assertThat(plan.branches().get(2L).state()).isEqualTo(ElectronicDrawingBomScope.State.EXCLUDED);
+    assertThat(plan.nodes()).hasSize(1);
+    var root = new ElectronicDrawingHybridBomAssembler.MaterialSnapshot(
+        "TOP", null, null, null, "ROOT", null, null, null, null, null);
+    var command = new ElectronicDrawingHybridBomAssembler.AssembleCommand(
+        "OA", 11L, root, "2026-12", "210", "COMMERCIAL", "COMMERCIAL", null, day, plan.nodes(), List.of());
+    var assembler = new ElectronicDrawingHybridBomAssembler(u9,
+        mock(com.sanhua.marketingcost.service.PackageComponentIdentifyService.class));
+    var bom = assembler.assemble(command);
+    assertThat(bom.nodes()).extracting(n -> n.materialCode()).containsExactly("TOP", "201290557", "301220152");
+    assertThat(bom.nodes().getLast().qtyPerTop()).isEqualByComparingTo("0.13924");
+    assertThat(assembler.preview(command).bom().nodes()).isEqualTo(bom.nodes());
+    verify(u9).query(any());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Status.class,
+      names = {"TIMEOUT", "ORGANIZATION_MISMATCH", "MULTIPLE", "ERROR"})
+  void drawingBlankCannotHideAnIndeterminateU9Result(Status status) {
+    when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(material("M", "制造件")));
+    when(u9.query(any())).thenReturn(SubBomResult.failure(status, "M", "查询未确定"));
+    var plan = scope.inspect(context, List.of(node(1, "M", null), node(2, null, "1")), LocalDate.of(2026, 12, 1));
+    assertThat(plan.branches().get(1L).state()).isEqualTo(ElectronicDrawingBomScope.State.ERROR);
+    assertThat(plan.pendingIds()).isEmpty();
+  }
+
+  @Test void uploadedChildrenStillRequireMatchingWhenU9DoesNotHaveThePackagingPair() {
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(material("M", "制造件")));
     when(u9.query(any())).thenReturn(SubBomResult.available("M", "210", "COMMERCIAL", List.of(
         new U9Node("RAW", null, 1L, null, "RAW", "铜棒", null, null, null, "采购件", null, null, null,
             "主制造", "1", BigDecimal.ONE, BigDecimal.ONE, "kg", 1))));
-    var result = scope.inspect(context, List.of(node(1, "M", null), node(2, null, "1")), LocalDate.of(2026, 10, 1));
+    var result = scope.inspect(context, List.of(node(1, "M", null), node(2, null, "1")), LocalDate.of(2026, 10, 1),
+        ElectronicDrawingBomScope.Source.TECHNICAL_UPLOAD);
     assertThat(result.pendingIds()).containsExactly(2L);
     assertThat(result.nodes()).hasSize(1);
     assertThat(result.branches().get(1L).state()).isEqualTo(ElectronicDrawingBomScope.State.DRAWING_READY);

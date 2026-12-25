@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.service.PricePrepareService;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
 import java.math.BigDecimal;
+import com.sanhua.marketingcost.dto.priceprepare.PricePrepareCalculationResult;
 import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,7 +24,13 @@ public class TechnicalDataPricePreviewService {
       @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal revisedUnitPrice,
       @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal uploadedUnitPrice) {}
   public record Result(Identity identity,TechnicalDataBomPreviewService.Result bom,List<Demand> demands,
-      Readiness technicalReadiness,Readiness financialReadiness,String sourceRevision,List<String> issues) {}
+      Readiness technicalReadiness,Readiness financialReadiness,String sourceRevision,List<String> issues,
+      @com.fasterxml.jackson.annotation.JsonIgnore PricePrepareCalculationResult calculation) {
+    public Result(Identity identity, TechnicalDataBomPreviewService.Result bom, List<Demand> demands,
+        Readiness technicalReadiness, Readiness financialReadiness, String sourceRevision, List<String> issues) {
+      this(identity, bom, demands, technicalReadiness, financialReadiness, sourceRevision, issues, null);
+    }
+  }
   private final TechnicalDataPreviewContext contexts;
   private final TechnicalDataBomPreviewService boms;
   private final PricePrepareService prices;
@@ -133,39 +140,43 @@ public class TechnicalDataPricePreviewService {
       publication.statuses(version).forEach(row->published.put(row.itemKey(),row));
     }
     var coveredPackages = new HashSet<PackageKey>();
+    boolean submittedPackaging = false;
     var uploadedPrices = new HashMap<PackageKey, BigDecimal>();
     var packaging = request.inputs() == null ? null : request.inputs().packaging();
     if (packaging != null) {
       if ("UPLOAD".equals(packaging.getEntryMode()) && packaging.getItems() != null) {
         for (var row : packaging.getItems()) {
           if (row == null) continue;
-          var code = row.getComponentMaterialNo();
-          if (code == null || code.isBlank()) code = row.getComponentModel();
+          var code = TechnicalDataPackageRules.uploadCode(row.getComponentMaterialNo(), row.getComponentModel());
           var key = new PackageKey(code, row.getUnit(), row.getComponentSpec());
           if (row.getConfirmedUnitPrice() != null && row.getConfirmedUnitPrice().signum() > 0) coveredPackages.add(key);
           if (!showFinanceGaps && row.getUploadedUnitPrice() != null) uploadedPrices.put(key, row.getUploadedUnitPrice());
         }
       }
-    } else if (current != null && !showFinanceGaps) {
+    } else if (current != null) {
       var module = tasks.findModules(current.getId()).stream().filter(m -> "PACKAGE".equals(m.getModuleType()))
           .findFirst().orElse(null);
-      var id = module == null ? null : reads.version(current, module, actor, null);
+      var visible = module == null ? null : reads.version(current, module, actor, null);
+      // 报价员只能核对本轮可见的包装。不得将已退回版本当成当前提交，或将待审批单价用于取价。
+      var id = showFinanceGaps && visible != null && !visible.equals(module.getCurrentVersionId()) ? null : visible;
+      submittedPackaging = showFinanceGaps && id != null && TechnicalDataSubmissionState.submitted(module.getModuleStatus());
       var lines = id == null ? List.<QuoteTechPackageItem>of() : repository.findPackageItems(id);
-      var uploadedPrice = TechnicalPackageFixedPrices.uploadedPrices(lines,
+      var uploadedPrice = showFinanceGaps ? null : TechnicalPackageFixedPrices.uploadedPrices(lines,
           () -> codec.prices(repository.findVersion(id).orElseThrow()));
       for (var line : lines) {
         var evidence = codec.packageEvidence(line);
-        var key = new PackageKey(line.getComponentMaterialNo(), line.getOriginalUnit(), line.getComponentSpec());
+        var key = new PackageKey(TechnicalDataPackageRules.priceCode(line, evidence), line.getOriginalUnit(), line.getComponentSpec());
         if (evidence != null && evidence.confirmedUnitPrice() != null) coveredPackages.add(key);
-        var uploaded = uploadedPrice.apply(line);
+        var uploaded = uploadedPrice == null ? null : uploadedPrice.apply(line);
         if (uploaded != null) uploadedPrices.put(key, uploaded);
       }
     }
+    String packageStatus = submittedPackaging ? "WAIT_APPROVAL" : "INPUT_COMPLETE";
     if (!coveredPackages.isEmpty()) demands.replaceAll(d -> {
       var input = d.input();
       if (input.purpose() != QuotationPriceSession.Purpose.PACKAGE || !"MISSING".equals(d.status())
           || !coveredPackages.contains(new PackageKey(input.materialCode(), input.unit(), input.specification()))) return d;
-      return new Demand(d.demandKey(), d.entryKey(), input, "INPUT_COMPLETE", false, null, null, null,
+      return new Demand(d.demandKey(), d.entryKey(), input, packageStatus, false, null, null, null,
           "PACKAGE_PRICE_ENTERED", "包装已填写单价，审批通过后生效", List.of(), null, null, null);
     });
     if(request.inputs()!=null && request.inputs().prices()!=null) {
@@ -235,7 +246,10 @@ public class TechnicalDataPricePreviewService {
           .map(gap -> "财务维护" + (gap.getMaterialCode() == null ? "" : "（制造件" + gap.getMaterialCode() + "）")
               + "：" + gap.getMessage()).distinct().forEach(issues::add);
     }
-    return result(scope,bom,filled,technical,financial,issues,request,mappingMissing);
+    var result = result(scope,bom,filled,technical,financial,issues,request,mappingMissing);
+    if (!showFinanceGaps) return result;
+    return new Result(result.identity(), bom, result.demands(), technical, financial, result.sourceRevision(),
+        result.issues(), prepared);
   }
   private record PackageKey(String code, String unit, String specification) {
     PackageKey {

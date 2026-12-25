@@ -28,6 +28,14 @@ public class TechnicalBomNodeOptions {
     return recipes.options(draft.scope(), draft.node());
   }
 
+  public TechnicalRecipeHistory.Target recipeTarget(Long productId, String hierarchy, Integer expectedVersion,
+      TechnicalDataActor actor) {
+    var draft = resolve(productId, hierarchy, expectedVersion, actor);
+    var scope = draft.scope();
+    return new TechnicalRecipeHistory.Target(scope.businessUnit(), scope.priceOrgCode(), scope.materialOrgCode(),
+        scope.accountingMonth(), recipes.components(scope, draft.node()));
+  }
+
   public List<TechnicalBomReferenceQuery.Candidate> candidates(Long productId, String hierarchy,
       Integer expectedVersion, TechnicalDataActor actor) {
     var draft = resolve(productId, hierarchy, expectedVersion, actor);

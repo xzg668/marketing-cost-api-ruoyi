@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPoli
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationPrices.*;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataCostingSources;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataPackageRules;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataSharedModuleRepository;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataVersionContentCodec;
 import java.math.BigDecimal;
@@ -71,10 +72,11 @@ public class ApprovedPackagePrices {
         for (var line : lines.selectByVersionId(version.getId())) {
           var evidence = content.packageEvidence(line);
           if (evidence == null || evidence.confirmedUnitPrice() == null) continue;
-          for (var item : byCode.getOrDefault(line.getComponentMaterialNo(), List.of())) {
+          String code = TechnicalDataPackageRules.priceCode(line, evidence);
+          for (var item : byCode.getOrDefault(code, List.of())) {
             if (!matches(item, line) || !own && (!missing(problems.get(item)) || result.containsKey(item))) continue;
             result.put(item, new Selected(line.getId(), version.getId(), owner.quoteItemId(), owner.versionId(),
-                version.getContentFingerprint(), line.getComponentMaterialNo(), line.getComponentSpec(),
+                version.getContentFingerprint(), code, line.getComponentSpec(),
                 line.getOriginalUnit(), org, evidence.confirmedUnitPrice()));
           }
         }

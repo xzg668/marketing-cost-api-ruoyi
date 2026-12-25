@@ -335,20 +335,43 @@ public class TechnicalDataManufacturingApplicationService {
     return afterSave(productId, actor, true);
   }
 
+  @org.springframework.transaction.annotation.Transactional(readOnly = true)
+  public TechnicalRecipeHistory.Target recipeTarget(Long productId, Integer expectedVersion, Long sourceVersionId,
+      String fingerprint, Long sourceNodeId, TechnicalDataActor actor) {
+    var scope = scope(productId, actor, null);
+    if (!Objects.equals(scope.product().getRowVersion(), expectedVersion)) throw conflict("资料已被其他会话修改，请刷新后重试");
+    var context = context(scope);
+    var source = editSource(scope, actor, context).source();
+    var node = editableSupplyNode(scope, actor, source, discoveredMissing(scope, actor, source),
+        sourceVersionId, fingerprint, sourceNodeId);
+    return new TechnicalRecipeHistory.Target(context.businessUnitType(), context.priceOrgCode(),
+        context.materialOrgCode(), context.accountingMonth(), node.recipeComponents());
+  }
+
+  private TechnicalDataManufacturingSourceQuery.Node editableSupplyNode(Scope scope, TechnicalDataActor actor,
+      Assessment source, boolean discovered, Long sourceVersionId, String fingerprint, Long sourceNodeId) {
+    if (!Integer.valueOf(1).equals(scope.product().getActiveFlag()) || !Integer.valueOf(2).equals(scope.product().getContentSchemaVersion())
+        || !(actor.canEditModule(scope.task(), scope.module()) && "MISSING".equals(scope.module().getSourceAvailability()) || discovered))
+      throw forbidden("当前补录未分派给本人或已提交");
+    sharedModules.requireOwnership(scope.product().getId(), "MANUFACTURING");
+    if (!Objects.equals(source.sourceVersionId(), sourceVersionId)
+        || !Objects.equals(source.fingerprint(), fingerprint)) throw conflict("图库明细已变化，请刷新");
+    var target = source.nodes().stream().filter(n -> n.sourceNodeId().equals(sourceNodeId))
+        .findFirst().orElseThrow(() -> conflict("当前图库没有这个待补节点"));
+    if (!ElectronicDrawingRecipe.models(target.drawingNo(), target.name(), target.specification()).isEmpty()
+        && (target.state() == State.WAIT_FINANCE || target.state() == State.DRAWING_READY))
+      throw forbidden("图库配方由报价员在核算页填写用量");
+    return target;
+  }
+
   private void updateSupply(Long productId, SupplyRequest request, TechnicalDataActor actor) {
     var scope = scope(productId, actor, request.expectedVersion());
     var context = context(scope);
     var edit = editSource(scope, actor, context);
     var source = edit.source();
     boolean discovered = discoveredMissing(scope, actor, source);
-    if (!Integer.valueOf(1).equals(scope.product().getActiveFlag()) || !Integer.valueOf(2).equals(scope.product().getContentSchemaVersion())
-        || !(actor.canEditModule(scope.task(), scope.module()) && "MISSING".equals(scope.module().getSourceAvailability()) || discovered))
-      throw forbidden("当前补录未分派给本人或已提交");
-    sharedModules.requireOwnership(productId, "MANUFACTURING");
-    if (!Objects.equals(source.sourceVersionId(), request.sourceVersionId())
-        || !Objects.equals(source.fingerprint(), request.sourceFingerprint())) throw conflict("图库明细已变化，请刷新");
-    var target = source.nodes().stream().filter(n -> n.sourceNodeId().equals(request.sourceNodeId()))
-        .findFirst().orElseThrow(() -> conflict("当前图库没有这个待补节点"));
+    var target = editableSupplyNode(scope, actor, source, discovered, request.sourceVersionId(),
+        request.sourceFingerprint(), request.sourceNodeId());
     boolean recipe = "RECIPE".equals(request.mode());
     if (recipe != (target.recipeComponents() != null && !target.recipeComponents().isEmpty()))
       throw invalid("配方需分别确认各组分的料号和用量");
@@ -669,7 +692,6 @@ public class TechnicalDataManufacturingApplicationService {
         && !sources.matchesFingerprint(source, content.evidence().sourceFingerprint())) {
       issues.add("图库料号或下级 BOM 已变化，请重新核实制造件资料");
     }
-    if (source.nodes().stream().anyMatch(n -> n.state() == State.RECIPE_NEEDED)) issues.add("请确认配方各组分的采购料号和实际用量");
     if (source.nodes().stream().anyMatch(n -> n.state() == State.SUPPLY_NEEDED)) issues.add("请确认剩余图号的供货方式");
     if (source.unavailableReason() != null || source.nodes().stream().anyMatch(n -> n.state() == State.WAIT_FINANCE || n.state() == State.ERROR))
       issues.add("仍有节点待财务确认或下级查询未成功，不能提交不完整的制造件资料");

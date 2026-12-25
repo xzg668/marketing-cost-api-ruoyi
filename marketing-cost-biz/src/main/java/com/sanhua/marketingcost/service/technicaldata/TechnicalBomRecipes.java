@@ -40,12 +40,22 @@ public final class TechnicalBomRecipes {
   }
 
   Options options(TechnicalBomContent.Scope scope, Node node) {
+    var parts = components(scope, node);
+    var codes = new LinkedHashSet<String>();
+    for (var part : parts) {
+      if (part.materialNo() != null) codes.add(part.materialNo());
+      part.candidates().forEach(candidate -> codes.add(candidate.materialNo()));
+    }
+    var work = contexts.load(scope.oaFormItemId(), scope.businessUnit(), scope.priceOrgCode(), scope.accountingMonth());
+    return new Options(parts, prices.checkDrawingPurchases(work, codes));
+  }
+
+  List<ElectronicDrawingRecipe.Component> components(TechnicalBomContent.Scope scope, Node node) {
     var models = models(node.input());
     var saved = node.selection() == null ? null : node.selection().components();
     if (models.isEmpty() || saved == null && (node.pending() == null || !"RECIPE".equals(node.pending().kind())))
       throw new IllegalArgumentException("请选择上传明细中的配方行");
     var catalog = materials.selectDrawingRecipeCandidates(models, scope.materialOrgCode());
-    var codes = new LinkedHashSet<String>();
     var parts = new ArrayList<ElectronicDrawingRecipe.Component>();
     for (String model : models) {
       var part = ElectronicDrawingRecipe.component(model, catalog, null);
@@ -57,11 +67,8 @@ public final class TechnicalBomRecipes {
               selected == null ? entry.unit() : selected.getUnit(), entry.quantityPerParent(), part.candidates(), entry.materialNo());
       }
       parts.add(part);
-      if (part.materialNo() != null) codes.add(part.materialNo());
-      part.candidates().forEach(candidate -> codes.add(candidate.materialNo()));
     }
-    var work = contexts.load(scope.oaFormItemId(), scope.businessUnit(), scope.priceOrgCode(), scope.accountingMonth());
-    return new Options(List.copyOf(parts), prices.checkDrawingPurchases(work, codes));
+    return List.copyOf(parts);
   }
 
   record Group(List<ElectronicDrawingSourceNode> parts) {

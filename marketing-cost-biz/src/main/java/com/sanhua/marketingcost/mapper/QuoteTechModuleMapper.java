@@ -73,6 +73,22 @@ public interface QuoteTechModuleMapper extends BaseMapper<QuoteTechModule> {
       @Param("availability") String availability, @Param("fingerprint") String fingerprint, @Param("now") LocalDateTime now,
       @Param("userId") Long userId, @Param("name") String name);
 
+  /** 解除旧草稿中过期的图库配方要求或焊料引用，草稿原文和其他模块的版本不变。 */
+  @Update("""
+      UPDATE lp_quote_tech_module SET required_flag=0,
+        module_status=CASE WHEN #{fact.availability}='AVAILABLE' THEN 'NOT_REQUIRED' ELSE 'PENDING' END,entry_mode='NONE',
+        requirement_reason_code=#{fact.reasonCode},requirement_reason=#{fact.reason},
+        source_availability=#{fact.availability},source_reference=#{fact.sourceReference},source_checked_at=#{fact.checkedAt},
+        assignee_user_id=NULL,assignee_name=NULL,current_version_id=NULL,
+        reference_source_type=NULL,reference_source_id=NULL,reference_source_version=NULL,
+        reference_fingerprint=NULL,reference_snapshot_json=NULL,referenced_at=NULL,
+        last_validation_code=#{fact.reasonCode},last_validation_message=#{fact.reason},
+        row_version=row_version+1,updated_at=NOW(6)
+      WHERE id=#{module.id} AND row_version=#{module.rowVersion} AND module_type=#{module.moduleType}
+      """)
+  int retireDraftRequirement(@Param("module") QuoteTechModule module,
+      @Param("fact") com.sanhua.marketingcost.service.technicaldata.TechnicalDataSourceFact fact);
+
   // 和模块查询使用同一 Mapper，更新后清掉当前事务的 MyBatis 查询缓存，供 OA 分派读取最新缺口。
   @Update("""
       UPDATE lp_quote_tech_module SET required_flag=#{requirement.required},

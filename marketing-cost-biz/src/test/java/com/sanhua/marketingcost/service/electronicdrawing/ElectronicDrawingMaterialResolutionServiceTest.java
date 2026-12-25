@@ -20,6 +20,8 @@ import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingMaterialR
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
+import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
+import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
@@ -72,6 +74,67 @@ class ElectronicDrawingMaterialResolutionServiceTest {
   @AfterEach
   void clearAuthentication() {
     SecurityContextHolder.clearContext();
+  }
+
+  @Test
+  void quotationShowsBothRecipesBeforeCostingWithoutTreatingOnePortionAsOneKilo() {
+    var pu = node(28L, "G1:R29", "/", ElectronicDrawingSourceNode.MATCH_UNMATCHED);
+    pu.setSourceName("聚氨酯");
+    pu.setMaterial("UF-110-1AC:UF-110BC=50%");
+    var ep = node(29L, "G1:R30", "/", ElectronicDrawingSourceNode.MATCH_UNMATCHED);
+    ep.setSourceName("环氧");
+    ep.setMaterial("EP119-B:EP119-A =25%");
+    arrangeUserTarget(List.of(pu, ep));
+    var components = List.of(resin("301300030", "EP119-A"), resin("301300031", "EP119-B"),
+        resin("741300023", "UF-110BC"), resin("301300203", "UF-110-1AC"));
+    when(materialMapper.selectDrawingRecipeCandidates(anyCollection(), eq("COMMERCIAL"))).thenReturn(components);
+
+    var response = service.state(101L, "2026-08");
+    var items = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(response).path("items");
+    assertThat(items.path(0).path("recipeComponents").size()).isEqualTo(2);
+    assertThat(items.path(1).path("recipeComponents").size()).isEqualTo(2);
+    var expected = List.of("301300203", "741300023", "301300031", "301300030");
+    for (int i = 0; i < 4; i++) {
+      var item = items.path(i / 2);
+      var component = item.path("recipeComponents").path(i % 2);
+      assertThat(component.path("materialNo").asText()).isEqualTo(expected.get(i));
+      assertThat(component.path("unit").asText()).isEqualTo("千克");
+      assertThat(component.path("quantityPerParent").isNumber()).isFalse();
+      assertThat(item.path("requiresAction").asBoolean()).isTrue();
+    }
+    assertThat(response.complete()).isFalse();
+    assertThat(response.totalCount()).isEqualTo(2);
+    verify(sourceNodeRepository, never()).updateResolution(any(), any(), any(), any(), any(), any());
+    verify(contextPort, never()).touch(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void quotationUsesExactCandidatesOnlyAndRejectsOrdinarySelectionForARecipe() {
+    var epoxy = node(29L, "G1:R30", "/", ElectronicDrawingSourceNode.MATCH_AMBIGUOUS);
+    epoxy.setSourceName("环氧");
+    epoxy.setMaterial("ＥＰ１１９－Ｂ：EP119-\\nA＝25％");
+    arrangeUserTarget(List.of(epoxy));
+    var nameOnly = resin("X", "OTHER");
+    nameOnly.setMaterialName("EP119-A");
+    when(materialMapper.selectDrawingRecipeCandidates(anyCollection(), eq("COMMERCIAL")))
+        .thenReturn(List.of(resin("301300031", "EP119-B"), resin("ALT", "EP119-B"), nameOnly));
+    var state = service.state(101L, "2026-08");
+    var parts = state.items().getFirst().recipeComponents();
+    assertThat(parts).extracting(ElectronicDrawingRecipe.Component::model).containsExactly("EP119-B", "EP119-A");
+    assertThat(parts).allMatch(row -> row.materialNo() == null && row.quantityPerParent() == null);
+    assertThat(parts.getFirst().candidates()).hasSize(2);
+    assertThat(parts.getLast().candidates()).isEmpty();
+    var request = new ElectronicDrawingMaterialResolutionRequest(state.taskVersion(), state.sourceVersionId(),
+        List.of(new ElectronicDrawingMaterialResolutionRequest.Selection(29L, "301300031")));
+    assertThatThrownBy(() -> service.apply(101L, request, "2026-08")).hasMessageContaining("配方");
+    verify(sourceNodeRepository, never()).updateResolution(any(), any(), any(), any(), any(), any());
+  }
+
+  private MaterialMasterRaw resin(String code, String model) {
+    var row = material(code);
+    row.setMaterialSpec(model);
+    row.setUnit("千克");
+    return row;
   }
 
   @Test
@@ -181,6 +244,60 @@ class ElectronicDrawingMaterialResolutionServiceTest {
             error -> assertThat(error.code()).isEqualTo(
                 ElectronicDrawingMaterialResolutionException.TASK_VERSION_CONFLICT));
     verify(contextPort).touch(eq(context), eq(501L), eq(0L), eq("SYSTEM"), any());
+  }
+
+  @Test
+  void publishedDrawingUsesTheAdoptedSubtreeEvenAfterU9Changes() {
+    context = new ElectronicDrawingWorkContext(
+        101L, 4, 301L, 501L, 100L, 201L, "QCPT-101", "OA-101",
+        "1053100052030", null, "产品", null, null, null, "FULL_BOM", "2026-08",
+        "210", "COMMERCIAL", "COMMERCIAL", "210", true, true,
+        "READY_FOR_COSTING", ElectronicDrawingWorkflowStage.MAPPING_PENDING,
+        8801L, "报价员甲", "saved");
+    version.setVersionStatus("APPROVED");
+    version.setCompositionFingerprint("saved");
+    var cap = copy(node(16L, "16", "CAP", ElectronicDrawingSourceNode.MATCH_AUTO),
+        ElectronicDrawingSourceNode.MATCH_AUTO, "201290557", "SYSTEM");
+    var blank = node(17L, "17", "BLANK", ElectronicDrawingSourceNode.MATCH_UNMATCHED);
+    blank.setParentSourceSequence("16");
+    arrangeUserTarget(List.of(cap, blank));
+    var details = mock(QuoteBomSupplementDetailMapper.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "details", details);
+    var root = savedRow(0, "/p/", null, null, "1053100052030", "ROOT", null);
+    var anchor = savedRow(1, "/p/c/", 16L, "1053100052030", "201290557", "E_DRAWING", "制造件");
+    var steel = savedRow(2, "/p/c/s/", 16L, "201290557", "301220152", "U9_EXPANDED", "采购件");
+    steel.setQtyPerParent(new BigDecimal("0.06962"));
+    when(details.selectList(any())).thenReturn(List.of(root, anchor, steel));
+
+    var result = service.state(101L, "2026-08");
+
+    var first = result.items().getFirst();
+    assertThat(first.processingState()).isEqualTo("U9_READY");
+    assertThat(first.u9Children()).singleElement().satisfies(child -> {
+      assertThat(child.parentNodeKey()).isNull();
+      assertThat(child.materialCode()).isEqualTo("301220152");
+      assertThat(child.quantity()).isEqualByComparingTo("0.06962");
+    });
+    assertThat(result.items().getLast().processingState()).isEqualTo("EXCLUDED");
+    verifyNoInteractions(u9, matcher);
+  }
+
+  private QuoteBomSupplementDetail savedRow(int level, String path, Long sourceId, String parent,
+      String code, String type, String shape) {
+    var row = new QuoteBomSupplementDetail();
+    row.setSupplementVersionId(501L);
+    row.setOaFormItemId(201L);
+    row.setQuoteProductCode("1053100052030");
+    row.setLevel(level);
+    row.setPath(path);
+    row.setSourceElectronicNodeId(sourceId);
+    row.setParentCode(parent);
+    row.setMaterialCode(code);
+    row.setNodeSourceType(type);
+    row.setShapeAttr(shape);
+    row.setQtyPerParent(BigDecimal.ONE);
+    row.setParentBaseQty(BigDecimal.ONE);
+    return row;
   }
 
   @Test

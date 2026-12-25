@@ -118,7 +118,7 @@ class OaReturnResubmitBrowserSession extends TechnicalDataNativeChainIntegration
             new TechnicalDataReturnService.Target(task, taskMapper.selectById(task).getTaskVersion(),
                 List.of("PROFILE", "NET_LOSS"), "请将净损失率修正为1%")));
         assertThat(returns.submit(request, ADMIN).status()).isEqualTo("SUCCESS");
-        assertThat(documents.workbench(fixture.formId(), DING).canSubmit()).isFalse();
+        assertThat(documents.workbench(fixture.formId(), DING).canSubmit()).isTrue();
         Files.writeString(Path.of(state + ".return-ready"), "ready");
         returned = true;
       }

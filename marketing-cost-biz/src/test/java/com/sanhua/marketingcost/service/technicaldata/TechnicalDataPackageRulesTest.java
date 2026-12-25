@@ -10,6 +10,19 @@ import org.junit.jupiter.api.Test;
 class TechnicalDataPackageRulesTest {
   private final ObjectMapper json = new ObjectMapper();
 
+  @Test void slashMeansUseTheDrawingOnlyForUploadedPackaging() {
+    var line = new QuoteTechPackageItem();
+    line.setComponentMaterialNo("/");
+    var evidence = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PackageItemEvidence(
+        "UPLOAD_CODE", "BZ-S040A-02-109", null,null,null,null,null,null,null,null,new BigDecimal("2.933"));
+    assertThat(TechnicalDataPackageRules.priceCode(line, evidence)).isEqualTo("BZ-S040A-02-109");
+    assertThat(TechnicalDataPackageRules.priceCode(line, null)).isEqualTo("/");
+    assertThat(line.getComponentMaterialNo()).isEqualTo("/");
+    assertThat(TechnicalDataPackageRules.uploadCode(" ／ ", " A/B ")).isEqualTo("A/B");
+    assertThat(TechnicalDataPackageRules.uploadCode("/", "／")).isNull();
+    assertThat(TechnicalDataPackageRules.uploadCode("C/12", "D")).isEqualTo("C/12");
+  }
+
   @Test void rawQuantityDividesByPackageBaseWithoutAnotherParentMultiplier() throws Exception {
     Packaging packaging = json.readValue("""
         {"entryMode":"REFERENCE","quantityBasis":"PACKAGE_PARENT","parentBaseQuantity":150,"parentQuantity":99}

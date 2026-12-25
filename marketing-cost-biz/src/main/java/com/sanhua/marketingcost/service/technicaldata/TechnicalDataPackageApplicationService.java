@@ -187,9 +187,12 @@ public class TechnicalDataPackageApplicationService {
     var item = new QuoteTechPackageItem(); item.setLineNo(line); item.setSortSeq(line);
     item.setQuantity(TechnicalDataPackageRules.quantity(input.getQuantity(), "第 " + line + " 行子件用量", false));
     PackageItemEvidence evidence;
+    String code = upload ? TechnicalDataPackageRules.uploadCode(input.getComponentMaterialNo(), input.getComponentModel())
+        : input.getComponentMaterialNo();
+    if (upload && code == null) throw invalid("第 " + line + " 行无有效料号，请填写型号／图号");
     if (upload && input.getComponentMaterialNo() != null && input.getComponentName() != null
         && !input.getComponentName().isBlank() && input.getUnit() != null && !input.getUnit().isBlank()) {
-      item.setComponentMaterialNo(text(input.getComponentMaterialNo(), 64, "包装子件料号", true));
+      item.setComponentMaterialNo(text(code, 64, "包装子件料号", true));
       item.setComponentName(text(input.getComponentName(), 255, "包装子件名称", true));
       item.setComponentSpec(text(input.getComponentSpec(), 255, "包装子件规格", false));
       item.setOriginalUnit(text(input.getUnit(), 32, "包装子件单位", true));
@@ -200,7 +203,7 @@ public class TechnicalDataPackageApplicationService {
           || input.getSourceFingerprint() != null) {
         throw invalid("料品档案子件只能用于自行录入");
       }
-      String materialNo = text(input.getComponentMaterialNo(), 64, "包装子件料号", true);
+      String materialNo = text(code, 64, "包装子件料号", true);
       var material = sources.requireMaterial(scope.task(), materialNo);
       String unit = text(material.getUnit(), 32, "料品档案单位", true);
       if (input.getUnit() != null && !unit.equals(input.getUnit().trim())) {
@@ -315,7 +318,7 @@ public class TechnicalDataPackageApplicationService {
       var row = prepared.items().get(i);
       var original = codec.packageEvidence(old);
       var next = codec.packageEvidence(row);
-      if (!Objects.equals(old.getComponentMaterialNo(), row.getComponentMaterialNo())
+      if (!Objects.equals(TechnicalDataPackageRules.priceCode(old, original), row.getComponentMaterialNo())
           || !Objects.equals(old.getComponentName(), row.getComponentName())
           || !Objects.equals(old.getComponentSpec(), row.getComponentSpec())
           || !Objects.equals(old.getOriginalUnit(), row.getOriginalUnit())

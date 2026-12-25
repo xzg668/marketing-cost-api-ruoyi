@@ -16,6 +16,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck;
+import com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck.Reference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,6 +25,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SupplierPriceReviewExportService {
   private final QuotePricePrepareWorkbenchService prices;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<QuoteDrawingMaterialCheck> drawingMaterials;
   private final SupplierSupplyRatioMapper ratios;
 
   public SupplierPriceReviewExportService(QuotePricePrepareWorkbenchService prices,
@@ -35,12 +39,18 @@ public class SupplierPriceReviewExportService {
 
   @Transactional(readOnly = true)
   public byte[] export(String oaNo, Long itemId, String periodMonth) throws IOException {
+    return export(oaNo, itemId, periodMonth, null);
+  }
+
+  @Transactional(readOnly = true)
+  public byte[] export(String oaNo, Long itemId, String periodMonth, Reference drawing) throws IOException {
     var request = new QuotePricePrepareGenerateRequest();
     request.setPeriodMonth(periodMonth);
     request.setRefreshCandidates(true);
     // 与页面相同的只读检查，校验报价归属、业务单元和月份；不确认审核或采用月价。
     var saved = prices.getPricePrepare(oaNo, itemId, periodMonth);
-    var response = prices.checkPriceSources(oaNo, itemId, request);
+    var response = drawing == null ? prices.checkPriceSources(oaNo, itemId, request)
+        : drawingMaterials.getObject().supplierCandidates(oaNo, itemId, saved.getPeriodMonth(), drawing);
     Map<String, SupplierPriceReview> byScope = new LinkedHashMap<>();
     for (var review : response.getSupplierPriceReviews()) byScope.put(review.scopeKey(), review);
     // 最高价已经形成月价时，新的检查直接复用月价，不再产生审核事项；仍可导出页面保存的最高价依据。

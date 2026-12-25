@@ -37,6 +37,7 @@ import com.sanhua.marketingcost.service.MakePartScrapMappingService;
 import com.sanhua.marketingcost.service.PackageComponentSnapshotService;
 import com.sanhua.marketingcost.service.PricePrepareItemClassifier;
 import com.sanhua.marketingcost.service.QuotePriceTypeRecognitionService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.math.BigDecimal;
@@ -136,12 +137,27 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
   private QuotePriceTypeRecognitionResponse buildRecognition(
       String oaNo, Long oaFormItemId, String periodMonth, boolean withFeeReview) {
     Scope scope = requireScope(oaNo, oaFormItemId, periodMonth);
-    var preview = loadRows(scope);
+    return recognize(scope, loadRows(scope), withFeeReview, Set.of());
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public QuotePriceTypeRecognitionResponse recognizeDrawing(TechnicalBomCalculationInput input,
+      Set<QuotationPriceSession.Input> pendingPackages) {
+    var context = input.context();
+    var rows = input.settlement().rows();
+    var scope = new Scope(context.oaNo(), context.oaFormItemId(), context.productCode(), context.accountingMonth(),
+        rows.isEmpty() ? null : rows.getFirst().getBuildBatchId(), rows, context.businessUnitType(), "E_DRAWING");
+    return recognize(scope, input.settlement(), true, pendingPackages);
+  }
+
+  private QuotePriceTypeRecognitionResponse recognize(Scope scope, QuoteProductBomCostingBuildService.Preview preview,
+      boolean withFeeReview, Set<QuotationPriceSession.Input> pendingPackages) {
     List<BomCostingRow> rows = preview.rows();
     var packageInputs = new java.util.IdentityHashMap<QuotePriceTypeRecognitionRow, PackagePriceBasis>();
     var currentRows = new java.util.IdentityHashMap<QuotePriceTypeRecognitionRow, BomCostingRow>();
     List<QuotePriceTypeRecognitionRow> resultRows = buildRows(scope, rows, packageInputs, currentRows);
-    fillPriceTypes(scope, resultRows, packageInputs, currentRows, withFeeReview);
+    fillPriceTypes(scope, resultRows, packageInputs, currentRows, withFeeReview, pendingPackages);
     fillMissingMaterialNames(resultRows);
     fillDrawingNumbers(resultRows);
 
@@ -176,8 +192,6 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     }
     String bomReferenceNo = latestBuildBatchId(bomRows);
     return new Scope(
-        form,
-        item,
         form.getOaNo(),
         item.getId(),
         productCode,
@@ -677,7 +691,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
 
   private void fillPriceTypes(Scope scope, List<QuotePriceTypeRecognitionRow> roots,
       Map<QuotePriceTypeRecognitionRow, PackagePriceBasis> packageInputs,
-      Map<QuotePriceTypeRecognitionRow, BomCostingRow> originals, boolean withFeeReview) {
+      Map<QuotePriceTypeRecognitionRow, BomCostingRow> originals, boolean withFeeReview, Set<QuotationPriceSession.Input> pendingPackages) {
     var rows = flatten(roots);
     var priced = rows.stream().filter(row -> Set.of(OBJECT_NORMAL, OBJECT_MAKE_RAW,
         OBJECT_MAKE_SCRAP, OBJECT_PACKAGE_CHILD).contains(row.getObjectType()))
@@ -742,6 +756,13 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
     inputs.forEach((row, input) -> {
       if (withFeeReview && input.purpose() == QuotationPriceSession.Purpose.OUTSOURCE_PROCESS_FEE)
         row.setProcessingFeeReview(feeReviews.get(com.sanhua.marketingcost.service.pricing.monthly.MonthlyQuotationPrices.item(input)));
+      if (pendingPackages.contains(input)) {
+        row.setPriceType("包装确认价");
+        row.setPriceTypeSource("TECHNICAL_SUPPLEMENT");
+        row.setTypeStatus("WAIT_APPROVAL");
+        row.setMessage("包装已填写单价，审批通过后生效");
+        return;
+      }
       var value = read.values().get(input);
       if (value == null) {
         var problem = java.util.Objects.requireNonNull(read.problems().get(input), "月价识别缺少读取结果");
@@ -844,7 +865,7 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
       priceable++;
       if (STATUS_RECOGNIZED.equals(row.getTypeStatus())) {
         configured++;
-      } else {
+      } else if (!"WAIT_APPROVAL".equals(row.getTypeStatus())) {
         missing++;
       }
     }
@@ -939,8 +960,6 @@ public class QuotePriceTypeRecognitionServiceImpl implements QuotePriceTypeRecog
   }
 
   private record Scope(
-      OaForm form,
-      OaFormItem item,
       String oaNo,
       Long oaFormItemId,
       String productCode,

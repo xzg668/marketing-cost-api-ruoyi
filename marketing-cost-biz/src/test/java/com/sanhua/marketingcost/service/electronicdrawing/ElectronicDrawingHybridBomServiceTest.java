@@ -44,6 +44,7 @@ class ElectronicDrawingHybridBomServiceTest {
   @Mock private ElectronicDrawingSourceNodeRepository sourceNodeRepository;
   @Mock private MaterialMasterRawMapper materialMapper;
   @Mock private ElectronicDrawingHybridBomAssembler assembler;
+  @Mock private ElectronicDrawingU9SubBomPort u9;
   @Mock private ElectronicDrawingMaterialMatcher matcher;
 
   private ElectronicDrawingHybridBomService service;
@@ -65,12 +66,46 @@ class ElectronicDrawingHybridBomServiceTest {
                 com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingBomSource
                     .class),
             ElectronicDrawingTestScope.create(
-                materialMapper, org.mockito.Mockito.mock(ElectronicDrawingU9SubBomPort.class)),
+                materialMapper, u9),
             matcher);
     context = context(4);
     version = version();
     source = source(ElectronicDrawingSourceNode.MATCH_AUTO, "P");
     hybrid = hybrid();
+  }
+
+  @Test
+  void onlyDraftDrawingEdgesSupersededByU9NeedRecomposition() {
+    version.setCompositionFingerprint(FINGERPRINT);
+    when(versionMapper.selectById(501L)).thenReturn(version);
+    var blank = source(ElectronicDrawingSourceNode.MATCH_AUTO, "BLANK");
+    blank.setId(702L);
+    blank.setSourceSequence("2");
+    blank.setParentSourceSequence("1");
+    var old = new QuoteBomSupplementDetail();
+    old.setSourceElectronicNodeId(702L);
+    old.setNodeSourceType("E_DRAWING");
+    when(detailMapper.selectList(any())).thenReturn(List.of(old));
+    var nodes = List.of(source, blank);
+    when(materialMapper.selectByLatestBatchAndCodes(any(), any(), any()))
+        .thenReturn(List.of(material("P", "制造件"), material("BLANK", "采购件")));
+    var raw = new ElectronicDrawingU9SubBomPort.U9Node("B", null, 1L, null, "BAR", "六角棒",
+        null, null, null, "采购件", null, null, null, "主制造", "F007",
+        new BigDecimal("0.06962"), BigDecimal.ONE, "千克", 1);
+    when(u9.query(any())).thenReturn(
+        ElectronicDrawingU9SubBomPort.SubBomResult.failure(ElectronicDrawingU9SubBomPort.Status.NOT_FOUND, "P", null),
+        ElectronicDrawingU9SubBomPort.SubBomResult.available("P", "210", "COMMERCIAL", List.of(raw)));
+    assertThat(service.u9ReplacesDrawingChildren(context, nodes)).isFalse();
+    assertThat(service.u9ReplacesDrawingChildren(context, nodes)).isTrue();
+    old.setNodeSourceType("U9_EXPANDED");
+    old.setSourceElectronicNodeId(701L);
+    assertThat(service.u9ReplacesDrawingChildren(context, nodes)).isFalse();
+    old.setNodeSourceType("E_DRAWING");
+    old.setSourceElectronicNodeId(702L);
+    version.setVersionStatus("APPROVED");
+    assertThat(service.u9ReplacesDrawingChildren(context, nodes)).isFalse();
+    verify(u9, org.mockito.Mockito.times(2)).query(any());
+    verify(detailMapper, never()).deleteElectronicDrawingHybridDraft(any());
   }
 
   @Test

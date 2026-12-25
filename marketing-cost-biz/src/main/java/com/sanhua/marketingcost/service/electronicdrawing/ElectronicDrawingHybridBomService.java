@@ -36,7 +36,50 @@ public class ElectronicDrawingHybridBomService {
   private static final String VERSION_DRAFT = "DRAFT";
 
   public record Preview(List<QuoteBomSupplementDetail> details,
-      List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues) {}
+      List<ElectronicDrawingHybridBomAssembler.PreviewIssue> issues, String fingerprint) {}
+
+  enum DraftChange { NONE, MATERIAL_MATCH, U9_CHILDREN }
+
+  DraftChange draftChange(ElectronicDrawingWorkContext context) {
+    var nodes = sourceNodeRepository.findByVersionId(context.sourceVersionId());
+    if (!matcher.changedAutomaticMatches(context.materialOrgCode(), nodes).isEmpty()) return DraftChange.MATERIAL_MATCH;
+    return u9ReplacesDrawingChildren(context, nodes) ? DraftChange.U9_CHILDREN : DraftChange.NONE;
+  }
+
+  /** 只检查已组树草稿中实际采用过的图库父子关系，按节点身份区分同一料号的不同分支。 */
+  boolean u9ReplacesDrawingChildren(ElectronicDrawingWorkContext context, List<ElectronicDrawingSourceNode> nodes) {
+    if (context.published() || nodes.stream().noneMatch(node -> node.getParentSourceSequence() != null)) return false;
+    var version = versionMapper.selectById(context.sourceVersionId());
+    return VERSION_DRAFT.equals(version.getVersionStatus()) && version.getCompositionFingerprint() != null
+        && replacesDrawingChildren(context, version, nodes, details(version.getId()));
+  }
+
+  private boolean replacesDrawingChildren(ElectronicDrawingWorkContext context, QuoteBomSupplementVersion version,
+      List<ElectronicDrawingSourceNode> nodes, List<QuoteBomSupplementDetail> stored) {
+    var adopted = stored.stream()
+        .filter(row -> ElectronicDrawingHybridBomAssembler.SOURCE_ELECTRONIC_DRAWING.equals(row.getNodeSourceType()))
+        .map(QuoteBomSupplementDetail::getSourceElectronicNodeId).collect(Collectors.toSet());
+    var parents = nodes.stream().filter(node -> adopted.contains(node.getId()))
+        .map(ElectronicDrawingSourceNode::getParentSourceSequence).filter(Objects::nonNull).collect(Collectors.toSet());
+    if (parents.isEmpty()) return false;
+    var plan = scope.inspect(context, nodes, effectiveDate(version, context));
+    return plan.branches().values().stream().anyMatch(branch -> parents.contains(branch.source().getSourceSequence())
+        && branch.subBom() != null && (branch.state() == ElectronicDrawingBomScope.State.U9_READY
+            || branch.state() == ElectronicDrawingBomScope.State.ERROR));
+  }
+
+  /** 当前用料检查与查价使用同一份草稿规则。只读预览不能替换已保存明细或读取其他人的编辑内容。 */
+  public List<QuoteBomSupplementDetail> materialDetails(ElectronicDrawingWorkContext context) {
+    var stored = details(context.sourceVersionId());
+    if (context.published()) return stored;
+    var version = validateVersion(context, true);
+    var nodes = sourceNodeRepository.findByVersionId(version.getId());
+    if (matcher.changedAutomaticMatches(context.materialOrgCode(), nodes).isEmpty()
+        && !replacesDrawingChildren(context, version, nodes, stored)) return stored;
+    var current = preview(context, List.of());
+    if (!current.issues().isEmpty()) throw invalid(MAPPING_INCOMPLETE, current.issues().getFirst().message());
+    return current.details();
+  }
 
   /** Explicit temporary inputs; no version update, stage transition or draft detail replacement. */
   public Preview preview(ElectronicDrawingWorkContext context,
@@ -55,10 +98,10 @@ public class ElectronicDrawingHybridBomService {
             MAPPING_INCOMPLETE,branch.message()));
     });
     // Unconfirmed finance mappings are absent from the reachable plan, not a broken or empty source file.
-    if(plan.nodes().isEmpty()) return new Preview(List.of(),List.copyOf(issues));
+    if(plan.nodes().isEmpty()) return new Preview(List.of(), List.copyOf(issues), null);
     var built=assembler.preview(command(context,version,plan.nodes(),currentManufacturing));
     issues.addAll(built.issues());
-    return new Preview(toDetails(version,built.bom().nodes(),null),List.copyOf(issues));
+    return new Preview(toDetails(version, built.bom().nodes(), null), List.copyOf(issues), built.bom().compositionFingerprint());
   }
 
   private final ElectronicDrawingWorkflowContextPort contextPort;

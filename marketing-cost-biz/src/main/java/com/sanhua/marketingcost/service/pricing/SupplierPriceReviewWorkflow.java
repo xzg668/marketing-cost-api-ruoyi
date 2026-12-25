@@ -23,6 +23,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck;
+import com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck.Reference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,14 +43,24 @@ public class SupplierPriceReviewWorkflow {
   }
 
   public record SupplierChoice(String periodMonth, String scopeKey, String fingerprint,
-      LocalDate pricingDate, String supplierCode) implements ReviewReference {}
+      LocalDate pricingDate, String supplierCode, Reference drawing) implements ReviewReference {
+    public SupplierChoice(String periodMonth, String scopeKey, String fingerprint, LocalDate pricingDate, String supplierCode) {
+      this(periodMonth, scopeKey, fingerprint, pricingDate, supplierCode, null);
+    }
+  }
 
   public record Confirmation(String periodMonth, String scopeKey, String fingerprint,
-      Boolean hasNewApproval, LocalDate pricingDate) implements ReviewReference {}
+      Boolean hasNewApproval, LocalDate pricingDate, Reference drawing) implements ReviewReference {
+    public Confirmation(String periodMonth, String scopeKey, String fingerprint, Boolean hasNewApproval, LocalDate pricingDate) {
+      this(periodMonth, scopeKey, fingerprint, hasNewApproval, pricingDate, null);
+    }
+  }
 
   public record SavedReview(Long decisionId, String scopeKey, String fingerprint, String decision) {}
 
   private final QuotePricePrepareWorkbenchService prices;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<QuoteDrawingMaterialCheck> drawingMaterials;
   private final SupplierPriceDecisionMapper decisions;
   private final OaFormItemMapper items;
   private final SupplierSupplyRatioEditService ratios;
@@ -84,12 +96,14 @@ public class SupplierPriceReviewWorkflow {
     String month = pricingPeriods.requireActiveMonth(first.periodMonth());
     var scopeKeys = new LinkedHashSet<String>();
     for (var request : requests) {
-      if (!Objects.equals(first.periodMonth(), request.periodMonth())
+      if (!Objects.equals(first.periodMonth(), request.periodMonth()) || !Objects.equals(first.drawing(), request.drawing())
           || !first.pricingDate().equals(request.pricingDate()) || !scopeKeys.add(request.scopeKey()))
         throw new IllegalArgumentException("请确认同一取价日期下互不重复的物料");
     }
     requireItemLock(itemId);
-    var current = prices.checkSupplierReviewCandidates(oaNo, itemId, candidateQuery(first, month));
+    var current = first.drawing() == null
+        ? prices.checkSupplierReviewCandidates(oaNo, itemId, candidateQuery(first, month))
+        : drawingMaterials.getObject().supplierCandidates(oaNo, itemId, month, first.drawing());
     var verified = requests.stream()
         .map(request -> findReview(oaNo, itemId, request, month, current.getSupplierPriceReviews())).toList();
     return saveVerified(current, verified, requests, actor, true).stream()
@@ -108,7 +122,9 @@ public class SupplierPriceReviewWorkflow {
       throw new IllegalArgumentException("取价日期已变化，请刷新工作台后重新选择供应商");
     String month = pricingPeriods.requireActiveMonth(request.periodMonth());
     requireItemLock(itemId);
-    var current = prices.checkPriceSources(oaNo, itemId, candidateQuery(request, month));
+    var current = request.drawing() == null
+        ? prices.checkPriceSources(oaNo, itemId, candidateQuery(request, month))
+        : drawingMaterials.getObject().supplierCandidates(oaNo, itemId, month, request.drawing());
     var review = findReview(oaNo, itemId, request, month, current.getSupplierPriceReviews());
     var material = current.getSupplierPriceReviewMaterials().stream()
         .filter(m -> review.scopeKey().equals(m.scopeKey()) && m.quickRatios() != null).findFirst()

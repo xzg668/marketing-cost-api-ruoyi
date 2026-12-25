@@ -98,14 +98,28 @@ public class TechnicalDataOaRecipientRepository {
   }
 
   public void extendOpenScope(long taskId, long userId, List<String> additions) {
+    var person = lockOpenDraft(taskId, userId);
+    var scope = new ArrayList<>(person.modules());
+    for (String type : additions) if (!scope.contains(type)) scope.add(type);
+    updateOpenScope(person, scope);
+  }
+
+  /** 与价格范围同步一样，只更新本地未提交的办理范围，保留原始 OA 消息。 */
+  public void removeDraftModule(long taskId, long userId, String moduleType) {
+    var person = lockOpenDraft(taskId, userId);
+    updateOpenScope(person, person.modules().stream().filter(type -> !moduleType.equals(type)).toList());
+  }
+
+  private Recipient lockOpenDraft(long taskId, long userId) {
     var rows = jdbc.query("SELECT * FROM lp_quote_tech_oa_recipient WHERE task_id=? AND assignee_user_id=? AND active_flag=1 FOR UPDATE",
         this::recipient, taskId, userId);
     if (rows.size() != 1 || !"OPEN".equals(rows.getFirst().todoStatus())
         || rows.getFirst().latestSubmissionId() != null || rows.getFirst().revisionModules() != null)
-      throw conflict("本人补录待办已提交或变化，不能追加补录资料");
-    var person = rows.getFirst();
-    var scope = new ArrayList<>(person.modules());
-    for (String type : additions) if (!scope.contains(type)) scope.add(type);
+      throw conflict("本人补录待办已提交或变化，不能调整补录资料");
+    return rows.getFirst();
+  }
+
+  private void updateOpenScope(Recipient person, List<String> scope) {
     if (scope.equals(person.modules())) return;
     if (jdbc.update("""
         UPDATE lp_quote_tech_oa_recipient SET module_types_json=?,row_version=row_version+1,updated_at=NOW(3)
@@ -213,18 +227,6 @@ public class TechnicalDataOaRecipientRepository {
         WHERE outbound_message_id=? AND active_flag=0 AND todo_status='WAITING'
           AND dispatch_status='QUEUED' AND latest_submission_id IS NULL
         """, actorId, reason, messageId) != 1) throw conflict("追加补录产品的办理人已变化");
-  }
-
-  public boolean includesNewProduct(Recipient person) {
-    if (person.returnMessageId() == null || !"OPEN".equals(person.todoStatus())
-        || person.latestSubmissionId() == null) return false;
-    return Boolean.TRUE.equals(jdbc.queryForObject("""
-        SELECT EXISTS(SELECT 1 FROM lp_oa_integration_message old
-          JOIN lp_oa_integration_message added ON added.technical_batch_id=old.technical_batch_id
-          JOIN lp_quote_tech_oa_recipient r ON r.outbound_message_id=added.id
-          WHERE old.id=? AND added.interface_type='TECH_RETURN' AND r.assignee_user_id=?
-            AND r.active_flag=1 AND r.todo_status='OPEN' AND r.latest_submission_id IS NULL)
-        """, Boolean.class, person.returnMessageId(), person.userId()));
   }
 
   public void revisionScope(long id, List<String> modules) {

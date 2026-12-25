@@ -340,7 +340,9 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(ready.canSubmit()).isTrue();
   }
 
-  @Test void plateMaterialIsRetainedAcrossDocumentSubmissionAndDirectedReturn() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void returnedProfileKeepsSubmittedMaterialUnlessTechnicianAdoptsTheCurrentSource(boolean adoptCurrent) {
     var f = dispatched(1, false); long task = f.taskIds().getFirst();
     var product = repository.findProducts(task).getFirst();
     var mapping = plateMappings.create("COMMERCIAL", product.getSourceModel(), "水氟316L", 1);
@@ -356,11 +358,13 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     materialActor();
     assertThat(returns.submit(returnRequest(task, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
     assertThat(views.detail(task, DING).products().getFirst().profile().plateMaterial().sourceChanged()).isTrue();
-    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
-    save(task, DING, "2.50");
+    // 退回后公共对照表有变动，沿用未改的原提交与主动重新保存应分别采用各自的材质。
+    assertThat(validation.validate(task, DING.userId(), DING).valid()).isTrue();
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
+    if (adoptCurrent) save(task, DING, "2.50");
     assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
     assertThat(views.detail(task, ADMIN).products().getFirst().profile().plateMaterial().value().value())
-        .isEqualTo("水水316L");
+        .isEqualTo(adoptCurrent ? "水水316L" : "水氟316L");
     for (var row : historical) {
       assertThat(jdbc.queryForObject("SELECT content_snapshot_json FROM lp_quote_tech_submission WHERE id=?",
           String.class, row.get("id"))).isEqualTo(row.get("content_snapshot_json"));
@@ -397,7 +401,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
         VALUES('COMMERCIAL',?,?,'其他事业部',1,'RETURN-RESUBMIT-TEST')
         """, product.getMaterialNo(), product.getSourceModel());
     assertThat(returns.submit(returnRequest(task, "PROFILE", "NET_LOSS"), ADMIN).status()).isEqualTo("SUCCESS");
-    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     save(task, DING, "2.50");
     saveRate(task, "1");
     // 档案来源编号更新、适用结论未变，不再要求技术员重新填写。
@@ -493,20 +497,12 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     var returned = documents.workbench(f.formId(), a);
     assertThat(returned.lastSubmission().status()).isEqualTo("RETURNED");
     assertThat(returned.progress().totalProducts()).isEqualTo(1);
-    assertThat(returned.progress().readyTaskIds()).isEmpty();
-    assertThat(returned.progress().pendingInputs()).containsOnlyKeys(one);
-    assertThat(returned.progress().pendingInputs().get(one)).singleElement().satisfies(input -> {
-      assertThat(input.moduleType()).isNull();
-      assertThat(input.message()).contains("请调整填写金额");
-    });
-    assertThat(returned.canSubmit()).isFalse();
+    assertThat(returned.progress().readyTaskIds()).containsExactly(one);
+    assertThat(returned.progress().pendingInputs()).isEmpty();
+    assertThat(returned.progress().returnReasons()).containsOnlyKeys(one).containsEntry(one, "请调整填写金额");
+    assertThat(documents.workbench(f.formId(), b).progress().returnReasons()).isEmpty();
+    assertThat(returned.canSubmit()).isTrue();
     clearInvocations(oa);
-    var beforeSave = request(f.formId(), a);
-    var original = people.current(one);
-    assertThatThrownBy(() -> documents.submit(f.formId(), beforeSave, a))
-        .isInstanceOf(IllegalStateException.class).hasMessageContaining("保存");
-    assertThat(people.current(one)).isEqualTo(original);
-    verifyNoInteractions(oa);
     save(one, a, "21");
     var saved = documents.workbench(f.formId(), a).progress();
     assertThat(saved.readyTaskIds()).containsExactly(one);
@@ -808,10 +804,10 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
         .isEqualTo("SUCCESS");
     save(last, PAN, "4");
     assertThat(documents.workbench(f.formId(), PAN).canSubmit()).isTrue();
-    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     var revisedB = documents.submit(f.formId(), request(f.formId(), PAN), PAN);
     assertThat(batches.messageIds(revisedB.batchId())).hasSize(1);
-    save(first, DING, "3");
+    // 第二人按退回意见修改，第一人可直接按原内容重交。
     assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     var revisedA = documents.submit(f.formId(), request(f.formId(), DING), DING);
     assertThat(batches.messageIds(revisedA.batchId())).hasSize(1);
@@ -920,6 +916,68 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
       assertThat(resubmitted.status()).isEqualTo("SUCCESS");
       assertThat(views.detail(f.taskIds().getFirst(),DING).products().getFirst().profile().unitToolingFee()).isEqualTo("3.75");
     }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void completeReturnCanBeResubmittedWithOrWithoutSavingTheSameValues(boolean saveAgain) throws Exception {
+    var f = submittedFixture(1, true);
+    long task = f.taskIds().getFirst();
+    var first = submissionMapper.selectById(people.current(task).getFirst().latestSubmissionId());
+    assertThat(returns.submit(returnRequest(task, "PROFILE", "NET_LOSS"), ADMIN).status()).isEqualTo("SUCCESS");
+    if (saveAgain) {
+      save(task, DING, "2.50");
+      saveRate(task, "0.3");
+    }
+    clearInvocations(oa);
+    var before = people.current(task);
+    var product = repository.findProducts(task).getFirst();
+    var modules = repository.findModules(product.getId());
+    var view = documents.workbench(f.formId(), DING);
+    assertThat(view.canSubmit()).as("退回后资料齐全，原样提交，不要求另存").isTrue();
+    assertThat(view.progress().readyTaskIds()).containsExactly(task);
+    assertThat(view.progress().pendingInputs()).isEmpty();
+    assertThat(people.current(task)).isEqualTo(before);
+    assertThat(repository.findProducts(task).getFirst().getRowVersion()).isEqualTo(product.getRowVersion());
+    assertThat(repository.findModules(product.getId())).usingRecursiveComparison().isEqualTo(modules);
+    verifyNoInteractions(oa);
+
+    var send = new TechnicalDataDocumentSubmissionService.Request(UUID.randomUUID().toString(), view.fingerprint());
+    var result = documents.submit(f.formId(), send, DING);
+    assertThat(result.status()).isEqualTo("SUCCESS");
+    assertThat(documents.submit(f.formId(), send, DING).batchId()).isEqualTo(result.batchId());
+    verify(oa, times(1)).submit(any());
+    var second = submissionMapper.selectById(people.current(task).getFirst().latestSubmissionId());
+    assertThat(second.getPreviousSubmissionId()).isEqualTo(first.getId());
+    assertThat(second.getTechnicalVersionId()).isNotEqualTo(first.getTechnicalVersionId());
+    assertThat(second.getSubmissionRound()).isEqualTo(2);
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    var original = mapper.readTree(first.getContentSnapshotJson());
+    var resubmitted = mapper.readTree(second.getContentSnapshotJson());
+    assertThat(resubmitted.get("supplements")).isEqualTo(original.get("supplements"));
+    assertThat(submissionMapper.selectById(first.getId()).getContentSnapshotJson()).isEqualTo(first.getContentSnapshotJson());
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+  }
+
+  @Test void aChangedReturnedDraftCannotBePassedOffAsTheOriginalSubmission() {
+    var f = submittedFixture(1, false);
+    long task = f.taskIds().getFirst();
+    assertThat(returns.submit(returnRequest(task, "PROFILE"), ADMIN).status()).isEqualTo("SUCCESS");
+    var product = repository.findProducts(task).getFirst();
+    var request = request(f.formId(), DING);
+    clearInvocations(oa);
+    // 模拟已打开页面后草稿被改动，模块仍标为退回。未通过保存校验前不得沿用。
+    assertThat(jdbc.update("""
+        UPDATE lp_quote_tech_data_version SET product_property='标准品'
+        WHERE id=? AND version_status='DRAFT' AND product_property='非标品'
+        """, product.getCurrentEditVersionId())).isOne();
+    var changed = documents.workbench(f.formId(), DING);
+    assertThat(changed.canSubmit()).isFalse();
+    assertThat(changed.progress().pendingInputs().get(task)).extracting(input -> input.moduleType()).containsExactly("PROFILE");
+    assertThatThrownBy(() -> documents.submit(f.formId(), request, DING)).hasMessageContaining("保存");
+    assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("OPEN");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, task)).isOne();
+    verifyNoInteractions(oa);
   }
 
   @Test void returnedProductsStayReturnedForOaViewersAndCanBeEditedAndResubmitted() {
@@ -1097,7 +1155,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
 
   @org.springframework.boot.test.mock.mockito.SpyBean TechnicalBomAbsenceQuery bomAbsence;
-  @Autowired TechnicalDataPublicSourceCheck publicSources;
+  @org.springframework.boot.test.mock.mockito.SpyBean TechnicalDataPublicSourceCheck publicSources;
   @Autowired TechnicalDataCostingSources costingSources;
   @Autowired TechnicalDataAuxiliaryApplicationService auxiliary;
   @Autowired TechnicalDataSolderApplicationService solder;
@@ -1261,6 +1319,91 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   @Autowired TechnicalDataPackageApplicationService packages;
 
   @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void openDraftDropsOnlyObsoleteGalleryRecipeAndPreservesRealManufacturingGaps(boolean saved) {
+    var f = dispatched(1, false);
+    long task = f.taskIds().getFirst();
+    var original = people.current(task).getFirst();
+    var product = repository.findProducts(task).getFirst();
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',
+          requirement_reason_code='DRAWING_RECIPE_NEEDED',module_status='PENDING',entry_mode='NONE',
+          assignee_user_id=?,assignee_name=?,oa_edit_allowed=1
+        WHERE product_id=? AND module_type='MANUFACTURING'
+        """, DING.userId(), DING.name(), product.getId());
+    people.extendOpenScope(task, DING.userId(), List.of("MANUFACTURING"));
+    org.mockito.Mockito.clearInvocations(oa);
+    var type = TechnicalDataModuleType.MANUFACTURING;
+    var now = java.time.LocalDateTime.now();
+    var reason = saved ? "MANUFACTURING_SOURCE_AVAILABLE" : "MANUFACTURING_WAIT_FINANCE";
+    doReturn(List.of(new TechnicalDataSourceFact(type, TechnicalDataAvailability.MISSING,
+        "MANUFACTURING_RAW_MISSING", "制造件缺料", "DRAWING:307", now)),
+        List.of(new TechnicalDataSourceFact(type, TechnicalDataAvailability.ERROR,
+        "MANUFACTURING_SOURCE_ERROR", "来源待核实", "DRAWING:307", now)),
+        List.of(new TechnicalDataSourceFact(type, saved ? TechnicalDataAvailability.AVAILABLE : TechnicalDataAvailability.UNCONFIRMED,
+        reason, "图库由报价核对配方", "DRAWING:307", now)))
+        .when(publicSources).previewDataSources(any(), eq(Set.of(type)));
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    assertThat(people.current(task).getFirst().modules()).contains("MANUFACTURING");
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).containsExactly("MANUFACTURING");
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    assertThat(people.current(task).getFirst().modules()).isEqualTo(original.modules());
+    var module = repository.findModules(product.getId()).stream()
+        .filter(row -> "MANUFACTURING".equals(row.getModuleType())).findFirst().orElseThrow();
+    assertThat(module.getRequiredFlag()).isZero();
+    assertThat(module.getAssigneeUserId()).isNull();
+    assertThat(module.getRequirementReasonCode()).isEqualTo(reason);
+    assertThat(module.getModuleStatus()).isEqualTo(saved ? "NOT_REQUIRED" : "PENDING");
+    verify(oa, never()).submit(any());
+  }
+
+  @Test void openDraftDropsOnlyTheSupersededSolderAndFreezesItsRemainingScope() {
+    var f = dispatched(1, false);
+    long task = f.taskIds().getFirst();
+    var original = people.current(task).getFirst();
+    save(task, DING, "2.50");
+    var product = repository.findProducts(task).getFirst();
+    long draft = product.getCurrentEditVersionId();
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=1,source_availability='MISSING',
+          requirement_reason_code='BARE_GALLERY_MATERIAL_MISSING',module_status='READY',current_version_id=?,
+          assignee_user_id=?,assignee_name=?,oa_edit_allowed=1
+        WHERE product_id=? AND module_type='SOLDER'
+        """, draft, DING.userId(), DING.name(), product.getId());
+    jdbc.update("UPDATE lp_quote_tech_data_version SET solder_items_json=JSON_OBJECT('entryMode','MANUAL','items',JSON_ARRAY()) WHERE id=?", draft);
+    people.extendOpenScope(task, DING.userId(), List.of("SOLDER"));
+    var type = TechnicalDataModuleType.SOLDER;
+    var now = java.time.LocalDateTime.now();
+    doReturn(List.of(new TechnicalDataSourceFact(type, TechnicalDataAvailability.MISSING,
+        "BARE_GALLERY_MATERIAL_MISSING", "没有焊料", "DRAWING:313", now)),
+        List.of(new TechnicalDataSourceFact(type, TechnicalDataAvailability.ERROR,
+        "SOLDER_SOURCE_ERROR", "用量未核实", "DRAWING:313", now)),
+        List.of(new TechnicalDataSourceFact(type, TechnicalDataAvailability.AVAILABLE,
+        "BOM_SOLDER_AVAILABLE", "已带出焊料", "DRAWING:313", now)))
+        .when(publicSources).previewDataSources(any(), eq(Set.of(type)));
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    assertThat(people.current(task).getFirst().modules()).contains("SOLDER");
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).containsExactly("SOLDER");
+    assertThat(materialGaps.reconcileOpenDraft(task, DING)).isEmpty();
+    var active = people.current(task).getFirst();
+    assertThat(active.id()).isEqualTo(original.id());
+    assertThat(active.modules()).isEqualTo(original.modules());
+    var module = repository.findModules(product.getId()).stream()
+        .filter(row -> "SOLDER".equals(row.getModuleType())).findFirst().orElseThrow();
+    assertThat(module.getRequiredFlag()).isZero();
+    assertThat(module.getCurrentVersionId()).isNull();
+    assertThat(module.getModuleStatus()).isEqualTo("NOT_REQUIRED");
+    assertThat(module.getAssigneeUserId()).isNull();
+    assertThat(module.getRequirementReasonCode()).isEqualTo("BOM_SOLDER_AVAILABLE");
+    assertThat(jdbc.queryForObject("SELECT solder_items_json FROM lp_quote_tech_data_version WHERE id=?", String.class, draft)).contains("MANUAL");
+    assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    var submitted = repository.findProducts(task).getFirst().getLatestSubmittedVersionId();
+    assertThat(jdbc.queryForObject("SELECT solder_items_json FROM lp_quote_tech_data_version WHERE id=?", String.class, submitted)).isNull();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"OPEN", "RETURN", "RECHECK", "ALREADY_RETURNED"})
   void existingLinkKeepsTheSameTechnicianAndAllowsPreviouslyHiddenModules(String route) {
     var fixture = dispatched(1, false);
@@ -1348,7 +1491,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThatThrownBy(()->access.requireCostPublication(f.formId())).hasMessageContaining("尚未全部成功提交");
     long item = repository.findProducts(task).getFirst().getOaFormItemId();
     assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().pendingModules()).containsExactly("PROFILE","NET_LOSS");
-    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     save(task,DING,"4.50");
     assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().pendingModules()).hasSize(2);
     assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
@@ -1990,7 +2133,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(jdbc.queryForObject(query, String.class, "FLOW-" + f.formId())).isEqualTo("TECHNICAL");
     assertThat(people.current(a)).isEqualTo(original);
     assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("OPEN");
-    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isFalse();
+    assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     save(task, DING, "5.50");
     assertThat(documents.submit(f.formId(), request(f.formId(), DING), DING).status()).isEqualTo("SUCCESS");
   }

@@ -336,7 +336,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
     return lines.stream().map(line -> {
       var evidence = contentCodec.packageEvidence(line);
       return new EffectiveTechnicalDataInput.MaterialLine("PACKAGE",
-          "PACKAGE:"+versionId+":"+(line.getId()==null?line.getLineNo():line.getId()),line.getComponentMaterialNo(),line.getComponentName(),
+          "PACKAGE:"+versionId+":"+(line.getId()==null?line.getLineNo():line.getId()),
+          TechnicalDataPackageRules.priceCode(line, evidence), line.getComponentName(),
           TechnicalDataPackageRules.perProduct(value,line),line.getOriginalUnit(),versionId,
           line.getComponentSpec(), evidence != null && "MANUAL".equals(evidence.kind()));
     }).toList();

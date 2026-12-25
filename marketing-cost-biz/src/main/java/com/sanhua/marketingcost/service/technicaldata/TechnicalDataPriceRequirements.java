@@ -221,7 +221,8 @@ public class TechnicalDataPriceRequirements {
     var session = sessions.open(new QuotationPriceSessions.Request(task.getOaNo(), task.getBusinessUnitType(), null,
         product.getAccountingMonth(), LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),
         scenario.supplierReviews(), scenario.monthlyPrices()));
-    var inputs = entered.stream().map(line -> new QuotationPriceSession.Input(line.getComponentMaterialNo(), org,
+    var inputs = entered.stream().map(line -> new QuotationPriceSession.Input(
+        TechnicalDataPackageRules.priceCode(line, content.packageEvidence(line)), org,
         line.getOriginalUnit(), line.getComponentSpec(), null, null, session.conditions(org),
         TechnicalDataPackageRules.perProduct(packaging, line), QuotationPriceSession.Purpose.PACKAGE)).toList();
     var read = session.read(inputs);
@@ -324,8 +325,11 @@ public class TechnicalDataPriceRequirements {
         case "PACKAGE" ->
             versions
                 .findPackageItems(versionId)
-                .stream().filter(row -> content.packageEvidence(row)==null || !"MANUAL".equals(content.packageEvidence(row).kind()))
-                .forEach(row -> add(demands, row.getComponentMaterialNo(), "PACKAGE"));
+                .forEach(row -> {
+                  var evidence = content.packageEvidence(row);
+                  if (evidence == null || !"MANUAL".equals(evidence.kind()))
+                    add(demands, TechnicalDataPackageRules.priceCode(row, evidence), "PACKAGE");
+                });
         default -> { }
       }
     }
@@ -352,15 +356,15 @@ public class TechnicalDataPriceRequirements {
       var automatic = new HashSet<String>();
       for (var line : versions.findPackageItems(version.getId())) {
         var evidence = content.packageEvidence(line);
+        String code = TechnicalDataPackageRules.priceCode(line, evidence);
         if (evidence != null && evidence.confirmedUnitPrice() != null) {
-          String code = line.getComponentMaterialNo();
           entered.add(code);
           if (revisionKeys.contains(priceKey(task, code, line.getOriginalUnit()))) replacedRevisions.add(code);
           continue;
         }
-        automatic.add(line.getComponentMaterialNo());
+        automatic.add(code);
         if (!TechnicalDataPackageRules.declaredCode(line, evidence)) continue;
-        declared.add(new TechnicalDataDrawingPriceInputs(line.getComponentMaterialNo(), line.getComponentName(),
+        declared.add(new TechnicalDataDrawingPriceInputs(code, line.getComponentName(),
             line.getComponentSpec(), line.getOriginalUnit(),
             com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession.Purpose.PACKAGE, "PACKAGE"));
       }

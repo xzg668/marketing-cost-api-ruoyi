@@ -202,13 +202,28 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
 
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"UPLOAD", "REFERENCE"})
+  void unchangedReturnedBomCanBeSubmittedDirectlyAndStillRequiresApproval(String mode) throws Exception {
+    submitInitialBom(mode);
+    var notice = JsonNodeFactory.instance.objectNode().put("requestId", "FLOW-" + form)
+        .put("eventType", "TECHNICAL").put("reason", "请核对原资料");
+    notices.receive(new OaPeer("HZ_KG_OA_TST", "TEST", Set.of("COMMERCIAL")), notice.toString());
+    var view = documents.workbench(form, TECH);
+    var request = new TechnicalDataDocumentSubmissionService.Request(UUID.randomUUID().toString(), view.fingerprint());
+    assertThat(documents.submit(form, request, TECH).status()).isEqualTo("SUCCESS");
+    assertThat(view.canSubmit()).isTrue();
+    assertThat(trees.getEffectiveBom(code, item).nodes()).isEmpty();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, task)).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"UPLOAD", "REFERENCE"})
   void returnedCompleteBomStillPricesUneditedInputsWhenOnlyAnAuxiliaryAmountChanges(String mode) throws Exception {
     submitInitialBom(mode);
     var notice = JsonNodeFactory.instance.objectNode().put("requestId", "FLOW-" + form)
         .put("eventType", "TECHNICAL").put("reason", "只需调整辅料金额");
     notices.receive(new OaPeer("HZ_KG_OA_TST", "TEST", Set.of("COMMERCIAL")), notice.toString());
     assertThat(documents.workbench(form, TECH).lastSubmission().status()).isEqualTo("RETURNED");
-    assertThat(documents.workbench(form, TECH).canSubmit()).isFalse();
+    assertThat(documents.workbench(form, TECH).canSubmit()).isTrue();
     var row = new TechnicalDataAuxiliaryItemRequest();
     row.setItemKey(TechnicalDataAuxiliaryContent.MANUAL_SOURCE);
     row.setAmount(new BigDecimal("0.18"));

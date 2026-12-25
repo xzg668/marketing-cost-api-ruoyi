@@ -68,7 +68,10 @@ public class TechnicalDataSharedModuleRepository {
   public List<Owner> packagePrices(String businessUnit, String organization, String month, List<String> codes) {
     if (codes.isEmpty()) return List.of();
     var params = new java.util.ArrayList<Object>(List.of("PACKAGE", businessUnit, organization, month));
-    params.addAll(codes);
+    // 历史占位料号也参与候选筛选，ApprovedPackagePrices 仍逐行核对真实图号、规格和单位。
+    var candidates = new java.util.ArrayList<>(codes);
+    candidates.add("/"); candidates.add("／");
+    params.addAll(candidates);
     return jdbc.query(OWNER_SELECT + """
         JOIN lp_quote_tech_data_version ev ON ev.id=p.effective_version_id AND ev.product_id=p.id
         LEFT JOIN lp_oa_technical_flow f ON f.id=t.oa_flow_id AND f.oa_form_id=t.oa_form_id
@@ -81,7 +84,7 @@ public class TechnicalDataSharedModuleRepository {
           WHERE pending.product_id=p.id AND pending.required_flag=1 AND pending.module_status NOT IN ('SUBMITTED','APPROVED'))
         AND EXISTS (SELECT 1 FROM lp_quote_tech_package_item pi WHERE pi.version_id=ev.id
           AND pi.source_snapshot_json LIKE '%"confirmedUnitPrice"%'
-          AND pi.component_material_no IN (""" + String.join(",", java.util.Collections.nCopies(codes.size(), "?")) + """
+          AND pi.component_material_no IN (""" + String.join(",", java.util.Collections.nCopies(candidates.size(), "?")) + """
         ))
         ORDER BY COALESCE(f.finance_confirmed_at,t.submitted_at,p.effective_at) DESC, m.id DESC
         """, this::owner, params.toArray());

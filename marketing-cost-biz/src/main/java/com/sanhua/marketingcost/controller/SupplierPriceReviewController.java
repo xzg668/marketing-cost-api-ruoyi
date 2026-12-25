@@ -29,8 +29,12 @@ public class SupplierPriceReviewController {
   @GetMapping("/export")
   @PreAuthorize("@ss.hasPermi('ingest:quote:list')")
   public void export(@PathVariable String oaNo, @PathVariable Long itemId,
-      @RequestParam String periodMonth, HttpServletResponse response) throws IOException {
-    byte[] workbook = exports.export(oaNo, itemId, periodMonth);
+      @RequestParam String periodMonth, @RequestParam(required = false) Long sourceVersionId,
+      @RequestParam(required = false) Integer taskVersion, HttpServletResponse response) throws IOException {
+    var drawing = sourceVersionId == null && taskVersion == null ? null
+        : new com.sanhua.marketingcost.service.technicaldata.QuoteDrawingMaterialCheck.Reference(sourceVersionId, taskVersion);
+    byte[] workbook = drawing == null ? exports.export(oaNo, itemId, periodMonth)
+        : exports.export(oaNo, itemId, periodMonth, drawing);
     String filename = URLEncoder.encode("供货比率补齐_" + oaNo + "_" + itemId + "_" + periodMonth + ".xlsx",
         StandardCharsets.UTF_8).replace("+", "%20");
     response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

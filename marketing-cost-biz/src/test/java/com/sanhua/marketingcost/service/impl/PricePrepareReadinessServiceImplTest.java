@@ -289,6 +289,23 @@ class PricePrepareReadinessServiceImplTest {
   }
 
   @Test
+  void aDrawingRefreshFailureDoesNotCountAsAMissingPrice() {
+    var workspace = new QuoteCostingWorkspace();
+    workspace.setWorkspaceStatus("WAIT_BOM");
+    workspace.setLastErrorStep("QUOTE_BOM");
+    workspace.setLastErrorCode("VALIDATION_FAILED");
+    workspace.setGapCount(1);
+    when(workspaceService.find(202L, "2026-08")).thenReturn(Optional.of(workspace));
+    when(gapMapper.selectList(any())).thenReturn(List.of());
+    var result = service.check("OA-001", 202L, "TOP-SAME", "2026-08");
+    assertThat(result.isBlocking()).isTrue();
+    assertThat(result.getGapCount()).isZero();
+    assertThat(result.getMessage()).contains("BOM").doesNotContain("1 项缺口");
+    when(gapMapper.selectList(any())).thenReturn(List.of(new PricePrepareGap()));
+    assertThat(service.check("OA-001", 202L, "TOP-SAME", "2026-08").getGapCount()).isOne();
+  }
+
+  @Test
   void aPendingBomIsNotAnUnpricedMaterial() {
     var workspace = new QuoteCostingWorkspace();
     workspace.setWorkspaceStatus("WAIT_TECH_DATA");

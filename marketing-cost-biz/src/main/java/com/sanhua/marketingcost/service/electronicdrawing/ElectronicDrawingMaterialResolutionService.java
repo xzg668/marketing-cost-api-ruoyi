@@ -14,6 +14,7 @@ import com.sanhua.marketingcost.dto.electronicdrawing.ElectronicDrawingMaterialS
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
+import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
@@ -131,7 +132,13 @@ public class ElectronicDrawingMaterialResolutionService {
     Target target = target(context, false);
     if (context.published() || !VERSION_DRAFT.equals(target.version().getVersionStatus())) return false;
     var replacements = matcher.changedAutomaticMatches(context.materialOrgCode(), target.nodes());
-    if (replacements.isEmpty()) return false;
+    if (replacements.isEmpty()) {
+      if (target.version().getCompositionFingerprint() == null
+          || !hybridBom.u9ReplacesDrawingChildren(context, target.nodes())) return false;
+      // 料号未变，仅下级来源变化。新树校验通过后再原子替换旧草稿。
+      hybridBom.compose(context.workflowId(), context.businessUnitType(), context.applicableOrgCode(), context.accountingMonth());
+      return true;
+    }
     LocalDateTime now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     for (var node : target.nodes()) {
       var match = replacements.get(node.getId());
@@ -222,6 +229,8 @@ public class ElectronicDrawingMaterialResolutionService {
       if (node == null) {
         throw error(SOURCE_NODE_INVALID, "待确认物料已变化，请刷新页面后重新选择");
       }
+      if (ElectronicDrawingRecipe.protectedRow(node, target.nodes()))
+        throw error(COMMAND_INVALID, "请在配方用量中分别确认两种材料");
       requestedCodes.add(selection.normalizedMaterialCode());
     }
 
@@ -346,8 +355,8 @@ public class ElectronicDrawingMaterialResolutionService {
       ElectronicDrawingWorkContext context,
       QuoteBomSupplementVersion version,
       List<ElectronicDrawingSourceNode> nodes) {
-    var plan =
-        scope.inspect(
+    var adopted = ElectronicDrawingAdoptedBom.read(details, context, version);
+    var plan = adopted != null ? adopted.displayPlan(context, nodes) : scope.inspect(
             context,
             nodes,
             version.getEffectiveFrom() == null
@@ -376,8 +385,10 @@ public class ElectronicDrawingMaterialResolutionService {
         ? supplyAcceptance.status(context.oaFormItemId(), context.accountingMonth(), version.getId()) : null;
     boolean showTechnical = "ACCEPTED".equals(supplyStatus)
         || supplyStatus == null && context.published() && "APPROVED".equals(version.getVersionStatus());
-    var technical = showTechnical ? publishedChildren(version) : Map.<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>>of();
+    var technical = showTechnical ? publishedChildren(version, adopted) : Map.<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>>of();
     Map<Long, PricingUsage> usageByNode = new LinkedHashMap<>();
+    if (adopted != null) adopted.anchors().forEach((id, row) ->
+        usageByNode.put(id, new PricingUsage(row.getQtyPerParent(), row.getUnit(), null)));
     for (var node : plan.nodes()) {
       var direct = plan.purchaseUsage().get(node.sourceNodeId());
       if (direct != null) {
@@ -392,6 +403,12 @@ public class ElectronicDrawingMaterialResolutionService {
         usageByNode.put(node.sourceNodeId(), new PricingUsage(null, unit, missing.getMessage()));
       }
     }
+    boolean editable = VERSION_DRAFT.equals(version.getVersionStatus()) && !context.published();
+    var recipeIds = plan.branches().values().stream()
+        .filter(branch -> branch.state() == ElectronicDrawingBomScope.State.RECIPE_NEEDED)
+        .map(branch -> branch.source().getId()).collect(Collectors.toSet());
+    var recipes = ElectronicDrawingRecipe.groups(nodes, recipeIds,
+        models -> editable ? materialMapper.selectDrawingRecipeCandidates(models, context.materialOrgCode()) : List.of());
     int auto = 0;
     int manual = 0;
     int unmatched = 0;
@@ -417,7 +434,10 @@ public class ElectronicDrawingMaterialResolutionService {
               plan.branches().get(node.getId()),
               plan.pendingIds().contains(node.getId()), technical.getOrDefault(node.getId(), List.of()),
               usageByNode.get(node.getId()),
-              VERSION_DRAFT.equals(version.getVersionStatus()) && !context.published()));
+              editable && !ElectronicDrawingRecipe.componentRow(node)
+                  && (!recipes.containsKey(node.getId()) || plan.branches().get(node.getId()) != null
+                      && plan.branches().get(node.getId()).state() != ElectronicDrawingBomScope.State.EXCLUDED),
+              recipes.getOrDefault(node.getId(), List.of())));
     }
     return new ElectronicDrawingMaterialResolutionResponse(
         context.workflowId(),
@@ -440,12 +460,19 @@ public class ElectronicDrawingMaterialResolutionService {
         context.published(), supplyStatus);
   }
 
+  public static ElectronicDrawingMaterialResolutionResponse.Item editableRecipe(
+      ElectronicDrawingMaterialResolutionResponse state, Long sourceNodeId) {
+    return state.items().stream()
+        .filter(row -> row.sourceNodeId().equals(sourceNodeId) && row.canModify() && row.recipeComponents().size() == 2)
+        .findFirst().orElseThrow(() -> error(SOURCE_NODE_INVALID, "请选择本次报价中可填写的配方，来源有变化请刷新"));
+  }
+
   private static ElectronicDrawingMaterialResolutionResponse.Item item(
       ElectronicDrawingSourceNode node,
       MaterialMasterRaw material,
       ElectronicDrawingBomScope.Branch branch,
       boolean requiresAction, List<ElectronicDrawingMaterialResolutionResponse.U9Child> technical,
-      PricingUsage pricingUsage, boolean canModify) {
+      PricingUsage pricingUsage, boolean canModify, List<ElectronicDrawingRecipe.Component> recipeComponents) {
     return new ElectronicDrawingMaterialResolutionResponse.Item(
         node.getId(),
         node.getSourceRowNo(),
@@ -471,18 +498,20 @@ public class ElectronicDrawingMaterialResolutionService {
         canModify,
         node.getQuantityUnit(),
         node.getCorrectedFromSourceNodeId(),
-        u9Children(branch), technical, node.supplyMode() == null ? null : node.getTechnicalItemNo(), pricingUsage);
+        u9Children(branch), technical, node.supplyMode() == null ? null : node.getTechnicalItemNo(), pricingUsage,
+        recipeComponents);
   }
 
   private Map<Long,List<ElectronicDrawingMaterialResolutionResponse.U9Child>> publishedChildren(
-      QuoteBomSupplementVersion version) {
-    if (version.getCompositionFingerprint() == null)
-      return Map.of();
-    return details.selectList(com.baomidou.mybatisplus.core.toolkit.Wrappers.<com.sanhua.marketingcost.entity.QuoteBomSupplementDetail>lambdaQuery()
-        .eq(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getSupplementVersionId, version.getId())
-        .eq(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getNodeSourceType, "TECH_RAW")
-        .orderByAsc(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getLineNo)).stream()
-        .collect(Collectors.groupingBy(com.sanhua.marketingcost.entity.QuoteBomSupplementDetail::getSourceElectronicNodeId,
+      QuoteBomSupplementVersion version, ElectronicDrawingAdoptedBom adopted) {
+    if (version.getCompositionFingerprint() == null) return Map.of();
+    var rows = adopted != null ? adopted.rows() : details.selectList(
+        com.baomidou.mybatisplus.core.toolkit.Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
+            .eq(QuoteBomSupplementDetail::getSupplementVersionId, version.getId())
+            .eq(QuoteBomSupplementDetail::getNodeSourceType, "TECH_RAW")
+            .orderByAsc(QuoteBomSupplementDetail::getLineNo));
+    return rows.stream().filter(row -> "TECH_RAW".equals(row.getNodeSourceType()))
+        .collect(Collectors.groupingBy(QuoteBomSupplementDetail::getSourceElectronicNodeId,
             Collectors.mapping(row -> new ElectronicDrawingMaterialResolutionResponse.U9Child(
                 row.getPath(), null, null, null, row.getMaterialCode(), row.getMaterialName(), row.getMaterialSpec(), row.getDrawingNo(),
                 row.getShapeAttr(), row.getQtyPerParent(), row.getParentBaseQty(), row.getUnit(), row.getBomPurpose(), row.getBomVersion(),

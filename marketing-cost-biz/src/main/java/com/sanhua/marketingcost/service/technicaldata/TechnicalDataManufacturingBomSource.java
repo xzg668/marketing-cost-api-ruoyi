@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 /** 将本产品已存原材料行交给既有组树器；组树器仍先查 U9，只有明确无下级才采用。 */
 @Service
 public class TechnicalDataManufacturingBomSource {
+  private final TechnicalDataManufacturingSourceQuery sourceQuery;
   private final QuoteTechnicalDataRepository repository;
   private final TechnicalDataTaskRepository tasks;
   private final TechnicalDataVersionContentCodec codec;
@@ -23,7 +24,9 @@ public class TechnicalDataManufacturingBomSource {
 
   public TechnicalDataManufacturingBomSource(QuoteTechnicalDataRepository repository,
       TechnicalDataTaskRepository tasks, TechnicalDataVersionContentCodec codec, MaterialMasterRawMapper materials,
-      com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing drawingReuse) {
+      com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing drawingReuse,
+      TechnicalDataManufacturingSourceQuery sourceQuery) {
+    this.sourceQuery = sourceQuery;
     this.drawingReuse = drawingReuse;
     this.repository = repository; this.tasks = tasks; this.codec = codec; this.materials = materials;
   }
@@ -45,6 +48,8 @@ public class TechnicalDataManufacturingBomSource {
     if (!TechnicalDataManufacturingRules.validate(content, product).isEmpty()) throw invalid("制造件补录输入或单位不完整");
     if (!Objects.equals(content.evidence().drawingSourceVersionId(), context.sourceVersionId())) {
       if (drawingReuse.verifiedRevision(context)) return reused;
+      if (TechnicalDataSubmissionState.submitted(module.getModuleStatus())
+          && sourceQuery.sameAutomaticRelations(context, content)) return reused;
       throw invalid("图库版本已变化，请核实原材料关系，不能跨来源节点套用");
     }
     var result = new ArrayList<>(preview(context,content,selected));

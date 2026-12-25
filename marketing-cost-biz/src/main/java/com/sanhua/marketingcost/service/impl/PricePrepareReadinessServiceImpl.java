@@ -316,7 +316,11 @@ public class PricePrepareReadinessServiceImpl implements PricePrepareReadinessSe
     return ready;
   }
 
-  private static String technicalWaitMessage(QuoteCostingWorkspace workspace) {
+  private String technicalWaitMessage(QuoteCostingWorkspace workspace) {
+    if ("WAIT_BOM".equals(workspace.getWorkspaceStatus()) && "QUOTE_BOM".equals(workspace.getLastErrorStep())
+        && trimToNull(workspace.getCurrentPrepareNo()) == null) {
+      return "请先完成 BOM 核实，再生成最终价格";
+    }
     if (!"WAIT_TECH_DATA".equals(workspace.getWorkspaceStatus()) || workspace.getTechnicalCheckJson() == null)
       return null;
     try {

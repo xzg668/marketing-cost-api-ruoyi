@@ -97,6 +97,13 @@ public class ElectronicDrawingBomScope {
 
   public Plan inspect(ElectronicDrawingWorkContext context, List<ElectronicDrawingSourceNode> rows,
       LocalDate date) {
+    return inspect(context, rows, date, Source.GALLERY);
+  }
+
+  public enum Source { GALLERY, TECHNICAL_UPLOAD }
+
+  public Plan inspect(ElectronicDrawingWorkContext context, List<ElectronicDrawingSourceNode> rows,
+      LocalDate date, Source source) {
     var bySequence = new LinkedHashMap<String, ElectronicDrawingSourceNode>();
     var ids = new HashSet<Long>();
     var valveAssemblySequences = new HashSet<String>();
@@ -180,6 +187,13 @@ public class ElectronicDrawingBomScope {
               raw.getMaterialModel(), row.getDrawingCode(), raw.getShapeAttr(), raw.getMainCategoryCode(),
               raw.getProductionCategory(), raw.getCostElement(), raw.getUnit());
         }
+        if (code == null && ElectronicDrawingRecipe.componentRow(row)
+            && ElectronicDrawingSourceNode.MATCH_MANUAL.equals(row.getMatchStatus())) {
+          String model = row.getDrawingCode();
+          return new MaterialSnapshot(ElectronicDrawingSupplyMode.costingCode("PURCHASE", model),
+              row.getSourceName(), ElectronicDrawingSupplyMode.priceSpecification("PURCHASE", model),
+              null, model, "采购件", null, DRAWING_NODE, null, row.getQuantityUnit());
+        }
         if (row.supplyMode() != null && text(row.getTechnicalItemNo()) != null) {
           String id = row.getTechnicalItemNo();
           String shape = switch (row.supplyMode()) {
@@ -242,7 +256,10 @@ public class ElectronicDrawingBomScope {
             : DrawingPurchaseUsage.match(row, row.getResolvedMaterialCode(), issues.get(parentCode));
         if (material == null) {
           if (lower.isEmpty() && !ElectronicDrawingRecipe.models(row).isEmpty()) {
-            branches.put(row.getId(), new Branch(row, null, State.RECIPE_NEEDED, "请按配方各组分确认采购料号和实际用量", null));
+            if (source == Source.GALLERY) pending.add(row.getId());
+            branches.put(row.getId(), new Branch(row, null, State.RECIPE_NEEDED, source == Source.GALLERY
+                ? "请报价员选择参考成品带入用量，或直接填写两种材料的用量"
+                : "请按配方各组分确认采购料号和实际用量", null));
             return;
           }
           pending.add(row.getId());
@@ -261,11 +278,30 @@ public class ElectronicDrawingBomScope {
         }
         if (match != null && decision.effectiveShape() == QuoteMaterialShape.PURCHASE)
           purchaseUsage.put(row.getId(), match.basis());
-        SubBomResult selectedU9 = null;
-        if (decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE
+        boolean matchedMake = decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE
             && !DRAWING_NODE.equals(material.sourceCategory())
-            && Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL).contains(row.getMatchStatus())) {
-          selectedU9 = singlePartBesidePackaging(context, material.materialCode(), readU9(material.materialCode()));
+            && Set.of(ElectronicDrawingSourceNode.MATCH_AUTO, ElectronicDrawingSourceNode.MATCH_MANUAL)
+                .contains(row.getMatchStatus());
+        boolean needsU9 = matchedMake && source == Source.GALLERY
+            || lower.isEmpty() && decision.effectiveShape() != QuoteMaterialShape.PURCHASE
+                && !DRAWING_NODE.equals(material.sourceCategory());
+        // 技术上传保留明确填写的层级，仍按原规则识别「一个普通件 + 一个包装件」。
+        var bom = matchedMake || needsU9 ? readU9(material.materialCode()) : null;
+        SubBomResult selectedU9 = matchedMake ? singlePartBesidePackaging(context, material.materialCode(), bom) : null;
+        if (needsU9 && selectedU9 == null) {
+          if (bom == null || bom.status() == null) throw new IllegalStateException("U9 下级查询返回空结果");
+          if (bom.status() == ElectronicDrawingU9SubBomPort.Status.AVAILABLE) {
+            if (bom.nodes().isEmpty() || !Objects.equals(material.materialCode(), bom.parentMaterialCode())
+                || !Objects.equals(context.priceOrgCode(), bom.priceOrgCode())
+                || !Objects.equals(context.materialOrgCode(), bom.materialOrganizationCode()))
+              throw new IllegalStateException("U9 下级返回的产品、组织或明细无效");
+            selectedU9 = bom;
+          } else if (bom.status() != ElectronicDrawingU9SubBomPort.Status.NOT_FOUND) {
+            branches.put(row.getId(), new Branch(row, material, State.ERROR,
+                bom.message() == null ? "U9 下级查询未取得明确结论" : bom.message(), bom));
+            for (var child : lower) exclude(child, "母件的 U9 下级查询尚未确定");
+            return;
+          }
         }
         var amount = decision.effectiveShape() == QuoteMaterialShape.PURCHASE ? amounts.get(row.getId()) : null;
         if (purchaseUsage.containsKey(row.getId()) && row.getResolvedMaterialCode() != null) {
@@ -283,7 +319,8 @@ public class ElectronicDrawingBomScope {
             ElectronicDrawingHybridBomAssembler.Nature.valueOf(decision.effectiveShape().name()),
             amount == null ? row.getQuantityUnit() : amount.unit(), selectedU9));
         if (selectedU9 != null) {
-          branches.put(row.getId(), new Branch(row, material, State.U9_READY, "按 U9 主制造 BOM 采用普通子件", selectedU9));
+          branches.put(row.getId(), new Branch(row, material, State.U9_READY,
+              selectedU9 == bom ? "沿用 U9 下级，无需补录" : "按 U9 主制造 BOM 采用普通子件", selectedU9));
           for (var child : lower) exclude(child, "本分支已采用母件的 U9 下级");
           return;
         }
@@ -293,7 +330,7 @@ public class ElectronicDrawingBomScope {
         }
         var action = decision.effectiveShape() == QuoteMaterialShape.OUTSOURCE
             ? actions.resolve(decision).excludedDirectChildMaterialCodes() : Set.<String>of();
-        // 图纸已经列出的层级和用量是本次报价依据；只在图纸到此结束时接 U9 下级。
+        // 已匹配的图库制造件只有在 U9 明确无下级时才沿用图纸。
         if (!lower.isEmpty()) {
           branches.put(row.getId(), new Branch(row, material, State.DRAWING_READY,
               DRAWING_NODE.equals(material.sourceCategory()) ? "无 U9 料号，保留图号并沿图库下级处理" : "按图纸下级及数量继续处理", null));
@@ -304,23 +341,6 @@ public class ElectronicDrawingBomScope {
                 "图纸下级均被现有核算规则排除，请核实图纸及物料属性", null));
           }
           return;
-        }
-        SubBomResult bom = null;
-        if (!DRAWING_NODE.equals(material.sourceCategory())) {
-          bom = readU9(material.materialCode());
-          if (bom == null || bom.status() == null) throw new IllegalStateException("U9 下级查询返回空结果");
-          if (bom.status() == ElectronicDrawingU9SubBomPort.Status.AVAILABLE) {
-            if (bom.nodes().isEmpty() || !Objects.equals(material.materialCode(), bom.parentMaterialCode())
-                || !Objects.equals(context.priceOrgCode(), bom.priceOrgCode())
-                || !Objects.equals(context.materialOrgCode(), bom.materialOrganizationCode()))
-              throw new IllegalStateException("U9 下级返回的产品、组织或明细无效");
-            branches.put(row.getId(), new Branch(row, material, State.U9_READY, "沿用 U9 下级，无需补录", bom));
-            return;
-          }
-          if (bom.status() != ElectronicDrawingU9SubBomPort.Status.NOT_FOUND) {
-            branches.put(row.getId(), new Branch(row, material, State.ERROR,
-                bom.message() == null ? "U9 下级查询未取得明确结论" : bom.message(), bom)); return;
-          }
         }
         var state = (decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE
             || decision.effectiveShape() == QuoteMaterialShape.OUTSOURCE) ? State.MISSING_RAW : State.ERROR;

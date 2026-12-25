@@ -120,7 +120,7 @@ class OaSubmissionReturnBrowserSession extends TechnicalDataNativeChainIntegrati
         assertThat(documents.workbench(fixture.formId(), DING).lastSubmission().status()).isEqualTo("RETURNED");
         var viewer = new TechnicalDataActor(1L, "OA查看人", DING.authorities(), fixture.formId());
         assertThat(views.detail(task, viewer).taskStatus()).isEqualTo("PARTIALLY_RETURNED");
-        assertThat(documents.workbench(fixture.formId(), DING).canSubmit()).isFalse();
+        assertThat(documents.workbench(fixture.formId(), DING).canSubmit()).isTrue();
         Files.writeString(Path.of(state + ".return-ready"), "ready");
         returned = true;
       }

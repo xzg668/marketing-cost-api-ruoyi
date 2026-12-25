@@ -144,6 +144,25 @@ class ElectronicDrawingWorkflowOrchestratorTest {
   }
 
   @Test
+  void quoteOwnerSeesRecipeQuantitiesInsteadOfAnUnrelatedMaterialPrompt() {
+    var recipe = new ElectronicDrawingMaterialResolutionResponse.Item(
+        8761L, 29, "29", null, "/", "聚氨酯", java.math.BigDecimal.ONE, "UF-110-1AC:UF-110BC=50%",
+        "UNMATCHED", true, null, null, null, null, null, null, null, null, null,
+        "RECIPE_NEEDED", null, true, null, null, List.of(), List.of(), null, null, List.of());
+    var resolution = new ElectronicDrawingMaterialResolutionResponse(
+        101L, current.get().revision(), 307L, 1, "DRAFT", "YCQC05L703", "320", 1, 0, 0, 1, 0, false,
+        List.of(recipe), "2026-08", current.get().workflowStage(), false, false);
+    when(resolutionService.autoMatch(101L, "COMMERCIAL", "210", "2026-08")).thenReturn(resolution);
+
+    var result = orchestrator.process(command());
+
+    assertThat(result.stage()).isEqualTo(ElectronicDrawingWorkflowStage.MAPPING_PENDING);
+    assertThat(result.message()).contains("报价员", "配方用量", "参考成品").doesNotContain("技术", "U9");
+    assertThat(current.get().assigneeName()).isEqualTo("报价员");
+    verify(hybridBomService, never()).compose(anyLong(), anyString(), anyString(), anyString());
+  }
+
+  @Test
   void unresolvedMaterialsWaitForFinanceSelection() {
     when(resolutionService.autoMatch(101L, "COMMERCIAL", "210", "2026-08"))
         .thenReturn(resolution(false, 1, 2));

@@ -44,8 +44,10 @@ class TechnicalDataSourceCheckServiceTest {
   private final MonthlyBomSnapshotDetailService monthly = mock(MonthlyBomSnapshotDetailService.class);
   private final TechnicalBomAbsenceQuery absence = mock(TechnicalBomAbsenceQuery.class);
   private final com.sanhua.marketingcost.service.QuoteProductTypeResolveService productTypes = mock(com.sanhua.marketingcost.service.QuoteProductTypeResolveService.class);
+  private final com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomService hybrid =
+      mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomService.class);
   private final TechnicalDataProductMaterialCheck productMaterials = new TechnicalDataProductMaterialCheck(
-      propertyTable, masters, auxiliary, monthly, savedDetails);
+      propertyTable, masters, auxiliary, monthly, hybrid);
   private final TechnicalDataPublicSourceCheck publicSources = new TechnicalDataPublicSourceCheck(u9, salary, codec,
       drawings, manufacturing, packaging, netLoss, shared, drawingSources, scope, mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class), mock(TechnicalBomSavedSourceQuery.class), absence, productTypes, productMaterials);
   private final TechnicalDataSourceCheckService service = new TechnicalDataSourceCheckService(publicSources, prices,
@@ -196,9 +198,7 @@ class TechnicalDataSourceCheckServiceTest {
     raw.setMaterialCategory1("181811432"); raw.setFrozenPricingUnit("g");
     if (bare) when(monthly.readU9(context,"BOM-1",null)).thenReturn(List.of(raw));
     else {
-      com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(
-          new com.baomidou.mybatisplus.core.MybatisConfiguration(), "drawing-material-lookup"), QuoteBomSupplementDetail.class);
-      when(savedDetails.selectList(any())).thenReturn(List.of(weld));
+      when(hybrid.materialDetails(any())).thenReturn(List.of(weld));
     }
     for (String attr : java.util.Arrays.asList(null, "", "OEM", "定制品", "标准品", "非标品")) {
       property.setProductAttr(attr);

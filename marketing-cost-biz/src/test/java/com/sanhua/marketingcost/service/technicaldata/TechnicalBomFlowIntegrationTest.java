@@ -171,6 +171,12 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(options.recipeComponents()).extracting(ElectronicDrawingRecipe.Component::materialNo).containsExactly(raw,null);
     assertThat(options.recipeComponents()).allMatch(c -> c.quantityPerParent() == null);
     assertThat(options.priceRequirements()).extracting(TechnicalDataMaterialPriceQuery.PriceRequirement::materialNo).containsExactly(raw);
+    var target = nodeOptions.recipeTarget(productId, "2.8", first.rowVersion(), ADMIN);
+    assertThat(target.components()).isEqualTo(options.recipeComponents());
+    assertThat(target.priceOrg()).isEqualTo("210");
+    assertThat(target.materialOrg()).isEqualTo("COMMERCIAL");
+    assertThatThrownBy(() -> nodeOptions.recipeTarget(productId, "9", first.rowVersion(), ADMIN))
+        .hasMessageContaining("配方");
     assertThatThrownBy(() -> nodeOptions.recipe(productId,"9",first.rowVersion(),ADMIN)).hasMessageContaining("配方");
     var known = new Entry(a,raw,new BigDecimal("0.0025"),"支");
     var manual = new Entry(b,null,new BigDecimal("0.00000001"),"千克");
@@ -178,6 +184,8 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     request.setSelections(Map.of("2.8",recipe(manual,known)));
     var second = service.save(productId,request,ADMIN);
     assertThatThrownBy(() -> nodeOptions.recipe(productId,"2.8",first.rowVersion(),ADMIN)).hasMessageContaining("刷新");
+    assertThatThrownBy(() -> nodeOptions.recipeTarget(productId, "2.8", first.rowVersion(), ADMIN))
+        .hasMessageContaining("刷新");
     var saved = nodeOptions.recipe(productId,"2.8",second.rowVersion(),ADMIN).recipeComponents();
     assertThat(saved).extracting(ElectronicDrawingRecipe.Component::unit).containsExactly("千克","千克");
     assertThat(saved.get(1).quantityPerParent()).isEqualByComparingTo("0.00000001");
@@ -487,6 +495,53 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(last.bom().ready()).isTrue();
     assertThat(last.bom().nodes().getFirst().quantityPerTop()).isEqualByComparingTo("0.001");
     assertThat(last.bom().nodes().getLast().resolvedMaterialCode()).startsWith("DRAW-P:");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void uploadedBomKeepsItsSubmittedBranchAfterSourceRowsAreReimported(boolean hierarchy) throws Exception {
+    jdbc.update("""
+        INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,
+          parent_material_no,child_material_no,child_material_name,bom_purpose,bom_version,bom_status,
+          child_type,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,shape_attr,issue_unit,stock_unit)
+        VALUES(?,'U9_API',NOW(),'210',?,?,?,'主制造','F004','已核准','STANDARD',10,0.01435170,1,
+          '2026-01-01','9999-12-31','采购件','kg','kg')
+        """, key, make, raw, raw);
+    if (hierarchy) {
+      for (int level : List.of(0, 1)) {
+        String code = level == 0 ? make : raw;
+        String shape = level == 0 ? "制造件" : "采购件";
+        var quantity = level == 0 ? BigDecimal.ONE : new BigDecimal("0.01435170");
+        jdbc.update("""
+            INSERT INTO lp_bom_raw_hierarchy(price_org_code,top_product_code,parent_code,material_code,
+              level,path,sort_seq,qty_per_parent,qty_per_top,material_name,shape_attr,source_category,
+              bom_purpose,bom_version,bom_status,is_leaf,effective_from,effective_to,source_type,
+              source_import_batch_id,build_batch_id,built_at,business_unit_type,source_line_key,child_type)
+            VALUES('210',?,?,?,?,?,10,?,?,?,?,?,'主制造','F004','已核准',?,'2026-01-01',
+              '9999-12-31','U9',?,?,NOW(),'COMMERCIAL',?,'STANDARD')
+            """, make, make, code, level, "/" + make + "/" + (level == 0 ? "" : raw + "/"),
+            quantity, quantity, code, shape, shape, level, key, key, UUID.randomUUID().toString());
+      }
+    }
+    var file = drawing(List.of(List.of("1", make, "阀体", "2", "黄铜", "", "", "100", "")));
+    var preview = service.preview(productId, "退回明细.xlsx", file, ADMIN);
+    var saved = service.save(productId, upload(preview.upload().sha256(), 0), ADMIN);
+    assertThat(saved.bom().nodes()).hasSize(2);
+    var relation = saved.bom().nodes().getLast().reference();
+    assertThat(relation.sourcePath()).startsWith(hierarchy ? "RAW:" : "U9SRC:");
+    var product = repository.findProduct(productId).orElseThrow();
+    var version = repository.findVersion(saved.versionId()).orElseThrow();
+    assertThat(service.validateCurrent(product, version)).isEmpty();
+
+    String table = hierarchy ? "lp_bom_raw_hierarchy" : "lp_bom_u9_source";
+    long row = hierarchy ? relation.hierarchyId() : relation.u9RowId();
+    assertThat(jdbc.update("UPDATE " + table + " SET id = id + 5000000 WHERE id = ?", row)).isOne();
+    assertThat(service.validateCurrent(product, version)).isEmpty();
+    assertThat(repository.findVersion(saved.versionId()).orElseThrow().getTechnicalBomJson())
+        .isEqualTo(version.getTechnicalBomJson());
+
+    assertThat(jdbc.update("UPDATE " + table + " SET qty_per_parent = 0.01758755 WHERE id = ?", row + 5000000)).isOne();
+    assertThat(service.validateCurrent(product, version)).isNotEmpty();
   }
 
   @Test void missingManufacturingMaterialIsDraftableAndBlocksSubmission() throws Exception {

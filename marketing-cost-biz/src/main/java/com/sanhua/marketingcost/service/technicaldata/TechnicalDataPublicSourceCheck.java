@@ -242,8 +242,7 @@ public class TechnicalDataPublicSourceCheck {
       }
       if ((availability == TechnicalDataAvailability.AVAILABLE || bare || gallery || complete != null) && type == TechnicalDataModuleType.SOLDER
           && availability != TechnicalDataAvailability.ERROR && completeError == null) {
-        Long drawingVersion = drawing != null && drawing.compositionFingerprint() != null ? drawing.sourceVersionId() : null;
-        facts.add(productMaterials.solder(context, result, complete, drawingVersion, savedDrawingRows));
+        facts.add(productMaterials.solder(context, result, complete, drawing, savedDrawingRows));
         continue;
       }
       if (entry != null && entry.allowsEntry()
@@ -392,9 +391,6 @@ public class TechnicalDataPublicSourceCheck {
                   drawing.sourceVersionId(),
                   "fingerprint",
                   result.fingerprint()));
-      if (result.nodes().stream().anyMatch(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.RECIPE_NEEDED))
-        return fact(context, TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.MISSING,
-            "DRAWING_RECIPE_NEEDED", "请确认配方各组分的采购料号和实际用量", reference);
       if (result.nodes().stream().anyMatch(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED))
         return fact(context, TechnicalDataModuleType.MANUFACTURING, TechnicalDataAvailability.MISSING,
             "DRAWING_SUPPLY_NEEDED", "请确认末级图号的供货方式", reference);
@@ -417,7 +413,7 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.MANUFACTURING,
             TechnicalDataAvailability.UNCONFIRMED,
             waitingForFinanceOnly ? MANUFACTURING_WAIT_FINANCE : "MANUFACTURING_WAIT_SOURCE",
-            waitingForFinanceOnly ? "仍有图库节点待财务确认 U9 料号，暂不判定为缺原材料"
+            waitingForFinanceOnly ? "请报价员在核算页确认图库料号或配方用量，技术员无需补录这些节点"
                 : "仍有料号待财务确认或下级查询未成功，暂不判定为缺原材料",
             reference);
       }

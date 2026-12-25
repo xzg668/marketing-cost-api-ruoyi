@@ -140,15 +140,17 @@ public class ElectronicDrawingWorkflowOrchestrator {
                 ElectronicDrawingWorkflowStage.MAPPING_PENDING,
                 valid.financeUserId(),
                 valid.financeUserName());
-        record(context, "E_DRAWING_MAPPING_PENDING", "已接收图纸明细，待报价员确认未唯一匹配的 U9 料号");
-        return result(
-            context,
-            ElectronicDrawingWorkflowStage.MAPPING_PENDING,
-            "图纸明细已接收，仍有 "
-                + (resolution.unmatchedCount() + resolution.ambiguousCount())
-                + " 个物料需要选择 U9 料号",
-            false,
-            0);
+        int pending = resolution.unmatchedCount() + resolution.ambiguousCount();
+        long recipes = resolution.items().stream()
+            .filter(item -> ElectronicDrawingBomScope.State.RECIPE_NEEDED.name().equals(item.processingState()))
+            .count();
+        String message = recipes == 0
+            ? "图纸明细已接收，仍有 " + pending + " 个物料需要选择 U9 料号"
+            : "请报价员在图库 BOM 填写 " + recipes + " 组配方用量，可选择参考成品带入后修改"
+                + (pending > recipes ? "，另有 " + (pending - recipes) + " 个物料需要选择 U9 料号" : "");
+        record(context, "E_DRAWING_MAPPING_PENDING",
+            recipes == 0 ? "已接收图纸明细，待报价员确认未唯一匹配的 U9 料号" : message);
+        return result(context, ElectronicDrawingWorkflowStage.MAPPING_PENDING, message, false, 0);
       }
       return compose(context);
     } catch (ElectronicDrawingWorkflowRetryException exception) {

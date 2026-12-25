@@ -98,6 +98,10 @@ public class TechnicalDataBomPriceCheck {
       return transaction.execute(status -> {
         var scope = scope(productId, actor);
         var current = repository.lockModules(productId);
+        if (!scope.financialAdjustment() && "PUBLISHED".equals(scope.task().getExternalTaskStatus())
+            && !materialGaps.retireReplacedInputs(scope.task(), current, actor).isEmpty()) {
+          current = repository.lockModules(productId);
+        }
         String waiting = TechnicalBomPriceReadiness.waiting(current);
         // 图库允许逐件保存。没有已分派的价格需求时，先等制造件补齐，避免把暂缺的分支写成价格查询失败。
         boolean partialDrawing = waiting == null && !TechnicalBomPriceReadiness.active(current)

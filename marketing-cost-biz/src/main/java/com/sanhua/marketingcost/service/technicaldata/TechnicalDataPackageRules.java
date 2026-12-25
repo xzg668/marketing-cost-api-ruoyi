@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Packaging;
 import com.sanhua.marketingcost.entity.QuoteTechPackageItem;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PackageItemEvidence;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -20,13 +21,28 @@ public final class TechnicalDataPackageRules {
   static final String UPLOAD_PREVIEW = "UPLOAD_PREVIEW";
   static final String UPLOAD_FIXED = "UPLOAD_FIXED";
 
+  // 旧表可能把独立斜杠原样保存。提交指纹仍读原文，仅在本次识别包装件时按图号取价。
+  public static String priceCode(QuoteTechPackageItem item, PackageItemEvidence evidence) {
+    return evidence != null && UPLOAD_CODE.equals(evidence.kind())
+        ? uploadCode(item.getComponentMaterialNo(), evidence.model()) : item.getComponentMaterialNo();
+  }
+
+  static String uploadCode(String code, String model) {
+    if (hasCode(code)) return code.trim();
+    return hasCode(model) ? model.trim() : null;
+  }
+
+  private static boolean hasCode(String code) {
+    return code != null && !code.isBlank() && !"/".equals(code.trim()) && !"／".equals(code.trim());
+  }
+
   static BigDecimal uploadedUnitPrice(QuoteTechPackageItem row) {
     return UPLOAD_PREVIEW.equals(row.getPriceBasisType()) ? row.getReferenceUnitPrice() : null;
   }
 
   /** 包装表自身已提供取价编号和单位，无需用料品档案补全。 */
   public static boolean declaredCode(QuoteTechPackageItem item,
-      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PackageItemEvidence evidence) {
+      PackageItemEvidence evidence) {
     return evidence != null && (UPLOAD_CODE.equals(evidence.kind())
         || MODEL_CODE.equals(evidence.kind()) && Objects.equals(item.getComponentMaterialNo(), evidence.model()));
   }

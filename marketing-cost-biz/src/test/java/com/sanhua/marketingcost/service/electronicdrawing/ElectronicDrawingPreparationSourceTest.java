@@ -32,6 +32,7 @@ class ElectronicDrawingPreparationSourceTest {
   final QuoteBomPreparationRecordMapper preparations = mock(QuoteBomPreparationRecordMapper.class);
   final DrawingVerificationService verifications = mock(DrawingVerificationService.class);
   final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
+  final ElectronicDrawingHybridBomService hybrid = mock(ElectronicDrawingHybridBomService.class);
   final ElectronicDrawingPreparationSource service =
       new ElectronicDrawingPreparationSource(
           contexts,
@@ -46,7 +47,7 @@ class ElectronicDrawingPreparationSourceTest {
           verifications,
           materials,
           mock(com.sanhua.marketingcost.mapper.OaFormItemMapper.class),
-          mock(ElectronicDrawingMaterialMatcher.class));
+          hybrid);
   QuoteBomSupplementVersion version;
   final QuoteTechTask sourceTask = new QuoteTechTask();
 
@@ -158,6 +159,7 @@ class ElectronicDrawingPreparationSourceTest {
 
   @BeforeEach
   void setup() {
+    when(hybrid.draftChange(any())).thenReturn(ElectronicDrawingHybridBomService.DraftChange.NONE);
     sourceTask.setBusinessUnitType("COMMERCIAL");
     sourceTask.setApplicableOrgCode("210");
     when(contexts.load(99L, "COMMERCIAL", "210", "2026-10")).thenReturn(
@@ -298,6 +300,35 @@ class ElectronicDrawingPreparationSourceTest {
     assertThat(result.getBomBatchId()).isEqualTo("ED_DRAFT:5:fingerprint-1");
     assertThat(service.rows(result)).hasSize(1);
     assertThat(version.getVersionStatus()).isEqualTo("DRAFT");
+    verify(converter, never()).publish(any());
+  }
+
+  @Test
+  void previewOfAnOldGalleryDraftUsesFreshU9WithoutWritingOrReusingItsOldSnapshot() {
+    var old = service.previewSnapshot(2L, "2026-09", "COMMERCIAL", "210", "CUSTOMER", "BOX");
+    old.setId(713L);
+    when(snapshots.selectList(any())).thenReturn(List.of(old));
+    var detail = new QuoteBomSupplementDetail();
+    detail.setMaterialCode("301220152");
+    var raw = new BomRawHierarchy();
+    raw.setMaterialCode("301220152");
+    when(hybrid.draftChange(any())).thenReturn(ElectronicDrawingHybridBomService.DraftChange.U9_CHILDREN);
+    when(hybrid.preview(any(), eq(List.of()))).thenReturn(
+        new ElectronicDrawingHybridBomService.Preview(List.of(detail), List.of(), "revised-u9"));
+    when(converter.preview(any(), any(), eq(List.of(detail)))).thenReturn(List.of(raw));
+
+    var updated = service.previewSnapshot(2L, "2026-09", "COMMERCIAL", "210", "CUSTOMER", "BOX");
+
+    assertThat(updated).isNotNull();
+    assertThat(updated.getId()).isNull();
+    assertThat(updated.getBomBatchId()).isEqualTo("ED_DRAFT:5:revised-u9");
+    assertThat(updated.getStructureFingerprint()).isEqualTo("revised-u9");
+    assertThat(service.rows(updated)).containsExactly(raw);
+    assertThatThrownBy(() -> service.snapshot(2L, "2026-09", "COMMERCIAL", "210", "CUSTOMER", "BOX"))
+        .hasMessageContaining("重新核算");
+    assertThatThrownBy(() -> service.rows(old)).hasMessageContaining("草稿已变化");
+    assertThat(version.getCompositionFingerprint()).isEqualTo("fingerprint-1");
+    verify(snapshots, never()).insert(any(QuoteBomMonthlySnapshot.class));
     verify(converter, never()).publish(any());
   }
 

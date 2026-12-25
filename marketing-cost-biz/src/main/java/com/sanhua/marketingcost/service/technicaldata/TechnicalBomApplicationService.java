@@ -272,25 +272,33 @@ public class TechnicalBomApplicationService {
       var current=prepare(product.getId(),target,missing,request,reference,bom);
       current = manufacturing.attach(task, product, version.getId(), target.context(), current, bom, null, null);
       if (!current.ready()) return current.pendingMessages();
-      var savedNodes = reference == null ? bom.nodes() : referenceBusinessNodes(bom.nodes());
-      var currentNodes = reference == null ? current.nodes() : referenceBusinessNodes(current.nodes());
-      if(!content.sameSourceEvidence(bom.scope(),current.scope())||!content.sameSourceEvidence(savedNodes,currentNodes)
-          ||!content.sameSourceEvidence(bom.product(),current.product())) return List.of("完整BOM物料或当前产品依据已变化，请重新检查并保存");
+      if (!content.sameSourceEvidence(bom.scope(), current.scope())
+          || !content.sameSourceEvidence(businessNodes(bom), businessNodes(current))
+          || !content.sameSourceEvidence(bom.product(), current.product())) return List.of("完整BOM物料或当前产品依据已变化，请重新检查并保存");
       return List.of();
     } catch(RuntimeException error) { return List.of(Objects.toString(error.getMessage(),"完整BOM检查失败")); }
   }
 
-  private List<TechnicalBomContent.Node> referenceBusinessNodes(List<TechnicalBomContent.Node> nodes) {
-    return nodes.stream().map(node -> {
+  private List<TechnicalBomContent.Node> businessNodes(TechnicalBomContent bom) {
+    return bom.nodes().stream().map(node -> {
       var row = node.input();
       var reference = node.reference();
-      var identity = new TechnicalBomRows.Row(0, row.hierarchy(), row.materialCode(), null,
-          row.model(), row.specification(), row.quantity(), row.unit(), row.attribute(), row.material(),
-          row.netWeight(), row.netWeightUnit());
-      var relation = reference == null ? null : new TechnicalBomContent.ReferenceLine(null, null, reference.sourcePath(),
-          null, null, null, reference.originalQuantityPerParent(), reference.priceOrgCode(), reference.materialOrgCode());
-      return new TechnicalBomContent.Node(identity, node.resolvedMaterialCode(), node.categoryCode(), node.categoryName(),
-          node.costElementCode(), node.purchasingUnit(), node.quantityPerParent(), node.quantityPerTop(), relation, node.pending(), node.selection(), node.rawMaterial());
+      if (bom.reference() != null) {
+        row = new TechnicalBomRows.Row(0, row.hierarchy(), row.materialCode(), null,
+            row.model(), row.specification(), row.quantity(), row.unit(), row.attribute(), row.material(),
+            row.netWeight(), row.netWeightUnit());
+        reference = reference == null ? null : new TechnicalBomContent.ReferenceLine(null, null, reference.sourcePath(),
+            null, null, null, reference.originalQuantityPerParent(), reference.priceOrgCode(), reference.materialOrgCode());
+      } else {
+        // 上传件的 U9 下级由来源路径标识。重导后行 ID 可能变化，版本、用量与组织仍须一致。
+        if (reference == null || TechnicalBomRows.blank(reference.sourcePath())) return node;
+        reference = new TechnicalBomContent.ReferenceLine(null, null, reference.sourcePath(), reference.bomVersion(),
+            reference.sourceChildQuantity(), reference.parentBaseQuantity(), reference.originalQuantityPerParent(),
+            reference.priceOrgCode(), reference.materialOrgCode());
+      }
+      return new TechnicalBomContent.Node(row, node.resolvedMaterialCode(), node.categoryCode(), node.categoryName(),
+          node.costElementCode(), node.purchasingUnit(), node.quantityPerParent(), node.quantityPerTop(),
+          reference, node.pending(), node.selection(), node.rawMaterial());
     }).toList();
   }
   private TechnicalBomAbsenceQuery.Result requireAbsent(QuoteBomReadContext context) {

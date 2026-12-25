@@ -54,7 +54,7 @@ public final class TechnicalBomUploadResolver {
     var groups = recipes.expand(context, sources, choices);
     groups.values().forEach(group -> sources.addAll(group.parts()));
     var work = contexts.load(context.oaFormItemId(), context.businessUnitType(), context.priceOrgCode(), context.accountingMonth());
-    var plan = scope.inspect(work, sources, context.bomEffectiveDate());
+    var plan = scope.inspect(work, sources, context.bomEffectiveDate(), ElectronicDrawingBomScope.Source.TECHNICAL_UPLOAD);
     var actual = plan.nodes().stream().collect(Collectors.toMap(ElectronicNode::sourceNodeId, Function.identity()));
     var codes = new LinkedHashSet<String>();
     for (var branch : plan.branches().values()) {

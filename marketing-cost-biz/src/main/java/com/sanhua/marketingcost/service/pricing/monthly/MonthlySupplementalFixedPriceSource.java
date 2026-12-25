@@ -88,9 +88,10 @@ public final class MonthlySupplementalFixedPriceSource {
         if (version == null || packageUnits.containsKey(version)) continue;
         var declared = new HashSet<List<String>>();
         for (var line : capturedProducts.get(owner.productId()).packages().getOrDefault(version, List.of())) {
-          if (TechnicalDataPackageRules.declaredCode(line, content.packageEvidence(line))
-              && line.getComponentMaterialNo() != null && line.getOriginalUnit() != null) {
-            declared.add(List.of(line.getComponentMaterialNo(), line.getOriginalUnit()));
+          var evidence = content.packageEvidence(line);
+          String code = TechnicalDataPackageRules.priceCode(line, evidence);
+          if (TechnicalDataPackageRules.declaredCode(line, evidence) && code != null && line.getOriginalUnit() != null) {
+            declared.add(List.of(code, line.getOriginalUnit()));
           }
         }
         packageUnits.put(version, declared);

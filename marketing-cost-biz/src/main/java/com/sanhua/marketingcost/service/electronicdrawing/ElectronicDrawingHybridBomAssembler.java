@@ -170,7 +170,7 @@ public class ElectronicDrawingHybridBomAssembler {
       return;
     }
 
-    // 未命中制造件专用选件规则时，先沿图纸下级，再按原逻辑读取叶节点的 U9 下级。
+    // 范围检查未选用 U9 时，沿用保留的图纸下级。
     if (!children.isEmpty()) {
       // Structural drawing groups carry quantities. Each confirmed child can advance independently.
       // A priced manufacturing parent still requires its whole branch for a valid settlement row.

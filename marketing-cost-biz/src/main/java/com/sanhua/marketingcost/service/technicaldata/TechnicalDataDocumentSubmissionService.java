@@ -39,10 +39,11 @@ public class TechnicalDataDocumentSubmissionService {
     int totalProducts,
     List<Long> readyTaskIds,
     Map<Long, String> issues,
-    Map<Long, List<PendingInput>> pendingInputs
+    Map<Long, List<PendingInput>> pendingInputs,
+    Map<Long, String> returnReasons
   ) {}
 
-  /** moduleType 为空时是整款的办理提示，例如退回意见，不要求每个模块重填。 */
+  /** moduleType 为空时是整款的办理提示。退回意见单独展示，不计为缺项。 */
   public record PendingInput(String moduleType, String message) {}
 
   public record Workbench(
@@ -143,6 +144,7 @@ public class TechnicalDataDocumentSubmissionService {
     var readyIds = new ArrayList<Long>();
     var issues = new LinkedHashMap<Long, String>();
     var pendingInputs = new LinkedHashMap<Long, List<PendingInput>>();
+    var returnReasons = new LinkedHashMap<Long, String>();
     int open = 0;
     int submitted = 0;
     boolean pending = false;
@@ -157,6 +159,9 @@ public class TechnicalDataDocumentSubmissionService {
         if (awaitingConfirmation(person)) pending = true;
         if (!"OPEN".equals(person.todoStatus())) continue;
         open++;
+        if (person.latestSubmissionId() != null && person.returnReason() != null && !person.returnReason().isBlank()) {
+          returnReasons.put(view.id(), person.returnReason());
+        }
         var remaining = inputsToComplete(person, view);
         if (!remaining.isEmpty()) {
           pendingInputs.put(view.id(), remaining);
@@ -193,7 +198,7 @@ public class TechnicalDataDocumentSubmissionService {
       readOnly ? null : scopeFingerprint(ids, actor.userId()),
       !readOnly && actor.canEdit() && open > 0 && !pending && readyIds.size() == open,
       last,
-      new PersonalProgress(open, List.copyOf(readyIds), Map.copyOf(issues), Map.copyOf(pendingInputs))
+      new PersonalProgress(open, List.copyOf(readyIds), Map.copyOf(issues), Map.copyOf(pendingInputs), Map.copyOf(returnReasons))
     );
   }
 
@@ -209,10 +214,6 @@ public class TechnicalDataDocumentSubmissionService {
     var product = products.findProduct(productView.id()).orElseThrow();
     var draft = product.getCurrentEditVersionId() == null ? null
         : products.findVersion(product.getCurrentEditVersionId()).orElseThrow();
-    // 同轮还有追加产品时，不要求为了提交新产品去空保存原产品。仍逐模块核验原提交快照和依赖。
-    boolean allowReuse = modules.stream().anyMatch(module ->
-        person.processingModules().contains(module.getModuleType()) && "READY".equals(module.getModuleStatus()))
-        || recipients.includesNewProduct(person);
     var plate = productView.profile().plateMaterial();
     boolean plateConfirmed = !person.processingModules().contains("PROFILE") || plate == null
         || plate.historical()
@@ -225,7 +226,6 @@ public class TechnicalDataDocumentSubmissionService {
       return List.of(new PendingInput(null, "当前没有分派给你的模块，请联系分派人核对"));
     }
     var remaining = new ArrayList<PendingInput>();
-    boolean needsRevision = false;
     for (String type : person.processingModules()) {
       if ("PROFILE".equals(type) && !plateConfirmed) {
         remaining.add(new PendingInput(type, "请确认板片材质并保存产品资料"));
@@ -237,8 +237,8 @@ public class TechnicalDataDocumentSubmissionService {
         if (Set.of("READY", "FROZEN", "SUBMITTED", "APPROVED").contains(status)
             || "PRICE".equals(type) && requiresSharedPriceReference(view)) continue;
         if ("RETURNED".equals(status)) {
-          if (!allowReuse) needsRevision = true;
-          else if (!reuse.unchanged(product, draft, type)) {
+          // 普通退回与追加同样核对原提交和依赖，不要求先保存其他模块。
+          if (!reuse.unchanged(product, draft, type)) {
             remaining.add(new PendingInput(type, "与上次提交的资料不同，请核对并保存"));
           }
           continue;
@@ -249,11 +249,6 @@ public class TechnicalDataDocumentSubmissionService {
         }
       }
       remaining.add(new PendingInput(type, null));
-    }
-    if (needsRevision) {
-      String reason = person.returnReason();
-      remaining.add(new PendingInput(null, reason == null || reason.isBlank()
-          ? "请按退回要求修改并保存" : "退回意见：" + reason));
     }
     return List.copyOf(remaining);
   }
@@ -291,7 +286,7 @@ public class TechnicalDataDocumentSubmissionService {
       null,
       false,
       result(batch),
-      new PersonalProgress(0, List.of(), Map.of(), Map.of())
+      new PersonalProgress(0, List.of(), Map.of(), Map.of(), Map.of())
     );
   }
 
@@ -349,13 +344,12 @@ public class TechnicalDataDocumentSubmissionService {
       }
       var view = taskViews.detail(task.getId(), actor);
       var product = view.products().getFirst();
-      // 退回时旧快照本身可能通过字段校验。逐款复用列表的判定，避免重交未处理的旧资料。
-      // 同轮追加产品时，仍允许沿用未变的原产品。检查必须在自动记录价格引用之前。
+      // 自动记录共享价格引用前，在任务锁内按工作台规则复核退回资料及依赖。
       if (product.modules().stream().anyMatch(module -> "RETURNED".equals(module.moduleStatus())
           && person.processingModules().contains(module.moduleType())) && !inputsToComplete(person, view).isEmpty()) {
         var name = java.util.stream.Stream.of(product.materialNo(), product.sourceModel(), product.sourceSpec())
             .filter(value -> value != null && !value.isBlank()).findFirst().orElse("明细 " + product.oaFormItemId());
-        throw conflict("退回产品 " + name + " 尚未补齐，请先核对并保存本轮修改");
+        throw conflict("退回产品 " + name + " 尚未补齐，请核对待处理项并保存");
       }
       sharedPrices.prepareSharedReference(task.getId(), actor);
     }

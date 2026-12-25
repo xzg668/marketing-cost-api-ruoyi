@@ -30,7 +30,7 @@ import org.springframework.stereotype.Service;
 /** 按精确来源节点检查原材料关系；与混合组树使用同一 U9 查询和物料形态规则。 */
 @Service
 public class TechnicalDataManufacturingSourceQuery {
-  public enum State { U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, RECIPE_NEEDED, PURCHASE, WAIT_FINANCE, ERROR }
+  public enum State { U9_READY, DRAWING_READY, MISSING_RAW, SUPPLY_NEEDED, PURCHASE, WAIT_FINANCE, ERROR }
 
   public record Node(Long sourceNodeId, String sourceSequence, String parentSourceSequence,
       String name, String drawingNo, String specification, BigDecimal quantityPerParent,
@@ -56,8 +56,10 @@ public class TechnicalDataManufacturingSourceQuery {
       this(id, seq, parent, name, drawingNo, spec, qty, weight, weightUnit, material, state, message, children,
           supplyMode, itemNo, supplyUnit, catalogMatched, null, null);
     }
-    Node inputBasis() {
-      return new Node(sourceNodeId, sourceSequence, parentSourceSequence, name, drawingNo, specification,
+    Node inputBasis() { return inputBasis(sourceNodeId); }
+
+    Node inputBasis(Long positionId) {
+      return new Node(positionId, sourceSequence, parentSourceSequence, name, drawingNo, specification,
           quantityPerParent, sourceNetWeight, sourceNetWeightUnit, parentMaterialNo, state, message, existingChildren,
           supplyMode, itemNo, supplyUnit, catalogMatched, null, null, recipeComponents);
     }
@@ -76,9 +78,9 @@ public class TechnicalDataManufacturingSourceQuery {
         List<Node> nodes, String unavailableReason) {
       this(sourceVersionId, accountingMonth, fingerprint, nodes, unavailableReason, Map.of());
     }
-    public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW || node.state() == State.SUPPLY_NEEDED || node.state() == State.RECIPE_NEEDED); }
+    public boolean hasMissing() { return nodes.stream().anyMatch(node -> node.state() == State.MISSING_RAW || node.state() == State.SUPPLY_NEEDED); }
     public boolean hasUnresolved() {
-      return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.SUPPLY_NEEDED || node.state() == State.RECIPE_NEEDED || node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
+      return unavailableReason != null || nodes.stream().anyMatch(node -> node.state() == State.SUPPLY_NEEDED || node.state() == State.WAIT_FINANCE || node.state() == State.ERROR);
     }
   }
 
@@ -170,7 +172,9 @@ public class TechnicalDataManufacturingSourceQuery {
         var branch = plan.branches().get(source.getId());
         if (branch == null || branch.state() == ElectronicDrawingBomScope.State.EXCLUDED
             || branch.state() == ElectronicDrawingBomScope.State.PURCHASE && source.supplyMode() == null) continue;
-        State state = State.valueOf(branch.state().name());
+        // 图库配方由报价员在核算页确认。技术上传的配方在 TechnicalBomUploadResolver 内单独处理。
+        State state = branch.state() == ElectronicDrawingBomScope.State.RECIPE_NEEDED
+            ? State.WAIT_FINANCE : State.valueOf(branch.state().name());
         String message = branch.message();
         if (state == State.MISSING_RAW && reused.contains(source.getId())) {
           state = State.DRAWING_READY;
@@ -204,32 +208,16 @@ public class TechnicalDataManufacturingSourceQuery {
 
   private List<Node> withRecipes(ElectronicDrawingWorkContext context, List<Node> nodes,
       List<ElectronicDrawingSourceNode> rows) {
-    var byId = new LinkedHashMap<Long, ElectronicDrawingSourceNode>();
-    var children = new LinkedHashMap<String, List<ElectronicDrawingSourceNode>>();
-    for (var row : rows) {
-      byId.put(row.getId(), row);
-      children.computeIfAbsent(row.getParentSourceSequence(), key -> new ArrayList<>()).add(row);
-    }
-    var recipes = new LinkedHashMap<Long, List<String>>();
-    for (var node : nodes) {
-      var original = byId.get(node.sourceNodeId());
-      if (node.state() == State.RECIPE_NEEDED || ElectronicDrawingRecipe.savedGroup(original,
-          children.getOrDefault(original.getSourceSequence(), List.of()))) {
-        recipes.put(original.getId(), ElectronicDrawingRecipe.models(original));
-      }
-    }
-    if (recipes.isEmpty()) return nodes;
-    var models = recipes.values().stream().flatMap(List::stream).distinct().toList();
-    var catalog = materials.selectDrawingRecipeCandidates(models, context.materialOrgCode());
+    // 旧技术版本按当时保存的组分还原，报价员确认的采购件不加入技术供货列表。
+    var legacy = rows.stream().filter(row -> ElectronicDrawingRecipe.componentRow(row)
+        && "PURCHASE".equals(row.supplyMode())).map(ElectronicDrawingSourceNode::getParentSourceSequence)
+        .collect(java.util.stream.Collectors.toSet());
+    if (legacy.isEmpty()) return nodes;
+    var groups = ElectronicDrawingRecipe.groups(rows, java.util.Set.of(),
+        models -> materials.selectDrawingRecipeCandidates(models, context.materialOrgCode()));
     return nodes.stream().map(node -> {
-      var identifiers = recipes.get(node.sourceNodeId());
-      if (identifiers == null) return node;
-      var components = identifiers.stream().map(model -> {
-        var saved = children.getOrDefault(node.sourceSequence(), List.of()).stream()
-            .filter(row -> ElectronicDrawingRecipe.componentRow(row) && model.equals(row.getDrawingCode()))
-            .findFirst().orElse(null);
-        return ElectronicDrawingRecipe.component(model, catalog, saved);
-      }).toList();
+      var components = groups.get(node.sourceNodeId());
+      if (components == null || !legacy.contains(node.sourceSequence())) return node;
       var state = node.state() == State.U9_READY ? State.DRAWING_READY : node.state();
       return new Node(node.sourceNodeId(), node.sourceSequence(), node.parentSourceSequence(), node.name(),
           node.drawingNo(), node.specification(), node.quantityPerParent(), node.sourceNetWeight(), node.sourceNetWeightUnit(),
@@ -259,6 +247,56 @@ public class TechnicalDataManufacturingSourceQuery {
       }
     }
     return result;
+  }
+
+  /** 同单重新获取相同明细时只核实已有下级。不映射任何手填原料、供货方式或配方。 */
+  boolean sameAutomaticRelations(ElectronicDrawingWorkContext context, Manufacturing saved) {
+    if (!saved.items().isEmpty() || !saved.supplies().isEmpty()) return false;
+    var evidence = saved.evidence();
+    var prior = versions.selectById(evidence.drawingSourceVersionId());
+    var current = versions.selectById(context.sourceVersionId());
+    if (prior == null || current == null || prior.getDrawingResultId() == null || current.getDrawingResultId() == null
+        || !Objects.equals(prior.getOaFormItemId(), context.oaFormItemId())
+        || !Objects.equals(prior.getPeriodMonth(), context.accountingMonth())
+        || !Objects.equals(prior.getMaterialOrgCode(), context.materialOrgCode())
+        || !Objects.equals(prior.getPreparationId(), context.preparationId())
+        || !Objects.equals(current.getPreparationId(), context.preparationId())
+        || !Objects.equals(prior.getElectronicDrawingNo(), current.getElectronicDrawingNo())) return false;
+
+    var before = sources.findByVersionId(prior.getId());
+    var after = sources.findByVersionId(current.getId());
+    if (before.isEmpty() || before.size() != after.size()) return false;
+    Map<Long, Long> originalIds = new LinkedHashMap<>();
+    for (int index = 0; index < before.size(); index++) {
+      var old = before.get(index);
+      var row = after.get(index);
+      if (!sameDrawingLine(old, row)) return false;
+      originalIds.put(row.getId(), old.getId());
+    }
+
+    // 仅在比对时使用原位置 ID。实际组树仍完全采用本轮图库与 U9。
+    var now = inspect(context);
+    if (now.hasMissing() || now.hasUnresolved() || now.nodes().isEmpty()) return false;
+    var positions = now.nodes().stream().map(n -> n.inputBasis(originalIds.get(n.sourceNodeId()))).toList();
+    return codec.matchesDataFingerprint(evidence.sourceFingerprint(),
+        new Assessment(prior.getId(), context.accountingMonth(), null, positions, null));
+  }
+
+  private static boolean sameDrawingLine(ElectronicDrawingSourceNode old, ElectronicDrawingSourceNode row) {
+    return ("AUTO_MATCHED".equals(row.getMatchStatus()) || "UNMATCHED".equals(row.getMatchStatus()))
+        && Objects.equals(row.getMatchStatus(), old.getMatchStatus())
+        && Objects.equals(row.getSourceRowNo(), old.getSourceRowNo())
+        && Objects.equals(row.getSourceSequence(), old.getSourceSequence())
+        && Objects.equals(row.getParentSourceSequence(), old.getParentSourceSequence())
+        && Objects.equals(row.getDrawingCode(), old.getDrawingCode())
+        && Objects.equals(row.getSourceName(), old.getSourceName())
+        && Objects.equals(row.getMaterial(), old.getMaterial())
+        && Objects.equals(row.getResolvedMaterialCode(), old.getResolvedMaterialCode())
+        && Objects.equals(row.getQty(), old.getQty())
+        && Objects.equals(row.getQuantityUnit(), old.getQuantityUnit())
+        && Objects.equals(row.getReferenceWeight(), old.getReferenceWeight())
+        && Objects.equals(row.getReferenceWeightUnit(), old.getReferenceWeightUnit())
+        && Objects.equals(row.getTechnicalItemNo(), old.getTechnicalItemNo());
   }
 
   public String sourceKind(Long sourceVersionId) {

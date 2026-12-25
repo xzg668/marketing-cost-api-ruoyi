@@ -12,6 +12,8 @@ import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.integration.drawing.DrawingVerificationCodec;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
+import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingAdoptedBom;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingProductLookup;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceImportException;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSourceKind;
@@ -45,6 +47,7 @@ public class TechnicalDataDrawingApplicationService {
   private final ElectronicDrawingProductLookup productLookup;
   private final ElectronicDrawingSourceNodeRepository sourceNodes;
   private final QuoteBomSupplementVersionMapper sources;
+  private final QuoteBomSupplementDetailMapper details;
   private final TechnicalDataSourceSnapshotFactory snapshots;
   private final TransactionTemplate transaction;
   private final OaFormItemMapper quoteItems;
@@ -58,6 +61,7 @@ public class TechnicalDataDrawingApplicationService {
       ElectronicDrawingProductLookup productLookup,
       ElectronicDrawingSourceNodeRepository sourceNodes,
       QuoteBomSupplementVersionMapper sources,
+      QuoteBomSupplementDetailMapper details,
       TechnicalDataSourceSnapshotFactory snapshots,
       PlatformTransactionManager transactionManager,
       TechnicalDataSharedModules sharedModules,
@@ -76,6 +80,7 @@ public class TechnicalDataDrawingApplicationService {
     this.productLookup = productLookup;
     this.sourceNodes = sourceNodes;
     this.sources = sources;
+    this.details = details;
     this.snapshots = snapshots;
     this.transaction = new TransactionTemplate(transactionManager);
   }
@@ -118,9 +123,9 @@ public class TechnicalDataDrawingApplicationService {
     if (publicSource && source != null && !nodes.isEmpty()) {
       drawing = TechnicalDataDrawingSnapshot.from(context, source, nodes);
     }
-    var plan =
-        nodes.isEmpty()
-            ? null
+    var adopted = source == null ? null : ElectronicDrawingAdoptedBom.read(details, context, source);
+    var plan = nodes.isEmpty() ? null
+        : adopted != null ? adopted.displayPlan(context, nodes)
             : bomScope.inspect(
                 context,
                 nodes,
