@@ -6,6 +6,7 @@ import com.sanhua.marketingcost.dto.quotebom.QuoteEffectiveBomNodeResponse.Drawi
 import java.util.Map;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.QuoteBomMonthlySnapshot;
+import com.sanhua.marketingcost.entity.QuoteBomSupplementDetail;
 import com.sanhua.marketingcost.entity.QuoteBomSupplementVersion;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.ElectronicDrawingU9UsageMapper;
@@ -233,7 +234,7 @@ public class ElectronicDrawingPreparationSource {
     var currentNodes = DrawingPurchaseUsage.currentNodes(usage, rows.stream().map(BomRawHierarchy::getSourceLineKey).toList());
     Map<Long, BomRawHierarchy> byId = new LinkedHashMap<>();
     for (var row : rows) {
-      if (DrawingPurchaseUsage.unit(row.getFrozenPricingUnit()) == null && !"卷".equals(row.getFrozenPricingUnit()))
+      if (DrawingPurchaseUsage.unit(row.getFrozenPricingUnit()) == null)
         continue;
       var occurrence = drawingOccurrence(row, currentNodes);
       if (occurrence != null) byId.put(occurrence.nodeId(), row);
@@ -357,6 +358,24 @@ public class ElectronicDrawingPreparationSource {
     }
   }
 
+  /** 只读本次报价可见的零件图号，不采用月度快照，也不读取别人的制造件草稿。 */
+  public List<QuoteBomSupplementDetail> componentDetails(Long itemId, String month, String businessUnit, String org) {
+    var context = contexts.load(itemId, businessUnit, org, month);
+    if (composed(context)) {
+      requireVersion(context, context.published());
+      return converter.previewDetails(context.sourceVersionId());
+    }
+    if (context.sourceVersionId() != null) return hybrid.preview(context, List.of()).details();
+    var shared = technicalSources.sharedDrawing(itemId, month);
+    if (shared == null) return List.of();
+    return converter.previewDetails(sharedContext(shared, businessUnit, org).sourceVersionId());
+  }
+
+  private boolean composed(ElectronicDrawingWorkContext context) {
+    return context.published() || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage())
+        && !draftRulesChanged(context);
+  }
+
   public PreviewRows previewRows(Long itemId, String month, String businessUnit, String org) {
     return previewRows(itemId,month,businessUnit,org,null);
   }
@@ -377,8 +396,7 @@ public class ElectronicDrawingPreparationSource {
       java.util.function.Function<ElectronicDrawingWorkContext,List<ElectronicDrawingHybridBomAssembler.ManufacturingRawNode>> savedInputs) {
     // 退回修改仅预览本次输入。已发布资料继续供无输入的查询使用，保存由制造件服务另建修订。
     if (context.published() && manufacturing != null) requireVersion(context, true);
-    if (manufacturing==null && (context.published()
-        || ElectronicDrawingWorkflowStage.COMPOSED.equals(context.workflowStage()) && !draftRulesChanged(context))) {
+    if (manufacturing == null && composed(context)) {
       requireVersion(context, context.published());
       return new PreviewRows(preview(context, "ED_PREVIEW:" + context.sourceVersionId()),List.of());
     }

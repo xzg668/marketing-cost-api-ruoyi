@@ -11,6 +11,7 @@ import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipie
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository;
 import com.sanhua.marketingcost.mapper.QuoteTechSubmissionMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
+import com.sanhua.marketingcost.service.platematerial.PlateMaterialMode;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -214,7 +215,8 @@ public class TechnicalDataDocumentSubmissionService {
         || recipients.includesNewProduct(person);
     var plate = productView.profile().plateMaterial();
     boolean plateConfirmed = !person.processingModules().contains("PROFILE") || plate == null
-        || plate.historical() || plate.saved() != null && !plate.sourceChanged();
+        || plate.historical()
+        || !plate.sourceChanged() && (plate.mode() == PlateMaterialMode.HIDDEN || plate.saved() != null);
     if (!plateConfirmed) {
       // 与提交校验、冻结共用规则：退回后未修改的资料可沿用原提交快照。
       plateConfirmed = reuse.unchanged(product, draft, "PROFILE");

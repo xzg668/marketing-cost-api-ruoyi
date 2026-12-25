@@ -13,12 +13,19 @@ public class TechnicalBomNodeOptions {
   private final TechnicalBomApplicationService service;
   private final ElectronicDrawingMaterialMatcher matcher;
   private final TechnicalDrawingScrapCandidates scraps;
+  private final TechnicalBomRecipes recipes;
 
   public TechnicalBomNodeOptions(TechnicalBomApplicationService service, ElectronicDrawingMaterialMatcher matcher,
-      TechnicalDrawingScrapCandidates scraps) {
+      TechnicalDrawingScrapCandidates scraps, TechnicalBomRecipes recipes) {
     this.service = service;
     this.matcher = matcher;
     this.scraps = scraps;
+    this.recipes = recipes;
+  }
+
+  public TechnicalBomRecipes.Options recipe(Long productId, String hierarchy, Integer expectedVersion, TechnicalDataActor actor) {
+    var draft = resolve(productId, hierarchy, expectedVersion, actor);
+    return recipes.options(draft.scope(), draft.node());
   }
 
   public List<TechnicalBomReferenceQuery.Candidate> candidates(Long productId, String hierarchy,

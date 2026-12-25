@@ -30,6 +30,16 @@ public class TechnicalDataOaRecipientRepository {
     this.codec = codec;
   }
 
+  /** OA 的 jsy 是整单字段。保留历次发起成功时的工号，不随本地待办的办理进度变化。 */
+  public List<String> successfulDispatchEmployeeNos(long formId) {
+    return jdbc.queryForList("""
+        SELECT r.external_user_id FROM lp_oa_technical_batch b
+        JOIN lp_oa_integration_message m ON m.technical_batch_id=b.id AND m.interface_type='TASK_DISPATCH'
+        JOIN lp_quote_tech_oa_recipient r ON r.outbound_message_id=m.id
+        WHERE b.oa_form_id=? AND b.operation='I02' AND b.status='SUCCESS'
+        """, String.class, formId);
+  }
+
   public void insert(long taskId, int version, long userId, String name, String externalUserId,
       String action, List<String> modules, long messageId, String integrationTaskId) {
     jdbc.update("""

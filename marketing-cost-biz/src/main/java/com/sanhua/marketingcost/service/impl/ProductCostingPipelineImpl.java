@@ -268,6 +268,9 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
       if (costItems != null) {
         costItems.requireQuoteOemRate(scope.form(), scope.item(), scope.productCode(), scope.periodMonth());
       }
+      if (vacuumPower != null && vacuumPower.forQuote(scope.form(), scope.item(), scope.periodMonth()) != null) {
+        technicalSources.reconcilePendingVacuum(scope.itemId(), scope.periodMonth());
+      }
       // 财务确认刚生成的完整价格仍有效时，沿用它所属的计价行；重新启动工作台
       // 会清空该指针并重复生成 BOM/两侧价格。资料变化时仍走完整准备链。
       boolean direct = oem != null && oem.directPurchase(scope.form(), scope.item(), oem.forItem(scope.itemId()));
@@ -602,14 +605,14 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
         .orElse(null);
   }
 
-  private ProductCostingResult vacuumBlock(ProductCostingContext scope) {
-    if (vacuumPower == null) return null;
+  private ProductCostingResult vacuumBlock(ProductCostingContext scope, TechnicalDataSourceCheckResponse check) {
+    if (vacuumPower == null || TechnicalVacuumPower.coveredByCms(check.modules())) return null;
     var query = vacuumPower.forQuote(scope.form(), scope.item(), scope.periodMonth());
     if (query == null) return null;
     try {
       if (vacuumPower.charge(query.model(), query.year()) == null)
         return blocked(scope, "WAIT_TECH_DATA", "TECHNICAL_DATA", "TECH_SOURCE_NOT_READY",
-            "请在焊料下补录型号 " + query.model() + " 的真空炉用电资料", 1);
+            "请在辅料下补录型号 " + query.model() + " 的真空炉用电资料", 1);
       return null;
     } catch (PlateVacuumPower.MissingConfig missing) {
       return blocked(scope, "WAIT_PRICE", STEP_PRICE, "PLATE_VACUUM_CONFIG_MISSING", missing.getMessage(), 1);
@@ -628,7 +631,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
                         || "SALARY".equals(module.moduleType())
                             && module.availability() == TechnicalDataAvailability.UNCONFIRMED)
             .toList();
-    if (gaps.isEmpty()) return vacuumBlock(scope);
+    if (gaps.isEmpty()) return vacuumBlock(scope, check);
     boolean queryError =
         gaps.stream().anyMatch(module -> module.availability() == TechnicalDataAvailability.ERROR)
             || check.sharedModules().stream().anyMatch(source -> "ERROR".equals(source.status()));
@@ -648,7 +651,7 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
               && TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(gap.reasonCode());
           return !supplied.contains(feeRequest ? "PRODUCT_FEES" : gap.moduleType());
         }).toList();
-        if (gaps.isEmpty()) return vacuumBlock(scope);
+        if (gaps.isEmpty()) return vacuumBlock(scope, check);
       }
     }
     var result =

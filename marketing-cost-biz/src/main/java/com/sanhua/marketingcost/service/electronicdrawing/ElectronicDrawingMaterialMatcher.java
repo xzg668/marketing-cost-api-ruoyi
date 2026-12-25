@@ -81,7 +81,7 @@ public class ElectronicDrawingMaterialMatcher {
       var options = drawingOptions(drawing, suffixes, byDrawing);
       if (!options.isEmpty()) {
         result.put(drawing, options);
-      } else if (!"/".equals(drawing) && !"-".equals(drawing)) {
+      } else {
         specifications.add(drawing);
       }
     }
@@ -99,7 +99,7 @@ public class ElectronicDrawingMaterialMatcher {
   private static Map<String, List<MaterialMasterRaw>> index(
       List<MaterialMasterRaw> rows, Function<MaterialMasterRaw, String> field) {
     return rows.stream()
-        .filter(row -> text(row.getMaterialCode()) != null && text(field.apply(row)) != null)
+        .filter(row -> text(row.getMaterialCode()) != null && DrawingPartIdentity.value(field.apply(row)) != null)
         .collect(Collectors.groupingBy(row -> normalize(field.apply(row))));
   }
 
@@ -182,7 +182,7 @@ public class ElectronicDrawingMaterialMatcher {
   }
 
   private static String normalize(String value) {
-    String text = text(value);
+    String text = DrawingPartIdentity.value(value);
     return text == null ? null : text.toUpperCase(Locale.ROOT);
   }
 

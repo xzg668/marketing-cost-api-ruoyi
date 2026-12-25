@@ -24,6 +24,24 @@ class ElectronicDrawingMaterialMatcherTest {
       new ElectronicDrawingMaterialMatcher(mapper, rules);
 
   @Test
+  void placeholderIsNotAnIdentityEvenWhenTheCatalogHasMatchingDrawingsOrCodes() {
+    when(mapper.selectByLatestBatchAndCodes(anyCollection(), org.mockito.ArgumentMatchers.isNull(), eq("COMMERCIAL")))
+        .thenReturn(List.of(material("－", null, null, null, "采购件")));
+    when(mapper.selectByDrawingNumbers(anyCollection(), eq("COMMERCIAL")))
+        .thenReturn(List.of(material("230000016", "/", null, null, "采购件"),
+            material("719980009", "/", null, null, "采购件"), material("wrong", "／", null, null, "制造件"),
+            material("none", "-", null, null, "制造件"), material("good", "A/B-2", null, null, "采购件")));
+    var matches = matcher.match("COMMERCIAL", List.of(node("1", " / "), node("2", "／"), node("3", "-"),
+        node("4", "－"), node("5", "A/B-2")));
+    assertThat(matches.subList(0, 4)).allSatisfy(match -> {
+      assertThat(match.status()).isEqualTo(ElectronicDrawingMaterialMatcher.Status.UNMATCHED);
+      assertThat(match.options()).isEmpty();
+    });
+    assertThat(matches.getFirst().drawingCode()).isEqualTo(" / ");
+    assertThat(matches.getLast().selectedMaterialCode()).isEqualTo("good");
+  }
+
+  @Test
   void exactItemInDrawingColumnUsesCurrentOrganizationEvenWithBlankDrawing() {
     var code = "9990000055118";
     when(mapper.selectByLatestBatchAndCodes(anyCollection(), org.mockito.ArgumentMatchers.isNull(), eq("COMMERCIAL")))

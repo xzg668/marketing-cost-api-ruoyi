@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomSelection;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomReferenceEdit;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -13,15 +14,17 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 public record TechnicalBomContent(int schemaVersion, String entryMode, Scope scope,
     TechnicalBomRows.Product product, List<Node> nodes, Reference reference, Upload upload,
     String absenceEvidence, LocalDateTime checkedAt,
-    @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> replacements) {
+    @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> replacements,
+    @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, TechnicalBomReferenceEdit> edits) {
   public TechnicalBomContent {
     nodes = List.copyOf(nodes);
     replacements = replacements == null ? Map.of() : Map.copyOf(replacements);
+    edits = edits == null ? Map.of() : Map.copyOf(edits);
   }
   public TechnicalBomContent(int schemaVersion, String entryMode, Scope scope,
       TechnicalBomRows.Product product, List<Node> nodes, Reference reference, Upload upload,
       String absenceEvidence, LocalDateTime checkedAt) {
-    this(schemaVersion, entryMode, scope, product, nodes, reference, upload, absenceEvidence, checkedAt, Map.of());
+    this(schemaVersion, entryMode, scope, product, nodes, reference, upload, absenceEvidence, checkedAt, Map.of(), Map.of());
   }
   /** Observation time is audit evidence, not a changed costing input. */
   public InputBasis inputBasis() {
@@ -41,7 +44,7 @@ public record TechnicalBomContent(int schemaVersion, String entryMode, Scope sco
 
   TechnicalBomContent withNodes(List<Node> expanded) {
     return new TechnicalBomContent(schemaVersion, entryMode, scope, product, expanded, reference, upload,
-        absenceEvidence, checkedAt, replacements);
+        absenceEvidence, checkedAt, replacements, edits);
   }
 
   /** 技术补的用料由服务端重新挂接，不是参考成品可改量或换件的来源行。 */
@@ -53,6 +56,10 @@ public record TechnicalBomContent(int schemaVersion, String entryMode, Scope sco
 
   public Map<String, TechnicalBomSelection> selections() {
     var result = new java.util.LinkedHashMap<String, TechnicalBomSelection>();
+    if (upload != null) for (var excluded : upload.excluded()) {
+      if (!excluded.component()) result.put(excluded.hierarchy(),
+          new TechnicalBomSelection(excluded.materialCode(), null, null, null, null));
+    }
     for (var node : nodes) if (node.selection() != null) result.put(node.input().hierarchy(), node.selection());
     return Map.copyOf(result);
   }
@@ -104,5 +111,15 @@ public record TechnicalBomContent(int schemaVersion, String entryMode, Scope sco
       this(hierarchyId, u9RowId, sourcePath, bomVersion, sourceChildQuantity, parentBaseQuantity, originalQuantityPerParent, null, null);
     }
   }
-  public record Upload(String fileName, String sha256, long size, String sheetName) {}
+  /** 规则排除不参与计价。重新校验原表时仍需知道技术员确认的料号，组分由原配方提供。 */
+  public record Excluded(String hierarchy, String name, String materialCode, boolean component) {}
+  public record Upload(String fileName, String sha256, long size, String sheetName,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Excluded> excluded) {
+    public Upload {
+      excluded = excluded == null ? List.of() : List.copyOf(excluded);
+    }
+    public Upload(String fileName, String sha256, long size, String sheetName) {
+      this(fileName, sha256, size, sheetName, List.of());
+    }
+  }
 }

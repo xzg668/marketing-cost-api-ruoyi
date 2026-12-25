@@ -1382,9 +1382,28 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     });
   }
 
+  @Test void unnumberedDrawingUsesItsDescriptionOnlyAfterTechnicianChoosesSupply() {
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,material_name,material_model,shape_attr,unit,
+          organization_code,main_category_code,active_flag,source_type,import_batch_id)
+        VALUES(?,'其他零件','金丝 · HD2-30','采购件','件','COMMERCIAL','301',1,'U9_API',?)
+        """,key+"-OTHER",key);
+    jdbc.update("UPDATE lp_electronic_drawing_source_node SET drawing_code='/',source_name='金丝',material='HD2-30' WHERE supplement_version_id=? AND source_sequence='4'", sourceId);
+    sqlSession.clearCache();
+    var before = service.read(productId, null, WANG);
+    var target = before.source().nodes().stream().filter(n -> n.state() == TechnicalDataManufacturingSourceQuery.State.SUPPLY_NEEDED).findFirst().orElseThrow();
+    var input = new TechnicalDataManufacturingApplicationService.SupplyRequest(before.expectedVersion(), sourceId,
+        before.source().fingerprint(), target.sourceNodeId(), "PURCHASE", null);
+    var classified = service.saveSupply(productId, input, WANG);
+    assertThat(classified.saved().supplies()).singleElement().satisfies(s -> {
+      assertThat(s.itemNo()).isEqualTo("金丝 · HD2-30");
+      assertThat(s.catalogMatched()).isFalse();
+    });
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({"千克,,0.000728", "克,,0.728", "米,0.125,0.25",
-      "升,0.03,0.06", "毫升,0.4,0.8", "平方米,0.0123,0.0246"})
+      "升,0.03,0.06", "毫升,0.4,0.8", "平方米,0.0123,0.0246", "卷,0.000037,0.000074"})
   void unlistedDrawingPurchasesUseOnePieceBasisAndKeepTheOriginalCount(String unit, BigDecimal perPiece, String actual) {
     jdbc.update("UPDATE lp_electronic_drawing_source_node SET qty=2,reference_weight=0.364,reference_weight_unit='g' WHERE supplement_version_id=? AND source_sequence='4'", sourceId);
     sqlSession.clearCache();

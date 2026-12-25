@@ -94,6 +94,14 @@ public class TechnicalDataAttachmentStore {
     return java.util.List.copyOf(found);
   }
 
+  /** 原件按产品和内容共用。保存成功后只撤掉临时标记，重复上传同一文件也不会重新计时。 */
+  synchronized void retain(Long productId, String hash) {
+    withUploadLock(productId, () -> {
+      try { return Files.deleteIfExists(directory(productId, hash).resolve("temporary.json")); }
+      catch (IOException error) { throw new IllegalStateException("无法移除原表的临时标记", error); }
+    });
+  }
+
   /** Caller holds the product transaction lock before entering this file critical section. */
   synchronized boolean discard(Long productId,String hash,Long actorId,java.util.function.BooleanSupplier referenced) {
     return withUploadLock(productId,()->discardFile(productId,hash,actorId,referenced));

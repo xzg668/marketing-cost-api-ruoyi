@@ -16,6 +16,10 @@ class OemProfileGapProjectionTest {
       """;
 
   private QuoteCostingWorkspaceResponse project(String json, String reason, int gaps) {
+    return project(json, reason, gaps, true);
+  }
+
+  private QuoteCostingWorkspaceResponse project(String json, String reason, int gaps, boolean oem) {
     var saved = new QuoteCostingWorkspace();
     saved.setOaFormItemId(3L);
     saved.setTechnicalCheckJson(json);
@@ -26,7 +30,7 @@ class OemProfileGapProjectionTest {
     view.setLastErrorCode("TECH_DATA_EFFECTIVE_VERSION_MISSING");
     view.setLastErrorMessage(reason);
     view.setGapCount(gaps);
-    QuoteCostingWorkspaceResponse.projectOemProfile(saved, view);
+    QuoteCostingWorkspaceResponse.projectResolvedProfile(saved, view, oem);
     assertThat(saved.getTechnicalCheckJson()).isEqualTo(json);
     return view;
   }
@@ -44,6 +48,28 @@ class OemProfileGapProjectionTest {
     assertThat(row.getLastErrorMessage()).isNull();
     assertThat(row.getWorkspaceStatus()).isEqualTo("STALE");
     assertThat(row.getInputChanged()).isTrue();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"PRODUCT_PROPERTY:8327:定制品", "PRODUCT_PROPERTY_MODEL:XTF15H03:8327:定制品"})
+  void verifiedCustomPropertyClearsOnlyItsOriginalGap(String source) {
+    String checked = VERIFIED.replace("OEM_DEFAULT:标准品", source)
+        .replace("\"required\":false", "\"reasonCode\":\"PRODUCT_PROPERTY_AVAILABLE\",\"required\":false")
+        .replace("\"pending\":", """
+            "check":{"modules":[{"moduleType":"PROFILE","required":true,
+              "reasonCode":"PRODUCT_PROPERTY_MISSING","reason":"请补录产品属性对照表"}]},"pending":
+            """);
+    var row = project(checked, PROFILE + "；" + REST, 3, false);
+    assertThat(row.getGapCount()).isEqualTo(2);
+    assertThat(row.getLastErrorMessage()).isEqualTo(REST);
+    assertThat(project(checked, PROFILE, 1, false).getWorkspaceStatus()).isEqualTo("STALE");
+    assertThat(project(checked, PROFILE, 1, true).getWorkspaceStatus()).isEqualTo("WAIT_TECH_DATA");
+    for (String other : java.util.List.of(checked.replace("PRODUCT_PROPERTY_MISSING", "JJB_PRODUCT_FEES_REQUESTED"),
+        checked.replace("定制品", "OEM"), checked.replace("same", "later"), checked.replace("2026-12", "2026-11"),
+        checked.replace("AVAILABLE", "ERROR"), checked.replace("\"check\":{\"oaFormItemId\"", "\"dirty\":\"retry\",\"check\":{\"oaFormItemId\""))) {
+      assertThat(other).isNotEqualTo(checked);
+      assertThat(project(other, PROFILE, 1, false).getLastErrorMessage()).isEqualTo(PROFILE);
+    }
   }
 
   @Test void verifiedOemClearsOnlyTheSpecificConflictFromItsOwnOriginalCheck() {

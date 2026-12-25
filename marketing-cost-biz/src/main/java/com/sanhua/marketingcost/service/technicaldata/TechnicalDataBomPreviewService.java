@@ -120,14 +120,17 @@ public class TechnicalDataBomPreviewService {
       var missing=absence.read(c);
       if (!missing.allowsEntry())
         return result(scope,State.WAITING,"CURRENT_INPUT",null,List.of(),confirmed,List.of(new Issue(null,"BOM_SOURCE_NOT_ABSENT",missing.message())));
-      List<TechnicalBomRows.Row> input;
-      Map<String,TechnicalBomContent.ReferenceLine> lines=Map.of();
-      TechnicalBomContent.Reference reference=null;
-      if (request.inputs().bomReference()!=null) {
-        var selected=references.referenceInput(scope.target(),request.inputs().bomReference(),true);
-        input=selected.rows();lines=selected.lines();reference=selected.reference();source="REFERENCE";
-      } else { input=request.inputs().bom();source="UPLOAD"; }
-      var checked=validation.validate(c,scope.target().product(),scope.target().product(),input,lines,reference!=null);
+      TechnicalBomContent.Reference reference = null;
+      TechnicalBomValidation.Result checked;
+      if (request.inputs().bomReference() != null) {
+        var selected = references.referenceInput(scope.target(), request.inputs().bomReference(), true);
+        reference = selected.reference();
+        source = "REFERENCE";
+        checked = validation.validateReference(c, scope.target().product(), selected);
+      } else {
+        source = "UPLOAD";
+        checked = validation.validate(c, scope.target().product(), scope.target().product(), request.inputs().bom(), Map.of());
+      }
       confirmed.addAll(checked.nodes());
       for(var issue:checked.issues()) issues.add(new Issue(Objects.toString(issue.lineNo(),null),issue.field(),issue.message()));
       if (checked.nodes().isEmpty()) return result(scope,State.WAITING,source,null,List.of(),confirmed,issues);

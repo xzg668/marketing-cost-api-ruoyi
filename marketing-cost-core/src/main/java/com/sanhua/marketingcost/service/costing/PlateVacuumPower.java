@@ -10,9 +10,15 @@ import java.util.List;
 
 /** 报价按完整型号复用满炉数，按核算月选年度。已存成本只消费本次保存的结果。 */
 public interface PlateVacuumPower {
+  String CMS_ELECTRICITY = "0216";
   String CODE = "PLATE_VACUUM_POWER";
   String SOURCE = "lp_plate_vacuum_model";
   String FORMULA = "整炉耗电量 ÷ 满炉摆放总数量 N × 电费单价 × 1.05，最后四舍五入至 4 位小数";
+
+  /** 退回、旧任务和整单复用没有本轮辅料明细，按一致的报价来源规则只读复核。 */
+  interface CmsCoverage {
+    boolean usesCmsElectricity(Long itemId, String month);
+  }
 
   PlateVacuumCharge charge(String model, int year);
 
@@ -45,7 +51,7 @@ public interface PlateVacuumPower {
     try {
       var value = charge(query.model(), query.year());
       return new Input(query, value, value == null
-          ? "型号 " + query.model() + " 未维护真空炉用电，请在技术补录的焊料下确认是否用电及满炉数" : null);
+          ? "型号 " + query.model() + " 未维护真空炉用电，请在技术补录的辅料下确认是否用电及满炉数" : null);
     } catch (MissingConfig missing) {
       return new Input(query, null, missing.getMessage());
     }

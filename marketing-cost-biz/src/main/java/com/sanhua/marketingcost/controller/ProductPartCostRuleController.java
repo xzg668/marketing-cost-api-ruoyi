@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/rules/product-part-cost")
-@PreAuthorize("@ss.hasAnyRole('admin','bu_director')")
+@PreAuthorize("@ss.canMaintainPartCosts()")
 public class ProductPartCostRuleController {
   private final ProductPartCostRuleService service;
   private final ProductPartCostRuleExcel excel;

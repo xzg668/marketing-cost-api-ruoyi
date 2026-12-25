@@ -131,6 +131,68 @@ class TechnicalDataPendingCurrentSourcesIntegrationTest extends OriginalPricingI
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"bare", "product", "model", "productWaitingPrice"})
+  void rechecksUnassignedCustomPropertyOnceAndKeepsTheOriginalCheck(String match) throws Exception {
+    var now = LocalDateTime.now();
+    var old = new TechnicalDataSourceCheckResponse(itemId, "2026-11", "old-check", now,
+        List.of(new TechnicalDataModuleRequirement("PROFILE", true, "PRODUCT_PROPERTY_MISSING",
+            "请补录产品属性对照表", TechnicalDataAvailability.MISSING, "COMMERCIAL:2026:MODEL", now)), null, List.of());
+    jdbc.update("""
+        UPDATE lp_quote_costing_workspace SET workspace_status='WAIT_TECH_DATA',gap_count=1,
+          last_error_code='TECH_DATA_EFFECTIVE_VERSION_MISSING',last_error_message='请补录产品属性对照表',
+          technical_check_json=? WHERE oa_form_item_id=?
+        """, json.writeValueAsString(Map.of("check", old, "pending", Map.of("check", old))), itemId);
+    String key = "CUSTOM-" + itemId;
+    boolean waitingPrice = "productWaitingPrice".equals(match);
+    if (waitingPrice) {
+      jdbc.update("""
+          UPDATE lp_quote_costing_workspace SET workspace_status='WAIT_PRICE',
+            last_error_code='SUPPLIER_RATIO_REVIEW_REQUIRED',last_error_message='缺少供货比率'
+          WHERE oa_form_item_id=?
+          """, itemId);
+    }
+    String code = "product".equals(match) || waitingPrice ? oaNo : key;
+    int year = java.time.Year.now(com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE).getValue();
+    try {
+      if ("bare".equals(match)) {
+        jdbc.update("""
+            INSERT INTO lp_material_master_raw(material_code,organization_code,import_batch_id,active_flag,bare_code)
+            VALUES(?,'COMMERCIAL',?,1,?)
+            """, oaNo, key, key);
+      } else if ("model".equals(match)) {
+        jdbc.update("UPDATE oa_form_item SET sunl_model=? WHERE id=?", key, itemId);
+      }
+      jdbc.update("""
+          INSERT INTO lp_product_property(property_year,business_unit_type,product_code,product_attr,business_division,product_model)
+          VALUES(?,'COMMERCIAL',?,'定制品','测试',?)
+          """, year - 1, code, "model".equals(match) ? key : null);
+      pendingState.initializeLegacy();
+      assertThat(pendingState.waiting(100)).extracting(TechnicalDataPendingState.Work::itemId).doesNotContain(itemId);
+      jdbc.update("UPDATE lp_product_property SET property_year=? WHERE product_code=?", year, code);
+      when(sources.check(any(), any())).thenReturn(new TechnicalDataSourceCheckService.Check(List.of(
+          new TechnicalDataSourceFact(TechnicalDataModuleType.PROFILE, TechnicalDataAvailability.AVAILABLE,
+              "PRODUCT_PROPERTY_AVAILABLE", "对照表按定制品核算", "PRODUCT_PROPERTY:8327:定制品", now)), Map.of()));
+      pendingState.initializeLegacy();
+      assertThat(pendingState.waiting(100)).extracting(TechnicalDataPendingState.Work::itemId).contains(itemId);
+      pendingRefresh.runBatch();
+      assertThat(pending.hasPendingItem(oaNo, itemId)).isFalse();
+      if (waitingPrice) {
+        assertThat(jdbc.queryForObject("""
+            SELECT last_error_code FROM lp_quote_costing_workspace WHERE oa_form_item_id=? AND workspace_status='WAIT_PRICE'
+            """, String.class, itemId)).isEqualTo("SUPPLIER_RATIO_REVIEW_REQUIRED");
+      }
+      assertThat(jdbc.queryForObject("""
+          SELECT technical_check_json->>'$.check.modules[0].reasonCode' FROM lp_quote_costing_workspace
+          WHERE oa_form_item_id=?
+          """, String.class, itemId)).isEqualTo("PRODUCT_PROPERTY_MISSING");
+      assertThat(pendingState.initializeLegacy()).isZero();
+    } finally {
+      jdbc.update("DELETE FROM lp_product_property WHERE product_code=?", code);
+      jdbc.update("DELETE FROM lp_material_master_raw WHERE material_code=?", oaNo);
+    }
+  }
+
   @Test void batchInitializationFindsIndirectOnlySalaryAfterAnUnrelatedWorkspace() throws Exception {
     Long form = jdbc.queryForObject("SELECT oa_form_id FROM oa_form_item WHERE id=?", Long.class, itemId);
     jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,product_name,business_unit_type) VALUES(?,2,?,'工资参考测试产品','COMMERCIAL')",

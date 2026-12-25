@@ -4,9 +4,8 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomSaveRequest;
 import com.sanhua.marketingcost.service.technicaldata.*;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import static com.sanhua.marketingcost.controller.TechnicalBomHttp.*;
 import java.util.List;
-import java.util.function.Supplier;
 import org.springframework.http.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -34,6 +33,12 @@ public class TechnicalBomController {
   public CommonResult<List<TechnicalBomReferenceQuery.Candidate>> candidates(@PathVariable Long productId,
       @RequestParam String hierarchy, @RequestParam Integer expectedVersion) {
     return execute(() -> options.candidates(productId, hierarchy, expectedVersion, actors.current()));
+  }
+
+  @GetMapping("/recipe") @PreAuthorize(EDIT)
+  public CommonResult<TechnicalBomRecipes.Options> recipe(@PathVariable Long productId,
+      @RequestParam String hierarchy, @RequestParam Integer expectedVersion) {
+    return execute(() -> options.recipe(productId, hierarchy, expectedVersion, actors.current()));
   }
 
   @GetMapping("/material-scrap-options") @PreAuthorize(EDIT)
@@ -88,18 +93,5 @@ public class TechnicalBomController {
       prices.afterSaved(productId,actor);
       return service.read(productId,null,actor);
     });
-  }
-  private ResponseEntity<?> download(Supplier<TechnicalDataAttachmentStore.StoredFile> action) {
-    var result=execute(action); if(result.getCode()!=0) return ResponseEntity.status(result.getCode()).body(result);
-    var file=result.getData();
-    return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-        .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(file.fileName(),StandardCharsets.UTF_8).build().toString()).body(file.bytes());
-  }
-  private static <T> CommonResult<T> execute(Supplier<T> action) {
-    try { return CommonResult.success(action.get()); }
-    catch(TechnicalDataTaskException error) { return CommonResult.error(switch(error.code()) {
-      case FORBIDDEN -> 403; case TASK_NOT_FOUND,PRODUCT_NOT_FOUND -> 404; case INVALID_REQUEST -> 400; default -> 409;
-    },error.getMessage()); }
-    catch(IllegalArgumentException error) { return CommonResult.error(400,error.getMessage()); }
   }
 }

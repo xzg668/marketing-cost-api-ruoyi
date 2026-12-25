@@ -53,12 +53,13 @@ class MonthlyFirstQuoteTargetCostIntegrationTest extends MonthlyRepriceCostingFi
           jdbc.update("INSERT INTO oa_form(oa_no,business_unit_type,customer,copper_price) VALUES(?,?,'同一客户',80000)",oa,unit);
         } else {
           finish(month);
+          // Keep the OA month identical for the CMS uplift rule. Each first quotation still uses its own open month.
           jdbc.update("""
               INSERT INTO oa_form(oa_no,business_unit_type,customer,copper_price,process_code,source_business_division,
                 applicant_dept,expense_product_category,accounting_period_month)
               SELECT ?,business_unit_type,customer,copper_price,process_code,source_business_division,
-                applicant_dept,expense_product_category,? FROM oa_form WHERE id=?
-              """,oa,month.toString(),template);
+                applicant_dept,expense_product_category,accounting_period_month FROM oa_form WHERE id=?
+              """,oa,template);
         }
         long form=jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?",Long.class,oa);
         jdbc.update("INSERT INTO oa_form_item(oa_form_id,business_unit_type,material_no,product_name) VALUES(?,?,?,?)",form,unit,product,product);
@@ -67,6 +68,8 @@ class MonthlyFirstQuoteTargetCostIntegrationTest extends MonthlyRepriceCostingFi
         if(index==0) {
           template=form;
           ordinarySources(product,material,form,time);
+          new OrdinaryCostingTestSources(jdbc, rawHierarchy).existingAuxiliaryAndSolder(product, month);
+          jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='NORMAL' WHERE top_product_code=? AND material_code=?", product, product+"-SOLDER");
           comparisonFixedPrice(material,"2",time);
           jdbc.update("UPDATE lp_three_expense_rate SET sales_expense_rate=0.07 WHERE company=?",product);
           jdbc.update("""
@@ -79,7 +82,7 @@ class MonthlyFirstQuoteTargetCostIntegrationTest extends MonthlyRepriceCostingFi
         } else if(index==2) {
           jdbc.update("UPDATE oa_form SET applicant_office=? WHERE id=?",product+"-处室",form);
         }
-        buildOriginalFixture(form,item,product,month.toString(),time,material,Map.of());
+        buildOriginalFixture(form,item,product,month.toString(),time,material,Map.of(product+"-SOLDER","kg"));
         var saved=pipeline.execute(new ProductCostingRequest(oa,item,null,"finance-test",true));
         assertThat(saved.getPipelineStatus()).as(saved.getMessage()).isEqualTo("SUCCESS");
         long version=saved.getCostVersionId();

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.quotefinal;
 
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
+import com.sanhua.marketingcost.service.IncompleteQuoteRepricing;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,6 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class QuoteFinalSubmissionService {
   private final QuotePricingPeriod pricingPeriods;
   private final DivisionQuoters quoters;
+  private final IncompleteQuoteRepricing repricing;
 
   public record Selection(Long itemId, java.math.BigDecimal validMonth) {
     int month(Integer row) {
@@ -58,10 +60,18 @@ public class QuoteFinalSubmissionService {
       int totalProducts, int readyProducts, String fingerprint, String error, String returnReason,
       boolean canConfirm, boolean canHandle, boolean multiDivision, boolean personalSelection,
       List<String> currentDivisions, List<String> nextQuoters,
-      List<Integer> validityMonths, Set<Long> resubmittableItemIds) {}
+      List<Integer> validityMonths, Set<Long> resubmittableItemIds, Repricing repricing) {}
+  public record Repricing(String closedMonth, int closedProducts, List<Long> previousItemIds) {}
   private record Resubmission(DivisionHandoff route, Set<Long> itemIds) {}
   private record Round(List<CostLine> costs, List<String> divisions, QuoteFinalSubmissionRepository.Submission accepted,
-      List<Integer> months, boolean multi, boolean personalSelection) {}
+      List<Integer> months, boolean multi, boolean personalSelection, Repricing repricing) {
+    boolean acceptsMonth(String period) {
+      return accepted.month().equals(period) || repricing != null && accepted.month().compareTo(period) < 0;
+    }
+    boolean previousItem(long itemId) {
+      return repricing != null && repricing.previousItemIds().contains(itemId);
+    }
+  }
   private record Prepared(QuoteFinalSubmissionRepository.Submission submission, ObjectNode body, boolean send) {}
   private static final Set<String> FROZEN = Set.of("PENDING", "UNKNOWN", "SUBMITTED", "COMPLETED");
   private final QuoteFinalSubmissionRepository repository;
@@ -81,7 +91,8 @@ public class QuoteFinalSubmissionService {
       OaFormItemMapper items, ProductCostingContextResolver contexts, ProductCostingSuccessLookup successes,
       OaMessageRepository messages, OaMessageCodec codec, ObjectMapper json, TechnicalDataOaContext oaContext,
       OaFinalCostSubmissionClient oa, OaWorkflowAccessPolicy access, PlatformTransactionManager manager,
-      QuotePricingPeriod pricingPeriods, DivisionQuoters quoters) {
+      QuotePricingPeriod pricingPeriods, DivisionQuoters quoters, IncompleteQuoteRepricing repricing) {
+    this.repricing = repricing;
     this.quoters = quoters;
     this.pricingPeriods = pricingPeriods;
     this.repository = repository; this.forms = forms; this.items = items; this.contexts = contexts;
@@ -91,7 +102,7 @@ public class QuoteFinalSubmissionService {
     transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
   }
 
-  /** 状态读取不包外层事务。已交接的行始终取当次快照，剩余行取已保存成本。 */
+  /** 本月已交行取提交快照，跨月未齐单的上月金额只保留在原记录中。 */
   public Status status(String oaNo, String month, TechnicalDataActor actor) {
     return status(oaNo, month, actor, null);
   }
@@ -123,7 +134,7 @@ public class QuoteFinalSubmissionService {
     }
     var handoff = DivisionHandoff.WHOLE;
     boolean canHandle = false;
-    var open = round.costs().stream().filter(c -> !c.submitted()).toList();
+    var open = round.costs().stream().filter(c -> !c.submitted() && !round.previousItem(c.itemId())).toList();
     var ready = open.stream().filter(c -> "READY".equals(c.status())).toList();
     String gap = open.stream().filter(c -> !"READY".equals(c.status())).map(CostLine::message)
         .findFirst().orElse(null);
@@ -132,7 +143,8 @@ public class QuoteFinalSubmissionService {
     try {
       handoff = handoff(form, period, actor, round);
       canHandle = true;
-      if (ready.isEmpty()) error = gap == null ? "报价单没有待提交的产品" : gap;
+      if (ready.isEmpty()) error = gap != null ? gap : round.repricing() == null
+          ? "报价单没有待提交的产品" : "上月已交的产品请由原报价员按本月成本再次提交";
       else if (handoff.requiresAllRemaining() && gap != null) error = gap;
       else preview(form, ready, oaContext.operatorEmployeeNo(actor.userId()));
     } catch (IllegalArgumentException | IllegalStateException failure) {
@@ -147,8 +159,13 @@ public class QuoteFinalSubmissionService {
   private Round round(OaForm form, String period, TechnicalDataActor actor, QuoteFinalSubmissionRepository.Submission prior) {
     boolean submitted = prior != null && "SUBMITTED".equals(prior.status());
     var partial = submitted ? prior : repository.partial(prior);
+    var close = submitted ? null : repricing.forOrder(form.getId(), form.getBusinessUnitType(), period);
+    var review = close == null ? null : new Repricing(close.closedMonth(), close.closedProducts(),
+        partial == null ? List.of() : repository.previousItems(partial, period));
     var saved = new LinkedHashMap<Long,CostLine>();
-    if (partial != null) snapshot(partial).forEach(line -> saved.put(line.itemId(), line));
+    if (partial != null && (review == null || partial.month().equals(period))) {
+      snapshot(partial).forEach(line -> saved.put(line.itemId(), line));
+    }
     var costs = submitted ? List.copyOf(saved.values()) : currentCosts(form, period, actor.name(), saved);
     var divisions = DivisionHandoff.divisions(form.getSourceBusinessDivision());
     if (OaFinalCostSubmissionClient.routesByDivision(form.getProcessCode()) && divisions.size() <= 1) {
@@ -159,34 +176,44 @@ public class QuoteFinalSubmissionService {
     return new Round(costs, divisions, partial, OaCostValidity.fieldFor(form.getProcessCode(), null) == null
         ? List.of() : OaCostValidity.MONTHS,
         divisions.size() > 1 && OaFinalCostSubmissionClient.routesByDivision(form.getProcessCode()),
-        DivisionHandoff.usesPersonalSelection(form.getProcessCode(), divisions));
+        DivisionHandoff.usesPersonalSelection(form.getProcessCode(), divisions), review);
   }
 
   private Resubmission resubmission(OaForm form, String period, TechnicalDataActor actor, Round round) {
     var accepted = round.accepted();
-    if (actor.hasDirect("ROLE_admin") || accepted == null || !accepted.month().equals(period)
+    if (actor.hasDirect("ROLE_admin") || accepted == null || !round.acceptsMonth(period)
         || !Objects.equals(accepted.sourceVersion(), repository.sourceVersion(form.getId()))
         || !accepted.documentId().equals(oaContext.document(form.getId()).requestId())) {
       throw invalid("原流程、核算月份或办理人员已变化，不能再次提交");
     }
-    var rows = repository.submittedRows(accepted, actor.userId(), oaContext.operatorEmployeeNo(actor.userId()));
+    String employeeNo = oaContext.operatorEmployeeNo(actor.userId());
+    var rows = repository.submittedItems(accepted, actor.userId(), employeeNo, round.repricing() != null);
     var mine = new LinkedHashSet<Long>();
     var others = new HashSet<String>();
     for (var line : round.costs()) {
-      if (!line.submitted()) continue;
-      if (rows.contains(line.sourceRowIndex())) mine.add(line.itemId());
-      else others.addAll(line.submittedDivisions());
+      if (!line.submitted() && !round.previousItem(line.itemId())) continue;
+      if (rows.contains(line.itemId())) mine.add(line.itemId());
+      else if (line.submitted()) others.addAll(line.submittedDivisions());
     }
     if (mine.isEmpty()) throw invalid("本轮没有您已提交的产品");
     access.requireResubmission(form.getId());
     var accounts = quoters.active(form.getBusinessUnitType());
     var route = round.personalSelection() ? DivisionHandoff.personal(accounts, actor.userId())
         : DivisionHandoff.resolve(round.divisions(), accounts, others, actor.userId(), round.multi());
-    if (round.multi() && !Set.copyOf(repository.recipients(accepted)).equals(
-        Set.copyOf(route.next().stream().map(DivisionQuoters.Account::employeeNo).toList()))) {
+    if (round.multi()) verifyRecipients(round, route, period, employeeNo);
+    return new Resubmission(route, mine);
+  }
+
+  private void verifyRecipients(Round round, DivisionHandoff route, String period, String employeeNo) {
+    var accepted = round.accepted();
+    var remaining = new HashSet<>(repository.recipients(accepted));
+    if (round.repricing() != null) {
+      if (!accepted.month().equals(period)) remaining.addAll(repository.previousSenders(accepted));
+      remaining.remove(employeeNo);
+    }
+    if (!remaining.equals(Set.copyOf(route.next().stream().map(DivisionQuoters.Account::employeeNo).toList()))) {
       throw invalid("转交人员已变化，请核对原 OA 流程");
     }
-    return new Resubmission(route, mine);
   }
 
   private DivisionHandoff handoff(OaForm form, String period, TechnicalDataActor actor, Round round) {
@@ -194,7 +221,7 @@ public class QuoteFinalSubmissionService {
     if (round.costs().isEmpty()) throw invalid("报价单没有产品");
     if (!repository.linked(form.getId())) throw invalid("本单未关联 OA 原流程，可查看核算成本，暂不能提交 OA");
     var partial = round.accepted();
-    if (partial != null && (!partial.month().equals(period)
+    if (partial != null && (!round.acceptsMonth(period)
         || !Objects.equals(partial.sourceVersion(), repository.sourceVersion(form.getId())))) {
       throw invalid("交接后原单版本或核算月份已变化，请核对原 OA 流程");
     }
@@ -220,6 +247,9 @@ public class QuoteFinalSubmissionService {
     for (var line : round.costs()) if (line.submitted()) completed.addAll(line.submittedDivisions());
     var route = DivisionHandoff.resolve(round.divisions(), quoters.active(form.getBusinessUnitType()),
         completed, actor.userId(), round.multi());
+    if (partial != null && round.repricing() != null && round.multi()) {
+      verifyRecipients(round, route, period, oaContext.operatorEmployeeNo(actor.userId()));
+    }
     if (route.requiresAllRemaining()) access.requireCostPublication(form.getId());
     return route;
   }
@@ -290,11 +320,10 @@ public class QuoteFinalSubmissionService {
       throw invalid("核算版本、原产品明细或办理人员已变化，请刷新核对成本后再提交");
     }
     Set<Long> resubmittable = repeat == null ? Set.of() : repeat.itemIds();
-    var selection = QuoteSubmissionSelection.choose(round.costs(), products, handoff, !round.months().isEmpty(), resubmittable);
+    var selection = QuoteSubmissionSelection.choose(round.costs(), products, handoff, !round.months().isEmpty(),
+        resubmittable, round.repricing() == null ? List.of() : round.repricing().previousItemIds());
     if (repeat != null || !handoff.requiresAllRemaining()) {
-      for (var line : selection.sending()) {
-        if (!resubmittable.contains(line.itemId())) access.requireCostPublication(form.getId(), line.itemId());
-      }
+      for (long itemId : selection.newItems()) access.requireCostPublication(form.getId(), itemId);
     }
     String employeeNo = oaContext.operatorEmployeeNo(actor.userId());
     var document = oaContext.document(form.getId());
@@ -358,10 +387,12 @@ public class QuoteFinalSubmissionService {
     return List.copyOf(result);
   }
   private String fingerprint(OaForm form, String month, Round round, DivisionHandoff route) {
-    return codec.canonicalHash(Map.of("formId", form.getId(), "periodMonth", month,
+    var identity = new LinkedHashMap<String, Object>(Map.of("formId", form.getId(), "periodMonth", month,
         "sourceVersion", repository.linked(form.getId()) ? repository.sourceVersion(form.getId()) : 0,
         "processCode", Objects.toString(form.getProcessCode(), ""), "costs", round.costs(),
         "divisions", round.divisions(), "handoff", route, "previous", round.accepted() == null ? 0 : round.accepted().id()));
+    if (round.repricing() != null) identity.put("repricing", round.repricing());
+    return codec.canonicalHash(identity);
   }
   private List<CostLine> snapshot(QuoteFinalSubmissionRepository.Submission submission) {
     List<CostLine> costs = new ArrayList<>();
@@ -369,7 +400,7 @@ public class QuoteFinalSubmissionService {
     return List.copyOf(costs);
   }
   private Status frozen(QuoteFinalSubmissionRepository.Submission submission) {
-    var round = new Round(snapshot(submission), List.of(), null, List.of(), false, false);
+    var round = new Round(snapshot(submission), List.of(), null, List.of(), false, false, null);
     return view(submission, submission.status(), submission.month(), round, DivisionHandoff.WHOLE,
         submission.fingerprint(), submission.error(), false, false, Set.of());
   }
@@ -380,7 +411,7 @@ public class QuoteFinalSubmissionService {
     return new Status(submission == null ? null : submission.id(), state, month, costs, costs.size(), ready, fingerprint,
         error, submission == null ? null : submission.returnReason(), allowed, canHandle, round.multi(),
         round.personalSelection(), route.mine(),
-        route.next().stream().map(DivisionQuoters.Account::name).toList(), round.months(), resubmittable);
+        route.next().stream().map(DivisionQuoters.Account::name).toList(), round.months(), resubmittable, round.repricing());
   }
   private OaForm requireForm(String oaNo, TechnicalDataActor actor) {
     if (actor == null || actor.userId() == null || actor.oaSession() || !actor.has("ingest:quote:cost-run:execute")) throw invalid("无权确认本报价");

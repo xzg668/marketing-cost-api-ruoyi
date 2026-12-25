@@ -23,7 +23,6 @@ import com.sanhua.marketingcost.service.rule.BomRuleNodeContext;
 import com.sanhua.marketingcost.service.rule.BomRuleMaterialAttributeResolver;
 import com.sanhua.marketingcost.service.rule.BomSettlementRuleMatcher;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -34,7 +33,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -164,7 +162,6 @@ public class ElectronicDrawingBomScope {
         amounts.put(amount.nodeId(), amount);
     }
     var usageDate = CostPricingPeriodUtils.currentPricingDate();
-    var usageGrams = new HashMap<String, Optional<BigDecimal>>();
     var parentCodes = rows.stream().filter(row -> row.getParentSourceSequence() != null)
         .map(row -> bySequence.get(row.getParentSourceSequence())).filter(Objects::nonNull)
         .map(ElectronicDrawingSourceNode::getResolvedMaterialCode).filter(Objects::nonNull).collect(Collectors.toSet());
@@ -203,7 +200,8 @@ public class ElectronicDrawingBomScope {
         // DRAWING: 是报价内部身份，resolved_material_code 保持为空，不写入 U9 料品档案。
         if (ElectronicDrawingSourceNode.MATCH_UNMATCHED.equals(row.getMatchStatus())
             && !children.getOrDefault(row.getSourceSequence(), List.of()).isEmpty())
-          return new MaterialSnapshot(QuoteProductIdentityUtils.resolveCostingCode(null, null, row.getDrawingCode()),
+          return new MaterialSnapshot(QuoteProductIdentityUtils.resolveCostingCode(null, null,
+              DrawingPartIdentity.itemNo(null, row.getDrawingCode(), row.getSourceName(), row.getMaterial())),
               row.getSourceName(), row.getMaterial(), null, row.getDrawingCode(), "制造件", null,
               DRAWING_NODE, null, "件");
         return null;
@@ -261,21 +259,8 @@ public class ElectronicDrawingBomScope {
           branches.put(row.getId(), new Branch(row, material, State.ERROR,
               decision == null ? "物料形态未确定" : decision.blockingReason(), null)); return;
         }
-        BigDecimal weight = row.getReferenceWeight();
-        String weightUnit = row.getReferenceWeightUnit();
         if (match != null && decision.effectiveShape() == QuoteMaterialShape.PURCHASE)
           purchaseUsage.put(row.getId(), match.basis());
-        // 只有母件没有唯一可用的发料关系、图库也未给出单重时才沿用旧的通用重量兜底。
-        if (match == null && (weight == null || weight.signum() == 0) && text(row.getQuantityUnit()) == null
-            && text(row.getResolvedMaterialCode()) != null
-            && ElectronicDrawingHybridBomAssembler.weightUnit(material.unit()) != null) {
-          var found = usageGrams.computeIfAbsent(material.materialCode(), code ->
-              Optional.ofNullable(usage.latestUsageGrams(code, context.priceOrgCode(), usageDate)));
-          if (found.isPresent()) {
-            weight = found.get();
-            weightUnit = "g";
-          }
-        }
         SubBomResult selectedU9 = null;
         if (decision.effectiveShape() == QuoteMaterialShape.MANUFACTURE
             && !DRAWING_NODE.equals(material.sourceCategory())
@@ -293,7 +278,8 @@ public class ElectronicDrawingBomScope {
         // 来源和原始件数参与补录指纹，组树单独使用已换算的实际数量，不能再乘单重。
         retained.add(new ElectronicNode(row.getId(), row.getSourceRowNo(), row.getSourceSequence(),
             row.getParentSourceSequence(), row.getDrawingCode(), row.getSourceName(),
-            amount == null ? row.getQty() : amount.actual(), weight, weightUnit, row.getMatchStatus(), priced,
+            amount == null ? row.getQty() : amount.actual(), row.getReferenceWeight(), row.getReferenceWeightUnit(),
+            row.getMatchStatus(), priced,
             ElectronicDrawingHybridBomAssembler.Nature.valueOf(decision.effectiveShape().name()),
             amount == null ? row.getQuantityUnit() : amount.unit(), selectedU9));
         if (selectedU9 != null) {

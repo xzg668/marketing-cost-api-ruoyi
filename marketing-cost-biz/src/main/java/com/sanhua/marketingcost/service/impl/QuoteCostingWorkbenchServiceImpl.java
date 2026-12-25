@@ -385,9 +385,8 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
     response.setSnapshotGenerated(generated);
     response.setBuildBatchId(firstText(buildBatchId, latestBuildBatchId(rows)));
     response.setCostingWorkspace(toWorkspaceResponse(workspace));
-    if (option != null && option.enabled()) {
-      QuoteCostingWorkspaceResponse.projectOemProfile(workspace, response.getCostingWorkspace());
-    }
+    QuoteCostingWorkspaceResponse.projectResolvedProfile(workspace, response.getCostingWorkspace(),
+        option != null && option.enabled());
     if (response.getItem().isOemCompressor()) {
       QuoteCostingWorkspaceResponse.projectCompressor(response.getBomStatus(), response.getCostingWorkspace());
       if (workspace != null && "WAIT_BOM".equals(workspace.getWorkspaceStatus())) {

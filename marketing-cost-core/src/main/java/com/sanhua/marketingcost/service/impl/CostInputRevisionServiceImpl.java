@@ -221,6 +221,8 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
   private QuoteItemOemStore quoteItemOem;
   @Autowired
   private PlateVacuumPower vacuumPower;
+  @Autowired
+  private PlateVacuumPower.CmsCoverage cmsCoverage;
   @Autowired(required=false)
   private NetLossRateQuery netLossRates;
   @Autowired
@@ -341,7 +343,12 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     // 仅本型号、本年度的有效输入改变时重新核算，不把整张表放入全局校验。
     if (pricingMonth != null && vacuumPower != null) {
       var query = vacuumPower.forQuote(form, item, pricingMonth);
-      if (query != null) append(canonical, "plateVacuumPower", vacuumPower.inspect(query));
+      if (query != null) {
+        // 旧版曾把两笔费用同时计入。仅有 CMS 电费的产品切换指纹，并排除未采用的真空炉参数。
+        if (cmsCoverage.usesCmsElectricity(item.getId(), pricingMonth))
+          append(canonical, "plateVacuumPower", "CMS_" + PlateVacuumPower.CMS_ELECTRICITY);
+        else append(canonical, "plateVacuumPower", vacuumPower.inspect(query));
+      }
     }
     if (!direct) appendBomNetLossRevision(canonical, form, item, pricingMonth);
     append(canonical, "materialDifferencePolicy",

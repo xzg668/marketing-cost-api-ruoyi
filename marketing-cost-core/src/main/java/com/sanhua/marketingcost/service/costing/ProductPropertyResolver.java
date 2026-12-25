@@ -18,6 +18,8 @@ import org.springframework.util.StringUtils;
 public final class ProductPropertyResolver {
   public static final String OEM_STANDARD_REFERENCE = "OEM_DEFAULT:标准品";
   public static final String OEM_STANDARD_REASON = "报价行已选 OEM，按标准品核算，系数 1.0";
+  private static final String IMPORTED_CODE = "PRODUCT_PROPERTY:";
+  private static final String IMPORTED_MODEL = "PRODUCT_PROPERTY_MODEL:";
   private static final Decision OEM_STANDARD = new Decision("标准品", BigDecimal.ONE,
       OEM_STANDARD_REASON + "；属性=标准品", OEM_STANDARD_REFERENCE, null);
 
@@ -38,7 +40,7 @@ public final class ProductPropertyResolver {
 
   public record Decision(String attribute, BigDecimal coefficient, String remark, String reference, String problem) {
     public boolean classified() {
-      return problem == null && (ProductPropertyCoefficients.isStandardClassification(attribute)
+      return problem == null && (ProductPropertyCoefficients.isCostingClassification(attribute)
           || "型号匹配（系数一致）".equals(attribute));
     }
   }
@@ -49,9 +51,14 @@ public final class ProductPropertyResolver {
     }
 
     String reference(String model) {
-      return (code == null ? "PRODUCT_PROPERTY_MODEL:" + model + ":" : "PRODUCT_PROPERTY:")
+      return (code == null ? IMPORTED_MODEL + model + ":" : IMPORTED_CODE)
           + rows.stream().map(p -> String.valueOf(p.getId())).collect(Collectors.joining(","));
     }
+  }
+
+  public static boolean isImportedCustomProduct(String reference) {
+    return (reference.startsWith(IMPORTED_CODE) || reference.startsWith(IMPORTED_MODEL))
+        && reference.endsWith(":" + ProductPropertyCoefficients.CUSTOM_PRODUCT);
   }
 
   public Decision resolve(String productCode, String productModel, String org, Long itemId, QuoteItemOem option) {

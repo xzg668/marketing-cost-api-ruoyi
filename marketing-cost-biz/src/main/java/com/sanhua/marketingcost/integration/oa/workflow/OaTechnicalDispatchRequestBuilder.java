@@ -29,6 +29,11 @@ public class OaTechnicalDispatchRequestBuilder {
   }
 
   public ObjectNode build(OaTechnicalDispatchRequest command, String operatorEmployeeNo) {
+    return build(command, operatorEmployeeNo, List.of());
+  }
+
+  public ObjectNode build(OaTechnicalDispatchRequest command, String operatorEmployeeNo,
+      List<String> previousEmployees) {
     if (command == null) throw new IllegalArgumentException("技术分派请求不能为空");
     var violations = validator.validate(command);
     if (!violations.isEmpty()) {
@@ -88,7 +93,10 @@ public class OaTechnicalDispatchRequestBuilder {
     String remark = "技术补录：" + groupedProducts.entrySet().stream()
         .map(group -> String.join("、", group.getValue()) + "：" + group.getKey() + "。")
         .collect(Collectors.joining("\n"));
-    return OaTechnicalPeopleRequest.build(json, peopleDataKey, requestId, operator, people.keySet(), remark);
+    // 只合并主表人员。产品、办理人和备注只描述核算员这次选中的明细。
+    var employees = new ArrayList<>(previousEmployees);
+    employees.addAll(people.keySet());
+    return OaTechnicalPeopleRequest.build(json, peopleDataKey, requestId, operator, employees, remark);
   }
 
   private static String productLabel(OaTechnicalDispatchRequest.Product product) {

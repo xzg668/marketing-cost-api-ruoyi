@@ -5,6 +5,7 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
+import java.util.Arrays;
 import java.util.Collection;
 
 /**
@@ -24,6 +25,17 @@ public class PermissionService {
 
     /** 角色前缀（Spring Security 规范） */
     public static final String ROLE_PREFIX = "ROLE_";
+
+    // 菜单和接口共用实际角色范围，单独持有权限字符串不能代替角色。
+    private static final String[] PART_COST_ROLES = {"admin", "bu_director", "bu_staff"};
+
+    public static boolean isPartCostRole(String roleKey) {
+        return Arrays.stream(PART_COST_ROLES).anyMatch(role -> role.equalsIgnoreCase(roleKey));
+    }
+
+    public boolean canMaintainPartCosts() {
+        return hasAnyRole(PART_COST_ROLES);
+    }
 
     /**
      * 判断当前登录用户是否具有指定权限。

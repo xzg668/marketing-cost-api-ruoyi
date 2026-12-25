@@ -71,7 +71,11 @@ final class TechnicalDataSavedModuleInput {
     if (saved.isEmpty() || !input.getUnknownFields().isEmpty()
         || com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(saved.getFirst().getPricingMethod())) return false;
     var origin = codec.auxiliaryEvidence(saved.getFirst());
-    if (input.getFurnace() != null && (origin == null || !input.getFurnace().matches(origin.furnace()))) return false;
+    var decision = input.getFurnace();
+    if (decision != null) {
+      if (origin == null || decision.parts() == null) return false;
+      if (decision.parts().isEmpty() ? !Boolean.TRUE.equals(origin.noFurnace()) : !decision.matches(origin.furnace())) return false;
+    }
     if (origin == null || !Objects.equals(input.getEntryMode(), origin.cms() == null ? "UPLOAD" : "REFERENCE")
         || !Objects.equals(input.getReferenceMaterialNo(), origin.cms() == null ? null : origin.cms().materialNo())
         || !Objects.equals(input.getReferenceFingerprint(), origin.cms() == null ? null : origin.cms().fingerprint())

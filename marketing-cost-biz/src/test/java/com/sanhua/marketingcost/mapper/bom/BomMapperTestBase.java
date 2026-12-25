@@ -339,7 +339,9 @@ public abstract class BomMapperTestBase {
       runScriptViaMysqlCli("/db/V416__material_scrap_effective_ref.sql", "V416");
       runScriptViaMysqlCli("/db/V418__drawing_match_rule.sql", "V418");
       runScriptViaMysqlCli("/db/V421__monthly_tier_data.sql", "V421");
+      runScriptViaMysqlCli("/db/V439__furnace_shift_quota.sql", "V439");
       runScriptViaMysqlCli("/db/V441__plate_vacuum.sql", "V441");
+      runScriptViaMysqlCli("/db/V444__furnace_shift_by_type_month.sql", "V444");
     } catch (Exception e) {
       // 把 root cause 的文字信息拼进 message，避免 surefire 只保留 Caused by 的短描述
       Throwable root = e;

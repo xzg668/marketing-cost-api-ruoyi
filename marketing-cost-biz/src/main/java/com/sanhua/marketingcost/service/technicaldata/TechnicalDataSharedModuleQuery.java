@@ -109,7 +109,7 @@ public class TechnicalDataSharedModuleQuery {
     return tasks.findModules(product.getId()).stream().anyMatch(row -> "AUXILIARY".equals(row.getModuleType())
         && TechnicalDataSubmissionState.submitted(row.getModuleStatus())
         && row.getCurrentVersionId() != null && !TechnicalBomModuleCoverage.covered(row)
-        && !TechnicalVacuumPower.ONLY.equals(row.getRequirementReasonCode()));
+        && !TechnicalVacuumPower.cmsReference(row) && !TechnicalVacuumPower.ONLY.equals(row.getRequirementReasonCode()));
   }
 
   static boolean legacyReference(String reason) {

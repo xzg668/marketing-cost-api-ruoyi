@@ -20,6 +20,7 @@ public class QuoteRequestListItemResponse {
   private String applicantDept;
   private String applicantOffice;
   private Integer productCount;
+  private com.sanhua.marketingcost.service.IncompleteQuoteRepricing.PreviousClose repricing;
   private String ingestStatus;
   private String classificationStatus;
   private String bomAggregateStatus;

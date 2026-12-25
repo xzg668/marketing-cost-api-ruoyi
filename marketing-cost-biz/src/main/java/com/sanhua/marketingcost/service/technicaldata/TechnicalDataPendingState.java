@@ -2,7 +2,10 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSourceCheckResponse;
+import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
+import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.sql.Statement;
+import java.time.Year;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -148,19 +151,27 @@ public class TechnicalDataPendingState {
           '$.pending.hoursRechecked',true,'$.pending.dirty',?,'$.pending.nextAttemptEpoch',0),updated_at=updated_at
         WHERE JSON_EXTRACT(technical_check_json,'$.pending.hoursRechecked') IS NULL AND
         """ + INDIRECT_ONLY + " AND " + ELIGIBLE, UUID.randomUUID().toString());
-    // 已选 OEM 的缺分类与分类冲突均可重查。只复核原月份、尚未分派的属性缺口。
-    var oemProfiles = jdbc.query("""
+    // 取价受阻时也可能留下未分派的定制品缺项。候选只触发原行、原月的复核，不代替分类判断。
+    var profiles = jdbc.query("""
         SELECT w.id,w.technical_check_fingerprint
-        FROM lp_quote_item_oem o
-        JOIN oa_form_item i ON i.id=o.oa_form_item_id AND i.oa_form_id=o.oa_form_id
-        JOIN lp_quote_costing_workspace w ON w.oa_form_item_id=i.id
-        WHERE w.workspace_status='WAIT_TECH_DATA' AND w.last_error_code='TECH_DATA_EFFECTIVE_VERSION_MISSING'
-          AND JSON_EXTRACT(w.technical_check_json,'$.pending.dirty') IS NULL
+        FROM lp_quote_costing_workspace w
+        JOIN oa_form_item i ON i.id=w.oa_form_item_id
+        LEFT JOIN lp_quote_item_oem o ON o.oa_form_item_id=i.id AND o.oa_form_id=i.oa_form_id
+        LEFT JOIN lp_material_master_raw m ON m.organization_code='COMMERCIAL'
+          AND m.material_code=BINARY TRIM(i.material_no) AND m.active_flag=1
+        WHERE JSON_EXTRACT(w.technical_check_json,'$.pending.dirty') IS NULL
           AND JSON_CONTAINS(w.technical_check_json,JSON_OBJECT('moduleType','PROFILE',
             'reasonCode','PRODUCT_PROPERTY_MISSING','required',CAST('true' AS JSON)),'$.pending.check.modules')
+          AND ((o.oa_form_item_id IS NOT NULL AND w.workspace_status='WAIT_TECH_DATA'
+            AND w.last_error_code='TECH_DATA_EFFECTIVE_VERSION_MISSING') OR EXISTS (
+            SELECT 1 FROM lp_product_property p
+            WHERE p.business_unit_type=BINARY w.business_unit_type AND p.property_year=? AND p.product_attr=?
+              AND (p.product_code=BINARY TRIM(i.material_no) OR p.product_code=BINARY TRIM(m.bare_code)
+                OR UPPER(p.product_model)=BINARY UPPER(NULLIF(TRIM(i.sunl_model),'')))))
           AND
-        """ + ELIGIBLE + " ORDER BY w.id", (row, index) -> new Target(row.getLong(1), row.getString(2)));
-    return initialized + markChanged(oemProfiles);
+        """ + ELIGIBLE + " ORDER BY w.id", (row, index) -> new Target(row.getLong(1), row.getString(2)),
+        Year.now(CostPricingPeriodUtils.BUSINESS_ZONE).getValue(), ProductPropertyCoefficients.CUSTOM_PRODUCT);
+    return initialized + markChanged(profiles);
   }
 
   public List<Work> waiting(int limit) {

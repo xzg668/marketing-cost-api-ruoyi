@@ -89,8 +89,47 @@ class JjbProjectionTest {
   @Test void threeFeeSubtotalOnlyAddsSavedAmountsAndNeverReappliesK() {
     var v=version();var adjustment=cost(1,"ADJUSTED_MANUFACTURE_COST","调整制造","1.296225");adjustment.setRate(new BigDecimal("1.05"));
     var m=read(v,adjustment,cost(2,"MGMT_EXP","管理","0.129623"),cost(3,"SALES_EXP","营业","0.324056"),cost(4,"FIN_EXP","财务","0.025925"));
-    assertThat(m.rows()).anyMatch(r->r.key().equals("THREE_SUBTOTAL")&&r.amount().equals("0.479604"));
+    assertThat(m.rows()).anyMatch(r->r.key().equals("THREE_SUBTOTAL")&&r.amount().equals("0.479604")&&r.rate()==null);
     assertThat(m.header().coefficient()).isEqualTo("1.05");assertThat(m.totals().totalCost()).isNull();
+  }
+  @Test void historicalExpenseRateTotalNeedsOneSavedRatePerExpenseAndKeepsZero() {
+    var management = cost(1, "MGMT_EXP", "管理费用", "0");
+    var sales = cost(2, "SALES_EXP", "营业费用", "0.120000");
+    var finance = cost(3, "FIN_EXP", "财务费用", "0.002345");
+    management.setRate(BigDecimal.ZERO);
+    sales.setRate(new BigDecimal("0.120000"));
+    sales.setRemark("（OEM）");
+    finance.setRate(new BigDecimal("0.002345"));
+    var sheet = read(version(), finance, sales, management);
+    assertThat(sheet.rows()).filteredOn(r -> "THREE_EXPENSES".equals(r.section()))
+        .extracting(JjbReadModel.Row::rate).containsExactly("0", "0.12", "0.002345", "0.122345");
+
+    var extra = cost(4, "MGMT_EXP", "管理费用", "0.030000");
+    extra.setRate(new BigDecimal("0.03"));
+    var duplicate = read(version(), management, extra, sales, finance);
+    assertThat(duplicate.rows()).filteredOn(r -> "THREE_SUBTOTAL".equals(r.key())).singleElement()
+        .satisfies(r -> {
+          assertThat(r.rate()).isNull();
+          assertThat(r.amount()).isEqualTo("0.152345");
+          assertThat(r.costItemIds()).containsExactly(1L, 4L, 2L, 3L);
+        });
+    finance.setRate(null);
+    assertThat(read(version(), management, sales, finance).rows())
+        .anyMatch(r -> "THREE_SUBTOTAL".equals(r.key()) && r.rate() == null && "0.122345".equals(r.amount()));
+  }
+  @Test void manualPriceIdentityIsRetainedWhileSheetAndExcelUseTheEnteredModel() {
+    var part = new CostRunPartItem();
+    part.setId(20L);
+    part.setPartCode("DRAW-P:ABC-001");
+    part.setPartDrawingNo("整件采购价 · Abc-001");
+    part.setAmount(new BigDecimal("6"));
+    var stored = new Stored(version(),null,List.of(part),List.of());
+    var row = projection.project(stored,new OaForm(),new OaFormItem(),List.of()).rows().getFirst();
+    assertThat(row.code()).isEqualTo("DRAW-P:ABC-001");
+    assertThat(row.displayCode()).isEqualTo("Abc-001");
+    assertThat(row.amount()).isEqualTo("6.000000");
+    part.setPartDrawingNo("整件采购价 · 另一个型号");
+    assertThat(projection.project(stored,new OaForm(),new OaFormItem(),List.of()).rows().getFirst().displayCode()).isNull();
   }
   @Test void historicalRollupChildrenUseOnlyFrozenEvidenceAndKeepTheParentAmountOnce() {
     var p=new CostRunPartItem();p.setId(20L);p.setPartCode("PARENT");p.setPartName("母件");p.setQty(new BigDecimal("2"));p.setAmount(new BigDecimal("6"));

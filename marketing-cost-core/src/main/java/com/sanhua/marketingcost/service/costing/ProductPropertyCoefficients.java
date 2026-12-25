@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 /** Annual product-property coefficients used by master data and costing. */
 public final class ProductPropertyCoefficients {
   private static final BigDecimal STANDARD_USAGE_THRESHOLD_WAN = BigDecimal.TEN;
+  public static final String CUSTOM_PRODUCT = "定制品";
   public static final String MISSING_MESSAGE = "请补录产品属性对照表";
 
   private ProductPropertyCoefficients() {}
@@ -60,6 +61,11 @@ public final class ProductPropertyCoefficients {
     return "标准品".equals(attribute) || "非标品".equals(attribute);
   }
 
+  /** 对照表中的定制品有独立年度规则。技术员手工补录仍只选标准品或非标品。 */
+  static boolean isCostingClassification(String attribute) {
+    return isStandardClassification(attribute) || CUSTOM_PRODUCT.equals(attribute);
+  }
+
   /** U9 存的是类别代码，年度上浮规则用中文类别名。兼容已同步的中文值。 */
   public static String u9Classification(String value) {
     if (value == null) return null;
@@ -101,7 +107,7 @@ public final class ProductPropertyCoefficients {
 
   public record ModelMatch(BigDecimal coefficient, String attribute, boolean conflicting) {
     public boolean suppliesClassification() {
-      return coefficient != null && (attribute == null || isStandardClassification(attribute));
+      return coefficient != null && (attribute == null || isCostingClassification(attribute));
     }
   }
 
@@ -132,7 +138,7 @@ public final class ProductPropertyCoefficients {
 
   public static boolean usesSupplementalClassification(ProductProperty property,
       com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput technical) {
-    return (property == null || !isStandardClassification(property.getProductAttr()))
+    return (property == null || !isCostingClassification(property.getProductAttr()))
         && technical != null && technical.moduleSources().stream()
             .anyMatch(com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.ModuleSource::suppliesStandardClassification);
   }

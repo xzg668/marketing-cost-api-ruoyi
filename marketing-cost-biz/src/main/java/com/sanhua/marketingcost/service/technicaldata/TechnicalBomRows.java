@@ -19,7 +19,17 @@ public final class TechnicalBomRows {
   /** 原表按件数填写，Row.quantity 保留图上数量，Node.quantityPerParent 存实际用量。 */
   public record Drawing(String code, @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal count,
       String importance, String risk, String note,
-      @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal unitUsage) {}
+      @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal unitUsage,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal totalWeightG) {
+    public Drawing(String code, BigDecimal count, String importance, String risk, String note, BigDecimal unitUsage) {
+      this(code, count, importance, risk, note, unitUsage, null);
+    }
+
+    /** 总重已经覆盖本行全部件数。单件均值仅用来表示单重和单件用量。 */
+    static BigDecimal perPiece(BigDecimal total, BigDecimal count) {
+      return total.divide(count, 16, java.math.RoundingMode.HALF_UP).stripTrailingZeros();
+    }
+  }
   public record Product(String code, String name, String model, String specification) {}
   public record Row(int lineNo, String hierarchy, String materialCode, String name, String model,
       String specification, @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal quantity,

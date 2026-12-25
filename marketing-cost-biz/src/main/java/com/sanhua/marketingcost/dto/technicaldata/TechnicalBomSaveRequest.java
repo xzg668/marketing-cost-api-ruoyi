@@ -11,6 +11,7 @@ public class TechnicalBomSaveRequest {
   private String entryMode, referenceCode, referenceFingerprint, fileSha256;
   private Map<String, BigDecimal> quantities;
   private Map<String, String> replacements;
+  private Map<String, TechnicalBomReferenceEdit> edits;
   private Map<String, TechnicalBomSelection> selections;
   private Map<String, TechnicalDataManufacturingSaveRequest.Item> materials;
   public Map<String, TechnicalDataManufacturingSaveRequest.Item> getMaterials() { return materials; }
@@ -32,6 +33,8 @@ public class TechnicalBomSaveRequest {
   public void setQuantities(Map<String, BigDecimal> value) { quantities = value; }
   public Map<String, String> getReplacements() { return replacements; }
   public void setReplacements(Map<String, String> value) { replacements = value; }
+  public Map<String, TechnicalBomReferenceEdit> getEdits() { return edits; }
+  public void setEdits(Map<String, TechnicalBomReferenceEdit> value) { edits = value; }
   @JsonAnySetter public void unknown(String key, Object value) { unknownFields.put(key, value); }
   public Map<String,Object> getUnknownFields() { return Map.copyOf(unknownFields); }
 }

@@ -32,8 +32,11 @@ class BomPriceMatchingIntegrationTest extends MonthlyRepriceCostingFixture {
     long item=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
     jdbc.update("INSERT IGNORE INTO lp_product_property_rule(business_unit_type,property_year,product_attr,uplift_rate) VALUES('COMMERCIAL',?,'标准品',0)",date.getYear());
     ordinarySources(product,material,form,date);
+    new OrdinaryCostingTestSources(jdbc, rawHierarchy).existingAuxiliaryAndSolder(product, java.time.YearMonth.from(date));
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='NORMAL' WHERE top_product_code=? AND material_code=?",product,product+"-SOLDER");
     comparisonFixedPrice(material,"12.345678901234",date);
-    jdbc.update("UPDATE lp_price_fixed_item SET spec_model=?,unit='只' WHERE material_code=?",sourceSpec,material);
+    // 有料号的计价行使用档案单位。无料号分支继续按原规格和单位验证。
+    jdbc.update("UPDATE lp_price_fixed_item SET spec_model=?,unit=? WHERE material_code=?",sourceSpec,withoutCode?"只":"件",material);
     var auth=new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("matching-test",null,
         List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADMIN")));
     auth.setDetails(Map.of("businessUnitType",unit,"userId",1L));
@@ -41,11 +44,14 @@ class BomPriceMatchingIntegrationTest extends MonthlyRepriceCostingFixture {
     try {
       jdbc.update("UPDATE lp_bom_raw_hierarchy SET material_code=?,material_spec=? WHERE build_batch_id=? AND material_code=?",
           bomCode,withoutCode?sourceSpec:"BOM里的另一规格",product,material);
-      buildOriginalFixture(form,item,product,month,date,bomCode,Map.of(bomCode,"支"));
+      buildOriginalFixture(form,item,product,month,date,bomCode,Map.of(bomCode,withoutCode?"支":"件",product+"-SOLDER","kg"));
       var request=new ProductCostingRequest(product,item,null,"matching-test",true);
       var result=pipeline.execute(request);
       assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
-      var parts=jdbc.queryForList("SELECT id,price_prepare_item_id,monthly_price_id,part_code,unit_price,amount FROM lp_cost_run_part_item WHERE cost_run_version_id=?",result.getCostVersionId());
+      var parts=jdbc.queryForList("""
+          SELECT id,price_prepare_item_id,monthly_price_id,part_code,unit_price,amount FROM lp_cost_run_part_item
+          WHERE cost_run_version_id=? AND COALESCE(part_code,'')<>?
+          """,result.getCostVersionId(),product+"-SOLDER");
       assertThat(parts).singleElement().satisfies(row->{
         assertThat(Objects.toString(row.get("part_code"),"")).isEqualTo(bomCode);
         assertThat(((Number) row.get("monthly_price_id")).longValue()).isPositive();

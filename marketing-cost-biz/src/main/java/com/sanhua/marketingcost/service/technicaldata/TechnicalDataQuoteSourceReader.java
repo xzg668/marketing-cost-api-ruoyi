@@ -140,6 +140,18 @@ public class TechnicalDataQuoteSourceReader {
     }
   }
 
+  /** 先核实旧用电缺口，再读取原已提交的其他模块。只处理尚未分派、没有草稿的新增项。 */
+  @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+  public void reconcilePendingVacuum(Long itemId, String month) {
+    if (!taskRefresh.hasPendingVacuum(itemId, month)) return;
+    var context = lockContext(itemId, month);
+    var source = inspect(context.form(), context.item(), month, context.workspace(),
+        java.util.Set.of(TechnicalDataModuleType.AUXILIARY), true).source();
+    var covered = source.check().modules().stream()
+        .filter(row -> TechnicalVacuumPower.CMS_INCLUDED.equals(row.reasonCode())).toList();
+    if (!covered.isEmpty()) taskRefresh.reconcile(itemId, month, source.product().applicableOrgCode(), covered);
+  }
+
   private List<TechnicalDataModuleRequirement> resolvedAdditions(ReadContext context, TechnicalDataGapStatusQuery.Status status) {
     var selected = status.pendingModules().stream().map(TechnicalDataModuleType::valueOf)
         .collect(java.util.stream.Collectors.toUnmodifiableSet());

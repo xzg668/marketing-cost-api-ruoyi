@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.*;
+import com.sanhua.marketingcost.security.PermissionService;
 import com.sanhua.marketingcost.service.SysUserService;
 import com.sanhua.marketingcost.util.SysRoleDefaults;
 import org.springframework.stereotype.Service;
@@ -149,7 +150,7 @@ public class SysUserServiceImpl implements SysUserService {
                     .collect(Collectors.toList());
             wrapper.in(SysMenu::getMenuId, menuIds);
         }
-        boolean canMaintainPartCosts = isAdmin || roles.stream().anyMatch(r -> "bu_director".equalsIgnoreCase(r.getRoleKey()));
+        boolean canMaintainPartCosts = roles.stream().map(SysRole::getRoleKey).anyMatch(PermissionService::isPartCostRole);
         return sysMenuMapper.selectList(wrapper).stream()
                 .filter(menu -> isAdmin || !isQuoteImportPermission(menu.getPerms()))
                 .filter(menu -> canMaintainPartCosts || !"rules:product-part-cost:list".equals(menu.getPerms())).toList();

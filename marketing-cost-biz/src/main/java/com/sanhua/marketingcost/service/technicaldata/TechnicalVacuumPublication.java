@@ -28,6 +28,7 @@ public class TechnicalVacuumPublication {
   private final TechnicalDataParticipantVersions versions;
   private final TechnicalDataVersionContentCodec codec;
   private final PlateVacuumCatalog catalog;
+  private final PlateVacuumPower.CmsCoverage cmsCoverage;
   private final TechnicalDataPendingState pending;
   private final QuoteTechModuleMapper modules;
 
@@ -44,13 +45,14 @@ public class TechnicalVacuumPublication {
   boolean addToOpenModule(QuoteTechModule row, QuoteTechProduct product) {
     if (!"AUXILIARY".equals(row.getModuleType()) || TechnicalVacuumPower.requested(row.getRequirementReasonCode())) return false;
     String model = product.getSourceModel();
-    if (model == null || model.isBlank() || catalog.find(model) != null) return false;
+    if (model == null || model.isBlank() || catalog.find(model) != null
+        || cmsCoverage.usesCmsElectricity(product.getOaFormItemId(), product.getAccountingMonth())) return false;
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var returned = "RETURNED".equals(row.getModuleStatus());
     boolean retain = returned && !TechnicalBomModuleCoverage.covered(row)
         && row.getCurrentVersionId() != null && !repository.findAuxItems(row.getCurrentVersionId()).isEmpty();
     var requirement = retain ? TechnicalVacuumPower.retained(model, now)
-        : TechnicalVacuumPower.missing(!returned && !TechnicalBomModuleCoverage.covered(row), model, now);
+        : TechnicalVacuumPower.missing(!returned && !TechnicalBomModuleCoverage.covered(row) && !TechnicalVacuumPower.cmsReference(row), model, now);
     String status = returned ? "RETURNED" : row.getCurrentVersionId() == null ? "PENDING" : "EDITING";
     if (modules.refreshRequirement(row.getId(), row.getRowVersion(), requirement, status) != 1)
       throw new IllegalStateException("原辅料已变化，请刷新后核实用电");

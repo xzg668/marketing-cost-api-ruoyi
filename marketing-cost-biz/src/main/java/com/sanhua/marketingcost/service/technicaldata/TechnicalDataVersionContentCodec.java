@@ -1,6 +1,6 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
-import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent;
 import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -65,13 +65,16 @@ public class TechnicalDataVersionContentCodec {
   public String packageEvidenceJson(TechnicalDataSupplementContent.PackageItemEvidence value) { return write(value); }
 
   private static final int SNAPSHOT_SCHEMA_VERSION = 1;
-  public com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence auxiliaryEvidence(QuoteTechAuxItem item) {
+  public TechnicalDataAuxiliaryContent.ItemEvidence auxiliaryEvidence(QuoteTechAuxItem item) {
     String method = item.getPricingMethod();
     if (!"CMS_AMOUNT".equals(method) && !"UPLOAD_AMOUNT".equals(method)
-        && !com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(method)) return null;
-    return read(item.getSourceSnapshotJson(), com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence.class);
+        && !TechnicalDataAuxiliaryContent.MANUAL_AMOUNT.equals(method)) return null;
+    return readAuxiliaryEvidence(item.getSourceSnapshotJson());
   }
-  public String auxiliaryEvidenceJson(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence value) { return write(value); }
+  TechnicalDataAuxiliaryContent.ItemEvidence readAuxiliaryEvidence(String json) {
+    return read(json, TechnicalDataAuxiliaryContent.ItemEvidence.class);
+  }
+  public String auxiliaryEvidenceJson(TechnicalDataAuxiliaryContent.ItemEvidence value) { return write(value); }
 
   /** 用电决定跟随辅料模块快照冻结，不制造零金额辅料行，也不改变原有明细和来源指纹。 */
   String auxiliarySnapshot(String source, PlateVacuumEntry power) {
@@ -101,16 +104,14 @@ public class TechnicalDataVersionContentCodec {
         && java.util.Objects.equals(version.getId(), module.getCurrentVersionId()) ? vacuum(module.getReferenceSnapshotJson()) : null;
   }
 
-  public FurnaceCostSheet furnace(List<QuoteTechAuxItem> rows) {
-    if (rows.isEmpty()) return null;
-    var source = auxiliaryEvidence(rows.getFirst());
-    return source == null ? null : source.furnace();
+  public TechnicalDataAuxiliaryContent.ItemEvidence furnaceEvidence(List<QuoteTechAuxItem> rows) {
+    return rows.isEmpty() ? null : auxiliaryEvidence(rows.getFirst());
   }
 
-  public boolean sameAuxiliaryEvidence(com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence expected,
-      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.ItemEvidence actual) {
+  public boolean sameAuxiliaryEvidence(TechnicalDataAuxiliaryContent.ItemEvidence expected,
+      TechnicalDataAuxiliaryContent.ItemEvidence actual) {
     // 上传原稿只核对原辅料字段，独立补入的炉焊明细仍参与整版指纹。
-    return sameSourceEvidence(expected, actual == null ? null : actual.withFurnace(null));
+    return sameSourceEvidence(expected, actual == null ? null : actual.withoutFurnace());
   }
 
   public boolean sameSourceEvidence(Object expected, Object actual) {

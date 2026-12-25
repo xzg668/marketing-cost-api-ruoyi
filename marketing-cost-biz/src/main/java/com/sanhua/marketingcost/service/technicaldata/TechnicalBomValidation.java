@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingBomScope;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import java.math.BigDecimal;
 import java.util.*;
@@ -21,6 +22,15 @@ public class TechnicalBomValidation {
   }
   public Result validate(QuoteBomReadContext context, TechnicalBomRows.Product target, TechnicalBomRows.Product input,
       List<TechnicalBomRows.Row> rows, Map<String, TechnicalBomContent.ReferenceLine> reference, boolean referenceMode) {
+    return validate(context, target, input, rows, reference, referenceMode, Map.of());
+  }
+  Result validateReference(QuoteBomReadContext context, TechnicalBomRows.Product product,
+      TechnicalBomReferenceTree.Input input) {
+    return validate(context, product, product, input.rows(), input.lines(), true, input.manualCodes());
+  }
+  private Result validate(QuoteBomReadContext context, TechnicalBomRows.Product target, TechnicalBomRows.Product input,
+      List<TechnicalBomRows.Row> rows, Map<String, TechnicalBomContent.ReferenceLine> reference, boolean referenceMode,
+      Map<String,String> manualCodes) {
     var issues = new ArrayList<>(TechnicalBomRows.validate(input, rows, referenceMode));
     if (input != null && target != null) {
       identity(issues, "产品料号", target.code(), input.code());
@@ -35,6 +45,11 @@ public class TechnicalBomValidation {
     var resolved = new LinkedHashMap<String, MaterialMasterRaw>();
     var parents = new HashSet<String>(); rows.forEach(row -> parents.add(TechnicalBomRows.parent(row.hierarchy())));
     for (var row : rows) {
+      // 只有服务端从明确的手工件重建出的行可以没有 U9 档案，查询失败不能转成手工件。
+      if (manualCodes.containsKey(row.hierarchy())) {
+        normalized.add(row);
+        continue;
+      }
       try {
         var source = reference.get(row.hierarchy());
         String materialOrganization = source != null && source.materialOrgCode() != null
@@ -69,15 +84,18 @@ public class TechnicalBomValidation {
     }).toList();
     var cumulative = TechnicalBomRows.cumulativeQuantities(confirmed);
     var nodes = new ArrayList<TechnicalBomContent.Node>();
-    for (int index = 0; index < rows.size(); index++) {
-      var row = rows.get(index); var master = resolved.get(row.hierarchy());
-      if (master == null || !cumulative.containsKey(row.hierarchy())) continue;
-      boolean missing = TechnicalBomSubtree.needsMaterial(row.attribute(), master.getMainCategoryName())
+    for (var row : rows) {
+      if (!cumulative.containsKey(row.hierarchy())) continue;
+      var master = resolved.get(row.hierarchy());
+      String category = master == null ? null : master.getMainCategoryName();
+      boolean missing = TechnicalBomSubtree.needsMaterial(row.attribute(), category)
           && !parents.contains(row.hierarchy()) && cumulative.get(row.hierarchy()).signum() > 0;
       if (missing && !referenceMode)
         issues.add(new TechnicalBomRows.Issue(row.lineNo(), "层级编号", row.attribute() + "缺少下级材料，请在本BOM中补全实际材料关系"));
-      nodes.add(new TechnicalBomContent.Node(row, master.getMaterialCode(), master.getMainCategoryCode(), master.getMainCategoryName(),
-          master.getCostElement(), master.getUnit(), normalizedByHierarchy.get(row.hierarchy()).quantity(), cumulative.get(row.hierarchy()),
+      nodes.add(new TechnicalBomContent.Node(row, master == null ? manualCodes.get(row.hierarchy()) : master.getMaterialCode(),
+          master == null ? ElectronicDrawingBomScope.DRAWING_NODE : master.getMainCategoryCode(), category,
+          master == null ? null : master.getCostElement(), master == null ? row.unit() : master.getUnit(),
+          normalizedByHierarchy.get(row.hierarchy()).quantity(), cumulative.get(row.hierarchy()),
           reference.get(row.hierarchy()), missing ? TechnicalBomContent.Pending.raw() : null, null));
     }
     return new Result(nodes, issues);

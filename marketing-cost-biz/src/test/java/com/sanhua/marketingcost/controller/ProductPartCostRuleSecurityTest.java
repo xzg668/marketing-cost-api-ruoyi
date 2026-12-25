@@ -19,7 +19,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 class ProductPartCostRuleSecurityTest {
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
-  @ParameterizedTest @ValueSource(strings={"ROLE_admin","ROLE_bu_director","ROLE_ADMIN","ROLE_BU_DIRECTOR"})
+  @ParameterizedTest @ValueSource(strings={"ROLE_admin","ROLE_bu_director","ROLE_bu_staff",
+      "ROLE_ADMIN","ROLE_BU_DIRECTOR","ROLE_BU_STAFF"})
   void actualRolesCanManageAllOperations(String role) throws Exception {
     try(var context=new AnnotationConfigApplicationContext(Config.class)) {
       authenticate(role); var controller=context.getBean(ProductPartCostRuleController.class);
@@ -33,7 +34,8 @@ class ProductPartCostRuleSecurityTest {
     }
   }
 
-  @ParameterizedTest @ValueSource(strings={"ROLE_bu_staff","*:*:*","rules:product-part-cost:list","ROLE_finance_reviewer"})
+  @ParameterizedTest @ValueSource(strings={"ROLE_staff","ROLE_oa_collaborator","ROLE_finance_reviewer",
+      "*:*:*","rules:product-part-cost:list","rules:product-part-cost:edit"})
   void otherRolesAndWildcardCannotAccessEvenReads(String role) {
     try(var context=new AnnotationConfigApplicationContext(Config.class)) {
       authenticate(role); var controller=context.getBean(ProductPartCostRuleController.class);

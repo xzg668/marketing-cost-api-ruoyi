@@ -194,6 +194,36 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
       @Param("organizationCode") String organizationCode,
       @Param("limit") int limit);
 
+  /** 参考成品、换件和新增下级共用。先在当前组织内匹配，再截取候选，型号中的 % 和 _ 按原字符查询。 */
+  @Select("""
+      SELECT material_code, material_name, material_model, material_spec, unit, shape_attr
+      FROM lp_material_master_raw
+      WHERE active_flag=1 AND organization_code=#{organization}
+        AND (LOCATE(#{term}, material_code)>0 OR LOCATE(#{term}, material_model)>0
+          OR LOCATE(#{term}, material_name)>0)
+      ORDER BY CASE WHEN material_code=#{term} THEN 0 WHEN TRIM(material_model)=#{term} THEN 1
+                    WHEN material_name=#{term} THEN 2 ELSE 3 END, material_code
+      LIMIT 50
+      """)
+  List<MaterialMasterRaw> selectTechnicalBomOptions(@Param("term") String term,
+      @Param("organization") String organization);
+
+  /** 仅供技术员选料。按字面搜索，不能用于自动匹配、参考成品或定价。 */
+  @Select("""
+      SELECT material_code, material_name, material_model, material_spec, global_seg_4_material, drawing_no, unit, shape_attr
+      FROM lp_material_master_raw
+      WHERE active_flag=1 AND organization_code=#{organization}
+        AND (LOCATE(#{keyword}, material_code)>0 OR LOCATE(#{keyword}, material_model)>0
+          OR LOCATE(#{keyword}, drawing_no)>0 OR LOCATE(#{keyword}, material_name)>0
+          OR LOCATE(#{keyword}, material_spec)>0 OR LOCATE(#{keyword}, global_seg_4_material)>0)
+      ORDER BY CASE WHEN material_code=#{keyword} THEN 0 WHEN material_model=#{keyword} THEN 1
+                    WHEN drawing_no=#{keyword} THEN 2 WHEN material_name=#{keyword} THEN 3
+                    WHEN LOCATE(#{keyword},material_name)>0 THEN 4 ELSE 5 END, material_code
+      LIMIT 50
+      """)
+  List<MaterialMasterRaw> selectDrawingPartSuggestions(@Param("keyword") String keyword,
+      @Param("organization") String organization);
+
   /** 产品取图候选；业务层依次选择料号、型号加规格或仅型号，不使用报价图号约束。 */
   @Select({
       "<script>",

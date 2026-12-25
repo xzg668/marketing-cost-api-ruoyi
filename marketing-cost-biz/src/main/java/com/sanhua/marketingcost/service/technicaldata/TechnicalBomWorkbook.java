@@ -2,6 +2,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 
 import static com.sanhua.marketingcost.service.technicaldata.TechnicalBomRows.*;
 
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingPartIdentity;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
@@ -19,6 +20,10 @@ public class TechnicalBomWorkbook {
   public static final String ENTRY = "BOM填写";
   public static final String EXAMPLE = "填写示例";
   public static final int MAX_BYTES = 5 * 1024 * 1024;
+  private static final List<Integer> REQUIRED = List.of(0, 1, 2, 3, 4, 7);
+  private static final String WEIGHT_HELP = "数量为 6 时，填 5.8 表示每件 5.8 克，填“总重 5.8g”表示六件合计 5.8 克。";
+  private static final java.util.regex.Pattern WEIGHT = java.util.regex.Pattern.compile(
+      "(?iU)^(总重\\s*[：:]?\\s*)?([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?)\\s*(?:g|克)?$");
 
   public byte[] blankTemplate() {
     return workbook(List.of(), null);
@@ -46,7 +51,7 @@ public class TechnicalBomWorkbook {
         var header = sheet.createRow(0);
         for (int col = 0; col < HEADERS.size(); col++) {
           var cell = header.createCell(col, CellType.STRING); cell.setCellValue(HEADERS.get(col)); cell.setCellStyle(titleStyle);
-          if (col < 4) TechnicalWorkbookRequiredHeaders.mark(book, cell);
+          if (REQUIRED.contains(col)) TechnicalWorkbookRequiredHeaders.mark(book, cell);
           sheet.setColumnWidth(col, (col == 1 || col == 2 || col == 8 ? 30 : 15) * 256);
           sheet.setDefaultColumnStyle(col, textStyle);
         }
@@ -59,12 +64,18 @@ public class TechnicalBomWorkbook {
       }
       var comment = book.getCreationHelper().createRichTextString(
           "序号可填 1、1.1、1.2。请用文本保留 1.10 这样的末尾零和图号前导零，超过 15 位的编号也请用文本。"
-              + "图号可填 U9 料号。数量填每个直接母件需要的个数，单重填克。只导入本表，示例不导入。");
+              + "带 * 的列必填，重要性、风险、备注可留空。图号可填 U9 料号。数量填每个直接母件需要的个数。"
+              + WEIGHT_HELP + "只导入本表，示例不导入。");
       var anchor = book.getCreationHelper().createClientAnchor();
       anchor.setCol1(0); anchor.setCol2(5); anchor.setRow1(1); anchor.setRow2(6);
       var note = entry.createDrawingPatriarch().createCellComment(anchor);
       note.setString(comment);
       entry.getRow(0).getCell(0).setCellComment(note);
+      var weightAnchor = book.getCreationHelper().createClientAnchor();
+      weightAnchor.setCol1(6); weightAnchor.setCol2(9); weightAnchor.setRow1(1); weightAnchor.setRow2(5);
+      var weightNote = entry.getDrawingPatriarch().createCellComment(weightAnchor);
+      weightNote.setString(book.getCreationHelper().createRichTextString(WEIGHT_HELP));
+      entry.getRow(0).getCell(7).setCellComment(weightNote);
       if (source != null) {
         var properties = book.getProperties().getCustomProperties();
         properties.addProperty("样例成品", source.productCode());
@@ -79,6 +90,11 @@ public class TechnicalBomWorkbook {
   }
 
   public Input parse(String fileName, byte[] bytes) {
+    return parse(fileName, bytes, false);
+  }
+
+  // 仅已保存的同一份原件可沿用旧表必填规则。新上传不按表头星号判断。
+  Input parse(String fileName, byte[] bytes, boolean saved) {
     if (fileName == null || !fileName.toLowerCase(Locale.ROOT).endsWith(".xlsx"))
       throw new IllegalArgumentException("请上传 BOM 填写模板 .xlsx 文件");
     if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES)
@@ -99,7 +115,7 @@ public class TechnicalBomWorkbook {
       for (int index = 1; index <= sheet.getLastRowNum(); index++) {
         var row = sheet.getRow(index);
         if (row == null || empty(row)) continue;
-        readLine(row, rows, issues);
+        readLine(row, rows, issues, saved);
       }
     } catch (IllegalArgumentException error) { throw error; }
     catch (Exception error) { throw new IllegalArgumentException("无法读取 BOM Excel，请检查文件格式", error); }
@@ -117,26 +133,44 @@ public class TechnicalBomWorkbook {
     return true;
   }
 
-  private static void readLine(org.apache.poi.ss.usermodel.Row row, List<TechnicalBomRows.Row> rows, List<Issue> issues) {
+  private static void readLine(org.apache.poi.ss.usermodel.Row row, List<TechnicalBomRows.Row> rows, List<Issue> issues, boolean saved) {
     int line = row.getRowNum() + 1;
     String field = "第10列";
     try {
       if (row.getLastCellNum() > HEADERS.size()) throw new IllegalArgumentException("请删除九列以外的数据");
       String[] values = new String[HEADERS.size()];
+      int before = issues.size();
       for (int col = 0; col < values.length; col++) {
         field = HEADERS.get(col);
         var cell = row.getCell(col);
         values[col] = col < 2 && cell != null && cell.getCellType() == CellType.NUMERIC
             ? numericIdentifier(cell, col) : text(cell);
-        if (col < 4 && blank(values[col])) throw new IllegalArgumentException("请填写" + field);
+        if (blank(values[col]) && (saved ? col == 0 || col == 3 : REQUIRED.contains(col)))
+          issues.add(new Issue(line, field, "请填写" + field));
+      }
+      if (issues.size() != before) return;
+      field = HEADERS.get(2);
+      if (saved && DrawingPartIdentity.value(values[2]) == null) {
+        values[2] = DrawingPartIdentity.value(values[4]);
+        if (values[2] == null) throw new IllegalArgumentException("请填写零件名称或材料");
       }
       field = HEADERS.get(3);
       var quantity = number(values[3], field);
       if (quantity.signum() <= 0) throw new IllegalArgumentException("数量须大于零");
       field = HEADERS.get(7);
-      var weight = number(values[7], field);
-      if (weight != null && weight.signum() < 0) throw new IllegalArgumentException("单重不能为负数");
-      var drawing = new TechnicalBomRows.Drawing(values[1], quantity, values[5], values[6], values[8], null);
+      BigDecimal weight = null, total = null;
+      if (!blank(values[7])) {
+        var parsed = WEIGHT.matcher(values[7].strip());
+        if (!parsed.matches()) throw new IllegalArgumentException("单重格式不正确。" + WEIGHT_HELP);
+        weight = number(parsed.group(2), field);
+        if (weight.signum() < 0) throw new IllegalArgumentException("单重不能为负数");
+        if (parsed.group(1) != null) {
+          if (weight.signum() == 0) throw new IllegalArgumentException("总重须大于零");
+          total = weight;
+          weight = TechnicalBomRows.Drawing.perPiece(total, quantity);
+        }
+      }
+      var drawing = new TechnicalBomRows.Drawing(values[1], quantity, values[5], values[6], values[8], null, total);
       rows.add(new TechnicalBomRows.Row(line, values[0], null, values[2], null, null, quantity,
           null, null, values[4], weight, weight == null ? null : "g", drawing));
     } catch (IllegalArgumentException error) {

@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.dto.technicaldata;
 
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
+
 public record TechnicalDataPriceRequirement(String itemKey, String materialNo, String name, String model,
     String organizationCode, String unit, String currency, java.util.List<String> roles,
     String status, java.math.BigDecimal unitPrice, String message,
@@ -10,7 +12,11 @@ public record TechnicalDataPriceRequirement(String itemKey, String materialNo, S
     this(itemKey,materialNo,name,model,organizationCode,unit,currency,roles,status,unitPrice,message,null);
   }
   public String claimKey(String businessUnit) { return TechnicalDataPriceIdentity.claim(materialNo,specification,organizationCode,businessUnit,unit,currency); }
-  public String label() { return materialNo==null || materialNo.isBlank()?specification:materialNo; }
+  public String label() {
+    if (materialNo == null || materialNo.isBlank()) return specification;
+    return ElectronicDrawingSupplyMode.isPriceCode(materialNo) && specification != null && !specification.isBlank()
+        ? specification : materialNo;
+  }
   public boolean fixedOnly() {
     return roles != null && roles.contains(com.sanhua.marketingcost.service.costing.QuoteItemOem.COMPRESSOR);
   }

@@ -68,6 +68,13 @@ public class TechnicalDataManufacturingController {
     return execute(() -> service.options(productId, keyword, false, actors.current()));
   }
 
+  @GetMapping("/products/{productId}/manufacturing/drawing-material-suggestions")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
+  public CommonResult<java.util.List<TechnicalDataManufacturingApplicationService.DrawingPartOption>> partSuggestions(
+      @PathVariable Long productId, @RequestParam String keyword) {
+    return execute(() -> service.partSuggestions(productId, keyword, actors.current()));
+  }
+
   @PutMapping("/products/{productId}/manufacturing/drawing-supply")
   @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
   public CommonResult<TechnicalDataManufacturingResponse> supply(@PathVariable Long productId,

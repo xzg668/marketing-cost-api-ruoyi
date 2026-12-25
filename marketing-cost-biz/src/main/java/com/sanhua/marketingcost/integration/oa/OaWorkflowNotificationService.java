@@ -37,8 +37,17 @@ public class OaWorkflowNotificationService {
         repository.lockForm(document.id());
         var flow = repository.lock(peer, event.requestId());
         boolean withoutEmployees = event.technical() && event.employeeNos().isEmpty();
-        event = handler.resolveTechnicians(event, document);
-        if (event.technical()) {
+        var scope = handler.dispatchScope(event, document);
+        boolean dispatchNotice = scope != null;
+        if (event.technical() && scope == null) {
+          var returning = handler.resolveReturn(event, document.id());
+          var reply = returning == null && flow.appliedVersion() > 0
+              ? repository.dispatchReply(flow, document.id(), codec.canonicalHash(event)) : null;
+          if (reply != null) {
+            call.result("IDEMPOTENT_REPLAY", null, "0");
+            return codec.read(reply);
+          }
+          event = returning != null ? returning : handler.resolveTechnicians(event, document);
           var initialScope = handler.initialScope(event, document);
           String initialHash = codec.canonicalHash(Map.of("notice", event, "scope", initialScope));
           var initial = messages.find(peer, "NOTIFY:" + initialHash);
@@ -48,7 +57,7 @@ public class OaWorkflowNotificationService {
             return codec.read(initial.resultJson());
           }
         }
-        var scope = handler.scope(event, document);
+        if (scope == null) scope = handler.scope(event, document);
         // 首次多人分派可沿用原名单。提交后的无名单新通知必须有明确的退回范围。
         if (withoutEmployees && event.employeeNos().size() > 1 && !scope.localReturn() && !scope.submissionIds().isEmpty()) {
           throw conflict("TECHNICIAN_AMBIGUOUS", "本单有多位技术员，需指定本次退回的技术员");
@@ -66,7 +75,7 @@ public class OaWorkflowNotificationService {
         if (Set.of("COMPLETED", "CANCELLED", "TERMINATED").contains(flow.state())) {
           throw conflict("FLOW_CLOSED", "流程已经结束，不能再次退回或审批");
         }
-        boolean applied = handler.apply(message, event, document, flow, scope);
+        boolean applied = handler.apply(message, event, document, flow, scope, dispatchNotice);
         if (applied) {
           repository.associate(flow, message.id(), hash);
         }

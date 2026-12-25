@@ -43,7 +43,11 @@ public class TechnicalDataAttachmentLifecycle {
           (v.technical_bom_json LIKE ? OR v.reference_snapshot_json LIKE ? OR v.source_facts_json LIKE ?
            OR EXISTS(SELECT 1 FROM lp_quote_tech_aux_item a WHERE a.version_id=v.id AND a.source_snapshot_json LIKE ?)
            OR EXISTS(SELECT 1 FROM lp_quote_tech_salary_item s WHERE s.version_id=v.id AND s.source_snapshot_json LIKE ?)))
-        """,Boolean.class,productId,pattern,pattern,pattern,pattern,pattern));
+          OR EXISTS(SELECT 1 FROM lp_quote_tech_product p JOIN lp_business_change_log l
+            ON l.biz_id=p.task_id AND l.biz_detail_id=p.id AND l.oa_form_item_id=p.oa_form_item_id
+            WHERE p.id=? AND l.biz_domain=? AND l.field_name=? AND (l.before_value LIKE ? OR l.after_value LIKE ?))
+        """,Boolean.class,productId,pattern,pattern,pattern,pattern,pattern,productId,
+        TechnicalDataAuditLogService.DOMAIN, TechnicalBomOriginals.EVENT, pattern, pattern));
   }
   @Transactional(propagation=Propagation.NOT_SUPPORTED)
   public boolean discard(Long productId,String hash,TechnicalDataActor actor) {
@@ -55,22 +59,15 @@ public class TechnicalDataAttachmentLifecycle {
       return files.discard(productId,hash,actor.userId(),()->referenced(productId,hash));
     }));
   }
-  /** 替换草稿的事务真正提交后再检查历史引用，回滚时原附件保持可用。 */
-  void retireAfterCommit(Long productId, String hash, Long owner) {
+  /** 附件引用随业务事务落库。若提交后进程退出，清理任务仍会检查已保存的引用。 */
+  void retainAfterCommit(Long productId, String hash) {
     org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
         new org.springframework.transaction.support.TransactionSynchronization() {
           @Override public void afterCommit() {
             try {
-              writes.executeWithoutResult(status -> {
-                var product = repository.findProduct(productId).orElseThrow();
-                repository.lockTask(product.getTaskId()).orElseThrow();
-                repository.lockProduct(productId).orElseThrow();
-                var lease = files.lease(productId, hash);
-                if (lease != null && lease.owners().contains(owner))
-                  files.discard(productId, hash, owner, () -> referenced(productId, hash));
-              });
+              files.retain(productId, hash);
             } catch (RuntimeException error) {
-              log.warn("BOM 已保存，旧附件待过期清理 product={}", productId, error);
+              log.warn("BOM 原表已保存，临时标记未移除 product={} sha={}", productId, hash, error);
             }
           }
         });

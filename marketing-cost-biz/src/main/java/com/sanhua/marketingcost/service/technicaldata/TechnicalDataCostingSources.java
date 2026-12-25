@@ -16,6 +16,7 @@ import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
 import com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
@@ -33,7 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** 正式组树和成本汇总共用的资料选择：公共明确缺失后，才读取唯一的已提交补录来源。 */
 @Service
-public class TechnicalDataCostingSources {
+public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage {
   @org.springframework.beans.factory.annotation.Autowired
   private QuoteModelBomProducts modelProducts;
 
@@ -175,6 +176,16 @@ public class TechnicalDataCostingSources {
       }
     }
     return new Selection(context, selected, facts, issues);
+  }
+
+  @Override
+  public boolean usesCmsElectricity(Long itemId, String month) {
+    return cmsElectricity(itemId, month).isPresent();
+  }
+
+  java.util.Optional<TechnicalDataSourceFact> cmsElectricity(Long itemId, String month) {
+    return publicSources.previewDataSources(context(itemId, month), Set.of(TechnicalDataModuleType.AUXILIARY))
+        .stream().filter(fact -> TechnicalVacuumPower.CMS_INCLUDED.equals(fact.reasonCode())).findFirst();
   }
 
   TechnicalDataSourceFact previewFeeProfile(Long itemId, String month) {

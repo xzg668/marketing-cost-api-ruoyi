@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingBomScope;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
@@ -152,7 +153,11 @@ public class TechnicalBomPreparationSource {
       }
       row.setMaterialCode(node.resolvedMaterialCode()); row.setMaterialName(input.name()); row.setMaterialSpec(input.specification());
       row.setPath(path(input.hierarchy(),byHierarchy,paths,root.getPath())); row.setLevel(input.hierarchy().split("\\.").length); row.setSortSeq(result.size());
-      row.setQtyPerParent(node.quantityPerParent()); row.setQtyPerTop(node.quantityPerTop()); row.setShapeAttr(input.attribute()); row.setSourceCategory(input.attribute());
+      row.setQtyPerParent(node.quantityPerParent()); row.setQtyPerTop(node.quantityPerTop()); row.setShapeAttr(input.attribute());
+      // 未建档的整件采购按既有计价声明匹配月价。采购属性和来源分类分别保留，供关联月价时核验。
+      boolean manualPurchase = bom.edits().containsKey(input.hierarchy())
+          && ElectronicDrawingSupplyMode.purchaseNumber(node.resolvedMaterialCode(), input.specification()) != null;
+      row.setSourceCategory(manualPurchase ? ElectronicDrawingBomScope.DRAWING_NODE : input.attribute());
       row.setPriceOrgCode(node.reference() == null ? scope.priceOrgCode() : Objects.toString(node.reference().priceOrgCode(), scope.priceOrgCode()));
       row.setCostElementCode(node.costElementCode()); row.setMaterialCategory1(node.categoryCode()); row.setMaterialCategory2(node.categoryName());
       row.setIsLeaf(parents.contains(input.hierarchy())?0:1); row.setSourceLineKey("TB:"+versionId+":"+input.hierarchy()); result.add(row);
@@ -168,7 +173,9 @@ public class TechnicalBomPreparationSource {
   private static String path(String hierarchy,Map<String,TechnicalBomContent.Node> nodes,Map<String,String> paths,String root) {
     if(paths.containsKey(hierarchy)) return paths.get(hierarchy);
     String parent=TechnicalBomRows.parent(hierarchy);
-    String value=(parent==null?root:path(parent,nodes,paths,root))+nodes.get(hierarchy).resolvedMaterialCode()+"@TB_"+hierarchy.replace('.','_')+"/";
+    // 型号可含斜杠。只转义路径段，查价、审批及成本仍用原料号。
+    String segment = nodes.get(hierarchy).resolvedMaterialCode().replace("/", "%2F");
+    String value=(parent==null?root:path(parent,nodes,paths,root))+segment+"@TB_"+hierarchy.replace('.','_')+"/";
     paths.put(hierarchy,value); return value;
   }
 }

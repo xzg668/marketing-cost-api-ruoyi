@@ -30,10 +30,17 @@ public final class ElectronicDrawingSupplyMode {
   }
 
   public static String purchaseNumber(String code, String specification) {
-    String prefix = "整件采购价 · ";
-    if (code == null || !code.startsWith("DRAW-P") || specification == null || !specification.startsWith(prefix)) return null;
+    return code != null && code.startsWith("DRAW-P") ? priceNumber(code, specification) : null;
+  }
+
+  /** 从保存的计价说明还原手填编号，校验身份后才可用于展示。 */
+  public static String priceNumber(String code, String specification) {
+    if (!isPriceCode(code) || specification == null) return null;
+    boolean purchase = code.startsWith("DRAW-P");
+    String prefix = purchase ? "整件采购价 · " : "委外加工费 · ";
+    if (!specification.startsWith(prefix)) return null;
     String number = specification.substring(prefix.length());
-    return !number.isBlank() && code.equals(costingCode("PURCHASE", number)) ? number : null;
+    return !number.isBlank() && code.equals(costingCode(purchase ? "PURCHASE" : "OUTSOURCE", number)) ? number : null;
   }
 
   public static String scrapPriceSpecification(String itemNo) {

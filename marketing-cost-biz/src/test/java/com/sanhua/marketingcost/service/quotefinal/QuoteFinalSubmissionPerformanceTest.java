@@ -64,7 +64,8 @@ class QuoteFinalSubmissionPerformanceTest {
     service = new QuoteFinalSubmissionService(repository, forms, items, contexts, successes,
         mock(OaMessageRepository.class), new OaMessageCodec(json), json, oaContext,
         mock(OaFinalCostSubmissionClient.class), mock(OaWorkflowAccessPolicy.class),
-        mock(PlatformTransactionManager.class), periods, quoters);
+        mock(PlatformTransactionManager.class), periods, quoters,
+        mock(com.sanhua.marketingcost.service.IncompleteQuoteRepricing.class));
   }
 
   @AfterEach void clearIdentity() { SecurityContextHolder.clearContext(); }

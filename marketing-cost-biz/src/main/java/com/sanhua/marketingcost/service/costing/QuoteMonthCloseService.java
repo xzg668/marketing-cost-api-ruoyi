@@ -11,11 +11,15 @@ import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -32,8 +36,10 @@ public class QuoteMonthCloseService {
       String productName, String model, String spec, Long versionId, String versionNo,
       BigDecimal amount, LocalDateTime completedAt) {}
 
+  public record IncompleteOrder(String oaNo, int readyProducts, int totalProducts, List<Integer> missingLines) {}
+
   public record View(String periodMonth, String activeMonth, boolean canConfirm, boolean canRevoke,
-      Close close, long orderCount, long readyCount, List<Row> rows) {}
+      Close close, long orderCount, long readyCount, List<Row> rows, List<IncompleteOrder> incompleteOrders) {}
 
   public record OrderStatus(String periodMonth, Map<Long, Long> lockedVersions) {}
 
@@ -78,7 +84,31 @@ public class QuoteMonthCloseService {
     long orders = rows.stream().map(Row::oaNo).distinct().count();
     boolean canChange = operatorCanChange && locks.permitsChanges() && month.equals(active);
     return new View(month, active, canChange && close == null && !rows.isEmpty(),
-        canChange && close != null, close, orders, rows.size(), rows);
+        canChange && close != null, close, orders, rows.size(), rows,
+        month.equals(active) ? incompleteOrders(rows) : List.of());
+  }
+
+  /** 仅核对本次清单里可见的单。缺成本的行参与提醒，不加入结账明细和财务首报。 */
+  private List<IncompleteOrder> incompleteOrders(List<Row> rows) {
+    if (rows.isEmpty()) return List.of();
+    var ready = rows.stream().collect(Collectors.groupingBy(Row::oaNo, LinkedHashMap::new,
+        Collectors.mapping(Row::itemId, Collectors.toSet())));
+    var missing = new LinkedHashMap<String,List<Integer>>();
+    new NamedParameterJdbcTemplate(jdbc).query("""
+        SELECT f.oa_no, i.id, i.seq FROM oa_form f JOIN oa_form_item i ON i.oa_form_id=f.id
+        WHERE f.oa_no IN (:orders) AND f.deleted=0 AND i.deleted=0
+          AND f.business_unit_type='COMMERCIAL' AND i.business_unit_type='COMMERCIAL'
+        ORDER BY f.oa_no,i.seq,i.id
+        """, Map.of("orders", ready.keySet()), rs -> {
+      String order = rs.getString("oa_no");
+      if (ready.containsKey(order) && !ready.get(order).contains(rs.getLong("id"))) {
+        missing.computeIfAbsent(order, key -> new ArrayList<>()).add(rs.getObject("seq", Integer.class));
+      }
+    });
+    return missing.entrySet().stream().map(entry -> {
+      int count = ready.get(entry.getKey()).size();
+      return new IncompleteOrder(entry.getKey(), count, count + entry.getValue().size(), entry.getValue());
+    }).toList();
   }
 
   @Transactional(readOnly = true)

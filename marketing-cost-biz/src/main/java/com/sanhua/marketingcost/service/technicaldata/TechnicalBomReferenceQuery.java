@@ -33,28 +33,24 @@ public class TechnicalBomReferenceQuery {
     this.subtrees = subtrees;
     this.formal = formal; this.materials = materials; this.hierarchy = hierarchy; this.u9 = u9; this.json = json;
   }
-  public record Candidate(String code, String name, String model, String specification) {}
+  public record Candidate(String code, String name, String model, String specification,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String unit,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String attribute) {
+    public Candidate(String code, String name, String model, String specification) {
+      this(code, name, model, specification, null, null);
+    }
+  }
   public record Result(TechnicalBomRows.Product product, List<TechnicalBomRows.Row> rows,
       TechnicalBomContent.Reference evidence, Map<String, TechnicalBomContent.ReferenceLine> sourceLines) {
     public Result { rows = List.copyOf(rows); sourceLines = Map.copyOf(sourceLines); }
   }
   public List<Candidate> search(QuoteBomReadContext context, String keyword) {
     String query = text(keyword);
-    if (query == null || query.length() < 2 || query.length() > 100) throw new IllegalArgumentException("请输入2至100字的成品料号或型号");
-    // Return candidates for explicit selection; search never treats the first fuzzy match as a BOM.
-    return materials.selectOptionsByLatestBatchKeyword(query, null, context.materialOrganizationCode(), 50).stream()
-        .filter(row -> contains(row.getMaterialCode(), query) || contains(row.getMaterialModel(), query))
-        .map(row -> new Candidate(row.getMaterialCode(), row.getMaterialName(), row.getMaterialModel(), row.getMaterialSpec()))
+    if (query == null || query.length() > 128) throw new IllegalArgumentException("请输入1至128字的名称、型号或料号");
+    return materials.selectTechnicalBomOptions(query, context.materialOrganizationCode()).stream()
+        .map(row -> new Candidate(row.getMaterialCode(), row.getMaterialName(), row.getMaterialModel(),
+            row.getMaterialSpec(), row.getUnit(), attribute(row.getShapeAttr())))
         .distinct().toList();
-  }
-  List<Candidate> searchReplacement(QuoteBomReadContext context, String keyword) {
-    String query=text(keyword);
-    if (query==null || query.length()>100) throw new IllegalArgumentException("请输入新料号或型号");
-    var exact=materials.selectByLatestBatchAndCodes(List.of(query), null, context.materialOrganizationCode());
-    if (exact.isEmpty()) exact=materials.selectDrawingProductCandidates(null, query, null, context.materialOrganizationCode());
-    if (exact.isEmpty()) return query.length()<2 ? List.of() : search(context, query);
-    return exact.stream().map(row -> new Candidate(row.getMaterialCode(),row.getMaterialName(),
-        row.getMaterialModel(),row.getMaterialSpec())).distinct().limit(50).toList();
   }
   public Result read(QuoteBomReadContext context, String code) {
     return read(context, code, false);
@@ -142,15 +138,15 @@ public class TechnicalBomReferenceQuery {
   record Replacement(TechnicalBomRows.Row row, List<TechnicalBomRows.Row> children,
       Map<String, TechnicalBomContent.ReferenceLine> lines) {}
 
-  Replacement replacement(QuoteBomReadContext context, TechnicalBomRows.Row previous, String code) {
-    if (text(code) == null) throw new IllegalArgumentException("请选择明确的替换料号");
+  Replacement catalogBranch(QuoteBomReadContext context, String path, BigDecimal quantity, String code) {
+    if (text(code) == null) throw new IllegalArgumentException("请选择明确的料号");
     var master = uniqueMaterial(code.trim(), context.materialOrganizationCode());
     String shape = attribute(master.getShapeAttr());
     if (!List.of("采购件", "制造件", "委外加工件").contains(Objects.toString(shape, "")))
-      throw new IllegalArgumentException("替换料号没有明确的采购、制造或委外属性：" + master.getMaterialCode());
+      throw new IllegalArgumentException("所选料号没有明确的采购、制造或委外属性：" + master.getMaterialCode());
     BigDecimal net = netWeight(master);
-    var row = new TechnicalBomRows.Row(previous.lineNo(), previous.hierarchy(), master.getMaterialCode(),
-        master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec(), previous.quantity(),
+    var row = new TechnicalBomRows.Row(0, path, master.getMaterialCode(),
+        master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec(), quantity,
         master.getUnit(), shape, master.getGlobalSeg4Material(), net, net == null ? "" : "g");
     if ("采购件".equals(shape)) return new Replacement(row, List.of(), Map.of());
     var branch = read(context, master.getMaterialCode(), true);
@@ -233,5 +229,4 @@ public class TechnicalBomReferenceQuery {
   private static String text(String value) { return value == null || value.isBlank() ? null : value.trim(); }
   private static String path(String value) { return value == null ? null : value.replaceAll("/+$", ""); }
   private static String parentPath(String value) { value = path(value); int last = value.lastIndexOf('/'); return last < 0 ? null : value.substring(0, last); }
-  private static boolean contains(String value, String query) { return value != null && value.toUpperCase(java.util.Locale.ROOT).contains(query.toUpperCase(java.util.Locale.ROOT)); }
 }

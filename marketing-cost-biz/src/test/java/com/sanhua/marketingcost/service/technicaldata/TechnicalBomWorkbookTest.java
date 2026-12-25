@@ -27,6 +27,8 @@ class TechnicalBomWorkbookTest {
       for (int index = 1; index <= 2; index++) {
         var added = entry.createRow(index);
         for (int col = 0; col < HEADERS.size(); col++) added.createCell(col, CellType.STRING).setCellValue(original.getRow(index).getCell(col).getStringCellValue());
+        added.getCell(7).setCellValue("1");
+        added.getCell(8).setCellValue("按图");
 
       }
       book.write(out); return out.toByteArray();
@@ -56,15 +58,107 @@ class TechnicalBomWorkbookTest {
       assertThat(book.getSheet("BOM填写").getLastRowNum()).isZero();
       assertThat(book.getSheet("BOM填写").getColumnStyle(4).getDataFormatString()).isEqualTo("@");
       var header = book.getSheet("BOM填写").getRow(0);
-      for (int column : new int[]{0, 1, 2, 3}) {
+      for (int column : new int[]{0, 1, 2, 3, 4, 7}) {
         var label = (XSSFRichTextString) header.getCell(column).getRichStringCellValue();
         assertThat(label.getString()).isEqualTo(HEADERS.get(column) + " *");
         assertThat(label.getFontOfFormattingRun(label.numFormattingRuns() - 1).getColor())
             .isEqualTo(IndexedColors.RED.getIndex());
       }
+      assertThat(header.getCell(5).getStringCellValue()).isEqualTo("重要性");
+      assertThat(header.getCell(6).getStringCellValue()).isEqualTo("风险");
       assertThat(header.getCell(8).getStringCellValue()).isEqualTo("备注");
+      assertThat(book.getSheet(TechnicalBomWorkbook.EXAMPLE).getRow(0).getCell(8).getStringCellValue()).isEqualTo("备注");
+      assertThat(header.getCell(0).getCellComment().getString().getString()).contains("备注可留空");
+      assertThat(header.getCell(7).getCellComment().getString().getString()).contains("总重 5.8g");
     }
   }
+  @Test void savedPartWithoutDrawingKeepsItsNameMaterialAndPosition() throws Exception {
+    var file = mutate(filled(), book -> {
+      var row = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2);
+      row.getCell(1).setBlank();
+      row.getCell(2).setCellValue("金丝");
+      row.getCell(4).setCellValue("HD2-30");
+    });
+    var result = workbook.parse("BOM.xlsx", file, true);
+    assertThat(result.issues()).isEmpty();
+    var gold = result.rows().getLast();
+    assertThat(gold.hierarchy()).isEqualTo("1.10");
+    assertThat(gold.name()).isEqualTo("金丝");
+    assertThat(gold.material()).isEqualTo("HD2-30");
+    assertThat(gold.drawing().code()).isNullOrEmpty();
+  }
+
+  @Test void savedMaterialAloneIsUsableButAnEntirelyAnonymousLineHasNoPricingIdentity() throws Exception {
+    var file = mutate(filled(), book -> {
+      var row = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2);
+      row.getCell(1).setCellValue("／");
+      row.getCell(2).setBlank();
+      row.getCell(4).setCellValue("HD2-30");
+    });
+    var result = workbook.parse("BOM.xlsx", file, true);
+    assertThat(result.issues()).isEmpty();
+    assertThat(result.rows().getLast().name()).isEqualTo("HD2-30");
+    var empty = mutate(file, book -> book.getSheet("BOM填写").getRow(2).getCell(4).setCellValue("-"));
+    assertThat(workbook.parse("空.xlsx",empty,true).issues()).singleElement()
+        .satisfies(issue -> assertThat(issue.message()).contains("名称", "材料"));
+  }
+
+  @Test void acceptsMissingOrBlankNotesAndKeepsProvidedNotesEvenWithOldRequiredMarker() throws Exception {
+    var file = mutate(filled(), book -> {
+      var sheet = book.getSheet(TechnicalBomWorkbook.ENTRY);
+      sheet.getRow(0).getCell(8).setCellValue("备注 *");
+      var first = sheet.getRow(1);
+      first.removeCell(first.getCell(8));
+    });
+    var parsed = workbook.parse("旧模板.xlsx", file);
+    assertThat(parsed.issues()).isEmpty();
+    assertThat(parsed.rows()).extracting(row -> row.drawing().note()).containsExactly("", "按图");
+
+    var blank = mutate(filled(), book -> book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2).getCell(8).setCellValue("  "));
+    assertThat(workbook.parse("新模板.xlsx", blank).issues()).isEmpty();
+  }
+
+  @Test void requiresSixFieldsEvenWithLegacyHeadersAndReportsEveryGap() throws Exception {
+    var file = mutate(filled(), book -> {
+      var sheet = book.getSheet(TechnicalBomWorkbook.ENTRY);
+      for (int column = 0; column < HEADERS.size(); column++) {
+        sheet.getRow(0).getCell(column).setCellValue(HEADERS.get(column));
+        sheet.getRow(2).getCell(column).setCellValue(column == 5 ? "重要" : " ");
+      }
+    });
+    assertThat(workbook.parse("旧模板.xlsx", file).issues()).extracting(Issue::field)
+        .containsExactly("序号", "图号", "名称", "数量", "材料", "单重（g）");
+    var legacy = mutate(filled(), book -> {
+      var child = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(2);
+      for (int column : new int[]{4, 7, 8}) child.getCell(column).setBlank();
+    });
+    assertThat(workbook.parse("已存.xlsx", legacy, true).issues()).isEmpty();
+    assertThat(workbook.parse("新上传.xlsx", legacy).issues()).extracting(Issue::field)
+        .containsExactly("材料", "单重（g）");
+  }
+
+  @Test void parsesTotalWeightSeparatelyFromSingleWeightAndRejectsAmbiguousText() throws Exception {
+    for (String input : List.of("总重 5.8g", "总重5.8", "总重：5.8 克", "总重 5.8 G")) {
+      var file = mutate(filled(), book -> {
+        var row = book.getSheet("BOM填写").getRow(1);
+        row.getCell(3).setCellValue(6);
+        row.getCell(7).setCellValue(input);
+      });
+      var parsed = workbook.parse("绕组.xlsx", file);
+      assertThat(parsed.issues()).isEmpty();
+      var row = parsed.rows().getFirst();
+      assertThat(row.drawing().totalWeightG()).isEqualByComparingTo("5.8");
+      assertThat(row.netWeight()).isEqualByComparingTo("0.9666666666666667");
+    }
+    for (String invalid : List.of("总重 5.8kg", "总重", "总重 0", "总重 -2g", "总重 5.8g x6")) {
+      var file = mutate(filled(), book -> book.getSheet("BOM填写").getRow(2).getCell(7).setCellValue(invalid));
+      assertThat(workbook.parse("错误.xlsx", file).issues()).singleElement().satisfies(issue -> {
+        assertThat(issue.lineNo()).isEqualTo(3);
+        assertThat(issue.field()).isEqualTo("单重（g）");
+      });
+    }
+  }
+
   @Test void originalHeadersStillImport() throws Exception {
     var legacy = mutate(filled(), book -> {
       var header = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(0);
@@ -127,6 +221,9 @@ class TechnicalBomWorkbookTest {
       extra.createCell(1).setCellValue("000456");
       extra.createCell(2).setCellValue("同料不同位置");
       extra.createCell(3).setCellValue(1);
+      extra.createCell(4).setCellValue("铜");
+      extra.createCell(7).setCellValue("1");
+      extra.createCell(8).setCellValue("按图");
     });
     var valid = workbook.parse("BOM.xlsx", bytes);
     assertThat(valid.issues()).isEmpty();

@@ -128,6 +128,40 @@ class TechnicalDataSourceCheckServiceTest {
         .singleElement().extracting(TechnicalDataSourceFact::reasonCode).isEqualTo("PRODUCT_PROPERTY_MISSING");
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"bare", "product", "model"})
+  void customPropertySatisfiesProfileInPreviewAndCostingWithoutClearingMissingSalary(String match) {
+    var property = new ProductProperty();
+    property.setId(8327L);
+    property.setProductAttr("定制品");
+    property.setCoefficient(new BigDecimal("1.05"));
+    property.setEstimatedAnnualUsageWan(new BigDecimal("20"));
+    when(u9.preview(context)).thenReturn(CurrentU9BomResult.available("U9", "V1", "BOM-1", 52));
+    when(masters.selectActiveBareCode("PRODUCT", "211")).thenReturn("BODY");
+    if ("model".equals(match)) {
+      when(propertyTable.findProductPropertiesByModel(eq("MODEL"), anyInt(), eq("COMMERCIAL")))
+          .thenReturn(List.of(property));
+      when(propertyTable.findProductPropertyCoefficient(eq("定制品"), anyInt(), eq("COMMERCIAL")))
+          .thenReturn(new BigDecimal("1.05"));
+    } else {
+      when(propertyTable.findProductProperty(eq("bare".equals(match) ? "BODY" : "PRODUCT"),
+          anyInt(), eq("COMMERCIAL"))).thenReturn(property);
+    }
+    var selected = java.util.Set.of(TechnicalDataModuleType.PROFILE, TechnicalDataModuleType.SALARY);
+    for (var facts : List.of(publicSources.previewDataSources(context, selected),
+        publicSources.checkDataSources(context, selected))) {
+      assertThat(new TechnicalDataModuleRequirementEvaluator().evaluate(facts))
+          .filteredOn(TechnicalDataModuleRequirement::required)
+          .extracting(TechnicalDataModuleRequirement::moduleType).containsExactly("SALARY");
+      assertThat(facts).filteredOn(f -> f.moduleType() == TechnicalDataModuleType.PROFILE)
+          .singleElement().satisfies(profile -> {
+            assertThat(profile.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+            assertThat(profile.reason()).contains("定制品");
+            assertThat(profile.sourceReference()).endsWith("8327:定制品");
+          });
+    }
+  }
+
   @Test void plateDoesNotRequireAClassificationToDetermineItsCoefficient() {
     var plate = new QuoteBomReadContext(1L, 2L, "OA-1", "2026-09", "COMMERCIAL",
         "PRODUCT", "板换", "SPEC", "MODEL", "220", "PLATE", LocalDate.of(2026,9,15), LocalDateTime.of(2026,9,15,12,0));
@@ -173,7 +207,7 @@ class TechnicalDataSourceCheckServiceTest {
           .filter(TechnicalDataModuleRequirement::required).map(TechnicalDataModuleRequirement::moduleType).toList();
       assertThat(facts).filteredOn(f -> f.moduleType() == TechnicalDataModuleType.SOLDER)
           .singleElement().extracting(TechnicalDataSourceFact::availability).isEqualTo(TechnicalDataAvailability.ERROR);
-      if ("标准品".equals(attr) || "非标品".equals(attr)) assertThat(required).isEmpty();
+      if ("标准品".equals(attr) || "非标品".equals(attr) || "定制品".equals(attr)) assertThat(required).isEmpty();
       else assertThat(required).containsExactly("PROFILE");
     }
     raw.setQtyPerTop(BigDecimal.ONE); weld.setQtyPerTop(BigDecimal.ONE);

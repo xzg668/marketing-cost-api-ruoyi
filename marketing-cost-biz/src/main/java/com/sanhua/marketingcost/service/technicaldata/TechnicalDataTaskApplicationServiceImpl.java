@@ -625,6 +625,7 @@ public class TechnicalDataTaskApplicationServiceImpl
         && Integer.valueOf(2).equals(product.getContentSchemaVersion())
         && modulesByProduct.getOrDefault(product.getId(), List.of()).stream().anyMatch(module ->
             "PROFILE".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag())
+                && !TechnicalDataSharedModules.isRequestedFeeModule(module)
                 && (readPolicy.ownsDraft(module, actor) || readPolicy.canTryAssigned(module, actor))
                 && !Set.of("FROZEN", "SUBMITTED", "APPROVED").contains(module.getModuleStatus()))).toList();
     var plateDecisions = plateMaterials.current(editableProfiles);

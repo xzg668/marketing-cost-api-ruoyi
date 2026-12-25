@@ -516,7 +516,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
 
     // 2) 再算辅料
     var oemOption = costSourceContext.oemOption;
-    List<CostRunCostItemDto> auxItems = compressor || (oemOption.enabled() && !oemOption.auxiliaryRequired()) ? List.of()
+    boolean excludeAuxiliary = compressor || (oemOption.enabled() && !oemOption.auxiliaryRequired());
+    List<CostRunCostItemDto> auxItems = excludeAuxiliary ? List.of()
         : technicalData != null && technicalData.auxiliaryRequired()
         ? buildTechnicalAuxItems(technicalData)
         : buildAuxItems(CostRunManufacturingSources.selectedCodes(materialCodes, productCodeValue,
@@ -566,8 +567,11 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
             .add(amountOrZero(feeResult.tooling.amount()))
             .add(amountOrZero(feeResult.water.amount()))
             .add(amountOrZero(feeResult.other.amount()));
-    // 独立于 CMS 辅料、焊料和部门水电费。使用已经上浮的 AK 金额，只加一次。
-    var power = costSourceContext.vacuumCharge;
+    // 先选定实际辅料。CMS 电费已经包含上浮，命中时不读取真空炉型号或年度电价。
+    var query = costSourceContext.vacuumQuery;
+    var power = query == null || auxItems.stream().anyMatch(item ->
+        (AUX_PREFIX + PlateVacuumPower.CMS_ELECTRICITY).equals(item.getCostCode()))
+        ? null : vacuumPower.inspect(query).requireCharge();
     BigDecimal materialTotal =
         partTotal
             .add(power == null ? BigDecimal.ZERO : power.amount())
@@ -1077,7 +1081,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       } else if (source != null && !StringUtils.hasText(source.getProductName()) && vacuumPower != null) {
         power = vacuumPower.forQuote(form, source, context.getPricingMonth());
       }
-      if (power != null) resolved.vacuumCharge = vacuumPower.inspect(power).requireCharge();
+      resolved.vacuumQuery = power;
     }
     return resolved;
   }
@@ -2259,17 +2263,21 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
           lines.size() == 1 ? "lp_quote_tech_aux_item" : "lp_quote_tech_data_version",
           lines.size() == 1 ? first.id() : technicalData.sourceVersionId("AUXILIARY")));
     }
-    // 与普通辅料共用材料费及后续费用基数。炉焊按已上浮的逐行合计单列，不再加 CMS 上浮。
-    var furnace = technicalData.furnace();
-    if (furnace != null) {
-      var amount = new BigDecimal(furnace.total()).setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
-      var fee = buildItem(FurnaceCostSheet.COST_CODE, FurnaceCostSheet.COST_NAME, amount, null, amount,
-          technicalSourceRemark(technicalData, "AUXILIARY") + "；" + furnace.note(),
-          "lp_quote_tech_data_version", technicalData.sourceVersionId("AUXILIARY"));
-      fee.setComposition(furnace.composition());
-      items.add(fee);
-    }
+    // 炉焊属于技术补录辅料。公共辅料已覆盖时不走本分支，历史快照也不能重复计费。
+    if (technicalData.furnace() != null) items.add(furnaceFee(technicalData));
     return items;
+  }
+
+  private CostRunCostItemDto furnaceFee(EffectiveTechnicalDataInput technical) {
+    var furnace = technical.furnace();
+    var amount = new BigDecimal(furnace.total()).setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
+    String module = technical.moduleSources().stream().anyMatch(source -> "FURNACE".equals(source.moduleType()))
+        ? "FURNACE" : "AUXILIARY";
+    var fee = buildItem(FurnaceCostSheet.COST_CODE, FurnaceCostSheet.COST_NAME, amount, null, amount,
+        technicalSourceRemark(technical, module) + "；" + furnace.note(),
+        "lp_quote_tech_data_version", technical.sourceVersionId(module));
+    fee.setComposition(furnace.composition());
+    return fee;
   }
 
   private BigDecimal ruleDecimal(
@@ -2957,7 +2965,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
 
   private static class CostSourceContext {
     private QuoteItemOem oemOption = QuoteItemOem.ORDINARY;
-    private PlateVacuumCharge vacuumCharge;
+    private PlateVacuumPower.Query vacuumQuery;
     private CostRunFeeQuery.CompressorOemSelection oemSelection;
     private OemCompressorRates.Rate compressorRate;
     private boolean compressorPurchase;

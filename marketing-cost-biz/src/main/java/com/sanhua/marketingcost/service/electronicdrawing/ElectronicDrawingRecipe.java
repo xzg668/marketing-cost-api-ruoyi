@@ -4,16 +4,20 @@ import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import java.math.BigDecimal;
 import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /** 型号配方的百分比属于图纸说明。实际采购用量须与各组分的采购单位成对保存。 */
 public final class ElectronicDrawingRecipe {
   private static final Pattern PAIR = Pattern.compile("([A-Z0-9]+(?:-[A-Z0-9]+)*):([A-Z0-9]+(?:-[A-Z0-9]+)*)");
   private static final Pattern COMPONENT_SEQUENCE = Pattern.compile("(?:SAVED:)*RECIPE:[0-9]+:[12]");
-  private static final java.util.Set<String> RESIN_NAMES = java.util.Set.of("聚氨酯", "聚氨酯树脂", "环氧", "环氧树脂");
+  private static final Set<String> RESIN_NAMES = Set.of("聚氨酯", "聚氨酯树脂", "环氧", "环氧树脂");
 
   private ElectronicDrawingRecipe() {}
 
@@ -25,9 +29,13 @@ public final class ElectronicDrawingRecipe {
   }
 
   public static List<String> models(ElectronicDrawingSourceNode row) {
-    if (!"/".equals(row.getDrawingCode()) || row.getResolvedMaterialCode() != null || row.supplyMode() != null
-        || row.getMaterial() == null || !RESIN_NAMES.contains(compact(row.getSourceName()))) return List.of();
-    var text = compact(row.getMaterial()).toUpperCase(Locale.ROOT);
+    if (row.getResolvedMaterialCode() != null || row.supplyMode() != null) return List.of();
+    return models(row.getDrawingCode(), row.getSourceName(), row.getMaterial());
+  }
+
+  public static List<String> models(String drawing, String name, String material) {
+    if (DrawingPartIdentity.value(drawing) != null || !RESIN_NAMES.contains(compact(name))) return List.of();
+    var text = compact(material).toUpperCase(Locale.ROOT);
     int suffix = text.indexOf('=');
     var match = PAIR.matcher(suffix < 0 ? text : text.substring(0, suffix));
     if (!match.matches() || match.group(1).equals(match.group(2))
@@ -48,6 +56,54 @@ public final class ElectronicDrawingRecipe {
     var models = models(row);
     return models.size() == 2 && children.size() == 2 && children.stream().allMatch(child -> componentRow(child) && "PURCHASE".equals(child.supplyMode()))
         && models.stream().allMatch(model -> children.stream().anyMatch(child -> model.equals(child.getDrawingCode())));
+  }
+
+  /** 图库写入和上传预览共用原图组分顺序、合法采购件和实际计价用量的校验。 */
+  public static List<ElectronicDrawingSourceNode> resolve(ElectronicDrawingSourceNode parent,
+      List<Component> components, List<Entry> entries, Function<String, MaterialMasterRaw> purchase) {
+    if (entries == null || entries.size() != components.size()
+        || entries.stream().anyMatch(Objects::isNull)) throw new IllegalArgumentException("请填写配方每个组分的料号和实际用量");
+    var codes = new HashSet<String>();
+    var additions = new ArrayList<ElectronicDrawingSourceNode>();
+    for (var expected : components) {
+      var matched = entries.stream().filter(input -> expected.model().equals(input.model())).toList();
+      if (matched.size() != 1) throw new IllegalArgumentException("请分别填写原图的各个组分型号");
+      var input = matched.getFirst();
+      var qty = input.quantityPerParent();
+      if (qty == null || qty.signum() <= 0 || qty.stripTrailingZeros().scale() > 8
+          || qty.precision() - qty.scale() > 12) throw new IllegalArgumentException(expected.model() + " 请填写大于零且符合精度的实际采购用量");
+      boolean byModel = input.materialNo() == null || input.materialNo().isBlank();
+      if (byModel && !expected.candidates().isEmpty()) throw new IllegalArgumentException(expected.model() + " 请选择当前组织的候选料号");
+      var raw = byModel ? null : purchase.apply(input.materialNo().trim());
+      if (!byModel && (DrawingPartIdentity.value(input.materialNo()) == null || raw == null
+          || ElectronicDrawingHybridBomAssembler.Nature.parse(raw.getShapeAttr()) != ElectronicDrawingHybridBomAssembler.Nature.PURCHASE))
+        throw new IllegalArgumentException(expected.model() + " 请选择当前组织的采购件料号");
+      if (raw != null && !expected.candidates().isEmpty()
+          && expected.candidates().stream().noneMatch(candidate -> raw.getMaterialCode().equals(candidate.materialNo()))
+          && !Objects.equals(expected.materialNo(), raw.getMaterialCode()))
+        throw new IllegalArgumentException(expected.model() + " 请选择对应的本组织采购料号");
+      String code = byModel ? null : raw.getMaterialCode();
+      String number = byModel ? expected.model() : code;
+      String name = byModel ? expected.model() : raw.getMaterialName();
+      String unit = byModel ? Objects.toString(input.unit(), "").trim() : raw.getUnit();
+      if (!codes.add(number) || DrawingPartIdentity.value(unit) == null || unit.length() > 32
+          || unit.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("配方组分的计价编号须各自明确且有实际采购单位");
+      var child = new ElectronicDrawingSourceNode();
+      child.setSupplementVersionId(parent.getSupplementVersionId());
+      child.setSourceRowNo(parent.getSourceRowNo());
+      child.setSourceSequence("RECIPE:" + parent.getId() + ":" + (additions.size() + 1));
+      child.setParentSourceSequence(parent.getSourceSequence());
+      child.setDrawingCode(expected.model());
+      child.setMatchStatus("TECH_PURCHASE");
+      child.setSourceName(name);
+      child.setQty(qty);
+      child.setQuantityUnit(unit);
+      child.setMaterial(expected.model());
+      child.setResolvedMaterialCode(code);
+      child.setTechnicalItemNo(number);
+      additions.add(child);
+    }
+    return List.copyOf(additions);
   }
 
   public static boolean matches(MaterialMasterRaw row, String model) {

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.jjb;
 
 import com.sanhua.marketingcost.dto.jjb.JjbReadModel;
+import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import java.io.*;
 import java.math.BigDecimal;
 import java.util.*;
@@ -135,14 +136,15 @@ public class JjbExcelRenderer {
     void group(String section, List<JjbReadModel.Row> rows) {
       int first = next;
       if (List.of("THREE_EXPENSES", "PRODUCT_FEES").contains(section)) reserve(rows.size() * 18);
-      for (var row : rows) detail(row);
+      boolean oem = "THREE_EXPENSES".equals(section) && rows.stream().anyMatch(Layout::isOemSalesRate);
+      for (var row : rows) detail(row, oem);
       if (List.of("THREE_EXPENSES", "PRODUCT_FEES").contains(section)) {
         string(sheet.getRow(first), 0, "THREE_EXPENSES".equals(section) ? "三项费用" : "新品费用");
         if (next > first + 1) sheet.addMergedRegion(new CellRangeAddress(first, next - 1, 0, 0));
       }
     }
 
-    void detail(JjbReadModel.Row v) {
+    void detail(JjbReadModel.Row v, boolean oem) {
       int prototype = prototype(v);
       String displayCode=v.displayCode()==null?v.code():v.displayCode();
       String displayName=v.displayName()==null?v.name():v.displayName();
@@ -163,9 +165,9 @@ public class JjbExcelRenderer {
         string(row, 2, "产品属性".equals(v.name()) ? v.remark() : v.name());
       } else if ("MANUFACTURE_COST".equals(v.code())) merge(row, 0, 2, v.name());
       else string(row, grouped || "SUBTOTAL".equals(v.kind()) ? 2 : 1, v.name());
-      numeric(row, 3, v.unitPrice(), MONEY);
-      boolean ordinaryRate = List.of("LOSS", "MANUFACTURE").contains(text(v.code()));
-      if (ordinaryRate) numeric(row, 3, v.rate(), PERCENT);
+      if ("THREE_EXPENSES".equals(v.section())) expenseRate(row, v, oem);
+      else if (List.of("LOSS", "MANUFACTURE").contains(text(v.code()))) numeric(row, 3, v.rate(), PERCENT);
+      else numeric(row, 3, v.unitPrice(), MONEY);
       numeric(row, 4, v.quantity(), DECIMAL);
       stringAt(row, 5, v.unit());
       numeric(row, 5, "PROPERTY".equals(v.kind()) ? v.coefficient() : v.amount(),
@@ -199,8 +201,6 @@ public class JjbExcelRenderer {
       numeric(row, 8, v.rawUnitPrice(), MONEY); numeric(row, 9, v.scrapUnitPrice(), MONEY);
       string(row, 10, v.material()); string(row, 11, v.shape());
       string(row, 12, "HOUSEHOLD".equals(v.kind()) && v.priceSource() == null ? "询价（家用部件）" : v.priceSource());
-      String oemNote = com.sanhua.marketingcost.service.costing.QuoteItemOem.RATE_NOTE;
-      boolean oem = v.rate() != null && "SALES_EXP".equals(v.code()) && text(v.remark()).contains(oemNote);
       var fee = v.processingFee();
       if (fee != null) {
         String unit = fee.displayUnit();
@@ -209,11 +209,25 @@ public class JjbExcelRenderer {
         if (row.getCell(col(13)).getCellType() == CellType.STRING) string(row, 13, fee.amount() + " " + unit);
         sheet.setColumnWidth(col(13), Math.max(sheet.getColumnWidth(col(13)), 23 * 256));
       }
-      if (oem) numeric(row, 3, v.rate(), PERCENT + "\"" + oemNote + "\"");
       string(row, 14, v.cmsSourceNote());
       comment(row.getCell(col(13)), text(v.remark()));
       comment(row.getCell(col(5)), v.toString());
       pageHeight += row.getHeightInPoints();
+    }
+
+    static boolean isOemSalesRate(JjbReadModel.Row row) {
+      return "SALES_EXP".equals(row.code()) && text(row.remark()).contains(QuoteItemOem.RATE_NOTE);
+    }
+
+    void expenseRate(Row row, JjbReadModel.Row expense, boolean oem) {
+      if (expense.rate() == null || (oem && !isOemSalesRate(expense))) return;
+      // 按保存费率的有效小数位显示，避免部分表格软件显示多余的小数点或浮点尾数。
+      int places = new BigDecimal(expense.rate()).stripTrailingZeros().scale() - 2;
+      String format = places > 0 ? "0." + "0".repeat(places) + "%" : "0%";
+      numeric(row, 3, expense.rate(), oem ? format + "\"" + QuoteItemOem.RATE_NOTE + "\"" : format);
+      if (row.getCell(3).getCellType() == CellType.STRING) {
+        string(row, 3, percent(expense.rate()) + (oem ? QuoteItemOem.RATE_NOTE : ""));
+      }
     }
 
     int prototype(JjbReadModel.Row v) {

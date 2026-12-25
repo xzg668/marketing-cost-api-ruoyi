@@ -291,7 +291,7 @@ public class TechnicalDataSubmissionValidationService {
     if (!requiredModule(module)) return validateNotRequired(product, module, "AUXILIARY", issues);
     int before = issues.size();
     var power = codec.auxiliaryVacuum(version, module);
-    validateModule(product, version, module, "AUXILIARY", issues, frozen, items.size() + (power == null ? 0 : 1));
+    validateModule(product, version, module, "AUXILIARY", issues, frozen, items.size() + (power != null || TechnicalVacuumPower.cmsReference(module) ? 1 : 0));
     for (String message : frozen ? auxiliary.issues(product, module.getRequirementReasonCode(), items, power) : auxiliary.validateCurrent(product, version)) {
       add(issues, product, "AUXILIARY", "amount", null, "AUXILIARY_INPUT_INVALID", message, anchor(product, "AUXILIARY"));
     }

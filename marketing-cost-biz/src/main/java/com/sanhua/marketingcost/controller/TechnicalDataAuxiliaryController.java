@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.service.technicaldata.*;
 import com.sanhua.marketingcost.dto.FurnaceCostSheet;
 import com.sanhua.marketingcost.service.furnace.FurnaceCostWorkbook;
 import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
+import com.sanhua.marketingcost.service.furnace.FurnaceDivision;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -85,8 +86,9 @@ public class TechnicalDataAuxiliaryController {
   @GetMapping("/furnace/template")
   public ResponseEntity<?> furnaceTemplate(@PathVariable Long productId) {
     return download(() -> {
-      applicationService.get(productId, null, actorProvider.current());
-      return new TechnicalDataAttachmentStore.StoredFile("炉焊退火填写模板.xlsx", null, FurnaceCostWorkbook.template());
+      var division = applicationService.get(productId, null, actorProvider.current()).furnaceDivision();
+      boolean parts = division == FurnaceDivision.PARTS;
+      return new TechnicalDataAttachmentStore.StoredFile("炉焊退火填写模板.xlsx", null, FurnaceCostWorkbook.template(parts));
     });
   }
 
@@ -107,6 +109,12 @@ public class TechnicalDataAuxiliaryController {
   }
 
   @PreAuthorize(EDIT_PERMISSION)
+  @GetMapping("/furnace/suggestions")
+  public CommonResult<List<FurnaceCostSheet.Part>> furnaceSuggestions(@PathVariable Long productId) {
+    return execute(() -> applicationService.suggestFurnace(productId, actorProvider.current()));
+  }
+
+  @PreAuthorize(EDIT_PERMISSION)
   @PostMapping("/furnace/calculate")
   public CommonResult<FurnaceCostSheet> furnaceCalculation(@PathVariable Long productId, @RequestBody FurnaceCosts.Input input) {
     return execute(() -> applicationService.calculateFurnace(productId, input, actorProvider.current()));
@@ -123,7 +131,7 @@ public class TechnicalDataAuxiliaryController {
   public ResponseEntity<?> furnaceDraftFile(@PathVariable Long productId, @RequestBody FurnaceCosts.Input input) {
     return download(() -> {
       var sheet = applicationService.calculateFurnace(productId, input, actorProvider.current());
-      if (!input.matchesRate(sheet.year(), sheet.revision())) {
+      if (!input.matchesRate(sheet)) {
         throw new IllegalArgumentException("年度定额已更新，请重新计算后下载");
       }
       return furnaceFile(sheet);

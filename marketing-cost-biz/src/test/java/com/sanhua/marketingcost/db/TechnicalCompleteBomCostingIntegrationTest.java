@@ -166,7 +166,7 @@ abstract class TechnicalCompleteBomFixture extends OriginalPricingIntegrationTes
     byte[] template=workbook.template(new TechnicalBomRows.Product(sample,sample,"",""),List.of(data));
     try(var book=new XSSFWorkbook(new ByteArrayInputStream(template));var out=new ByteArrayOutputStream()){
       var row=book.getSheet(TechnicalBomWorkbook.ENTRY).createRow(1);
-      var values=List.of("1",material,material,quantity,"","","","","");
+      var values=List.of("1",material,material,quantity,"铜","","","1","按图");
       for(int i=0;i<values.size();i++)row.createCell(i).setCellValue(values.get(i));book.write(out);return out.toByteArray();
     }
   }
@@ -176,8 +176,7 @@ abstract class TechnicalCompleteBomFixture extends OriginalPricingIntegrationTes
 class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFixture {
   @Autowired TechnicalBomPreparationSource completeSources;
 
-  @Test void onlyAnEffectiveCompleteBomCanSupplyTheSameMaterialOnAnotherQuotation() {
-    String other=code+"-OTHER";
+  private long anotherQuotation(String other) {
     jdbc.update("""
         INSERT INTO oa_form(oa_no,business_unit_type,copper_price,process_code,accounting_period_month,source_business_division,
           applicant_dept,expense_product_category)
@@ -193,6 +192,12 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     prep.setElectronicWorkflowStage(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowStage.NOT_FOUND);
     preparations.insert(prep);
     jdbc.update("INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,workspace_status,gap_count,last_checked_at) VALUES(?,?,?,?,'COMMERCIAL','WAIT_TECH_DATA',1,NOW())",other,otherItem,code,month);
+    return otherItem;
+  }
+
+  @Test void onlyAnEffectiveCompleteBomCanSupplyTheSameMaterialOnAnotherQuotation() {
+    String other=code+"-OTHER";
+    long otherItem=anotherQuotation(other);
     saveFullReference();
     assertThat(completeSources.snapshot(otherItem,month,"COMMERCIAL","210","","DEFAULT")).isNull();
     saveRequiredMaterialFees(true);
@@ -208,6 +213,84 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     assertThat(repository.findActiveProduct(otherItem,month)).isEmpty();
     var cost=pipeline.execute(new ProductCostingRequest(other,otherItem,month,"other-bom",true));
     assertThat(cost.getPipelineStatus()).as(cost.getMessage()).isEqualTo("SUCCESS");
+  }
+
+  private void partsDivision() {
+    jdbc.update("""
+        INSERT INTO lp_material_master(material_code,material_name,item_model,business_unit_type,biz_unit,created_at,updated_at)
+        VALUES (?, '成品', ?, 'COMMERCIAL', '商用部品事业部', NOW(), NOW())
+        """, code, code + "-MODEL");
+  }
+
+  private void submitMixedFurnace() {
+    partsDivision();
+    int year = YearMonth.parse(month).getYear();
+    if (year != 2026) jdbc.update("""
+        INSERT IGNORE INTO lp_furnace_shift_quota(quota_year,furnace_type,effective_month,ammonia_shift,electricity_shift,
+          uplift_percent,created_by,created_at,updated_by,updated_at,updated_by_name)
+        SELECT ?,furnace_type,1,ammonia_shift,electricity_shift,5,1,NOW(),1,NOW(),'跨年测试'
+        FROM lp_furnace_shift_quota WHERE quota_year=2026 AND effective_month=1
+        """, year);
+    saveFullReference();
+    saveRequiredMaterialFees(true);
+    var parts = List.of(
+        new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("接管","001","炉焊","1",com.sanhua.marketingcost.dto.FurnaceType.PART_BRASS),
+        new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("阀体","002","退火","2",com.sanhua.marketingcost.dto.FurnaceType.PART_STAINLESS));
+    var preview = auxiliaryEntries.calculateFurnace(product,
+        new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null,null,parts), ADMIN);
+    var entry = new TechnicalDataAuxiliaryItemRequest();
+    entry.setItemKey(TechnicalDataAuxiliaryContent.MANUAL_SOURCE);
+    entry.setAmount(BigDecimal.ZERO);
+    var request = new TechnicalDataAuxiliarySaveRequest();
+    request.setEntryMode("MANUAL");
+    request.setExpectedVersion(version());
+    request.setItems(List.of(entry));
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(preview.year(), preview.versions(), parts));
+    assertThat(auxiliaryEntries.save(product, request, ADMIN).issues()).isEmpty();
+    assertThat(priceCheck.check(product,ADMIN).issues()).isEmpty();
+    assertThat(submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN).validation().issues()).isEmpty();
+  }
+
+  @Test void 新成品引用清单按料品档案图号再按规格带出且不写入当前草稿() {
+    submitMixedFurnace();
+    createFixture(true);
+    partsDivision();
+    saveFullReference();
+    int previousVersion = version();
+    jdbc.update("""
+        UPDATE lp_material_master_raw SET drawing_no='001',material_spec='002',material_model='001'
+        WHERE material_code=? AND organization_code='COMMERCIAL'
+        """, material);
+    var byDrawing = auxiliaryEntries.suggestFurnace(product,ADMIN);
+    assertThat(byDrawing).singleElement().satisfies(part -> {
+      assertThat(part.name()).isEqualTo("接管");
+      assertThat(part.seconds()).isEqualTo("1");
+    });
+    jdbc.update("UPDATE lp_material_master_raw SET drawing_no=NULL WHERE material_code=?",material);
+    assertThat(auxiliaryEntries.suggestFurnace(product,ADMIN)).singleElement()
+        .satisfies(part -> assertThat(part.name()).isEqualTo("阀体"));
+    jdbc.update("UPDATE lp_material_master_raw SET material_spec='不匹配' WHERE material_code=?",material);
+    assertThat(auxiliaryEntries.suggestFurnace(product,ADMIN)).isEmpty();
+    assertThat(version()).isEqualTo(previousVersion);
+    assertThat(auxiliaryEntries.get(product,null,ADMIN).furnace()).isNull();
+  }
+
+  @Test void 成品补过炉焊后新增公共辅料再次报价只收公共辅料() {
+    String other = code + "-FURNACE";
+    long otherItem = anotherQuotation(other);
+    submitMixedFurnace();
+    var first = pipeline.execute(new ProductCostingRequest(code,item,month,"technical-furnace",true));
+    assertThat(first.getPipelineStatus()).as(first.getMessage()).isEqualTo("SUCCESS");
+    fee(first.getCostVersionId(),"AUX_FURNACE_ANNEAL","0.0532");
+    auxiliaryFee(code,"3");
+    var cost = pipeline.execute(new ProductCostingRequest(other,otherItem,month,"cms-only",true));
+    assertThat(cost.getPipelineStatus()).as(cost.getMessage()).isEqualTo("SUCCESS");
+    fee(cost.getCostVersionId(),"AUX_0201","3.15");
+    assertThat(jdbc.queryForObject("""
+        SELECT COUNT(*) FROM lp_cost_run_cost_item WHERE cost_run_version_id=? AND cost_code='AUX_FURNACE_ANNEAL'
+        """,Integer.class,cost.getCostVersionId())).isZero();
+    fee(first.getCostVersionId(),"AUX_FURNACE_ANNEAL","0.0532");
+    assertThat(repository.findActiveProduct(otherItem, month)).isEmpty();
   }
 
   @Test void referenceBomWithPackagingNeedsNoDuplicatePackageInput() {
@@ -980,6 +1063,10 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
            import_batch_id,active_flag,main_category_code,shape_attr)
         VALUES (?,'替换采购件',?,'同一规格','件','COMMERCIAL',?,1,'15','采购件')
         """,replacement,model,code);
+    modelInquiry(model,supplier);
+  }
+
+  private void modelInquiry(String model, String supplier) throws Exception {
     var parser=new com.sanhua.marketingcost.service.pricing.inquiry.InquiryWorkbookParser();
     byte[] quote;
     try (var book=new XSSFWorkbook();var out=new ByteArrayOutputStream()) {
@@ -996,6 +1083,35 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     inquiries.insertBatch("COMMERCIAL",month,"TEST",code,"型号报价.xlsx",quote,
         com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(code),
         parser.parse(quote,"型号报价.xlsx",List.of()).rows());
+  }
+
+  @Test void unlistedReferencePartUsesModelInquiryWithoutAnotherPriceEntry() throws Exception {
+    createFixture(true);
+    String model=code+"-A/B";
+    modelInquiry(model,"");
+    var reference=boms.reference(product,sample,ADMIN);
+    var request=new TechnicalBomSaveRequest();
+    request.setEntryMode("REFERENCE");
+    request.setExpectedVersion(version());
+    request.setReferenceCode(sample);
+    request.setReferenceFingerprint(reference.reference().fingerprint());
+    request.setEdits(Map.of("1",new TechnicalBomReferenceEdit("REPLACE",null,
+        new TechnicalBomReferenceEdit.Manual("吸附剂",model,"采购件","件"))));
+    var amounts=new LinkedHashMap<String,BigDecimal>();
+    reference.rows().forEach(row -> amounts.put(row.hierarchy(),row.quantity()));
+    amounts.put("1",new BigDecimal("4"));
+    request.setQuantities(amounts);
+    var saved=boms.save(product,request,ADMIN);
+    saveRequiredMaterialFees(true);
+    var checked=priceCheck.check(product,ADMIN);
+    assertThat(checked.issues()).isEmpty();
+    assertThat(checked.missing()).isZero();
+    assertThat(submit.save(task,new TechnicalDataAdminDirectSave.Request(version()),ADMIN).validation().issues()).isEmpty();
+    var result=pipeline.execute(new ProductCostingRequest(code,item,month,"manual-model-inquiry",true));
+    assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
+    assertThat(jdbc.queryForObject("SELECT SUM(amount) FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",
+        BigDecimal.class,result.getCostVersionId(),saved.bom().nodes().getFirst().resolvedMaterialCode())).isEqualByComparingTo("14");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_master_raw WHERE material_code=?",Integer.class,model)).isZero();
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -1079,7 +1195,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     try(var book=new XSSFWorkbook(new ByteArrayInputStream(upload("2")));var out=new ByteArrayOutputStream()) {
       var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);
       sheet.getRow(1).getCell(7).setCellValue("100");
-      var row=sheet.createRow(2);var values=List.of("1.1",raw,raw,"1","紫铜T2","","","250","");
+      var row=sheet.createRow(2);var values=List.of("1.1",raw,raw,"1","紫铜T2","","","250","按图");
       for(int col=0;col<values.size();col++)row.createCell(col).setCellValue(values.get(col));book.write(out);bytes=out.toByteArray();
     }
     var preview=boms.preview(product,"制造BOM.xlsx",bytes,ADMIN);assertThat(preview.issues()).isEmpty();
@@ -1130,7 +1246,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
       var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);
       for(int n=0;n<2;n++) {
         String child=n==0?auxiliary:solder;var row=sheet.createRow(n+2);
-        var values=List.of(String.valueOf(n+2),child,child,"1","","","",n==0?"200":"300","");
+        var values=List.of(String.valueOf(n+2),child,child,"1","焊辅料","","",n==0?"200":"300","按图");
         for(int col=0;col<values.size();col++)row.createCell(col).setCellValue(values.get(col));
       }
       book.write(out);bytes=out.toByteArray();
@@ -1169,7 +1285,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
       assertThat(boms.save(product,pending,ADMIN).bom().nodes().getFirst().pending().kind()).isEqualTo("RAW");
       out.reset();
       var row=book.getSheet(TechnicalBomWorkbook.ENTRY).createRow(2);
-      var values=List.of("1.1",raw,raw,"0.5","","","","","");
+      var values=List.of("1.1",raw,raw,"0.5","铜","","","1","按图");
       for(int col=0;col<values.size();col++)row.createCell(col).setCellValue(values.get(col));
       book.write(out);bytes=out.toByteArray();
     }

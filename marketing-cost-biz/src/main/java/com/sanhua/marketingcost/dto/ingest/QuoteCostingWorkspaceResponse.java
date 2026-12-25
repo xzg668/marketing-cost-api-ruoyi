@@ -31,8 +31,9 @@ public class QuoteCostingWorkspaceResponse {
   private Integer lockVersion;
   private LocalDateTime lastCheckedAt;
 
-  /** 已选 OEM 的旧记录仅在同一轮待办复核确认标准品后消项。原始检查、其他缺口和历史成本保留。 */
-  public static void projectOemProfile(QuoteCostingWorkspace workspace, QuoteCostingWorkspaceResponse current) {
+  /** 仅在同一轮待办复核确认 OEM 或定制品后消除对应的旧分类缺项。 */
+  public static void projectResolvedProfile(QuoteCostingWorkspace workspace, QuoteCostingWorkspaceResponse current,
+      boolean oem) {
     if (workspace == null || current == null || !"WAIT_TECH_DATA".equals(current.workspaceStatus)
         || !"TECH_DATA_EFFECTIVE_VERSION_MISSING".equals(current.lastErrorCode)
         || current.lastErrorMessage == null || current.gapCount == null || current.gapCount < 1
@@ -48,10 +49,14 @@ public class QuoteCostingWorkspaceResponse {
           || !workspace.getTechnicalCheckFingerprint().equals(check.path("fingerprint").asText())) return;
       for (var module : check.path("modules")) {
         if (!"PROFILE".equals(module.path("moduleType").asText()) || module.path("required").asBoolean(true)
-            || !"AVAILABLE".equals(module.path("availability").asText())
-            || !ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(module.path("sourceReference").asText())) continue;
+            || !"AVAILABLE".equals(module.path("availability").asText())) continue;
+        String source = module.path("sourceReference").asText();
+        boolean resolved = oem ? ProductPropertyResolver.OEM_STANDARD_REFERENCE.equals(source)
+            : "PRODUCT_PROPERTY_AVAILABLE".equals(module.path("reasonCode").asText())
+                && ProductPropertyResolver.isImportedCustomProduct(source);
+        if (!resolved) continue;
         // 仅移除原检查中这一项的完整原因，保留其他模块的提示。
-        String originalReason = ProductPropertyCoefficients.MISSING_MESSAGE;
+        String originalReason = oem ? ProductPropertyCoefficients.MISSING_MESSAGE : null;
         for (var original : saved.path("check").path("modules")) {
           if ("PROFILE".equals(original.path("moduleType").asText()) && original.path("required").asBoolean()
               && "PRODUCT_PROPERTY_MISSING".equals(original.path("reasonCode").asText())) {
@@ -59,7 +64,7 @@ public class QuoteCostingWorkspaceResponse {
             break;
           }
         }
-        if (!reasons.remove(originalReason)) return;
+        if (originalReason == null || !reasons.remove(originalReason)) return;
         current.gapCount--;
         current.lastErrorMessage = String.join("；", reasons);
         if (current.gapCount == 0 && reasons.isEmpty()) {

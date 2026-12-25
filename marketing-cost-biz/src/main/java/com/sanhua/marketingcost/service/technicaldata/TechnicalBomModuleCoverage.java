@@ -64,9 +64,10 @@ public class TechnicalBomModuleCoverage {
       }
       var missing = fact != null && fact.availability() == TechnicalDataAvailability.MISSING
           || "PACKAGE".equals(module.getModuleType()) && !completePackaging(bom);
-      if (TechnicalVacuumPower.requested(module.getRequirementReasonCode())) {
+      if (TechnicalVacuumPower.requested(module.getRequirementReasonCode())
+          && (fact == null || !TechnicalVacuumPower.CMS_INCLUDED.equals(fact.reasonCode()))) {
         if (!"AUXILIARY".equals(module.getModuleType()) || TechnicalVacuumPower.AUX_RETAINED.equals(module.getRequirementReasonCode())) continue;
-        // BOM 只能补齐辅料。独立的用电选择仍由原技术员办理。
+        // 本次 BOM 采用的辅料没有 CMS 电费，独立的用电选择仍由原技术员办理。
         var s = bom.scope();
         if (missing) {
           var owner = shared.find(new TechnicalDataSharedModules.Scope(bom.product().code(),
@@ -122,7 +123,7 @@ public class TechnicalBomModuleCoverage {
       module.setReferencedAt(now);
       module.setLastValidationCode(SOURCE);
       module.setLastValidationMessage(fact == null ? "已有（来自BOM）；保留本人原待办，提交时确认该BOM依据，无需再填材料明细" : fact.reason());
-      if (modules.coverByCompleteBom(module, now) != 1)
+      if (modules.coverByMaterialSource(module, now) != 1)
         throw conflict("原办理人的BOM资料已变化，请刷新后保存");
     }
   }

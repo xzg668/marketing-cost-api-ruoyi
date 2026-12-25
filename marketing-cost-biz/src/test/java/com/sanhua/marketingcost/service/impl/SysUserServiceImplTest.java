@@ -6,6 +6,8 @@ import com.sanhua.marketingcost.mapper.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
 
 import java.util.Collections;
@@ -316,6 +318,28 @@ class SysUserServiceImplTest {
 
         assertTrue(perms.isEmpty(), "空 perms 应被过滤");
     }
+    @ParameterizedTest
+    @CsvSource({"bu_staff,true", "BU_STAFF,true", "bu_director,true", "admin,true",
+            "oa_collaborator,false", "finance_reviewer,false", "staff,false"})
+    void productPartCostMenuRequiresAQuotationRoleEvenWithAnExistingGrant(String roleKey, boolean visible) {
+        SysUserRole userRole = new SysUserRole();
+        userRole.setRoleId(11L);
+        SysRole role = new SysRole();
+        role.setRoleId(11L);
+        role.setRoleKey(roleKey);
+        SysRoleMenu grant = new SysRoleMenu();
+        grant.setMenuId(40560L);
+        SysMenu menu = new SysMenu();
+        menu.setMenuId(40560L);
+        menu.setPerms("rules:product-part-cost:list");
+        when(sysUserRoleMapper.selectList(any())).thenReturn(List.of(userRole));
+        when(sysRoleMapper.selectList(any())).thenReturn(List.of(role));
+        when(sysRoleMenuMapper.selectList(any())).thenReturn(List.of(grant));
+        when(sysMenuMapper.selectList(any())).thenReturn(List.of(menu));
+
+        assertEquals(visible ? List.of(menu) : List.of(), sysUserService.findVisibleMenus(10L, "HOUSEHOLD"));
+    }
+
     @Test
     void quoteImportIsAdminOnlyEvenIfLegacyRoleGrantsRemain() {
         for (String roleKey : List.of("bu_staff", "bu_director", "finance_reviewer", "admin", "ADMIN")) {

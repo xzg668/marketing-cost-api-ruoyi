@@ -54,6 +54,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
   private final TechnicalDataCostingSources costingSources;
   private final TechnicalPriceCostingSources priceSources;
   private final FurnaceCosts furnaceCosts;
+  private final TechnicalFurnaceCatalog furnaces;
   private final com.sanhua.marketingcost.integration.oa.OaMessageCodec oaCodec;
 
   public EffectiveTechnicalDataQueryServiceImpl(
@@ -68,7 +69,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
       com.sanhua.marketingcost.integration.oa.OaMessageCodec oaCodec,
       TechnicalDataAuxiliaryClassificationService auxiliaryClassification,
       TechnicalDataCostingSources costingSources, TechnicalPriceCostingSources priceSources,
-      FurnaceCosts furnaceCosts) {
+      FurnaceCosts furnaceCosts, TechnicalFurnaceCatalog furnaces) {
     this.productMapper = productMapper;
     this.taskMapper = taskMapper;
     this.moduleMapper = moduleMapper;
@@ -82,6 +83,7 @@ public class EffectiveTechnicalDataQueryServiceImpl
     this.costingSources = costingSources;
     this.priceSources = priceSources;
     this.furnaceCosts = furnaceCosts;
+    this.furnaces = furnaces;
   }
 
   @Override
@@ -200,8 +202,17 @@ public class EffectiveTechnicalDataQueryServiceImpl
     var sources = selection.sources();
     var selectedPrices = priceSources.select(selection.context());
     var priceInputs = selectedPrices.stream().map(TechnicalPriceCostingSources.Selected::price).toList();
-    var allSources = java.util.stream.Stream.concat(sources.values().stream(), selectedPrices.stream()
-        .map(TechnicalPriceCostingSources.Selected::approval)).distinct().toList();
+    var allSources = new ArrayList<>(sources.values());
+    selectedPrices.stream().map(TechnicalPriceCostingSources.Selected::approval).forEach(allSources::add);
+    // 本品或参考品已有生效公共辅料时，不引入历史炉焊来源，也不要求当月炉焊定额。
+    var auxiliary = sources.get("AUXILIARY");
+    var approvedFurnace = auxiliary == null ? null : furnaces.forCost(selection.context(), auxiliary);
+    if (approvedFurnace != null) {
+      var source = approvedFurnace.source();
+      allSources.add(new TechnicalDataCostingSources.Source("FURNACE", source.task(), source.product(),
+          source.version(), source.moduleVersionId()));
+    }
+    var furnace = furnaceForCost(selection, approvedFurnace);
     if (allSources.isEmpty() && currentVersion == null) return null;
     var anchor = currentVersion == null
         ? allSources.stream().sorted(java.util.Comparator.comparing(TechnicalDataCostingSources.Source::moduleType))
@@ -224,10 +235,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
     var packaging = sources.get("PACKAGE");
     var packageContent = packaging == null ? null : contentCodec.packaging(packaging.version());
     var packageAmount = TechnicalDataPackageRules.isDirectAmount(packageContent) ? packageContent.directAmount() : null;
-    var auxiliary = sources.get("AUXILIARY");
     var auxiliaryRows = auxiliary == null ? List.<QuoteTechAuxItem>of()
         : auxItemMapper.selectByVersionId(auxiliary.version().getId());
-    var furnace = furnaceForCost(selection, auxiliaryRows);
     List<EffectiveTechnicalDataInput.AuxiliaryLine> auxiliaryLines = auxiliary == null ? List.of()
         : auxiliaryClassification.costingLines(auxiliary.version(), auxiliaryRows,
             selection.context().businessUnitType(), selection.context().oaFormItemId(),
@@ -261,13 +270,13 @@ public class EffectiveTechnicalDataQueryServiceImpl
         profile == null ? null : plateMaterialEvidence(profile.version()), auxiliaryParent, furnace);
   }
 
-  // 普通报价的月份由已确认调价决定，调价任务由批次指定。只沿用技术填写的四列，历史读数仍取快照。
-  private FurnaceCostSheet furnaceForCost(TechnicalDataCostingSources.Selection selection, List<QuoteTechAuxItem> rows) {
-    var saved = contentCodec.furnace(rows);
-    if (saved == null) return null;
+  // 技术提供工艺，财务按本次报价或调价月份取价。历史见机表始终读取保存时的快照。
+  private FurnaceCostSheet furnaceForCost(TechnicalDataCostingSources.Selection selection,
+      TechnicalFurnaceCatalog.Approved approved) {
+    if (approved == null) return null;
     var context = selection.context();
     try {
-      return furnaceCosts.forCost(context.accountingMonth(), saved.parts());
+      return furnaceCosts.forCost(context.accountingMonth(), approved.parts());
     } catch (IllegalArgumentException ex) {
       throw error("TECH_DATA_FURNACE_QUOTA_MISSING", context.oaFormItemId(), context.accountingMonth(),
           List.of("AUXILIARY"), ex.getMessage());

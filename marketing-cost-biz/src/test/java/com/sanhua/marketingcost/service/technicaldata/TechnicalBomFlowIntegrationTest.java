@@ -9,6 +9,8 @@ import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper;
 import com.sanhua.marketingcost.mapper.bom.BomMapperTestBase;
 import com.sanhua.marketingcost.service.quotebom.*;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe.Entry;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.io.*;
 import java.math.BigDecimal;
@@ -26,8 +28,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Tag("integration")
 class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
   private static final TechnicalDataActor ADMIN=new TechnicalDataActor(1L,"管理员",Set.of("ROLE_admin", "*:*:*"), null, "admin");
+  @Autowired TechnicalDataManufacturingApplicationService manufacturing;
   @Autowired TechnicalBomNodeOptions nodeOptions;
   @Autowired TechnicalBomApplicationService service;
+  @Autowired TechnicalBomOriginals originals;
+  @Autowired TechnicalDataAttachmentLifecycle lifecycle;
   @Autowired TechnicalBomWorkbook workbooks;
   @Autowired TechnicalDataAttachmentStore attachments;
   @Autowired QuoteTechnicalDataPersistenceService persistence;
@@ -50,7 +55,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
   @MockBean TechnicalBomReferenceQuery references;
   Long taskId,productId,itemId; String key,model,raw,make;
   @BeforeEach void fixture() {
-    key="TB-"+UUID.randomUUID(); model=key+"-MODEL"; raw=key+"-RAW"; make=key+"-MAKE";
+    key="TB-"+UUID.randomUUID().toString().substring(0,16); model=key+"-MODEL"; raw=key+"-RAW"; make=key+"-MAKE";
     jdbc.update("INSERT INTO oa_form(oa_no,accounting_period_month,business_unit_type) VALUES(?,'2026-11','COMMERCIAL')",key);
     Long formId=jdbc.queryForObject("SELECT id FROM oa_form WHERE oa_no=?",Long.class,key);
     jdbc.update("INSERT INTO oa_form_item(oa_form_id,material_no,product_name,sunl_model,business_unit_type) VALUES(?,'','新产品',?,'COMMERCIAL')",formId,model);
@@ -95,6 +100,10 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
         var row=sheet.createRow(index+1);
         var values=rows.get(index);
         for(int col=0;col<values.size();col++) row.createCell(col).setCellValue(values.get(col));
+        for (var field : Map.of(1, "/", 4, "铜", 7, "0", 8, "按图").entrySet()) {
+          var cell = row.getCell(field.getKey(), org.apache.poi.ss.usermodel.Row.MissingCellPolicy.CREATE_NULL_AS_BLANK);
+          if (cell.toString().isBlank()) cell.setCellValue(field.getValue());
+        }
       }
       book.write(out); return out.toByteArray();
     }
@@ -112,6 +121,306 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     }
     verifyNoInteractions(references);
     assertThat(repository.findProduct(productId).orElseThrow().getCurrentEditVersionId()).isNull();
+  }
+
+  private void setMeasuredMaterial(String unit) {
+    jdbc.update("UPDATE lp_material_master_raw SET material_name='键合金丝',material_spec='HD2-30',unit=? WHERE material_code=?",unit,raw);
+  }
+
+  private void issue(String unit, String amount, int base) {
+    jdbc.update("""
+        INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,
+          production_unit,bom_purpose,bom_version,bom_status,child_seq,child_type,child_material_no,
+          child_material_name,child_material_spec,qty_per_parent,parent_base_qty,issue_unit,stock_unit,u9_is_cost_flag,effective_from)
+        VALUES(?,'U9_API',NOW(),'210',?,'只','主制造','F011','已核准',240,'标准',?,
+          '键合金丝','HD2-30',?,?,?,?,1,'2020-01-01')
+        """,key,make,raw,amount,base,unit,unit);
+  }
+
+  @Test void uploadedPolyurethaneWithLineBreaksIsARecipeWhileSiliconeRemainsASinglePart() throws Exception {
+    var formula = "UF-110-1AC:UF-\n \n110BC=50%";
+    var file = drawing(List.of(List.of("8", "/", "聚氨酯", "1", formula),
+        List.of("9", "/", "硅胶", "1", "HJ 9003")));
+    var preview = service.preview(productId, "双组分.xlsx", file, ADMIN);
+    var first = service.save(productId, upload(preview.upload().sha256(),0), ADMIN);
+    var pair = first.bom().nodes().getFirst();
+    assertThat(pair.pending().kind()).isEqualTo("RECIPE");
+    assertThat(pair.pending().message()).contains("UF-110-1AC", "UF-110BC");
+    assertThat(pair.input().material()).isEqualTo(formula);
+    assertThat(pair.quantityPerParent()).isNull();
+    assertThat(first.bom().nodes().getLast().pending().kind()).isEqualTo("SUPPLY");
+    assertThat(first.bom().ready()).isFalse();
+    jdbc.update("""
+        UPDATE lp_quote_tech_data_version SET technical_bom_json=JSON_SET(technical_bom_json,'$.nodes[0].pending',
+          JSON_OBJECT('kind','MATERIAL','message','查到 2 个料号，请选一个',
+            'candidates',JSON_ARRAY(JSON_OBJECT('code','230000016','name','磁环')))) WHERE id=?
+        """,first.versionId());
+    assertThat(service.read(productId,null,ADMIN).bom().nodes().getFirst().pending().kind()).isEqualTo("RECIPE");
+    assertThat(service.read(productId,first.versionId(),ADMIN).bom().nodes().getFirst().pending().kind()).isEqualTo("MATERIAL");
+  }
+
+  @Test void uploadedRecipeUsesEachModelAndActualQuantityOnceAndRevalidatesTheOriginalFile() throws Exception {
+    String a = key.toUpperCase(Locale.ROOT) + "-AA", b = a + "-B";
+    jdbc.update("UPDATE lp_material_master_raw SET material_spec=?,unit='千克' WHERE material_code=?",a,raw);
+    var file = drawing(List.of(List.of("2",make,"组件","3"),List.of("2.8","／","环氧树脂","2",a+"："+b+"＝50%"),
+        List.of("9", "/", "硅胶", "1", "HJ 9003")));
+    var preview = service.preview(productId,"树脂.xlsx",file,ADMIN);
+    var hash = preview.upload().sha256();
+    var first = service.save(productId,upload(hash,0),ADMIN);
+    var options = nodeOptions.recipe(productId,"2.8",first.rowVersion(),ADMIN);
+    assertThat(options.recipeComponents()).extracting(ElectronicDrawingRecipe.Component::materialNo).containsExactly(raw,null);
+    assertThat(options.recipeComponents()).allMatch(c -> c.quantityPerParent() == null);
+    assertThat(options.priceRequirements()).extracting(TechnicalDataMaterialPriceQuery.PriceRequirement::materialNo).containsExactly(raw);
+    assertThatThrownBy(() -> nodeOptions.recipe(productId,"9",first.rowVersion(),ADMIN)).hasMessageContaining("配方");
+    var known = new Entry(a,raw,new BigDecimal("0.0025"),"支");
+    var manual = new Entry(b,null,new BigDecimal("0.00000001"),"千克");
+    var request = upload(hash,first.rowVersion());
+    request.setSelections(Map.of("2.8",recipe(manual,known)));
+    var second = service.save(productId,request,ADMIN);
+    assertThatThrownBy(() -> nodeOptions.recipe(productId,"2.8",first.rowVersion(),ADMIN)).hasMessageContaining("刷新");
+    var saved = nodeOptions.recipe(productId,"2.8",second.rowVersion(),ADMIN).recipeComponents();
+    assertThat(saved).extracting(ElectronicDrawingRecipe.Component::unit).containsExactly("千克","千克");
+    assertThat(saved.get(1).quantityPerParent()).isEqualByComparingTo("0.00000001");
+    var next = upload(hash,second.rowVersion());
+    var choices = new HashMap<>(second.bom().selections());
+    choices.put("9",new TechnicalBomSelection(null,"PURCHASE",null,"支",null));
+    next.setSelections(choices);
+    var complete = service.save(productId,next,ADMIN);
+    var nodes = complete.bom().nodes();
+    assertThat(complete.bom().ready()).isTrue();
+    assertThat(nodes).extracting(n -> n.input().hierarchy()).containsExactly("2","2.8","2.8.1","2.8.2","9");
+    assertThat(nodes.get(1).input().attribute()).isEqualTo("虚拟件");
+    assertThat(nodes.get(1).quantityPerTop()).isEqualByComparingTo("6");
+    assertThat(nodes.get(2).resolvedMaterialCode()).isEqualTo(raw);
+    assertThat(nodes.get(2).quantityPerParent()).isEqualByComparingTo("0.0025");
+    assertThat(nodes.get(2).quantityPerTop()).isEqualByComparingTo("0.015");
+    assertThat(nodes.get(3).resolvedMaterialCode()).isEqualTo("DRAW-P:" + b);
+    assertThat(nodes.get(3).quantityPerTop()).isEqualByComparingTo("0.00000006");
+    assertThat(nodes.get(4).resolvedMaterialCode()).isEqualTo("DRAW-P:硅胶 · HJ 9003");
+    assertThat(service.read(productId,null,ADMIN).bom()).isEqualTo(complete.bom());
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(complete.versionId()).orElseThrow())).isEmpty();
+    jdbc.update("UPDATE lp_material_master_raw SET active_flag=0 WHERE material_code=?",raw);
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(complete.versionId()).orElseThrow())).isNotEmpty();
+  }
+
+  private TechnicalBomSelection recipe(Entry... parts) {
+    return new TechnicalBomSelection(null,null,null,null,null,List.of(parts));
+  }
+
+  @Test void recipeSelectionCannotBypassModelsOrganisationPurchaseOrUnits() throws Exception {
+    String a = key.toUpperCase(Locale.ROOT) + "-A", b = a + "-B";
+    jdbc.update("UPDATE lp_material_master_raw SET material_model=? WHERE material_code=?",a,raw);
+    var file = drawing(List.of(List.of("8","/","聚氨酯","1",a+":"+b+"=50%"),List.of("9","/","硅胶","1","HJ 9003")));
+    var preview = service.preview(productId,"原始配方.xlsx",file,ADMIN);
+    var hash = preview.upload().sha256();
+    var first = service.save(productId,upload(hash,0),ADMIN);
+    var one = new Entry(a, raw, BigDecimal.ONE);
+    var two = new Entry(b, null, BigDecimal.TEN, "g");
+    var next = upload(hash,first.rowVersion());
+    for (var selection : List.of(new TechnicalBomSelection(raw,null,null,null,null),
+        new TechnicalBomSelection(null,"PURCHASE","A","件",null), recipe(one),
+        recipe(one, one), recipe(new Entry(a,null,BigDecimal.TEN,"件"),two),
+        recipe(one,new Entry(b,raw,BigDecimal.TEN)),recipe(one,new Entry(b,make,BigDecimal.TEN)),
+        recipe(one,new Entry(b,null,BigDecimal.ZERO,"支")),recipe(one,new Entry(b,null,new BigDecimal("0.000000001"),"g")),
+        recipe(one,new Entry(b,null,BigDecimal.ONE,"/")),recipe(one,new Entry(b,"UNKNOWN",BigDecimal.ONE)))) {
+      next.setSelections(Map.of("8",selection));
+      assertThatThrownBy(() -> service.save(productId,next,ADMIN)).isInstanceOf(IllegalArgumentException.class);
+    }
+    next.setSelections(Map.of("9",recipe(one,two)));
+    assertThatThrownBy(() -> service.save(productId,next,ADMIN)).hasMessageContaining("配方");
+    assertThat(service.read(productId,null,ADMIN).rowVersion()).isEqualTo(first.rowVersion());
+  }
+
+  @Test void realDrawingNumberOrExistingChildrenTakePriorityOverResinText() throws Exception {
+    var file = drawing(List.of(List.of("1",raw,"聚氨酯","1","A:B=50%","","","1"),
+        List.of("2","/","环氧","1","A:B=50%"),List.of("2.1",raw,"甲组分","1","","","","3"),
+        List.of("3","/","硅胶","1","A:B=50%"),List.of("4","/","环氧","1","A:A=50%")));
+    var preview=service.preview(productId,"有明确图号或下级.xlsx",file,ADMIN);
+    var nodes=service.save(productId,upload(preview.upload().sha256(),0),ADMIN).bom().nodes();
+    assertThat(nodes).hasSize(5).noneMatch(node -> node.pending() != null && "RECIPE".equals(node.pending().kind()));
+    assertThat(nodes.get(0).resolvedMaterialCode()).isEqualTo(raw);
+    assertThat(nodes.get(1).input().attribute()).isEqualTo("制造件");
+    assertThat(nodes.get(2).quantityPerTop()).isEqualByComparingTo("0.003");
+  }
+
+  private void excludeLiquidGlue() {
+    jdbc.update("""
+        INSERT INTO lp_bom_settlement_rule(rule_code,rule_name,rule_category,settlement_action,settlement_row_type,
+          match_condition_json,mark_subtree_cost_required,priority,enabled)
+        VALUES(?, '财务主分类筛选','AUXILIARY_EXCLUDE','EXCLUDE','EXCLUDED',
+          '{"nodeConditions":[{"field":"main_category_code","op":"IN","values":["181841442"]}]}',0,40,1)
+        """,key);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181841442',main_category_name='液体胶',unit='支' WHERE material_code=?",raw);
+  }
+
+  @Test void manuallyChosenAuxiliaryRemainsExcludedAfterAnotherSaveAndSubmitValidation() throws Exception {
+    excludeLiquidGlue();
+    var file = drawing(List.of(List.of("1","/","测试件","1","ABC"),List.of("9","/","硅胶","1","HJ 9003")));
+    var preview = service.preview(productId,"辅料.xlsx",file,ADMIN);
+    var hash = preview.upload().sha256();
+    var request = upload(hash,0);
+    var item = new TechnicalBomSelection(null,"PURCHASE","ABC","只",null);
+    var chosen = new TechnicalBomSelection(raw,null,null,null,null);
+    request.setSelections(Map.of("1",item,"9",chosen));
+    var saved = service.save(productId,request,ADMIN);
+    assertThat(saved.bom().ready()).isTrue();
+    assertThat(saved.bom().nodes()).extracting(node -> node.input().hierarchy()).containsExactly("1");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
+    var reopened = service.read(productId,null,ADMIN);
+    assertThat(reopened.bom().selections()).containsEntry("9",chosen);
+    assertThat(reopened.bom().upload().excluded()).containsExactly(new TechnicalBomContent.Excluded("9","硅胶",raw,false));
+    var again = upload(hash,reopened.rowVersion());
+    again.setSelections(reopened.bom().selections());
+    var repeated = service.save(productId,again,ADMIN);
+    assertThat(repeated.bom().ready()).isTrue();
+    assertThat(repeated.bom().nodes()).hasSize(1);
+    var reset = upload(hash,repeated.rowVersion());
+    reset.setSelections(Map.of("1",item));
+    var pending = service.save(productId,reset,ADMIN);
+    assertThat(pending.bom().nodes().getLast().pending().kind()).isEqualTo("SUPPLY");
+  }
+
+  @Test void recipeRespectsExclusionWithoutDroppingItsOtherComponentOrLosingTheSelection() throws Exception {
+    excludeLiquidGlue();
+    String a = key.toUpperCase(Locale.ROOT) + "-A", b = a + "-B";
+    var file = drawing(List.of(List.of("8","/","环氧","1",a+":"+b+"=50%")));
+    var preview = service.preview(productId,"配方辅料.xlsx",file,ADMIN);
+    var request = upload(preview.upload().sha256(),0);
+    request.setSelections(Map.of("8",recipe(new Entry(a,raw,BigDecimal.ONE),new Entry(b,null,new BigDecimal("0.001"),"千克"))));
+    var saved = service.save(productId,request,ADMIN);
+    assertThat(saved.bom().ready()).isTrue();
+    assertThat(saved.bom().nodes()).extracting(node -> node.input().hierarchy()).containsExactly("8","8.2");
+    assertThat(saved.bom().upload().excluded()).containsExactly(new TechnicalBomContent.Excluded("8.1",a,raw,true));
+    assertThat(saved.bom().selections()).containsOnlyKeys("8");
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
+  }
+
+  @Test void uploadedGoldUsesDirectParentAndEachCountOnceAfterChoosingTheActualMaterial() throws Exception {
+    setMeasuredMaterial("卷");
+    issue("卷","0.000074",2);
+    issue("卷","0.000074",2); // 同一 U9 版本、行和发料量可能重复导入。
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,organization_code,material_name,drawing_no,material_spec,unit,
+          shape_attr,main_category_code,main_category_name,active_flag,source_type,import_batch_id)
+        VALUES(?,'COMMERCIAL','磁环','/','/','只','采购件','30101','原材料',1,'U9_API',?)
+        """,key+"-MAGNET",key);
+    var file = drawing(List.of(List.of("2", make, "芯体部件", "3"), List.of("2.5", "/", "金丝", "2", "HD2-30")));
+    var preview = service.preview(productId, "金丝.xlsx", file, ADMIN);
+    var first = service.save(productId, upload(preview.upload().sha256(),0), ADMIN);
+    var pending = first.bom().nodes().getLast();
+    assertThat(pending.resolvedMaterialCode()).isNull();
+    assertThat(pending.pending().kind()).isEqualTo("SUPPLY");
+    var choice = upload(preview.upload().sha256(),first.rowVersion());
+    choice.setSelections(Map.of("2.5", new TechnicalBomSelection(raw,null,null,null,null)));
+    var saved = service.save(productId,choice,ADMIN);
+    var gold = saved.bom().nodes().getLast();
+    assertThat(gold.input().drawing().code()).isEqualTo("/");
+    assertThat(gold.input().drawing().count()).isEqualByComparingTo("2");
+    assertThat(gold.input().drawing().unitUsage()).isEqualByComparingTo("0.000037");
+    assertThat(gold.quantityPerParent()).isEqualByComparingTo("0.000074");
+    assertThat(gold.quantityPerTop()).isEqualByComparingTo("0.000222");
+    var reopened = service.read(productId,null,ADMIN);
+    assertThat(reopened.bom()).isEqualTo(saved.bom());
+    assertThat(service.validateCurrent(repository.findProduct(productId).orElseThrow(),
+        repository.findVersion(saved.versionId()).orElseThrow())).isEmpty();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"卷","米","升","毫升","平方米","kg"})
+  void measuredIssueIsNotCancelledByDividingByTheAlreadyConvertedAmount(String unit) throws Exception {
+    setMeasuredMaterial(unit);
+    issue(unit,"0.000074",2);
+    var file = drawing(List.of(List.of("1",make,"芯体部件","1"),List.of("1.1",raw,"金丝","2","HD2-30","","","4")));
+    var preview = service.preview(productId,"测量.xlsx",file,ADMIN);
+    var saved = service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
+    var part = saved.bom().nodes().getLast();
+    assertThat(part.input().drawing().unitUsage()).isEqualByComparingTo("0.000037");
+    assertThat(part.quantityPerParent()).isEqualByComparingTo("0.000074");
+  }
+
+  @Test void reelWithoutMatchingParentWaitsForUnitConsumptionAndPreservesManualConsumption() throws Exception {
+    setMeasuredMaterial("卷");
+    issue("卷","0.000074",2);
+    var file = drawing(List.of(List.of("1",raw,"金丝","2")));
+    var preview = service.preview(productId,"无上级.xlsx",file,ADMIN);
+    var first = service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
+    assertThat(first.bom().nodes().getFirst().quantityPerParent()).isNull();
+    assertThat(first.bom().nodes().getFirst().pending().kind()).isEqualTo("USAGE");
+    var choice = upload(preview.upload().sha256(),first.rowVersion());
+    choice.setSelections(Map.of("1",new TechnicalBomSelection(null,null,null,null,new BigDecimal("0.000042"))));
+    var saved = service.save(productId,choice,ADMIN);
+    assertThat(saved.bom().nodes().getFirst().quantityPerParent()).isEqualByComparingTo("0.000084");
+  }
+
+  @Test void suggestionsRequireTaskAccessAndOnlyOfferCurrentOrganizationLiveParts() {
+    setMeasuredMaterial("卷");
+    String alloy = key + "Au%_";
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_4_material=? WHERE material_code=?", alloy, raw);
+    jdbc.update("UPDATE lp_material_master_raw SET global_seg_4_material=? WHERE material_code=?", key+"AuXYZ", make);
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,organization_code,material_name,active_flag,source_type,import_batch_id)
+        VALUES(?,'HOUSEHOLD','键合金丝',1,'U9_API',?),(?,'COMMERCIAL','键合金丝',0,'U9_API',?)
+        """,key+"-OTHER",key,key+"-OLD",key);
+    for (var keyword : List.of("金丝",alloy,"HD2-30",raw)) {
+      assertThat(manufacturing.partSuggestions(productId,keyword,ADMIN))
+          .filteredOn(o -> o.materialNo().startsWith(key)).singleElement().satisfies(option -> {
+            assertThat(option.materialNo()).isEqualTo(raw);
+            assertThat(option.unit()).isEqualTo("卷");
+            assertThat(option.material()).isEqualTo(alloy);
+            assertThat(option.shapeAttr()).isEqualTo("采购件");
+          });
+    }
+    assertThat(manufacturing.partSuggestions(productId,"/",ADMIN)).isEmpty();
+    assertThat(manufacturing.options(productId,"金丝",false,ADMIN)).isEmpty();
+    var outsider = new TechnicalDataActor(912L,"未分派",Set.of("technical:data:task:edit"));
+    assertThatThrownBy(() -> manufacturing.partSuggestions(productId,"金丝",outsider)).hasMessageContaining("无权");
+  }
+
+  @Test void reopeningAnOldPlaceholderDraftDropsStaleSuggestionsWithoutWritingTheVersion() throws Exception {
+    var preview = service.preview(productId,"旧表.xlsx",drawing(List.of(List.of("1","/","金丝","1"))),ADMIN);
+    var saved = service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
+    jdbc.update("""
+        UPDATE lp_quote_tech_data_version SET technical_bom_json=JSON_SET(technical_bom_json,'$.nodes[0].pending',
+          JSON_OBJECT('kind','MATERIAL','message','查到 2 个料号，请选一个',
+            'candidates',JSON_ARRAY(JSON_OBJECT('code','230000016','name','磁环')))) WHERE id=?
+        """,saved.versionId());
+    var reopened = service.read(productId,null,ADMIN);
+    var pending = reopened.bom().nodes().getFirst().pending();
+    assertThat(pending.kind()).isEqualTo("SUPPLY");
+    assertThat(pending.candidates()).isEmpty();
+    assertThat(reopened.rowVersion()).isEqualTo(saved.rowVersion());
+    assertThat(repository.findVersion(saved.versionId()).orElseThrow().getTechnicalBomJson()).contains("磁环");
+    assertThat(service.read(productId,saved.versionId(),ADMIN).bom().nodes().getFirst().pending().kind()).isEqualTo("MATERIAL");
+  }
+
+  @Test void conflictingReelIssuesRequireAnExplicitUsage() throws Exception {
+    setMeasuredMaterial("卷");
+    issue("卷","0.000037",1);
+    issue("卷","0.000042",1);
+    var file = drawing(List.of(List.of("1",make,"芯体","1"), List.of("1.1",raw,"金丝","1")));
+    var preview = service.preview(productId, "两条用量.xlsx", file, ADMIN);
+    var saved = service.save(productId,upload(preview.upload().sha256(),0),ADMIN);
+    assertThat(saved.bom().nodes().getLast().pending().kind()).isEqualTo("USAGE");
+  }
+
+  @Test void differentMaterialsWithSameNameDoNotShareTheSlashOrEachOthersPriceKey() throws Exception {
+    var file = drawing(List.of(List.of("1","/","焊环","1","S1"),List.of("2","／","焊环","1","S2"),
+        List.of("3","/","胶水","1","胶水"),List.of("4","-","螺钉","1","/")));
+    var preview = service.preview(productId,"无编号.xlsx",file,ADMIN);
+    var request = upload(preview.upload().sha256(),0);
+    var fallback = new TechnicalBomSelection(null,"PURCHASE","/","件",null);
+    request.setSelections(Map.of("1",fallback, "2",fallback, "3",fallback,"4",fallback));
+    var saved = service.save(productId,request,ADMIN);
+    var actual = service.read(productId,null,ADMIN).bom();
+    assertThat(actual.nodes()).extracting(n -> n.selection().itemNo())
+        .containsExactly("焊环 · S1","焊环 · S2","胶水","螺钉");
+    assertThat(actual.nodes()).extracting(TechnicalBomContent.Node::resolvedMaterialCode).doesNotHaveDuplicates();
+    assertThat(actual.ready()).isTrue();
+    assertThat(actual).isEqualTo(saved.bom());
   }
 
   @Test void twoBallsAtHalfAGramCostTenCentsPerHundredYuanKilogram() throws Exception {
@@ -325,6 +634,74 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(service.read(productId, null, ADMIN).bom()).isEqualTo(saved.bom());
     assertThat(service.file(productId, null, ADMIN).bytes()).isEqualTo(bytes);
   }
+  @Test void totalWeightAppliesOnceAndDirectIssuesNeverComeFromOtherParents() throws Exception {
+    var specification = "QA-1/155 Φ0.25 " + key;
+    jdbc.update("UPDATE lp_material_master_raw SET material_spec=?,unit='千克' WHERE material_code=?", specification, raw);
+    jdbc.update("""
+        INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,
+          production_unit,bom_purpose,bom_version,bom_status,child_seq,child_type,child_material_no,
+          child_material_name,qty_per_parent,parent_base_qty,issue_unit,stock_unit,u9_is_cost_flag,effective_from)
+        VALUES(?,'U9_API',NOW(),'210',?,'只','主制造','F003','已核准',20,'标准',?,
+          '漆包线',0.022964,2,'千克','千克',1,'2020-01-01')
+        """, key, make, raw);
+    var bytes = drawing(List.of(
+        List.of("1", make, "定子绕组", "2", "铜", "", "", "100", "按图"),
+        List.of("1.1", specification, "漆包线绕组", "6", "铜", "", "", "0", "按直接母件"),
+        List.of("1.2", specification, "漆包线绕组", "6", "铜", "", "", "总重 5.8g", "本层六件合计"),
+        List.of("2", specification, "漆包线绕组", "6", "铜", "", "", "5.8", "单件"),
+        List.of("3", specification, "漆包线绕组", "6", "铜", "", "", "总重 5.8g", "六件合计"),
+        List.of("4", specification, "漆包线绕组", "6", "铜", "", "", "0", "无直接父件")));
+    var preview = service.preview(productId, "实测.xlsx", bytes, ADMIN);
+    assertThat(preview.issues()).isEmpty();
+    var saved = service.save(productId, upload(preview.upload().sha256(), 0), ADMIN);
+    var nodes = saved.bom().nodes();
+    assertThat(nodes.get(1).input().drawing().unitUsage()).isEqualByComparingTo("0.011482");
+    assertThat(nodes.get(1).quantityPerParent()).isEqualByComparingTo("0.068892");
+    assertThat(nodes.get(2).quantityPerParent()).isEqualByComparingTo("0.0058");
+    assertThat(nodes.get(2).quantityPerTop()).isEqualByComparingTo("0.0116");
+    assertThat(nodes.get(3).quantityPerTop()).isEqualByComparingTo("0.0348");
+    assertThat(nodes.get(4).input().drawing().totalWeightG()).isEqualByComparingTo("5.8");
+    assertThat(nodes.get(4).quantityPerTop()).isEqualByComparingTo("0.0058");
+    assertThat(nodes.get(5).resolvedMaterialCode()).isEqualTo(raw);
+    assertThat(nodes.get(5).quantityPerParent()).isNull();
+    assertThat(nodes.get(5).pending().kind()).isEqualTo("USAGE");
+    assertThat(service.read(productId, null, ADMIN).bom()).isEqualTo(saved.bom());
+  }
+
+  @Test void originalAccessIsScopedAndDoesNotRevealDraftOrUncommittedReplacement() throws Exception {
+    var bytes = workbook("250");
+    var first = service.preview(productId, "BOM填写模板.xlsx", bytes, ADMIN);
+    String hash = first.upload().sha256();
+    assertThat(originals.list(List.of(itemId), ADMIN)).isEmpty();
+    var saved = service.save(productId, upload(hash, 0), ADMIN);
+    var next = service.preview(productId, "BOM填写模板.xlsx", workbook("500"), ADMIN);
+    new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+      service.save(productId, upload(next.upload().sha256(), saved.rowVersion()), ADMIN);
+      transaction.setRollbackOnly();
+    });
+    assertThat(attachments.lease(productId, next.upload().sha256())).isNotNull();
+    assertThat(originals.list(List.of(itemId), ADMIN)).extracting(TechnicalBomOriginals.Original::sha256).containsExactly(hash);
+    var staff = new TechnicalDataActor(102L, "核算员", Set.of("ROLE_bu_staff","ingest:quote:cost-run:execute"));
+    var context = org.springframework.security.core.context.SecurityContextHolder.getContext();
+    var previous = context.getAuthentication();
+    var auth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("staff", null);
+    context.setAuthentication(auth);
+    try {
+      auth.setDetails(Map.of("businessUnitType", "COMMERCIAL"));
+      assertThat(originals.download(itemId, productId, hash, staff).bytes()).isEqualTo(bytes);
+      assertThatThrownBy(() -> originals.download(itemId, productId, next.upload().sha256(), staff)).hasMessageContaining("未找到");
+      assertThatThrownBy(() -> originals.download(itemId, productId + 1, hash, staff)).hasMessageContaining("未找到");
+      assertThatThrownBy(() -> originals.download(itemId + 1, productId, hash, staff)).hasMessageContaining("未找到");
+      var oa = new TechnicalDataActor(staff.userId(), "OA", staff.authorities(), repository.findTask(taskId).orElseThrow().getOaFormId());
+      assertThatThrownBy(() -> originals.list(List.of(itemId), oa)).hasMessageContaining("无权");
+      auth.setDetails(Map.of("businessUnitType", "HOUSEHOLD"));
+      assertThat(originals.list(List.of(itemId), staff)).isEmpty();
+      assertThatThrownBy(() -> originals.download(itemId, productId, hash, staff)).hasMessageContaining("未找到");
+    } finally { context.setAuthentication(previous); }
+    assertThat(lifecycle.discard(productId, next.upload().sha256(), ADMIN)).isTrue();
+    assertThat(originals.download(itemId, productId, hash, ADMIN).bytes()).isEqualTo(bytes);
+  }
+
   @Test void invalidWorkbookAndStaleVersionCannotReplaceSavedTree() throws Exception {
     var parsed=service.preview(productId,"BOM.xlsx",workbook("250"),ADMIN);
     var first=service.save(productId,upload(parsed.upload().sha256(),0),ADMIN);
@@ -337,6 +714,11 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThat(second.bom().nodes().get(1).quantityPerTop()).isEqualByComparingTo("1");
     assertThat(second.versionId()).isEqualTo(first.versionId());
     assertThat(attachments.lease(productId, parsed.upload().sha256())).isNull();
+    assertThat(lifecycle.referenced(productId, parsed.upload().sha256())).isTrue();
+    assertThat(lifecycle.discard(productId, parsed.upload().sha256(), ADMIN)).isFalse();
+    assertThat(originals.list(List.of(itemId), ADMIN)).extracting(TechnicalBomOriginals.Original::fileName)
+        .containsExactly("next.xlsx", "BOM.xlsx");
+    assertThat(originals.download(itemId, productId, parsed.upload().sha256(), ADMIN).sha256()).isEqualTo(parsed.upload().sha256());
     assertThat(service.file(productId, null, ADMIN).sha256()).isEqualTo(next.upload().sha256());
     var unauthorized=new TechnicalDataActor(102L,"其他技术员",Set.of("technical:data:task:edit"));
     assertThatThrownBy(()->service.read(productId,null,unauthorized)).hasMessageContaining("无权");

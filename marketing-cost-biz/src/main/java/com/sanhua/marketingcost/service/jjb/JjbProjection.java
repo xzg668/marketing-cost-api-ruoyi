@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.jjb;
 
 import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 
 import com.fasterxml.jackson.databind.*;
 import com.sanhua.marketingcost.dto.costing.ProductFeeCode;
@@ -63,6 +64,7 @@ public class JjbProjection {
     var warnings = new ArrayList<String>(); var rows = new ArrayList<Row>();
     if (snapshot != null && snapshot.pricingBom() != null) warnings.addAll(snapshot.pricingBom().netWeightNotes());
     var costMap = stored.costs().stream().collect(Collectors.groupingBy(CostRunCostItem::getCostCode, LinkedHashMap::new, Collectors.toList()));
+    String threeExpenseRate = threeExpenseRate(calc, costMap);
     Map<String, String> cmsSourceNotes = cmsSourceNotes(calc);
     var consumed = new HashSet<Long>();
     var partsByPrepare = stored.parts().stream().filter(p -> p.getPricePrepareItemId() != null)
@@ -105,7 +107,7 @@ public class JjbProjection {
               .separateCalculation(Map.of("ruleId", String.valueOf(rule.id()), "revision", String.valueOf(rule.revision()),
                   "baseAmount", money(line.financeAmount()), "lossRate", decimal(input.lossRate()),
                   "manufactureRate", decimal(rule.manufactureRate()),
-                  "threeExpenseRate", decimal(input.managementRate().add(input.salesRate()).add(input.financeRate()))))
+                  "threeExpenseRate", threeExpenseRate))
               .remark("基础金额×(1+成品净损失率)÷(1−零件制造费用率)×(1+成品三项费用率)");
         }
         separateRows.add(moved.build());
@@ -141,10 +143,11 @@ public class JjbProjection {
     for (String code : ORDINARY) addCost(rows, costMap, code, "ORDINARY", calc, warnings, cmsSourceNotes);
     for (String code : THREE) addCost(rows, costMap, code, "THREE_EXPENSES", calc, warnings, cmsSourceNotes);
     rows.add(subtotal("THREE_SUBTOTAL", "THREE_EXPENSES", "三项费用小计", THREE.stream()
-        .flatMap(code -> costMap.getOrDefault(code, List.of()).stream()).toList(), THREE.stream().allMatch(costMap::containsKey)));
+        .flatMap(code -> costMap.getOrDefault(code, List.of()).stream()).toList(), THREE.stream().allMatch(costMap::containsKey))
+        .rate(threeExpenseRate).build());
     rows.addAll(separateRows);
     if (!separateRows.isEmpty()) rows.add(subtotal("SEPARATE_PART_SUBTOTAL", "SEPARATE_PARTS", "单独计费零件小计",
-        costMap.getOrDefault("SEPARATE_PART_SUBTOTAL", List.of()), true));
+        costMap.getOrDefault("SEPARATE_PART_SUBTOTAL", List.of()), true).build());
 
     if (calc != null && !calc.household().isEmpty()) {
       for (var line : calc.household()) {
@@ -574,6 +577,7 @@ public class JjbProjection {
     expected.forEach((code,amount)-> {var stored=costs.getOrDefault(code,List.of());if(stored.size()!=1) throw new IllegalStateException("新版本科目不完整或重复："+code);equalNullable(stored.getFirst().getAmount(),amount,code);});
   }
   private Row.RowBuilder part(CostRunPartItem p) { return Row.builder().key("PART:"+p.getId()).section("ORDINARY_PARTS").kind("PART")
+      .displayCode(ElectronicDrawingSupplyMode.priceNumber(p.getPartCode(),p.getPartDrawingNo()))
       .code(p.getPartCode()).name(p.getPartName()).drawingNo(p.getPartDrawingNo()).unitPrice(money(p.getUnitPrice()))
       .quantity(decimal(p.getQty())).amount(money(p.getAmount())).material(p.getMaterial()).shape(p.getShapeAttr())
       .priceSource(p.getPriceSource()).remark(p.getRemark()).partItemIds(List.of(p.getId()))
@@ -583,9 +587,24 @@ public class JjbProjection {
       .baseAmount(money(c.getBaseAmount())).rate(decimal(c.getRate())).priceSource(c.getSourceTable()).remark(c.getRemark())
       .sources(List.of(source(c))).costItemIds(List.of(c.getId())); }
   private Source source(CostRunCostItem c) {return new Source(c.getSourceTable(),c.getSourceId(),c.getRemark());}
-  private static Row subtotal(String key,String section,String name,List<CostRunCostItem> values,boolean complete) {
+  private static String threeExpenseRate(MonthlyProductCost.Result calc, Map<String, List<CostRunCostItem>> costs) {
+    if (calc != null) {
+      var inputs = calc.ordinaryInputs();
+      return decimal(inputs.managementRate().add(inputs.salesRate()).add(inputs.financeRate()));
+    }
+    // 旧版无快照。科目缺失、重复或未记录费率时只保留原明细，不能把未知费率当成零。
+    BigDecimal total = BigDecimal.ZERO;
+    for (String code : THREE) {
+      var items = costs.getOrDefault(code, List.of());
+      if (items.size() != 1 || items.getFirst().getRate() == null) return null;
+      total = total.add(items.getFirst().getRate());
+    }
+    return decimal(total);
+  }
+
+  private static Row.RowBuilder subtotal(String key,String section,String name,List<CostRunCostItem> values,boolean complete) {
     return Row.builder().key(key).section(section).kind("SUBTOTAL").name(name).amount(complete?sum(values):null)
-        .costItemIds(values.stream().map(CostRunCostItem::getId).toList()).remark("保存的费用行金额合计").build();
+        .costItemIds(values.stream().map(CostRunCostItem::getId).toList()).remark("保存的费用行金额合计");
   }
   private static ProductFeeCode feeCode(CostRunCostItem c) {
     for(var code:ProductFeeCode.values()) if(code.costCode().equals(c.getCostCode()))return code;

@@ -13,6 +13,7 @@ import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingU9Sub
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -92,11 +93,10 @@ class ElectronicDrawingBomScopeTest {
     verifyNoInteractions(materials, u9);
   }
 
-  @Test void restoresMissingWeightFromLatestU9IssueOncePerCodeAndKeepsExplicitInputs() {
+  @Test void doesNotBorrowAnotherParentsWeightAndKeepsExplicitInputs() {
     var usage = mock(ElectronicDrawingU9UsageMapper.class);
     var catalog = material("332010053", "采购件");
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(catalog));
-    when(usage.latestUsageGrams(eq("332010053"), eq("210"), any())).thenReturn(new BigDecimal("0.134"));
     var first = node(1, "332010053", null);
     first.setReferenceWeight(null);
     first.setQty(new BigDecimal("2"));
@@ -108,31 +108,34 @@ class ElectronicDrawingBomScopeTest {
     var drawn = node(4, "332010053", null);
     var plan = ElectronicDrawingTestScope.create(materials, u9, usage)
         .inspect(context, List.of(first, second, explicit, drawn), LocalDate.of(2026, 12, 1));
-    assertThat(plan.nodes().get(0).referenceWeight()).isEqualByComparingTo("0.134");
+    assertThat(plan.nodes().get(0).referenceWeight()).isNull();
     assertThat(plan.nodes().get(0).quantity()).isEqualByComparingTo("2");
     assertThat(plan.nodes().get(0).referenceWeightUnit()).isEqualTo("g");
-    assertThat(plan.nodes().get(1).referenceWeight()).isEqualByComparingTo("0.134");
+    assertThat(plan.nodes().get(1).referenceWeight()).isZero();
     assertThat(plan.nodes().get(2).referenceWeight()).isNull();
     assertThat(plan.nodes().get(2).quantityUnit()).isEqualTo("kg");
     assertThat(plan.nodes().get(3).referenceWeight()).isEqualByComparingTo("10");
     assertThat(first.getReferenceWeight()).isNull();
-    verify(usage).latestUsageGrams(eq("332010053"), eq("210"), any());
+    verifyNoInteractions(usage);
   }
 
-  @Test void latestPinUsageScalesByAllFourDrawingOccurrences() {
+  @Test void sameParentAndChildIssueScalesByAllFourDrawingOccurrences() {
     var usage = mock(ElectronicDrawingU9UsageMapper.class);
     var base = material("201850157", "制造件");
     base.setUnit("只");
     when(materials.selectByLatestBatchAndCodes(any(), any(), any())).thenReturn(List.of(
         base, material("1145000300486", "采购件")));
-    when(usage.latestUsageGrams(eq("1145000300486"), eq("210"), any())).thenReturn(new BigDecimal("0.130"));
+    when(usage.directIssues(eq(Set.of("201850157")), eq("210"), any(), any())).thenReturn(List.of(
+         new ElectronicDrawingU9UsageMapper.DirectIssue("201850157", "1145000300486", "导针", null, null,
+             "kg", "g", "kg", new BigDecimal("0.260"), new BigDecimal("2"), LocalDate.of(2026, 12, 4), 50L)));
     var pin = node(2, "1145000300486", "1");
     pin.setQty(new BigDecimal("4"));
     pin.setReferenceWeight(null);
     var plan = ElectronicDrawingTestScope.create(materials, u9, usage)
         .inspect(context, List.of(node(1, "201850157", null), pin), LocalDate.of(2026, 12, 5));
     var used = plan.nodes().get(1);
-    assertThat(used.quantity()).isEqualByComparingTo("4");
+    assertThat(pin.getQty()).isEqualByComparingTo("4");
+    assertThat(used.quantity()).isEqualByComparingTo("0.000520");
     assertThat(ElectronicDrawingHybridBomAssembler.electronicQuantity(used)).isEqualByComparingTo("0.000520");
   }
 

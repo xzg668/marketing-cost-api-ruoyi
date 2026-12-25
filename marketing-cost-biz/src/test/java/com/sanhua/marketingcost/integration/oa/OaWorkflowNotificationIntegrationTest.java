@@ -690,9 +690,33 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    var a=technical(null,1,"001001",false,false);
    technical(a.flow(),9900002,"002002",false,false);
    assertThatThrownBy(()->receive(event(a.flow(),"TECHNICAL"))).hasMessageContaining("多位技术员");
-   String empty=flow();quote(empty);
-   assertThatThrownBy(()->receive(event(empty,"TECHNICAL"))).hasMessageContaining("没有已生效的技术员分派");
-   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_state WHERE workflow_request_id IN (?,?)",Long.class,a.flow(),empty)).isZero();
+   assertThat(people.findById(a.personId()).callbackSequence()).isZero();
+   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_state WHERE workflow_request_id=?",Long.class,a.flow())).isZero();
+ }
+
+ @Test void technicalStatusWithoutADispatchIsRecordedOnceWithoutCreatingTasksOrTakingOverCosting() throws Exception {
+   String requestId = flow();
+   quote(requestId);
+   assertThat(receive(event(requestId, "COSTING"))).isEqualTo("SUCCEEDED");
+   var notice = event(requestId, "TECHNICAL");
+   for (int i = 0; i < 2; i++) {
+     http.perform(post(URL).header("Authorization",TOKEN).contentType("application/json").content(notice.toString()))
+         .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("0"))
+         .andExpect(jsonPath("$.data.status").value("SUCCEEDED"));
+   }
+   assertThat(flowState(requestId)).isEqualTo("COSTING");
+   assertThat(flowVersion(requestId)).isZero();
+   assertThat(jdbc.queryForObject("""
+       SELECT COUNT(*) FROM lp_oa_integration_message WHERE direction='INBOUND' AND interface_type='WORKFLOW_EVENT'
+       AND raw_payload->>'$.requestId'=? AND raw_payload->>'$.eventType'='TECHNICAL' AND status='PROCESSED'
+       """, Long.class, requestId)).isEqualTo(1);
+   assertThat(jdbc.queryForObject("""
+       SELECT COUNT(*) FROM lp_quote_tech_task t JOIN lp_oa_quote_document d ON d.oa_form_id=t.oa_form_id
+       WHERE d.external_document_id=?
+       """, Long.class, requestId)).isZero();
+   var assignment = technical(requestId, 1, "001001", false, false);
+   assertThat(receive(notice)).isEqualTo("SUCCEEDED");
+   assertThat(people.findById(assignment.personId()).callbackSequence()).isEqualTo(1);
  }
 
  @Test void initialNotificationRequiresConfirmedDispatch() throws Exception {
@@ -767,6 +791,33 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
      assertThatThrownBy(()->receive(event(a.flow(),"TECHNICAL"))).hasMessageContaining("没有已生效的技术员分派");
      assertThat(nativeBatches.find(batch,false).status()).isEqualTo(state);
      assertThat(people.findById(a.personId()).active()).isFalse();
+   }
+ }
+
+ @Test void technicalNoticeForConcurrentDispatchesIsReceivedWithoutConfirmingAnArbitraryBatch() throws Exception {
+   var a=technical(null,1,"001001",false,false);
+   var b=technical(a.flow(),9900002,"002002",false,false);
+   String first=pendingDispatch(a,"SENDING");
+   String second=pendingDispatch(b,"SENDING");
+   assertThat(receive(event(a.flow(),"TECHNICAL"))).isEqualTo("SUCCEEDED");
+   assertThat(nativeBatches.find(first,false).status()).isEqualTo("SENDING");
+   assertThat(nativeBatches.find(second,false).status()).isEqualTo("SENDING");
+   assertThat(people.findById(a.personId()).active()).isFalse();
+   assertThat(people.findById(b.personId()).active()).isFalse();
+ }
+
+ @Test void dispatchRosterKeepsOriginalEmployeeNumbersOnlyFromSuccessfulBatches() throws Exception {
+   var first=technical(null,1,"001001",false,false);
+   String batch=pendingDispatch(first,"SENDING");
+   long form=nativeBatches.find(batch,false).formId();
+   var other=technical(first.flow(),9900002,"002002",false,false);
+   String another=pendingDispatch(other,"UNKNOWN");
+   assertThat(receive(event(first.flow(),"TECHNICAL"))).isEqualTo("SUCCEEDED");
+   assertThat(people.successfulDispatchEmployeeNos(form)).isEmpty();
+   jdbc.update("UPDATE lp_oa_technical_batch SET status='SUCCESS' WHERE id=?",batch);
+   for(String status:List.of("PREPARED","REJECTED","NOT_SENT","SENDING","UNKNOWN","OA_ACCEPTED")) {
+     jdbc.update("UPDATE lp_oa_technical_batch SET status=? WHERE id=?",status,another);
+     assertThat(people.successfulDispatchEmployeeNos(form)).containsExactly("001001");
    }
  }
 }

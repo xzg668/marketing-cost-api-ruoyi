@@ -245,11 +245,14 @@ class QuoteMonthCloseIntegrationTest {
     assertThat(preview.canConfirm()).isTrue();
     assertThat(preview.orderCount()).isEqualTo(2);
     assertThat(preview.readyCount()).isEqualTo(3);
+    assertThat(preview.incompleteOrders()).containsExactly(
+        new QuoteMonthCloseService.IncompleteOrder("009",1,2,List.of(2)));
     assertThat(preview.rows()).extracting(QuoteMonthCloseService.Row::versionId)
         .containsExactly(102L, 105L, 106L);
     assertThat(preview.canRevoke()).isFalse();
     assertThat(service.history()).isEmpty();
     var receipt = service.confirm("2026-11", "director");
+    assertThat(service.view(null, false).incompleteOrders()).isEqualTo(preview.incompleteOrders());
     assertThat(service.confirm("2026-11", "admin")).isEqualTo(receipt);
     assertThat(service.orderStatus("008").lockedVersions()).isEqualTo(Map.of(11L, 102L, 12L, 105L));
     var locks = new QuoteMonthCloseLocks(jdbc, "ENABLED");
@@ -261,6 +264,7 @@ class QuoteMonthCloseIntegrationTest {
     jdbc.update("UPDATE oa_form SET customer='改名之后' WHERE id=1");
     save(112, 11, "008", "2026-12", 123, "RP-2", "SUCCESS");
     ACTIVE.set("2026-12");
+    assertThat(service.view("2026-11", true).incompleteOrders()).isEmpty();
     assertThat(service.view("2026-11", true).rows()).extracting(QuoteMonthCloseService.Row::customer)
         .containsExactly("客户A", "客户A", "客户B");
     assertThat(service.view("2026-11", true).rows().getFirst().amount()).isEqualByComparingTo("103");

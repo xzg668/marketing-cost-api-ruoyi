@@ -29,6 +29,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
   @org.springframework.test.context.DynamicPropertySource
   static void pricingPeriod(org.springframework.test.context.DynamicPropertyRegistry registry) {
     registry.add("monthly.reprice.go-live-months.COMMERCIAL", CostPricingPeriodUtils::currentPricingMonth);
+    registry.add("quote.month-close.mode", () -> "ENABLED");
   }
 
   @Autowired QuoteFinalSubmissionService service;
@@ -257,6 +258,136 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
   }
   private QuoteFinalSubmissionService.Status sendOne(int row, int validMonth) {
     return service.confirm(oaNo,month,read().fingerprint(),key(),List.of(pick(items.get(row),validMonth)),REVIEW, null, actor);
+  }
+
+  private void closePreviousMonth(int closed) {
+    String previous = java.time.YearMonth.parse(month).minusMonths(1).toString();
+    jdbc.update("UPDATE lp_quote_final_submission SET accounting_month=? WHERE oa_form_id=?", previous, formId);
+    jdbc.update("INSERT INTO lp_quote_month_close(period_month,closed_by,closed_at) VALUES(?,'director',NOW())",previous);
+    for (int i = 0; i < closed; i++) {
+      long item = items.get(i);
+      jdbc.update("""
+          INSERT INTO lp_quote_cost_run_version(id,cost_run_no,oa_no,oa_form_item_id,product_code,pricing_month,
+            result_period,status,total_cost,final_quote_amount,business_unit_type)
+          VALUES(?,?,?,?,?,?,?,'SUCCESS',152.5034,152.5034,'COMMERCIAL')
+          """, item*100, key(), oaNo, item, "P"+(i+1), previous, previous);
+      jdbc.update("""
+          INSERT INTO lp_quote_month_close_item(close_id,oa_form_item_id,cost_version_id,oa_no,line_no)
+          SELECT id,?,?,?,? FROM lp_quote_month_close WHERE active_period_month=?
+          """, item, item*100, oaNo, i+1, previous);
+    }
+    assertThat(read().repricing()).isNull();
+    jdbc.update("""
+        INSERT INTO lp_monthly_reprice_batch(reprice_no,pricing_month,price_as_of_time,business_unit_type,
+          status,contract_version,go_live_month,result_revision,check_status,confirmed_at,confirmed_by,
+          checked_revision,checked_at,check_result_json)
+        VALUES(?,?,NOW(),'COMMERCIAL','CONFIRMED',1,?,1,'PASSED',NOW(),'director',1,NOW(),'{}')
+        """, key(), month, previous);
+  }
+
+  @Test
+  @org.springframework.transaction.annotation.Transactional
+  void partialCloseReopensTheWholeOrderAtCurrentCostsAndKeepsTheOriginalSender() {
+    var first = items.getFirst();
+    var old = sendOne(0, 3);
+    String snapshot = repository.find(old.submissionId()).snapshotJson();
+    assertThat(submittedProducts.handedOff(formId)).containsExactly(first);
+    closePreviousMonth(1);
+    var newVersion = versions.remove(first);
+    assertThat(submittedProducts.handedOff(formId)).isEmpty();
+    assertThat(read().readyProducts()).isEqualTo(1);
+    assertThat(read().costs().getFirst().totalCost()).isNull();
+    assertThatThrownBy(() -> resubmit(read(),key(),List.of(pick(first,1)))).hasMessageContaining("尚未完成");
+    newVersion.setId(9001L);
+    newVersion.setFinalQuoteAmount(new BigDecimal("193.250000"));
+    versions.put(first,newVersion);
+    var original = actor;
+    actor = new TechnicalDataActor(2L,"郑舒琪",Set.of("ingest:quote:cost-run:execute"));
+    assertThatThrownBy(() -> sendOne(0,3)).hasMessageContaining("原报价员");
+    var partial = sendOne(1,6);
+    assertThat(partial.status()).isEqualTo("PARTIAL");
+    assertThat(submittedProducts.handedOff(formId)).containsExactly(items.getLast());
+    actor = original;
+    var review = read();
+    assertThat(review.resubmittableItemIds()).containsOnly(first);
+    clearInvocations(access);
+    var next = resubmit(review,key(),List.of(pick(first,1)));
+    assertThat(next.status()).isEqualTo("SUBMITTED");
+    assertThat(next.costs().getFirst().costVersionId()).isEqualTo(9001L);
+    assertThat(next.costs().getFirst().totalCost()).isEqualTo("193.250000");
+    verify(access).requireCostPublication(formId,first);
+    assertThat(repository.find(old.submissionId()).snapshotJson()).isEqualTo(snapshot);
+  }
+
+  @Test
+  @org.springframework.transaction.annotation.Transactional
+  void partiallyCostedWithoutPreviousSubmissionStillNeedsCurrentCosts() {
+    closePreviousMonth(1);
+    versions.remove(items.getFirst());
+    var initial = read();
+    assertThat(initial.repricing().previousItemIds()).isEmpty();
+    assertThat(initial.readyProducts()).isOne();
+    assertThat(initial.resubmittableItemIds()).isEmpty();
+    assertThatThrownBy(() -> sendOne(0, 3)).hasMessageContaining("尚未完成");
+    var result = sendOne(1, 3);
+    assertThat(result.status()).isEqualTo("PARTIAL");
+    assertThat(submittedProducts.handedOff(formId)).containsExactly(items.getLast());
+    verify(oa).submit(any());
+  }
+
+  @Test
+  @org.springframework.transaction.annotation.Transactional
+  void completeCloseKeepsTheOldPartialProtected() {
+    sendOne(0, 3);
+    closePreviousMonth(2);
+    assertThat(read().repricing()).isNull();
+    assertThat(read().resubmittableItemIds()).isEmpty();
+    assertThat(submittedProducts.handedOff(formId)).containsExactly(items.getFirst());
+  }
+
+  @Test
+  @org.springframework.transaction.annotation.Transactional
+  void revokedCloseAndChangedOaDocumentDoNotReopenPreviousRows() {
+    sendOne(0,3);
+    closePreviousMonth(1);
+    assertThat(read().repricing()).isNotNull();
+    jdbc.update("UPDATE lp_oa_quote_document SET source_version=2 WHERE oa_form_id=?",formId);
+    assertThat(read().repricing()).isNull();
+    assertThat(submittedProducts.handedOff(formId)).containsExactly(items.getFirst());
+    jdbc.update("UPDATE lp_oa_quote_document SET source_version=1 WHERE oa_form_id=?",formId);
+    jdbc.update("UPDATE lp_quote_month_close SET revoked_at=NOW(),revoked_by='director',revoke_reason='test' WHERE active_period_month=?",
+        java.time.YearMonth.parse(month).minusMonths(1).toString());
+    assertThat(read().repricing()).isNull();
+    assertThat(submittedProducts.handedOff(formId)).containsExactly(items.getFirst());
+  }
+
+  @Test
+  @org.springframework.transaction.annotation.Transactional
+  void repricingRetainsOriginalMultiDivisionParticipantsAndRebuildsTheirCurrentProgress() {
+    addLine();
+    String names = "电子产品事业部、商用部品事业部、商用四通阀事业部";
+    divisions(names);
+    var original = actor;
+    sendOne(0,3);
+    actor = new TechnicalDataActor(2L,"郑舒淇",Set.of("*:*:*"));
+    sendOne(1,3);
+    actor = original;
+    closePreviousMonth(2);
+    var review = read();
+    assertThat(review.nextQuoters()).containsExactly("郑舒淇","胡颖岚");
+    when(quoters.active("COMMERCIAL")).thenReturn(Map.of(
+        "电子产品事业部",new DivisionQuoters.Account(1,"俞俊毅","001001"),
+        "商用部品事业部",new DivisionQuoters.Account(2,"郑舒淇","001002"),
+        "商用四通阀事业部",new DivisionQuoters.Account(9,"新人员","009999")));
+    assertThat(read().resubmittableItemIds()).isEmpty();
+    divisions(names);
+    assertThat(resubmit(read(),key(),List.of(pick(items.getFirst(),1))).status()).isEqualTo("PARTIAL");
+    actor = new TechnicalDataActor(2L,"郑舒淇",Set.of("*:*:*"));
+    assertThat(read().nextQuoters()).containsExactly("胡颖岚");
+    assertThat(resubmit(read(),key(),List.of(pick(items.get(1),3))).status()).isEqualTo("PARTIAL");
+    actor = new TechnicalDataActor(3L,"胡颖岚",Set.of("*:*:*"));
+    assertThat(sendOne(2,6).status()).isEqualTo("SUBMITTED");
+    verify(oa,times(5)).submit(any());
   }
   @Test void threeQuotersSendOnlyTheirRowsSkipUnreadyColleaguesAndFreezeOnSuccess() {
     addLine();

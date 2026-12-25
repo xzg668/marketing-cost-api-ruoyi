@@ -35,6 +35,7 @@ public final class DrawingPurchaseUsage {
       case "千克", "公斤", "kg" -> "千克";
       case "克", "g" -> "克";
       case "米", "m" -> "米";
+      case "卷" -> "卷";
       case "升", "l" -> "升";
       case "毫升", "ml" -> "毫升";
       case "平方米", "㎡", "m²" -> "平方米";
@@ -154,9 +155,8 @@ public final class DrawingPurchaseUsage {
   }
 
   private static boolean sameDrawing(ElectronicDrawingSourceNode node, DirectIssue issue) {
-    String drawing = compact(node.getDrawingCode());
-    if (drawing.isEmpty() || drawing.equals("/") || drawing.equals("-")
-        || !compact(node.getSourceName()).equals(compact(issue.name()))) return false;
+    String drawing = compact(DrawingPartIdentity.value(node.getDrawingCode()));
+    if (drawing.isEmpty() || !compact(node.getSourceName()).equals(compact(issue.name()))) return false;
     String catalogDrawing = compact(issue.drawingNo());
     if (!catalogDrawing.isEmpty() && !drawing.equals(catalogDrawing)
         && !catalogDrawing.startsWith(drawing + "-")) return false;

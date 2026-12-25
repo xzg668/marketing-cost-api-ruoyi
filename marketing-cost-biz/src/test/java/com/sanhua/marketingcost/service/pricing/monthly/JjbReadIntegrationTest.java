@@ -165,6 +165,8 @@ class JjbReadIntegrationTest {
     assertThat(hh.householdRate()).isEqualTo("0.085");assertThat(hh.salesRate()).isEqualTo("0.25");assertThat(hh.coefficient()).isEqualTo("1.05");
     assertThat(m.totals()).isEqualTo(new JjbReadModel.Totals("267.627207","-8.000000","259.627207"));
     assertThat(row(m,"MGMT_EXP").amount()).isEqualTo("14.847000");assertThat(row(m,"SALES_EXP").amount()).isEqualTo("37.117500");
+    assertThat(m.rows()).filteredOn(r -> "THREE_EXPENSES".equals(r.section()))
+        .extracting(JjbReadModel.Row::rate).containsExactly("0.1", "0.25", "0.02", "0.37");
     assertThat(m.rows().stream().filter(r->r.kind().equals("FEE")).map(JjbReadModel.Row::amount)).containsExactly("1.000000","2.000000","3.000000","4.000000");
     var api=new CostRunDetailController(reader).getDetail(f.version().getOaNo(),"TOP",f.version().getCostRunNo(),1L,f.version().getId()).getData();
     assertThat(api.getSheet()).isEqualTo(m);var wire=new ObjectMapper().writeValueAsString(m);

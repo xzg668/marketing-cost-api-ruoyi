@@ -101,18 +101,18 @@ public class OaWorkflowNotificationHandler {
     return new Scope(List.copyOf(recipientIds), List.copyOf(submissionIds), result == null ? null : result.id(), false);
   }
 
-  public OaWorkflowNotification resolveTechnicians(OaWorkflowNotification event,
-      OaWorkflowNotificationRepository.Document document) {
-    if (!event.technical()) return event;
-    // I05 按这次退回的原产品识别负责人。OA 只通知到达技术节点时，不能扩大到整单。
-    var returning = currentReturnEmployees(document.id());
-    if (!returning.isEmpty()) {
-      if (!event.employeeNos().isEmpty() && !event.employeeNos().containsAll(returning)) {
-        throw conflict("TECH_RETURN_SCOPE_MISMATCH", "通知未覆盖本次退回的全部技术员");
-      }
-      return new OaWorkflowNotification(event.requestId(), event.eventType(), returning, event.reason());
+  /** I05 可能与之前的分派收到完全相同的通知，按本次退回的原产品识别负责人。 */
+  OaWorkflowNotification resolveReturn(OaWorkflowNotification event, long formId) {
+    var returning = currentReturnEmployees(formId);
+    if (returning.isEmpty()) return null;
+    if (!event.employeeNos().isEmpty() && !event.employeeNos().containsAll(returning)) {
+      throw conflict("TECH_RETURN_SCOPE_MISMATCH", "通知未覆盖本次退回的全部技术员");
     }
-    confirmPendingDispatch(event, document);
+    return new OaWorkflowNotification(event.requestId(), event.eventType(), returning, event.reason());
+  }
+
+  OaWorkflowNotification resolveTechnicians(OaWorkflowNotification event,
+      OaWorkflowNotificationRepository.Document document) {
     if (!event.employeeNos().isEmpty()) return event;
     var people = jdbc.queryForList("""
         SELECT DISTINCT r.assignee_user_id,r.external_user_id,b.id AS batch_id
@@ -122,7 +122,11 @@ public class OaWorkflowNotificationHandler {
           AND b.operation='I02' AND b.status='SUCCESS' AND r.dispatch_status='CONFIRMED'
         WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1
         """, document.id());
-    if (people.isEmpty()) throw conflict("TECHNICIAN_NOT_FOUND", "本单没有已生效的技术员分派，请先完成分派");
+    if (people.isEmpty()) {
+      // 只有节点、从未发起补录的单据只记入站消息，不创建待办或切换报价员权限。
+      if (!notifications.hasDispatch(document.id())) return event;
+      throw conflict("TECHNICIAN_NOT_FOUND", "本单没有已生效的技术员分派，请先完成分派");
+    }
     var employees = new TreeSet<String>();
     for (var person : people) {
       if (!(person.get("external_user_id") instanceof String employee) || employee.isBlank()) {
@@ -178,8 +182,10 @@ public class OaWorkflowNotificationHandler {
     return sent.equals(employees);
   }
 
-  private void confirmPendingDispatch(OaWorkflowNotification event,
+  /** OA 的 jsy 覆盖整单，本次办理范围只取报价系统逐款保存的分派。 */
+  Scope dispatchScope(OaWorkflowNotification event,
       OaWorkflowNotificationRepository.Document document) {
+    if (!event.technical()) return null;
     var pending = jdbc.queryForList("""
         SELECT DISTINCT b.id FROM lp_oa_technical_batch b
         JOIN lp_oa_integration_message m ON m.technical_batch_id=b.id
@@ -190,28 +196,26 @@ public class OaWorkflowNotificationHandler {
           AND r.active_flag=0 AND r.todo_status='WAITING' AND r.action='ASSIGN'
         ORDER BY b.id
         """, String.class, document.id());
-    if (pending.isEmpty()) return;
-    if (pending.size() != 1) throw conflict("TECH_DISPATCH_AMBIGUOUS", "本单存在多批未确认分派，无法确定本次技术通知的范围");
+    if (pending.isEmpty()) {
+      var ids = notifications.latestRedispatchRecipients(document.id());
+      return ids.isEmpty() ? null : new Scope(ids, List.of(), null, false);
+    }
+    // 同时有多个请求在途，通知照常接收，各批等待自己的 HTTP 回执，不能替其中任何一批确认。
+    if (pending.size() > 1) return new Scope(List.of(), List.of(), null, false);
     String batchId = pending.getFirst();
     // 与同步HTTP回执采用相同的批次→任务锁顺序；回执先完成时直接使用已激活分派。
-    if ("SUCCESS".equals(batches.find(batchId, true).status())) return;
+    var batch = batches.find(batchId, true);
     var rows = batches.messageIds(batchId).stream().map(recipients::findByMessage).toList();
-    var employees = rows.stream().map(TechnicalDataOaRecipientRepository.Recipient::externalUserId)
-        .collect(java.util.stream.Collectors.toSet());
-    if (event.employeeNos().isEmpty() && employees.size() != 1 && !sameDispatch(batchId, event.requestId(), employees)) {
-      throw conflict("TECHNICIAN_AMBIGUOUS", "本次分派存在多位技术员，无法自动确定办理人");
-    }
-    if (!event.employeeNos().isEmpty() && !event.employeeNos().containsAll(employees)) {
-      throw conflict("TECH_DISPATCH_SCOPE_MISMATCH", "技术通知未覆盖正在发送的分派人员");
-    }
     for (var row : rows) {
       var task = tasks.selectByIdForUpdate(row.taskId());
       if (task.getOaFormId() != document.id() || !Objects.equals(task.getOaAssignmentVersion(), row.assignmentVersion())
           || !"ASSIGN".equals(row.action()) || row.latestSubmissionId() != null) {
-        throw conflict("TECH_DISPATCH_SCOPE_MISMATCH", "本次分派范围已变化，不能由通知确认");
+        return new Scope(List.of(), List.of(), null, false);
       }
     }
-    dispatch.confirmFromNotification(batchId, event.requestId());
+    if (!"SUCCESS".equals(batch.status())) dispatch.confirmFromNotification(batchId, event.requestId());
+    var ids = rows.stream().map(TechnicalDataOaRecipientRepository.Recipient::id).toList();
+    return new Scope(ids, List.of(), null, false);
   }
 
   /** 首次通知去重绑定分派身份；后续资料提交不应把迟到重发解释成退回。 */
@@ -274,7 +278,8 @@ public class OaWorkflowNotificationHandler {
   }
 
   public boolean apply(OaMessageRepository.Message message, OaWorkflowNotification event,
-      OaWorkflowNotificationRepository.Document document, OaWorkflowNotificationRepository.Flow flow, Scope scope) {
+      OaWorkflowNotificationRepository.Document document, OaWorkflowNotificationRepository.Flow flow, Scope scope,
+      boolean dispatchNotice) {
     if ("COSTING".equals(event.eventType()) && flow.appliedVersion() == 0 && scope.resultId() == null
         && scope.recipientIds().isEmpty() && notifications.noPreviousHandling(document.id())) {
       notifications.initialCosting(flow, document, event.reason());
@@ -282,7 +287,10 @@ public class OaWorkflowNotificationHandler {
       return false;
     }
     String state = switch (event.eventType()) {
-      case "TECHNICAL" -> technical(message, event, document, flow, scope) ? "TECHNICAL" : null;
+      case "TECHNICAL" -> {
+        boolean entered = dispatchNotice ? enterTechnical(flow, scope, true) : technical(message, event, document, flow, scope);
+        yield entered ? "TECHNICAL" : null;
+      }
       case "COSTING" -> costing(message, event, document, flow, scope);
       case "COMPLETED" -> result(message, event, document, flow, scope) ? "COMPLETED" : null;
       default -> throw new IllegalStateException("通知类型未校验");
@@ -324,7 +332,7 @@ public class OaWorkflowNotificationHandler {
       OaWorkflowNotificationRepository.Document document, OaWorkflowNotificationRepository.Flow flow, Scope scope) {
     if (scope.submissionIds().isEmpty()) {
       String addition = additionBatch(event, document);
-      if (addition == null) return enterTechnical(flow, scope);
+      if (addition == null) return enterTechnical(flow, scope, false);
       // 只同步流程节点。具体哪些产品开放由 I05 两步成功回执决定。
       if ("SUCCESS".equals(batches.find(addition, true).status())) return !"TECHNICAL".equals(flow.state());
       return returns.confirmFromNotification(addition, event, message.id());
@@ -393,9 +401,12 @@ public class OaWorkflowNotificationHandler {
     return false;
   }
 
-  private boolean enterTechnical(OaWorkflowNotificationRepository.Flow flow, Scope scope) {
+  private boolean enterTechnical(OaWorkflowNotificationRepository.Flow flow, Scope scope, boolean dispatchNotice) {
+    boolean changed = false;
     for (long recipientId : scope.recipientIds()) {
       var person = recipients.findById(recipientId);
+      // 同一批先后收到无名单、部分名单或整单名单，仍是一次进入技术节点。
+      if (dispatchNotice && person.callbackSequence() > 0) continue;
       if (!"CONFIRMED".equals(person.dispatchStatus())) {
         throw conflict("TECH_DISPATCH_NOT_CONFIRMED", "技术员分派尚未确认，请先完成分派");
       }
@@ -405,8 +416,9 @@ public class OaWorkflowNotificationHandler {
       tasks.selectByIdForUpdate(person.taskId());
       setEditable(person.taskId(), person.userId(), true);
       recipients.sequence(person.id(), flow.appliedVersion() + 1);
+      changed = true;
     }
-    return !scope.recipientIds().isEmpty();
+    return changed;
   }
 
   private void setEditable(long taskId, long userId, boolean allowed) {

@@ -16,12 +16,17 @@ public final class TechnicalDataAuxiliaryContent {
       TechnicalDataAuxiliaryUploadResponse.Item item) {}
   /** 整份辅料随第一行保存一份可选的炉焊表，不占辅料行、金额或财务科目。 */
   public record ItemEvidence(String itemKey, CmsEvidence cms, UploadEvidence upload,
-      @JsonInclude(JsonInclude.Include.NON_NULL) FurnaceCostSheet furnace) {
+      @JsonInclude(JsonInclude.Include.NON_NULL) FurnaceCostSheet furnace,
+      // 只有明确选择“否”才写入。老产品未填时不覆盖此前已生效的工艺。
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean noFurnace) {
     public ItemEvidence(String itemKey, CmsEvidence cms, UploadEvidence upload) {
-      this(itemKey, cms, upload, null);
+      this(itemKey, cms, upload, null, null);
     }
-    public ItemEvidence withFurnace(FurnaceCostSheet sheet) {
-      return new ItemEvidence(itemKey, cms, upload, sheet);
+    public ItemEvidence withoutFurnace() {
+      return new ItemEvidence(itemKey, cms, upload);
+    }
+    public ItemEvidence withFurnace(FurnaceCostSheet sheet, Boolean excluded) {
+      return new ItemEvidence(itemKey, cms, upload, sheet, sheet == null && Boolean.TRUE.equals(excluded) ? true : null);
     }
   }
 }

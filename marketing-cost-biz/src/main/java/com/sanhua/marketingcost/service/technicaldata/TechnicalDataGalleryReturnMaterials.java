@@ -15,6 +15,7 @@ public class TechnicalDataGalleryReturnMaterials {
   static final String MISSING = "BARE_GALLERY_MATERIAL_MISSING";
   private final com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog;
   private final TechnicalVacuumPublication vacuum;
+  private final TechnicalDataAuxiliaryApplicationService auxiliary;
   private final TechnicalDataCostingSources costing;
   private final TechnicalDataPublicSourceCheck sources;
   private final TechnicalDataSharedModules shared;
@@ -26,7 +27,9 @@ public class TechnicalDataGalleryReturnMaterials {
   public TechnicalDataGalleryReturnMaterials(TechnicalDataCostingSources costing, TechnicalDataPublicSourceCheck sources,
       TechnicalDataSharedModules shared, QuoteTechModuleMapper modules, TechnicalDataOaRecipientRepository recipients,
       TechnicalDataPriceRequirements prices, QuoteTechnicalDataRepository products,
-      com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog, TechnicalVacuumPublication vacuum) {
+      com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog vacuumCatalog, TechnicalVacuumPublication vacuum,
+      TechnicalDataAuxiliaryApplicationService auxiliary) {
+    this.auxiliary = auxiliary;
     this.vacuumCatalog = vacuumCatalog;
     this.vacuum = vacuum;
     this.prices = prices;
@@ -56,11 +59,14 @@ public class TechnicalDataGalleryReturnMaterials {
         && !legacySolderPower(rows)) {
       for (var row : rows) {
         if (!"AUXILIARY".equals(row.getModuleType()) || row.getAssigneeUserId() == null
-            || TechnicalVacuumPower.requested(row.getRequirementReasonCode())
             || !actor.canEditModule(task, row) || !Set.of("PENDING","EDITING","READY","RETURNED").contains(row.getModuleStatus())) continue;
         boolean open = people.stream().anyMatch(p -> Objects.equals(p.userId(), row.getAssigneeUserId())
             && "CONFIRMED".equals(p.dispatchStatus()) && "OPEN".equals(p.todoStatus()) && p.processingModules().contains("AUXILIARY"));
-        if (open && vacuum.addToOpenModule(row, products.lockProduct(row.getProductId()).orElseThrow())) updated.add("AUXILIARY");
+        if (!open) continue;
+        var product = products.lockProduct(row.getProductId()).orElseThrow();
+        boolean changed = TechnicalVacuumPower.requested(row.getRequirementReasonCode())
+            ? auxiliary.coverOpenVacuum(product, row, actor) : vacuum.addToOpenModule(row, product);
+        if (changed) updated.add("AUXILIARY");
       }
     }
     if (people.size() != 1) return updated;
@@ -85,7 +91,8 @@ public class TechnicalDataGalleryReturnMaterials {
   }
 
   String returnLabel(QuoteTechTask task, com.sanhua.marketingcost.entity.QuoteTechProduct product, String type) {
-    if ("AUXILIARY".equals(type) && missingPower(task.getApplicableOrgCode(), product.getSourceModel()))
+    if ("AUXILIARY".equals(type) && missingPower(task.getApplicableOrgCode(), product.getSourceModel())
+        && !costing.usesCmsElectricity(task.getOaFormItemId(), task.getAccountingMonth()))
       return "辅料（请确认 " + product.getSourceModel() + " 真空炉用电）";
     return TechnicalDataModuleType.valueOf(type).displayName();
   }
@@ -112,7 +119,8 @@ public class TechnicalDataGalleryReturnMaterials {
         recheck.add(type);
       } else if ((TYPES.contains(type) || type == TechnicalDataModuleType.PROFILE)
           && Set.of("BARE_BODY_MATERIALS", "U9_ORIGINAL_AVAILABLE", "TECH_BOM_MATERIALS_AVAILABLE",
-              TechnicalDataProductMaterialCheck.PROPERTY_AVAILABLE, "CMS_AUXILIARY_AVAILABLE", "BOM_SOLDER_AVAILABLE").contains(reason)) {
+              TechnicalDataProductMaterialCheck.PROPERTY_AVAILABLE, "CMS_AUXILIARY_AVAILABLE",
+              TechnicalVacuumPower.CMS_INCLUDED, "BOM_SOLDER_AVAILABLE").contains(reason)) {
         eligible.add(type);
       }
     }
@@ -128,7 +136,9 @@ public class TechnicalDataGalleryReturnMaterials {
             "本产品还有缺价物料，请在原表单补齐", TechnicalDataAvailability.MISSING, actual.fingerprint(), context.scanAt()));
       }
     }
-    if (!eligible.isEmpty()) for (var fact : sources.previewDataSources(context, eligible)) {
+    if (eligible.isEmpty()) return result;
+    var facts = sources.previewDataSources(context, eligible);
+    for (var fact : facts) {
       String type = fact.moduleType().name();
       if (fact.availability() != TechnicalDataAvailability.MISSING
           || TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(fact.reasonCode())) continue;
@@ -140,6 +150,7 @@ public class TechnicalDataGalleryReturnMaterials {
             fact.availability(), fact.sourceReference(), fact.checkedAt()));
     }
     if (eligible.contains(TechnicalDataModuleType.AUXILIARY) && !legacySolderPower(rows)
+        && facts.stream().noneMatch(fact -> TechnicalVacuumPower.CMS_INCLUDED.equals(fact.reasonCode()))
         && missingPower(context.materialOrganizationCode(), context.productModel())) {
       result.put("AUXILIARY", TechnicalVacuumPower.missing(result.containsKey("AUXILIARY"), context.productModel(), context.scanAt()));
     }

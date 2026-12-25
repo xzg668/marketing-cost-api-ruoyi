@@ -21,6 +21,9 @@ import org.springframework.transaction.annotation.Transactional;
 class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase {
   @org.springframework.boot.test.mock.mockito.MockBean
   private TechnicalDataPreviewService externalCurrentInspection;
+  // 本测试只建立技术任务，报价及其 CMS 来源由边界替身提供。
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataCostingSources costingSources;
   @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
     TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
   }
@@ -28,6 +31,8 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor ADMIN = new TechnicalDataActor(1L, "管理员", Set.of("ROLE_admin", "*:*:*"), null, "admin");
+  @Autowired private TechnicalFurnaceCatalog furnaceCatalog;
+  @Autowired private TechnicalDataSharedModuleRepository furnaceRepository;
   @Autowired private TechnicalDataAuxiliaryApplicationService service;
   @Autowired private QuoteTechnicalDataPersistenceService persistence;
   @Autowired private QuoteTechnicalDataRepository repository;
@@ -90,6 +95,29 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     var second = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), edited.expectedVersion(), 101L);
     assertThat(codec.frozenVacuum(versions.verified(frozen.getId(), productId))).isNull();
     assertThat(codec.frozenVacuum(versions.verified(second.getId(), productId)).quantity()).isEqualTo(240);
+  }
+
+  @Test void openPowerTaskUsesCmsReferenceWithoutWaivingTheModelOrLosingTheAssignee() {
+    requirePower(TechnicalVacuumPower.ONLY);
+    var product = repository.lockProduct(productId).orElseThrow();
+    var module = repository.lockModules(productId).stream()
+        .filter(row -> "AUXILIARY".equals(row.getModuleType())).findFirst().orElseThrow();
+    var fact = new TechnicalDataSourceFact(TechnicalDataModuleType.AUXILIARY, TechnicalDataAvailability.AVAILABLE,
+        TechnicalVacuumPower.CMS_INCLUDED, "已有 CMS 辅料电费", "CMS_AUX:" + key + ":2026-09", LocalDateTime.now());
+    var id = product.getOaFormItemId();
+    org.mockito.Mockito.when(costingSources.cmsElectricity(id, "2026-09")).thenReturn(java.util.Optional.of(fact));
+    assertThat(service.coverOpenVacuum(product, module, WANG)).isTrue();
+    var view = service.get(productId, null, WANG);
+    assertThat(view.editable()).isFalse();
+    assertThat(view.vacuumModel()).isNull();
+    assertThat(view.issues()).isEmpty();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    org.mockito.Mockito.when(costingSources.cmsElectricity(id, "2026-09")).thenReturn(java.util.Optional.empty());
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isNotEmpty();
+    org.mockito.Mockito.when(costingSources.cmsElectricity(id, "2026-09")).thenReturn(java.util.Optional.of(fact));
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), view.expectedVersion(), 101L);
+    assertThat(codec.frozenVacuum(frozen)).isNull();
+    assertThat(repository.findAuxItems(frozen.getId())).isEmpty();
   }
 
   private void requirePower(String reason) {
@@ -179,25 +207,86 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
 
   private void furnaceRate() {
     reprice(key, "2026-12", true);
-    jdbc.update("DELETE FROM lp_furnace_shift_quota WHERE quota_year=2026");
     jdbc.update("""
-        INSERT INTO lp_furnace_shift_quota VALUES
-        (2026,'不锈钢',140,75,1577,0.55,-5.13,195,3.5044,3,822.854945,683.358,274.284981666667,227.786,
-        NULL,NULL,NULL,1,1,NOW(),1,'test',NOW())
-        """);
+        INSERT INTO lp_material_master(material_code,material_name,item_model,business_unit_type,biz_unit,created_at,updated_at)
+        VALUES (?, '成品', 'OA-MODEL','COMMERCIAL','商用四通阀事业部',NOW(),NOW())
+        """, key);
   }
 
-  @Test @org.springframework.test.context.jdbc.Sql("/db/V439__furnace_shift_quota.sql")
+  @Test void 首次核算尚未同步成品档案时按当前有效组织料号识别四通阀且不跨型号借炉() {
+    reprice(key, "2026-12", true);
+    jdbc.update("""
+      INSERT INTO lp_material_master_raw(material_code,material_name,material_model,production_division,
+        organization_code,import_batch_id,active_flag,unit)
+      VALUES(?, '成品', 'OA-MODEL','商用四通阀事业部','COMMERCIAL',?,1,'件'),
+            (?, '成品', 'OA-MODEL','商用部品事业部','COMMERCIAL',?,1,'件')
+      """,key,key,key+"-OTHER",key);
+    assertThat(service.get(productId, null, WANG).furnaceDivision().name()).isEqualTo("VALVE");
+    var part = new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("接管","图号19","炉焊","19.5");
+    var result = service.calculateFurnace(productId,
+        new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, List.of(part)), WANG);
+    assertThat(result.total()).isEqualTo("0.4517");
+    jdbc.update("UPDATE lp_material_master_raw SET active_flag=0 WHERE material_code=?", key);
+    assertThat(service.get(productId, null, WANG).furnaceDivision().name()).isEqualTo("UNKNOWN");
+  }
+
+  @Test void 已生效工艺只认报价料号且仅在无料号时按型号匹配() {
+    furnaceRate();
+    var published = furnaceCatalog.processes();
+    var request = reference(service.references(productId, key + "-REF", WANG).getFirst(), "12", 0);
+    var estimate = service.calculateFurnace(productId,
+        new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, List.of(weld)), WANG);
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", estimate.versions(), List.of(weld)));
+    var saved = service.save(productId, request, WANG);
+    assertThat(furnaceCatalog.processes()).as("未提交的草稿不改变工艺表").isEqualTo(published);
+    var version = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    jdbc.update("UPDATE lp_quote_tech_module SET required_flag=0,source_availability='AVAILABLE',module_status='NOT_REQUIRED' WHERE product_id=? AND module_type='PROFILE'", productId);
+    var product = repository.lockProduct(productId).orElseThrow();
+    versions.transition(version, "SUBMITTED", 101L);
+    versions.state(product, recipient(), version.getId(), "SUBMITTED");
+    assertThat(versions.activate(product, 101L)).isNotNull();
+    jdbc.update("UPDATE lp_quote_tech_task SET task_status='SUBMITTED',source_system='QUOTE_ADMIN_DIRECT' WHERE id=?", taskId);
+    sqlSession.clearCache();
+    assertThat(furnaceRepository.furnaces("210", null)).filteredOn(row -> row.owner().productId() == productId).hasSize(1);
+    assertThat(furnaceCatalog.processes()).containsAll(published).containsAll(estimate.parts()).hasSize(published.size() + 1);
+    long quote = System.nanoTime();
+    jdbc.update("INSERT INTO oa_form_item(id,oa_form_id,material_no,sunl_model,product_name,business_unit_type) VALUES(?,10,?,'OA-MODEL','测试成品','COMMERCIAL')",quote,key);
+    assertThat(furnaceRepository.furnaces("210",quote)).hasSize(1);
+    assertThat(furnaceRepository.furnaces("220",quote)).isEmpty();
+    jdbc.update("UPDATE oa_form_item SET material_no='其他料号' WHERE id=?", quote);
+    assertThat(furnaceRepository.furnaces("210",quote)).isEmpty();
+    jdbc.update("UPDATE oa_form_item SET material_no=NULL WHERE id=?", quote);
+    assertThat(furnaceRepository.furnaces("210",quote)).hasSize(1);
+  }
+
+  @Test void 部品混合明细保存后再读仍保留各行的炉型和金额() {
+    furnaceRate();
+    jdbc.update("UPDATE lp_material_master SET biz_unit='商用部品事业部' WHERE material_code=?", key);
+    var form = service.get(productId, null, WANG);
+    assertThat(form.furnaceDivision().name()).isEqualTo("PARTS");
+    assertThat(form.noFurnace()).isNull();
+    var rows = List.of(weld.withType(com.sanhua.marketingcost.dto.FurnaceType.PART_BRASS),
+        new com.sanhua.marketingcost.dto.FurnaceCostSheet.Part("阀体", "002", "退火", "2",
+          com.sanhua.marketingcost.dto.FurnaceType.PART_STAINLESS));
+    var preview = service.calculateFurnace(productId,
+        new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, rows), WANG);
+    var request = reference(service.references(productId, key + "-REF", WANG).getFirst(), "12", 0);
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", preview.versions(), rows));
+    assertThat(service.save(productId, request, WANG).furnace().total()).isEqualTo("0.0532");
+    assertThat(service.get(productId, null, WANG).furnace()).isEqualTo(preview);
+  }
+
+  @Test
   void januaryDraftDoesNotSwitchRatesButConfirmationDoesEvenWithSameRevision() {
     furnaceRate();
     jdbc.update("DELETE FROM lp_furnace_shift_quota WHERE quota_year=2027");
     jdbc.update("""
-        INSERT INTO lp_furnace_shift_quota VALUES
-        (2027,'不锈钢',140,75,1577,0.54,15.61,195,3.5044,3,985,683.358,328,227.786,
-        NULL,NULL,NULL,1,1,NOW(),1,'test',NOW())
+        INSERT INTO lp_furnace_shift_quota(quota_year,furnace_type,effective_month,ammonia_shift,electricity_shift,
+          uplift_percent,created_by,created_at,updated_by,updated_at,updated_by_name) VALUES
+        (2027,'VALVE_STAINLESS',1,228,360,5,1,NOW(),1,NOW(),'测试')
         """);
     reprice(key+"-JAN", "2027-01", false);
-    var before = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld));
+    var before = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2026-01/1"), List.of(weld));
     var request = new TechnicalDataAuxiliarySaveRequest();
     request.setEntryMode("MANUAL");
     request.setExpectedVersion(0);
@@ -205,43 +294,43 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     request.setFurnace(before);
     var december = service.calculateFurnace(productId, before, WANG);
     assertThat(december.year()).isEqualTo("2026");
-    assertThat(december.total()).isEqualTo("0.0209");
+    assertThat(december.total()).isEqualTo("0.0231");
     jdbc.update("UPDATE lp_monthly_reprice_batch SET status='CONFIRMED',confirmed_by='director',confirmed_at=NOW() WHERE reprice_no=?",key+"-JAN");
     // 本测试在同一回滚事务里用 JDBC 模拟另一请求的确认，下一次读取应使用新请求的会话。
     sqlSession.clearCache();
     var january = service.calculateFurnace(productId, before, WANG);
     assertThat(january.year()).isEqualTo("2027");
-    assertThat(january.total()).isEqualTo("0.0231");
+    assertThat(january.total()).isEqualTo("0.0245");
     assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("年度定额已更新");
-    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2027", 1, List.of(weld)));
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2027", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2027-01/1"), List.of(weld)));
     assertThat(service.save(productId, request, WANG).furnace()).isEqualTo(january);
   }
 
-  @Test @org.springframework.test.context.jdbc.Sql("/db/V439__furnace_shift_quota.sql")
+  @Test
   void furnaceFreezesWithoutChangingAuxiliaryAndAChangeAlonePreventsReuse() {
     furnaceRate();
     var ref = service.references(productId, key + "-REF", WANG).getFirst();
     var request = reference(ref, "12", 0);
-    var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld));
+    var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2026-01/1"), List.of(weld));
     assertThatThrownBy(() -> service.calculateFurnace(productId, input, LI)).isInstanceOf(TechnicalDataTaskException.class);
-    assertThat(service.calculateFurnace(productId, input, WANG).total()).isEqualTo("0.0209");
+    assertThat(service.calculateFurnace(productId, input, WANG).total()).isEqualTo("0.0231");
     request.setFurnace(input);
     var saved = service.save(productId, request, WANG);
     assertThat(saved.totalAmount()).isEqualByComparingTo("12.25");
-    assertThat(saved.furnace().total()).isEqualTo("0.0209");
+    assertThat(saved.furnace().total()).isEqualTo("0.0231");
     assertThat(saved.items()).hasSize(2);
     assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
     var first = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
     String content = content(first);
-    jdbc.update("update lp_furnace_shift_quota set revision=2,electricity_shift=328 where quota_year=2026");
+    jdbc.update("update lp_furnace_shift_quota set revision=2,electricity_shift=360 where quota_year=2026 and furnace_type='VALVE_STAINLESS'");
     assertThat(service.get(productId, first.getId(), WANG).furnace()).isEqualTo(saved.furnace());
     versions.restore(repository.lockProduct(productId).orElseThrow(), recipient(), first.getId(), 101L);
     request.setExpectedVersion(service.get(productId, null, WANG).expectedVersion());
-    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld, weld)));
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2026-01/1"), List.of(weld, weld)));
     assertThatThrownBy(() -> service.save(productId, request, WANG)).hasMessageContaining("重新计算");
-    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 2, List.of(weld, weld)));
+    request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2026-01/2"), List.of(weld, weld)));
     var next = service.save(productId, request, WANG);
-    assertThat(next.furnace().total()).isEqualTo("0.0462");
+    assertThat(next.furnace().total()).isEqualTo("0.0490");
     assertThat(next.totalAmount()).isEqualByComparingTo(saved.totalAmount());
     assertThat(content(repository.findVersion(first.getId()).orElseThrow())).isEqualTo(content);
     request.setExpectedVersion(next.expectedVersion());
@@ -249,17 +338,17 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     assertThat(service.save(productId, request, WANG).furnace()).isNull();
   }
 
-  @Test @org.springframework.test.context.jdbc.Sql("/db/V439__furnace_shift_quota.sql")
+  @Test
   void uploadAndManualHaveNoExtraSubjectAndOnlyEnabledFeesRequireARate() throws Exception {
     furnaceRate();
-    var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", 1, List.of(weld));
+    var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2026-01/1"), List.of(weld));
     byte[] bytes = auxiliaryWorkbook(false);
     var parsed = service.preview(productId, "原始辅料.xlsx", bytes, WANG);
     var uploaded = upload(parsed, 0);
     uploaded.setFurnace(input);
     var saved = service.save(productId, uploaded, WANG);
     assertThat(saved.items()).hasSize(3);
-    assertThat(saved.furnace().total()).isEqualTo("0.0209");
+    assertThat(saved.furnace().total()).isEqualTo("0.0231");
     assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
     assertThat(service.file(productId, null, WANG).bytes()).containsExactly(bytes);
     var manual = new TechnicalDataAuxiliarySaveRequest();
@@ -274,6 +363,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     manual.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, List.of()));
     var off = service.save(productId, manual, WANG);
     assertThat(off.furnace()).isNull();
+    assertThat(off.noFurnace()).isTrue();
     manual.setExpectedVersion(off.expectedVersion());
     manual.setFurnace(input);
     assertThatThrownBy(() -> service.save(productId, manual, WANG)).hasMessageContaining("缺少 2026 年");

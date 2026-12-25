@@ -1,7 +1,10 @@
 package com.sanhua.marketingcost.service.ingest;
 
+import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.security.QuoteVisibilityContext;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
+import com.sanhua.marketingcost.service.IncompleteQuoteRepricing;
+import com.sanhua.marketingcost.service.IncompleteQuoteRepricing.PreviousClose;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.costing.QuoteItemOemStore;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
@@ -61,6 +64,7 @@ import org.springframework.util.StringUtils;
 @Service
 public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
   private final QuotePricingPeriod pricingPeriods;
+  private final IncompleteQuoteRepricing repricing;
   @org.springframework.beans.factory.annotation.Autowired
   private QuoteItemOemStore quoteItemOem;
 
@@ -106,7 +110,8 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
       QuoteCostRunVersionMapper quoteCostRunVersionMapper,
       QuoteIngestLogMapper quoteIngestLogMapper,
       QuoteCostingWorkspaceService quoteCostingWorkspaceService,
-      QuotePricingPeriod pricingPeriods) {
+      QuotePricingPeriod pricingPeriods, IncompleteQuoteRepricing repricing) {
+    this.repricing = repricing;
     this.pricingPeriods = pricingPeriods;
     this.oemDefaults = oemDefaults;
     this.oaFormMapper = oaFormMapper;
@@ -147,24 +152,33 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
             .orderByDesc(OaForm::getApplyDate)
             .orderByDesc(OaForm::getId);
     query.apply(QuoteVisibilityContext.formCondition("oa_form"));
-    applyCompletionFilter(query, completionStatus);
+    String unit = BusinessUnitContext.getCurrentBusinessUnitType();
+    boolean filter = StringUtils.hasText(completionStatus);
+    Map<Long, PreviousClose> previous = filter ? applyCompletionFilter(query, completionStatus.trim(), unit) : Map.of();
     Page<OaForm> page = new Page<>(normalizePageNo(pageNo), normalizePageSize(pageSize));
     Page<OaForm> result = oaFormMapper.selectPage(page, query);
     List<QuoteRequestListItemResponse> rows = new ArrayList<>();
+    if (!filter) previous = repricing.forOrders(result.getRecords().stream().map(OaForm::getId).toList(), unit, null);
     for (OaForm form : result.getRecords()) {
-      rows.add(toListItem(form));
+      rows.add(toListItem(form, previous.get(form.getId())));
     }
     return new PageResult<>(rows, result.getTotal());
   }
 
   /** Match the same visible, active product lines and status precedence used by aggregateCalcStatus. */
-  private void applyCompletionFilter(LambdaQueryWrapper<OaForm> query, String completionStatus) {
-    String completion = trimToNull(completionStatus);
-    if (completion == null) return;
+  private Map<Long, PreviousClose> applyCompletionFilter(LambdaQueryWrapper<OaForm> query, String completion, String unit) {
     if (!"DONE".equals(completion) && !"NOT_DONE".equals(completion)) {
       throw new IllegalArgumentException("核算状态应为 DONE 或 NOT_DONE");
     }
-    String unit = com.sanhua.marketingcost.security.BusinessUnitContext.getCurrentBusinessUnitType();
+    // 分页前只核对筛选范围内有结账明细的单，避免上月四款与本月一款拼成“已核算”。
+    Map<Long, PreviousClose> previous = Map.of();
+    if (repricing.enabledFor(unit)) {
+      var candidates = query.clone().select(OaForm::getId)
+          .exists("SELECT 1 FROM lp_quote_month_close_item ci WHERE ci.oa_no=oa_form.oa_no");
+      var ids = oaFormMapper.selectList(candidates).stream().map(OaForm::getId).toList();
+      previous = repricing.forOrders(ids, unit, null);
+    }
+    var incomplete = previous.entrySet().stream().filter(e -> e.getValue().needsCosting()).map(Map.Entry::getKey).toList();
     String scope = " FROM oa_form_item qi WHERE qi.oa_form_id=oa_form.id AND qi.deleted=0";
     if (StringUtils.hasText(unit)) scope += " AND qi.business_unit_type={0}";
     String state = "TRIM(COALESCE(qi.calc_status,''))";
@@ -173,8 +187,14 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
         + state + " NOT IN ('CALCULATED','DONE','SUCCESS','已核算')))";
     String done = "(EXISTS (SELECT 1" + scope + ") AND NOT EXISTS (SELECT 1" + scope + " AND " + pending + "))";
     String condition = "DONE".equals(completion) ? done : "NOT " + done;
-    if (StringUtils.hasText(unit)) query.apply(condition, unit);
-    else query.apply(condition);
+    query.and(group -> {
+      if (StringUtils.hasText(unit)) group.apply(condition, unit);
+      else group.apply(condition);
+      if (incomplete.isEmpty()) return;
+      if ("DONE".equals(completion)) group.notIn(OaForm::getId, incomplete);
+      else group.or().in(OaForm::getId, incomplete);
+    });
+    return previous;
   }
 
   @Override
@@ -270,7 +290,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
     return toLogDetail(log);
   }
 
-  private QuoteRequestListItemResponse toListItem(OaForm form) {
+  private QuoteRequestListItemResponse toListItem(OaForm form, PreviousClose previous) {
     List<OaFormItem> items = listItems(form.getId());
     List<QuoteBomStatus> statuses = listBomStatus(form.getOaNo());
     String bomAggregateStatus = aggregateBomStatus(items.size(), statuses);
@@ -293,7 +313,8 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
     row.setIngestStatus(log == null ? null : log.getIngestStatus());
     row.setClassificationStatus(form.getClassificationStatus());
     row.setBomAggregateStatus(bomAggregateStatus);
-    row.setCalcStatus(aggregateCalcStatus(items));
+    row.setRepricing(previous);
+    row.setCalcStatus(aggregateCalcStatus(items, previous));
     row.setCalculable(isCalculable(form, items.size(), bomAggregateStatus));
     row.setIngestAt(log == null ? form.getCreatedAt() : log.getReceivedAt());
     return row;
@@ -315,7 +336,7 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
 
     QuoteRequestDetailResponse response = toDetailHeader(form);
     response.setOaWorkflow(oaWorkflowAccess.view(form.getId()));
-    response.setCalcStatus(aggregateCalcStatus(items));
+    response.setCalcStatus(aggregateCalcStatus(items, repricing.forOrder(form.getId(), form.getBusinessUnitType(), activeMonth)));
     response.setBomAggregateStatus(bomAggregateStatus);
     response.setCalculable(isCalculable(form, items.size(), bomAggregateStatus));
     for (OaFormItem item : items) {
@@ -323,9 +344,8 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
           workspaceByItemId.get(item.getId()), preparationByItemId.get(item.getId()), activeMonth);
       var oem = oemItems.getOrDefault(item.getId(), QuoteItemOem.ORDINARY);
       row.setOem(oem.enabled());
-      if (oem.enabled()) {
-        QuoteCostingWorkspaceResponse.projectOemProfile(workspaceByItemId.get(item.getId()), row.getCostingWorkspace());
-      }
+      QuoteCostingWorkspaceResponse.projectResolvedProfile(workspaceByItemId.get(item.getId()),
+          row.getCostingWorkspace(), oem.enabled());
       row.setOemCompressor(quoteItemOem != null && quoteItemOem.directPurchase(form, item, oem));
       row.setOemAuxiliaryRequired(oem.auxiliaryRequired());
       row.setOemToolingOverhaulIncluded(oem.toolingOverhaulIncluded());
@@ -924,7 +944,8 @@ public class QuoteRequestQueryServiceImpl implements QuoteRequestQueryService {
         && isCostReadyBomStatus(bomAggregateStatus);
   }
 
-  private String aggregateCalcStatus(List<OaFormItem> items) {
+  private String aggregateCalcStatus(List<OaFormItem> items, PreviousClose previous) {
+    if (previous != null && previous.needsCosting()) return "待核算";
     if (items == null || items.isEmpty()) {
       return "未核算";
     }

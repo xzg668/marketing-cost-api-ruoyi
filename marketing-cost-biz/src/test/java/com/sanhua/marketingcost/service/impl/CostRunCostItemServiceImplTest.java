@@ -424,6 +424,18 @@ class CostRunCostItemServiceImplTest {
         Set.of(formItem.getMaterialNo()), context, null, false, ignored -> {});
     assertThat(findItem(current,"DIRECT_LABOR").getAmount()).isZero();
     assertThat(findItem(current,"INDIRECT_LABOR").getAmount()).isEqualByComparingTo("2");
+    // 即使旧输入带有炉焊快照，采用公共辅料时也不能再追加一次。
+    context.setEffectiveTechnicalData(new EffectiveTechnicalDataInput(
+        manual.productId(), manual.versionId(), manual.versionNo(), manual.accountingMonth(),
+        manual.sourceType(), manual.contentFingerprint(), manual.retrievedAt(),
+        manual.packageRequired(), false, manual.salaryRequired(),
+        manual.packageTotalAmount(), BigDecimal.ZERO, manual.salaryTotalAmount(),
+        manual.packageItems(), List.of(), manual.salaryItems(), manual.productFees(), manual.netLossRate(),
+        manual.productProperty(), List.of(new EffectiveTechnicalDataInput.ModuleSource("FURNACE", 111L, 222L, 222L, "f", false)),
+        manual.materialItems(), manual.priceSources(), null, null, sheet));
+    var publicAuxiliary = svc.listByMaterialCodes(form.getOaNo(), formItem.getMaterialNo(), Set.of(formItem.getMaterialNo()),
+        context, null, false, ignored -> {});
+    assertThat(publicAuxiliary).noneMatch(row -> "AUX_FURNACE_ANNEAL".equals(row.getCostCode()));
   }
 
   @Test
@@ -1371,6 +1383,13 @@ class CostRunCostItemServiceImplTest {
     var publicResult = svc.lookupProductCoefficient("P", "COMMERCIAL", 2026, "COMMERCIAL", input);
     assertThat(publicResult.coefficient()).isEqualByComparingTo("1");
     assertThat(publicResult.technicalVersionId()).isNull();
+    property.setProductAttr("定制品");
+    property.setCoefficient(new BigDecimal("1.08"));
+    property.setEstimatedAnnualUsageWan(BigDecimal.TEN);
+    var custom = svc.lookupProductCoefficient("P", "COMMERCIAL", 2026, "COMMERCIAL", input);
+    assertThat(custom.coefficient()).isEqualByComparingTo("1.08");
+    assertThat(custom.remark()).contains("属性=定制品", "属性匹配料号=P");
+    assertThat(custom.technicalVersionId()).isNull();
   }
 
   @org.junit.jupiter.params.ParameterizedTest

@@ -35,11 +35,11 @@ public interface QuoteTechModuleMapper extends BaseMapper<QuoteTechModule> {
         reference_fingerprint=#{module.referenceFingerprint},reference_snapshot_json=#{module.referenceSnapshotJson},
         referenced_at=#{now},last_validation_code=#{module.lastValidationCode},
         last_validation_message=#{module.lastValidationMessage},
-        requirement_reason_code='TECH_BOM_COVERED',requirement_reason=#{module.lastValidationMessage},
+        requirement_reason_code=#{module.lastValidationCode},requirement_reason=#{module.lastValidationMessage},
         row_version=row_version+1,updated_at=#{now}
       WHERE id=#{module.id} AND row_version=#{module.rowVersion}
       """)
-  int coverByCompleteBom(@Param("module") QuoteTechModule module, @Param("now") LocalDateTime now);
+  int coverByMaterialSource(@Param("module") QuoteTechModule module, @Param("now") LocalDateTime now);
 
   @Update("""
       UPDATE lp_quote_tech_module SET required_flag=#{required},module_status=#{status},

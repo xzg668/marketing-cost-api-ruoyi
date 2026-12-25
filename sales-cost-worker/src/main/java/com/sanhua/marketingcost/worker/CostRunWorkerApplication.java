@@ -73,6 +73,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
     com.sanhua.marketingcost.config.MonthlyRepriceProperties.class,
     DrawingVerificationProperties.class,
     EffectiveTechnicalDataQueryServiceImpl.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalFurnaceCatalog.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataCostingSources.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalPriceCostingSources.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.class,

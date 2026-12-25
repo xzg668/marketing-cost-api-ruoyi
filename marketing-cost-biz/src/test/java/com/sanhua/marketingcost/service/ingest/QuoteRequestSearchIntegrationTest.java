@@ -22,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Tag("integration")
 @AutoConfigureMockMvc
 @Transactional
+@org.springframework.test.context.TestPropertySource(properties = {
+    "quote.month-close.mode=ENABLED", "monthly.reprice.go-live-months.COMMERCIAL=2026-11"})
 class QuoteRequestSearchIntegrationTest extends BomMapperTestBase {
   @Autowired MockMvc mvc;
   @Autowired JdbcTemplate jdbc;
@@ -76,6 +78,42 @@ class QuoteRequestSearchIntegrationTest extends BomMapperTestBase {
   @Test void runningLinesRemainIncompleteDespiteAnEarlierCalculationDate() throws Exception {
     jdbc.update("UPDATE oa_form_item SET calc_status='RUNNING',calc_at=NOW() WHERE oa_form_id=? AND deleted=0 AND business_unit_type='COMMERCIAL'",completed);
     assertThat(read(request().param("completionStatus","DONE")).path("total").asInt()).isZero();
+  }
+
+  @Test void partialCloseCannotCombineDifferentMonthsForCompletionOrPagination() throws Exception {
+    String oaNo = prefix + "-OLD";
+    jdbc.update("UPDATE oa_form_item SET calc_status='已核算' WHERE oa_form_id=?", target);
+    jdbc.update("""
+        INSERT INTO lp_oa_quote_document(source_system,environment,external_document_id,oa_form_id,source_version)
+        VALUES('I07','TEST',?,?,1)
+        """, prefix, target);
+    long item = jdbc.queryForObject("SELECT MIN(id) FROM oa_form_item WHERE oa_form_id=?", Long.class, target);
+    jdbc.update("""
+        INSERT INTO lp_quote_cost_run_version(cost_run_no,oa_no,oa_form_item_id,product_code,pricing_month,
+          result_period,status,total_cost,final_quote_amount,business_unit_type)
+        VALUES(?,?,?,'1047900000031','2026-11','2026-11','SUCCESS',12,12,'COMMERCIAL')
+        """, prefix, oaNo, item);
+    jdbc.update("INSERT INTO lp_quote_month_close(period_month,closed_by,closed_at) VALUES('2026-11','director',NOW())");
+    jdbc.update("""
+        INSERT INTO lp_quote_month_close_item(close_id,oa_form_item_id,cost_version_id,oa_no,line_no)
+        SELECT c.id,?,v.id,?,1 FROM lp_quote_month_close c JOIN lp_quote_cost_run_version v
+        ON v.cost_run_no=? WHERE c.active_period_month='2026-11'
+        """, item, oaNo, prefix);
+    jdbc.update("""
+        INSERT INTO lp_monthly_reprice_batch(reprice_no,pricing_month,price_as_of_time,business_unit_type,
+          status,contract_version,go_live_month,result_revision,check_status,confirmed_at,confirmed_by,
+          checked_revision,checked_at,check_result_json)
+        VALUES(?,'2026-12',NOW(),'COMMERCIAL','CONFIRMED',1,'2026-11',1,'PASSED',NOW(),'director',1,NOW(),'{}')
+        """, prefix);
+    var row = read(request("COMMERCIAL",oaNo)).path("list").get(0);
+    assertThat(row.at("/repricing/periodMonth").asText()).isEqualTo("2026-12");
+    assertThat(row.path("calcStatus").asText()).isEqualTo("待核算");
+    var pending = read(request().param("customer","堃霖").param("pageSize","1").param("completionStatus","NOT_DONE"));
+    assertThat(pending.path("total").asInt()).isOne();
+    assertThat(pending.at("/list/0/id").asLong()).isEqualTo(target);
+    assertThat(read(request().param("completionStatus","DONE")).path("total").asInt()).isOne();
+    assertThat(read(request().param("customer","Completed").param("completionStatus","NOT_DONE"))
+        .path("total").asInt()).isZero();
   }
 
   @Test void combinedFiltersFindAnOldRowAndRespectPagination() throws Exception {

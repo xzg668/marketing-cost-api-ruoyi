@@ -55,14 +55,13 @@ class TechnicalBomReferenceQueryTest {
     make.setMaterialName("替换阀体");
     make.setUnit("只");
     when(materials.selectByLatestBatchAndCodes(List.of("NEW-MAKE"), null, "COMMERCIAL")).thenReturn(List.of(make));
-    var prior = new TechnicalBomRows.Row(2,"1","OLD","原阀体","","",new BigDecimal("2"),"只","采购件","",null,"");
     when(formal.readReference(eq("NEW-MAKE"), any(), any(), any(), any()))
         .thenReturn(new FormalBomReadResult("NEW-MAKE","2026-11","主制造",false,List.of(),"未在 lp_bom_raw_hierarchy 找到正式 BOM"))
         .thenReturn(new FormalBomReadResult("NEW-MAKE","2026-11","主制造",false,List.of(),"跨组织制造 BOM 展开失败"));
-    var result = service.replacement(context,prior,"NEW-MAKE");
+    var result = service.catalogBranch(context, "1", new BigDecimal("2"), "NEW-MAKE");
     assertThat(result.row().materialCode()).isEqualTo("NEW-MAKE");
     assertThat(result.children()).isEmpty();
-    assertThatThrownBy(() -> service.replacement(context,prior,"NEW-MAKE")).hasMessageContaining("跨组织");
+    assertThatThrownBy(() -> service.catalogBranch(context, "1", new BigDecimal("2"), "NEW-MAKE")).hasMessageContaining("跨组织");
   }
 
   @Test void completeBranchIdentityAndBaseEvidenceArePreservedWithoutOverwritingTarget() {

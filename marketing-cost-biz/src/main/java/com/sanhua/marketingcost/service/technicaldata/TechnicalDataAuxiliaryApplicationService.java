@@ -1,8 +1,13 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.FurnaceCostSheet;
+import com.sanhua.marketingcost.enums.MaterialOrganization;
+import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
+import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
 import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
+import com.sanhua.marketingcost.service.furnace.FurnaceDivision;
+import com.sanhua.marketingcost.service.furnace.FurnaceMaterialMaster;
 import com.sanhua.marketingcost.service.furnace.FurnaceCostWorkbook;
 import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_AMOUNT;
 import static com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.MANUAL_NAME;
@@ -28,6 +33,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TechnicalDataAuxiliaryApplicationService {
   private final FurnaceCosts furnaceCosts;
+  private final FurnaceMaterialMaster furnaceMaterials;
+  private final TechnicalFurnaceSuggestions furnaceSuggestions;
+  private final TechnicalDataCostingSources costing;
+  private final QuoteTechModuleMapper modules;
+  private final OaMessageCodec json;
   private final TechnicalDataUnchangedModuleReuse reuse;
   private final TechnicalDataReadPolicy readPolicy;
   private final TechnicalDataSharedModules sharedModules;
@@ -54,8 +64,14 @@ public class TechnicalDataAuxiliaryApplicationService {
       TechnicalDataTaskRepository tasks, TechnicalDataSourceSnapshotFactory snapshots,
       TechnicalDataVersionContentCodec codec, TechnicalDataAuxiliarySourceQuery sources,
       TechnicalDataAuxiliaryUploadParser parser, TechnicalDataAttachmentLifecycle files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse,
-      FurnaceCosts furnaceCosts) {
+      FurnaceCosts furnaceCosts, FurnaceMaterialMaster furnaceMaterials, TechnicalFurnaceSuggestions furnaceSuggestions,
+      TechnicalDataCostingSources costing, QuoteTechModuleMapper modules, OaMessageCodec json) {
+    this.costing = costing;
+    this.modules = modules;
+    this.json = json;
     this.furnaceCosts = furnaceCosts;
+    this.furnaceMaterials = furnaceMaterials;
+    this.furnaceSuggestions = furnaceSuggestions;
     this.reuse = reuse;
     this.readPolicy=readPolicy;
     this.sharedModules = sharedModules;
@@ -83,38 +99,54 @@ public class TechnicalDataAuxiliaryApplicationService {
       BigDecimal original = evidence == null ? null : evidence.cms() != null ? evidence.cms().item().sourceAmount()
           : evidence.upload() != null ? evidence.upload().item().amountPerProduct() : null;
       return new TechnicalDataAuxiliaryResponse.Item(row.getId(), row.getLineNo(), row.getSourceReferenceId(),
-          row.getAuxiliaryName(), original, row.getAmount(), evidence == null ? null : evidence.withFurnace(null));
+          row.getAuxiliaryName(), original, row.getAmount(), evidence == null ? null : evidence.withoutFurnace());
     }).toList();
     String mode = rows.isEmpty() ? scope.module().getEntryMode() : switch (rows.getFirst().getPricingMethod()) {
       case MANUAL_AMOUNT -> "MANUAL";
       case "UPLOAD_AMOUNT" -> "UPLOAD";
       default -> "REFERENCE";
     };
-    boolean editable = !historical && actor.canEditModule(scope.task(), scope.module());
+    boolean editable = !historical && !TechnicalVacuumPower.cmsReference(scope.module()) && actor.canEditModule(scope.task(), scope.module());
     BigDecimal total = rows.stream().anyMatch(row -> row.getAmount() == null) ? null
         : rows.stream().map(QuoteTechAuxItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    var furnace = codec.furnaceEvidence(rows);
     return new TechnicalDataAuxiliaryResponse(scope.task().getId(), productId, scope.product().getMaterialNo(),
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
         scope.product().getAccountingMonth(), selected, version == null ? null : version.getVersionNo(), version == null ? null : version.getVersionStatus(),
         scope.product().getRowVersion(), scope.module().getModuleStatus(), mode,
-        editable, historical, editable && manualAllowed(actor), total, items, issues, codec.furnace(rows), model, only, vacuum);
+        editable, historical, editable && manualAllowed(actor), total, items, issues,
+        furnace == null ? null : furnace.furnace(), division(scope.task(), scope.product()),
+        furnace == null ? null : furnace.noFurnace(), model, only, vacuum);
+  }
+
+  @Transactional(readOnly = true)
+  public List<FurnaceCostSheet.Part> suggestFurnace(Long productId, TechnicalDataActor actor) {
+    var scope = furnaceScope(productId, actor);
+    return furnaceSuggestions.find(scope.task(), scope.product(), actor, division(scope.task(), scope.product()));
   }
 
   @Transactional(readOnly = true)
   public FurnaceCostSheet calculateFurnace(Long productId, FurnaceCosts.Input input, TechnicalDataActor actor) {
-    return furnaceCosts.preview(furnaceUnit(productId, actor), input.parts());
+    var scope = furnaceScope(productId, actor);
+    return furnaceCosts.preview(scope.task().getBusinessUnitType(), division(scope.task(), scope.product()).assign(input.parts()));
   }
 
   @Transactional(readOnly = true)
   public FurnaceCostSheet uploadFurnace(Long productId, byte[] bytes, TechnicalDataActor actor) {
-    String unit = furnaceUnit(productId, actor);
-    return furnaceCosts.preview(unit, FurnaceCostWorkbook.read(bytes));
+    var scope = furnaceScope(productId, actor);
+    var parts = division(scope.task(), scope.product()).assign(FurnaceCostWorkbook.read(bytes));
+    return furnaceCosts.preview(scope.task().getBusinessUnitType(), parts);
   }
 
-  private String furnaceUnit(Long productId, TechnicalDataActor actor) {
+  private Scope furnaceScope(Long productId, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
     if (!actor.canTryAssignedModule(scope.task(), scope.module())) ensureEditable(scope, actor);
-    return scope.task().getBusinessUnitType();
+    return scope;
+  }
+
+  private FurnaceDivision division(QuoteTechTask task, QuoteTechProduct product) {
+    if (!MaterialOrganization.COMMERCIAL.getPriceOrgCode().equals(task.getApplicableOrgCode())) return FurnaceDivision.OTHER;
+    return furnaceMaterials.division(task.getBusinessUnitType(), product.getMaterialNo(), product.getSourceModel());
   }
 
   @Transactional(readOnly = true)
@@ -203,6 +235,28 @@ public class TechnicalDataAuxiliaryApplicationService {
     return get(productId, null, actor);
   }
 
+  /** 旧的空用电待办已有 CMS 依据。保留办理人和 OA 提交范围，不代填“免收”、不写满炉数。 */
+  boolean coverOpenVacuum(QuoteTechProduct product, QuoteTechModule module, TechnicalDataActor actor) {
+    var power = costing.cmsElectricity(product.getOaFormItemId(), product.getAccountingMonth()).orElse(null);
+    if (power == null) return false;
+    var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
+    var draft = draft(product, actor, now);
+    if (!repository.findAuxItems(draft.getId()).isEmpty()) return false;
+    module.setCurrentVersionId(draft.getId());
+    module.setReferenceSourceType(TechnicalVacuumPower.CMS_INCLUDED);
+    module.setReferenceSourceId(power.sourceReference());
+    module.setReferenceSourceVersion(product.getAccountingMonth());
+    module.setReferenceFingerprint(json.canonicalHash(power.sourceReference()));
+    module.setReferenceSnapshotJson(json.write(power));
+    module.setLastValidationCode(TechnicalVacuumPower.CMS_INCLUDED);
+    module.setLastValidationMessage(power.reason());
+    if (modules.coverByMaterialSource(module, now) != 1) throw conflict("辅料来源已变化，请刷新后核实");
+    product.setCurrentEditVersionId(draft.getId());
+    product.setProductStatus("EDITING");
+    if (repository.updateProductPointers(product, product.getRowVersion(), now) != 1) throw conflict("产品资料已变化，请刷新后核实");
+    return true;
+  }
+
   private void setOrigin(QuoteTechModule module, TechnicalDataAuxiliarySaveRequest request, ItemEvidence origin, String month) {
     module.setEntryMode(request.getEntryMode());
     if ("MANUAL".equals(request.getEntryMode())) {
@@ -232,6 +286,7 @@ public class TechnicalDataAuxiliaryApplicationService {
   }
 
   List<String> issues(QuoteTechProduct product, String reason, List<QuoteTechAuxItem> rows, PlateVacuumEntry vacuum) {
+    if (TechnicalVacuumPower.CMS_INCLUDED.equals(reason) && rows.isEmpty()) return List.of();
     if (TechnicalVacuumPower.requested(reason)) {
       if (vacuum == null) return List.of("请选择是否需要真空炉用电，并保存");
       if (!vacuum.model().equals(Objects.toString(product.getSourceModel(), "").strip()))
@@ -245,6 +300,11 @@ public class TechnicalDataAuxiliaryApplicationService {
     var module = tasks.findModules(product.getId()).stream().filter(m -> "AUXILIARY".equals(m.getModuleType()))
         .findFirst().orElseThrow(() -> invalid("产品没有辅料模块"));
     var rows = repository.findAuxItems(version.getId());
+    if (TechnicalVacuumPower.cmsReference(module)) {
+      var current = costing.cmsElectricity(product.getOaFormItemId(), product.getAccountingMonth());
+      return current.filter(fact -> fact.sourceReference().equals(module.getReferenceSourceId())).isPresent()
+          ? List.of() : List.of("CMS 辅料电费来源已变化，请刷新后核实真空炉用电");
+    }
     var issues = new ArrayList<>(issues(product, module.getRequirementReasonCode(), rows, codec.auxiliaryVacuum(version, module)));
     if (!issues.isEmpty() || TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode())
         || MANUAL_AMOUNT.equals(rows.getFirst().getPricingMethod())) return List.copyOf(issues);
@@ -310,6 +370,7 @@ public class TechnicalDataAuxiliaryApplicationService {
   private void ensureEditable(Scope scope, TechnicalDataActor actor) {
     if (!Objects.equals(scope.product().getContentSchemaVersion(), 2) || !Objects.equals(scope.product().getActiveFlag(), 1)
         || !Objects.equals(scope.module().getRequiredFlag(), 1) || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前辅料模块未分派给本人或已送审");
+    if (TechnicalVacuumPower.cmsReference(scope.module())) throw invalid("CMS 辅料已含电费，无需补录真空炉用电");
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的辅料缺口");
   }
 
@@ -379,13 +440,9 @@ public class TechnicalDataAuxiliaryApplicationService {
       TechnicalDataAuxiliaryRules.amount(input.getAmount());
     }
     if (!inputs.keySet().equals(origins.stream().map(ItemEvidence::itemKey).collect(java.util.stream.Collectors.toSet()))) throw invalid("请保留所选来源的完整明细，不能省略或拼接其他来源行");
-    var input = request.getFurnace();
-    var previous = product.getCurrentEditVersionId() == null || input != null && input.parts() != null && input.parts().isEmpty()
-        ? null : codec.furnace(repository.findAuxItems(product.getCurrentEditVersionId()));
-    var furnace = furnaceCosts.resolve(task.getBusinessUnitType(), input, previous, saving);
-    if (furnace != null && !origins.isEmpty()) {
+    if (!origins.isEmpty()) {
       origins = new ArrayList<>(origins);
-      origins.set(0, origins.getFirst().withFurnace(furnace));
+      origins.set(0, withFurnace(task, product, request.getFurnace(), origins.getFirst(), saving));
     }
     var items = new ArrayList<QuoteTechAuxItem>();
     for (var origin : origins) items.add(item(origin, inputs.get(origin.itemKey()).getAmount(), items.size() + 1));
@@ -393,4 +450,17 @@ public class TechnicalDataAuxiliaryApplicationService {
     return new Prepared(List.copyOf(origins),List.copyOf(items),issues);
   }
 
+  private ItemEvidence withFurnace(QuoteTechTask task, QuoteTechProduct product, FurnaceCosts.Input input,
+      ItemEvidence first, boolean saving) {
+    var previous = product.getCurrentEditVersionId() == null ? null
+        : codec.furnaceEvidence(repository.findAuxItems(product.getCurrentEditVersionId()));
+    if (input == null) {
+      return previous == null ? first : first.withFurnace(previous.furnace(), previous.noFurnace());
+    }
+    if (input.parts() != null && input.parts().isEmpty()) return first.withFurnace(null, true);
+    var parts = division(task, product).assign(input.parts());
+    var normalized = new FurnaceCosts.Input(input.year(), input.versions(), parts);
+    var sheet = furnaceCosts.resolve(task.getBusinessUnitType(), normalized, previous == null ? null : previous.furnace(), saving);
+    return first.withFurnace(sheet, null);
+  }
 }

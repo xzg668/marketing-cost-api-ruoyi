@@ -69,6 +69,7 @@ class CostRunWorkerApplicationTest {
             DrawingVerificationProperties.class,
             com.sanhua.marketingcost.config.MonthlyRepriceProperties.class,
             EffectiveTechnicalDataQueryServiceImpl.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalFurnaceCatalog.class,
             PasswordEncodingConfig.class,
             TechnicalDataVersionContentCodec.class);
   }
@@ -81,6 +82,7 @@ class CostRunWorkerApplicationTest {
             com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPublication.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomSubtree.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomUploadResolver.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalBomRecipes.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomManufacturing.class);
   }
 

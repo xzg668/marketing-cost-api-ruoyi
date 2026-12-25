@@ -72,8 +72,9 @@ public class TechnicalDataInputPreviewService {
             evidence = aux.origins();
             if ("MANUAL".equals(input.auxiliary().getEntryMode())) {
               var amount = aux.items().getFirst().getAmount();
-              var furnace = aux.origins().getFirst().furnace();
-              evidence = furnace == null ? amount : Arrays.asList(amount, furnace);
+              var origin = aux.origins().getFirst();
+              evidence = origin.furnace() == null ? amount : Arrays.asList(amount, origin.furnace());
+              if (Boolean.TRUE.equals(origin.noFurnace())) evidence = List.of(amount, "NO_FURNACE");
             }
             if (input.auxiliary().getVacuumChoice() != null)
               evidence = Arrays.asList(evidence, input.auxiliary().getVacuumChoice(), input.auxiliary().getVacuumQuantity());

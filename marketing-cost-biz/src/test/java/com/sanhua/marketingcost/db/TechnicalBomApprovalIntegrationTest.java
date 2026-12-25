@@ -116,6 +116,11 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
 
   private void submitInitialBom(String mode) throws Exception {
     saveTree(mode);
+    fillRelatedModules();
+    submitCompletedTask();
+  }
+
+  private void fillRelatedModules() {
     var required=taskRepository.findModules(product).stream().filter(m->Integer.valueOf(1).equals(m.getRequiredFlag())).toList();
     assertThat(required).extracting(m->m.getModuleType()).contains("DRAWING_BOM","AUXILIARY","SOLDER");
     assertThat(required).allSatisfy(m->assertThat(m.getAssigneeUserId()).as(m.getModuleType()).isEqualTo(TECH.userId()));
@@ -129,11 +134,70 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
       pack.setItems(List.of(row));packages.save(product,pack,TECH);
     }
     saveRequiredMaterialFees(true,TECH);
+  }
+
+  private void submitCompletedTask() {
     assertThat(priceCheck.check(product,TECH).issues()).isEmpty();
     assertThat(currentSubmission.validate(task,TECH.userId(),TECH).issues()).isEmpty();
     var submitRequest=new TechnicalDataDocumentSubmissionService.Request(UUID.randomUUID().toString(),
         documents.workbench(form,TECH).fingerprint());
     assertThat(documents.submit(form,submitRequest,TECH).status()).isEqualTo("SUCCESS");
+  }
+
+  @org.junit.jupiter.api.Test
+  void noCatalogOrParentBomCollectsUsageAndPriceFromTheAssignedTechnicianBeforeOneApproval() throws Exception {
+    byte[] file;
+    try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(upload("1")));
+        var bytes = new java.io.ByteArrayOutputStream()) {
+      var row = book.getSheet(TechnicalBomWorkbook.ENTRY).getRow(1);
+      row.getCell(1).setCellValue("/");
+      row.getCell(2).setCellValue("金丝");
+      row.getCell(4).setCellValue(code + "-Au");
+      book.write(bytes);
+      file = bytes.toByteArray();
+    }
+    var preview = boms.preview(product, "金丝.xlsx", file, TECH);
+    var input = new TechnicalBomSaveRequest();
+    input.setEntryMode("UPLOAD");
+    input.setFileSha256(preview.upload().sha256());
+    input.setExpectedVersion(version());
+    input.setSelections(Map.of("1", new TechnicalBomSelection(null, "PURCHASE", null, "卷", null)));
+    var incomplete = boms.save(product, input, TECH).bom().nodes().getFirst();
+    assertThat(incomplete.pending().kind()).isEqualTo("USAGE");
+    assertThat(incomplete.quantityPerTop()).isNull();
+    input.setExpectedVersion(version());
+    input.setSelections(Map.of("1", new TechnicalBomSelection(null, "PURCHASE", null, "卷", new BigDecimal("0.000037"))));
+    var gold = boms.save(product, input, TECH).bom().nodes().getFirst();
+    assertThat(gold.quantityPerTop()).isEqualByComparingTo("0.000037");
+    priceCheck.afterSaved(product, TECH);
+    fillRelatedModules();
+    priceCheck.afterSaved(product, TECH);
+    var price = priceEditor.get(product, null, TECH);
+    var gaps = price.requirements().items().stream().filter(TechnicalDataPriceRequirement::requiresEntry).toList();
+    assertThat(gaps).singleElement().satisfies(row -> {
+      assertThat(row.materialNo()).isEqualTo(gold.resolvedMaterialCode());
+      assertThat(row.unit()).isEqualTo("卷");
+    });
+    assertThat(documents.workbench(form, TECH).canSubmit()).isFalse();
+    var prices = new TechnicalDataPriceSaveRequest();
+    prices.setExpectedVersion(version());
+    prices.setRequirementsFingerprint(price.requirements().fingerprint());
+    var fixed = new TechnicalDataPriceSaveRequest.Item();
+    fixed.setItemKey(gaps.getFirst().itemKey());
+    fixed.setEntryMode("FIXED");
+    fixed.setUnitPrice(new BigDecimal("6466.270844"));
+    prices.setItems(List.of(fixed));
+    priceEditor.save(product, prices, TECH);
+    submitCompletedTask();
+    assertThat(costing.state(code, item).canCost()).isFalse();
+    var notice = JsonNodeFactory.instance.objectNode().put("requestId","FLOW-" + form).put("eventType","COSTING");
+    notices.receive(new OaPeer("HZ_KG_OA_TST","TEST",Set.of("COMMERCIAL")),notice.toString());
+    var result = costing.prepareAndCost(code, new QuoteCostingPreparationService.Request(item, month, false), "admin");
+    assertThat(result.product()).as(result.checks().toString()).isNotNull();
+    assertThat(result.product().getPipelineStatus()).as(result.product().getMessage()).isEqualTo("SUCCESS");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_submission WHERE task_id=?", Integer.class, task)).isOne();
+    assertThat(jdbc.queryForObject("SELECT amount FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",
+        BigDecimal.class, result.product().getCostVersionId(), gold.resolvedMaterialCode())).isEqualByComparingTo("0.239252");
   }
 
   @ParameterizedTest

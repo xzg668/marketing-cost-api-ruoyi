@@ -44,6 +44,7 @@ class EffectiveTechnicalDataQueryServiceImplTest {
   private EffectiveTechnicalDataQueryServiceImpl service;
   private TechnicalDataCostingSources costingSources;
   private TechnicalPriceCostingSources priceSources;
+  private final TechnicalFurnaceCatalog furnaces = mock(TechnicalFurnaceCatalog.class);
   private final com.sanhua.marketingcost.service.furnace.FurnaceCosts furnaceCosts =
       mock(com.sanhua.marketingcost.service.furnace.FurnaceCosts.class);
 
@@ -77,7 +78,7 @@ class EffectiveTechnicalDataQueryServiceImplTest {
         salaryMapper,
         contentCodec,
         new com.sanhua.marketingcost.integration.oa.OaMessageCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()),
-        mock(TechnicalDataAuxiliaryClassificationService.class), costingSources, priceSources, furnaceCosts);
+        mock(TechnicalDataAuxiliaryClassificationService.class), costingSources, priceSources, furnaceCosts, furnaces);
     product = product();
     v2 = version();
     modules = modules();
@@ -250,7 +251,7 @@ class EffectiveTechnicalDataQueryServiceImplTest {
         List.of(new com.sanhua.marketingcost.dto.FurnaceCostSheet.Line(part, "25200", "0.0090", "0.0130", "0.0220", "0.0231")), "0.0231");
     var source = new TechnicalDataCostingSources.Source("AUXILIARY", new QuoteTechTask(), product, v2, 201L);
     when(auxMapper.selectByVersionId(v2.getId())).thenReturn(auxiliaries);
-    when(contentCodec.furnace(auxiliaries)).thenReturn(saved);
+    when(furnaces.forCost(any(), any())).thenReturn(new TechnicalFurnaceCatalog.Approved(source, saved.parts()));
     for (String target : List.of("2026-12","2027-01","2028-01")) {
       var context = new com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext(
           1L, ITEM_ID, "OA", target, "COMMERCIAL", "PRODUCT", null, null, null, "210", "COMMERCIAL",
@@ -272,7 +273,15 @@ class EffectiveTechnicalDataQueryServiceImplTest {
           assertThat(error.accountingMonth()).isEqualTo("2028-01");
           assertThat(error.modules()).containsExactly("AUXILIARY");
         });
-    when(contentCodec.furnace(auxiliaries)).thenReturn(null);
+    // 新核算已由公共辅料覆盖。即使历史工艺有缺价，也不能再查炉焊定额。
+    var publicContext = costingSources.select(ITEM_ID, "2028-01").context();
+    when(costingSources.select(ITEM_ID, "2028-01")).thenReturn(
+        new TechnicalDataCostingSources.Selection(publicContext, java.util.Map.of(), List.of(), List.of()));
+    assertThat(service.resolve(ITEM_ID, "2028-01")).as("没有其他补录时不生成技术输入").isNull();
+    org.mockito.Mockito.verify(furnaces, org.mockito.Mockito.never()).forCost(publicContext, null);
+    when(costingSources.select(ITEM_ID, "2028-01")).thenReturn(new TechnicalDataCostingSources.Selection(
+        publicContext, java.util.Map.of("AUXILIARY", source), List.of(), List.of()));
+    when(furnaces.forCost(any(), any())).thenReturn(null);
     assertThat(service.resolve(ITEM_ID, "2028-01").furnace()).isNull();
   }
 

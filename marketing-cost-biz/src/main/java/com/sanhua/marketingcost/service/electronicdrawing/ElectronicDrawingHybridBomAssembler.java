@@ -250,10 +250,13 @@ public class ElectronicDrawingHybridBomAssembler {
         throw invalid(BOM_GAP, "财务修正用量单位与料品档案不一致：" + source.material().materialCode());
       return pieces;
     }
+    return pieces.multiply(quantityPerPiece(source));
+  }
+
+  /** 只换算一件，供图库组树和上传明细共用。已确认的发料量由调用方直接使用。 */
+  public static BigDecimal quantityPerPiece(ElectronicNode source) {
     String unit = weightUnit(required(source.material().unit(), "电子图库节点单位"));
-    if (unit == null) {
-      return pieces;
-    }
+    if (unit == null) return BigDecimal.ONE;
     BigDecimal weight = source.referenceWeight();
     if (weight == null || weight.signum() <= 0) {
       throw invalid(BOM_GAP, "电子图库按重量计价的物料缺少有效单重：" + source.drawingCode());
@@ -269,7 +272,7 @@ public class ElectronicDrawingHybridBomAssembler {
     };
     // 图库数量是件数；只有按重量管理的料品才换成其采购/核算单位。
     // 图库后代仍按部件件数展开，U9 子 BOM 则按转换后的母件计量单位展开。
-    return pieces.multiply("kg".equals(unit) ? grams.movePointLeft(3) : grams);
+    return "kg".equals(unit) ? grams.movePointLeft(3) : grams;
   }
 
   public static String weightUnit(String value) {

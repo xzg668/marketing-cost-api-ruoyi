@@ -191,7 +191,8 @@ public class TechnicalDataOaDispatchService {
     }
     var body = builder.build(
       new OaTechnicalDispatchRequest(document.requestId(), document.processCode(), null, productCommands),
-      operator
+      operator,
+      recipients.successfulDispatchEmployeeNos(formId)
     );
     body.put("remark", dispatchRemark(body.path("remark").asText(), url, productCommands.size()));
     batches.prepared(batchId, body);

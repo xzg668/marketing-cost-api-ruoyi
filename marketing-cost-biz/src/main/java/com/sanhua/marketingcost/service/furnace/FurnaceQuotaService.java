@@ -3,9 +3,9 @@ package com.sanhua.marketingcost.service.furnace;
 import static com.sanhua.marketingcost.util.CostPricingPeriodUtils.BUSINESS_ZONE;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.annotation.OperationLog;
 import com.sanhua.marketingcost.annotation.OperationType;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.service.furnace.FurnaceQuotaStore.Entry;
 import com.sanhua.marketingcost.service.furnace.FurnaceQuotaStore.Operator;
 import com.sanhua.marketingcost.service.furnace.FurnaceQuotaWorkbook.Upload;
@@ -38,19 +38,18 @@ public class FurnaceQuotaService {
   }
 
   @Transactional
-  public FurnaceQuota create(FurnaceQuota.Input input, Operator actor) {
-    var quota = FurnaceQuota.calculate(input);
+  public FurnaceQuota create(FurnaceQuota input, Operator actor) {
+    var quota = FurnaceQuota.validate(input);
     store.save(null, quota, actor, LocalDateTime.now(BUSINESS_ZONE), null, "手工新增");
     return quota;
   }
 
   @Transactional
-  public Row edit(String year, int revision, FurnaceQuota.Input input, Operator actor) {
-    var next = FurnaceQuota.calculate(input);
-    if (!year.equals(next.input().year())) throw new IllegalArgumentException("修改时不能更换年度，请新增其他年度");
-    var existing = store.find(year, true);
+  public Row edit(int revision, FurnaceQuota input, Operator actor) {
+    var next = FurnaceQuota.validate(input);
+    var existing = store.find(next, true);
     if (existing == null || existing.revision() != revision) {
-      throw new OptimisticLockingFailureException(year + " 年定额已变更，请刷新后再编辑");
+      throw new OptimisticLockingFailureException(next.start() + " 定额已变更，请刷新后再编辑");
     }
     var row = compare(0, existing, next);
     if (row.action() == Action.UPDATE) {
@@ -84,10 +83,9 @@ public class FurnaceQuotaService {
 
   private Preview plan(Upload upload, boolean lock) {
     var rows = new ArrayList<Row>();
-    var ordered = upload.lines().stream().sorted(Comparator.comparing(line -> line.quota().input().year(),
-        Comparator.reverseOrder())).toList();
+    var ordered = upload.lines().stream().sorted(Comparator.comparing(line -> line.quota().start())).toList();
     for (var line : ordered) {
-      Entry previous = store.find(line.quota().input().year(), lock);
+      Entry previous = store.find(line.quota(), lock);
       rows.add(compare(line.row(), previous, line.quota()));
     }
     try {

@@ -11,6 +11,7 @@ import java.util.Objects;
 
 /** 真空炉与辅料共用一个办理入口，分别判断是否需要填。满炉数按完整型号复用，不能用料号替代。 */
 public final class TechnicalVacuumPower {
+  static final String CMS_INCLUDED = "CMS_AUXILIARY_WITH_POWER";
   static final String ONLY = "PLATE_VACUUM_ONLY";
   static final String AUX_BOTH = "PLATE_VACUUM_AND_AUXILIARY";
   static final String AUX_RETAINED = "PLATE_VACUUM_KEEP_AUXILIARY";
@@ -18,6 +19,15 @@ public final class TechnicalVacuumPower {
   static final String BOTH = "PLATE_VACUUM_AND_SOLDER";
   static final String RETAINED = "PLATE_VACUUM_KEEP_SOLDER";
   private TechnicalVacuumPower() {}
+
+  public static boolean coveredByCms(List<TechnicalDataModuleRequirement> checks) {
+    return checks.stream().anyMatch(row -> CMS_INCLUDED.equals(row.reasonCode()));
+  }
+
+  static boolean cmsReference(com.sanhua.marketingcost.entity.QuoteTechModule module) {
+    return "AUXILIARY".equals(module.getModuleType()) && CMS_INCLUDED.equals(module.getRequirementReasonCode())
+        && CMS_INCLUDED.equals(module.getReferenceSourceType());
+  }
 
   public static boolean requested(String reason) {
     return onlyPower(reason) || AUX_BOTH.equals(reason) || BOTH.equals(reason);
@@ -29,7 +39,7 @@ public final class TechnicalVacuumPower {
 
   record Check(List<TechnicalDataModuleRequirement> requirements, List<TechnicalDataSharedModuleInfo> shared) {}
 
-  /** 先按原规则接受跨单辅料，再独立检查当前型号。已采用的辅料不参与满炉数的跨单查找。 */
+  /** 只有本次命中的 CMS 电费可以替代用电资料，其他辅料、跨单技术补录仍按本型号查缺。 */
   static Check check(QuoteBomReadContext context, PlateVacuumCatalog catalog,
       List<TechnicalDataModuleRequirement> original, List<TechnicalDataSharedModuleInfo> shared,
       java.util.function.BooleanSupplier submittedAuxiliary) {
@@ -37,7 +47,8 @@ public final class TechnicalVacuumPower {
     var prior = new Check(requirements, shared);
     if (!PlateVacuumPower.applies(context.materialOrganizationCode())) return prior;
     var auxiliary = requirements.stream().filter(r -> "AUXILIARY".equals(r.moduleType())).findFirst().orElse(null);
-    if (auxiliary == null || "SOURCE_NOT_CHECKED".equals(auxiliary.reasonCode())
+    if (auxiliary == null || CMS_INCLUDED.equals(auxiliary.reasonCode())
+        || "SOURCE_NOT_CHECKED".equals(auxiliary.reasonCode())
         || auxiliary.availability() == TechnicalDataAvailability.ERROR) return prior;
     String model = Objects.toString(context.productModel(), "").strip();
     TechnicalDataModuleRequirement next;

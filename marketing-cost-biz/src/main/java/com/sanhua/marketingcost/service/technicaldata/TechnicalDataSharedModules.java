@@ -126,16 +126,19 @@ public class TechnicalDataSharedModules {
   private Owner accepted(Scope scope, String type) {
     if (scope.material().isEmpty()) return null;
     for (var owner : repository.submitted(scope, type)) {
-      if (!scope.applicable(owner)) continue;
-      var task = tasks.selectById(owner.taskId());
-      if (TechnicalDataAdminDirectSave.isPublished(task)) return owner;
-      if (task == null || task.getOaFlowId() == null) continue;
-      var flow = workflow.findFlow(task.getOaFlowId());
-      if (flow != null && Objects.equals(task.getOaFormId(), flow.oaFormId()) && flow.financeReady()
-          && flow.confirmedFingerprint() != null
-          && flow.confirmedFingerprint().equals(codec.canonicalHash(workflow.submissionBasis(flow.id())))) return owner;
+      if (scope.applicable(owner) && confirmed(owner)) return owner;
     }
     return null;
+  }
+
+  boolean confirmed(Owner owner) {
+    var task = tasks.selectById(owner.taskId());
+    if (TechnicalDataAdminDirectSave.isPublished(task)) return true;
+    if (task == null || task.getOaFlowId() == null) return false;
+    var flow = workflow.findFlow(task.getOaFlowId());
+    return flow != null && Objects.equals(task.getOaFormId(), flow.oaFormId()) && flow.financeReady()
+        && flow.confirmedFingerprint() != null
+        && flow.confirmedFingerprint().equals(codec.canonicalHash(workflow.submissionBasis(flow.id())));
   }
 
   static String label(String type) {

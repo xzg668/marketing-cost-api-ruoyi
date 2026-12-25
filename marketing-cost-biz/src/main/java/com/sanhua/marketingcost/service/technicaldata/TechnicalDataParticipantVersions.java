@@ -86,7 +86,8 @@ public class TechnicalDataParticipantVersions {
     if (!Objects.equals(product.getRowVersion(), expectedVersion)) throw conflict("产品资料已变化，请刷新后提交");
     if (own.stream().anyMatch(module -> Integer.valueOf(0).equals(module.getOaEditAllowed()))) throw conflict("OA待办已暂停或失效，不能提交补录");
     for (var module : own) {
-      if (!"PRICE".equals(module.getModuleType()) && !TechnicalBomModuleCoverage.covered(module)) sharedModules.requireOwnership(product.getId(), module.getModuleType());
+      if (!"PRICE".equals(module.getModuleType()) && !TechnicalBomModuleCoverage.covered(module)
+          && !TechnicalVacuumPower.cmsReference(module)) sharedModules.requireOwnership(product.getId(), module.getModuleType());
     }
     if (own.stream().anyMatch(module -> !Set.of("READY", "RETURNED").contains(module.getModuleStatus())
         || !Objects.equals(module.getCurrentVersionId(), draft.getId()) || !"MISSING".equals(module.getSourceAvailability())

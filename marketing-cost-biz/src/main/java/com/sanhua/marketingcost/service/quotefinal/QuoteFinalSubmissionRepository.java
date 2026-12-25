@@ -41,20 +41,42 @@ public class QuoteFinalSubmissionRepository {
     return latest;
   }
 
-  /** 快照是累计的，只有实际发出的 OA 明细行才能证明这款产品由本人提交。 */
-  public Set<Integer> submittedRows(Submission accepted, long userId, String employeeNo) {
-    return Set.copyOf(jdbc.queryForList("""
-        SELECT DISTINCT p.row_index FROM lp_quote_final_submission s
-        JOIN lp_oa_integration_message m ON m.id=s.outbound_message_id
-        JOIN JSON_TABLE(m.raw_payload, '$.payload.request.formData.dataDetails[*]'
-          COLUMNS (row_index INT PATH '$.dataIndex')) p
-        WHERE s.oa_form_id=? AND s.id<=? AND s.status IN ('PARTIAL','SUBMITTED')
-          AND s.operator_user_id=? AND s.operator_external_id=? AND s.accounting_month=?
-          AND s.source_form_version=? AND s.external_document_id=? AND p.row_index IS NOT NULL
-          AND s.id>COALESCE((SELECT MAX(id) FROM lp_quote_final_submission
-            WHERE oa_form_id=s.oa_form_id AND status='RETURNED' AND id<=?),0)
-        """, Integer.class, accepted.formId(), accepted.id(), userId, employeeNo, accepted.month(),
-        accepted.sourceVersion(), accepted.documentId(), accepted.id()));
+  private static final String ACCEPTED_LINES = """
+      FROM lp_quote_final_submission s
+      JOIN JSON_TABLE(s.cost_snapshot_json, '$[*]' COLUMNS(
+        item_id BIGINT PATH '$.itemId', row_index INT PATH '$.sourceRowIndex')) item
+      WHERE s.oa_form_id=? AND s.id<=? AND s.status IN ('PARTIAL','SUBMITTED')
+        AND s.source_form_version=? AND s.external_document_id=?
+        AND s.id>COALESCE((SELECT MAX(id) FROM lp_quote_final_submission
+          WHERE oa_form_id=s.oa_form_id AND status='RETURNED' AND id<=?),0)
+      """;
+
+  /** 只沿用原行的办理归属，不把上月金额并入本月的已交行。 */
+  public List<Long> previousItems(Submission accepted, String period) {
+    return jdbc.queryForList("SELECT DISTINCT item.item_id " + ACCEPTED_LINES
+        + " AND s.accounting_month<? ORDER BY item.item_id", Long.class, accepted.formId(), accepted.id(),
+        accepted.sourceVersion(), accepted.documentId(), accepted.id(), period);
+  }
+
+  /** 累计快照不是办理人清单，必须核对本人实际发出的原行号和产品行。 */
+  public Set<Long> submittedItems(Submission accepted, long userId, String employeeNo, boolean includePrevious) {
+    return Set.copyOf(jdbc.queryForList("SELECT DISTINCT item.item_id " + ACCEPTED_LINES + """
+        AND s.operator_user_id=? AND s.operator_external_id=?
+        AND (s.accounting_month=? OR (? AND s.accounting_month<?))
+        AND EXISTS (SELECT 1 FROM oa_form_item i WHERE i.oa_form_id=s.oa_form_id
+          AND i.id=item.item_id AND i.seq=item.row_index AND i.deleted=0)
+        AND EXISTS (SELECT 1 FROM lp_oa_integration_message m
+          JOIN JSON_TABLE(m.raw_payload, '$.payload.request.formData.dataDetails[*]'
+            COLUMNS (row_index INT PATH '$.dataIndex')) sent
+          WHERE m.id=s.outbound_message_id AND sent.row_index=item.row_index)
+        """, Long.class, accepted.formId(), accepted.id(), accepted.sourceVersion(), accepted.documentId(),
+        accepted.id(), userId, employeeNo, accepted.month(), includePrevious, accepted.month()));
+  }
+
+  /** 跨月首次转交时，原来已经提交的事业部也需要重新办理。 */
+  public List<String> previousSenders(Submission accepted) {
+    return jdbc.queryForList("SELECT DISTINCT s.operator_external_id " + ACCEPTED_LINES, String.class,
+        accepted.formId(), accepted.id(), accepted.sourceVersion(), accepted.documentId(), accepted.id());
   }
 
   /** 后续人员发送失败不撤销前一位已经成功的办理。退回或新一轮则终止原进度。 */

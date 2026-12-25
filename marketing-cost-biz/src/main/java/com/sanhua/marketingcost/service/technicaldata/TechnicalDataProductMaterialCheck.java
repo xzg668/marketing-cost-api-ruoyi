@@ -10,6 +10,7 @@ import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomSupplementDetailMapper;
 import com.sanhua.marketingcost.service.CostRunCacheLookupService;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
+import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
 import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
 import com.sanhua.marketingcost.service.costing.QuoteItemOem;
 import com.sanhua.marketingcost.service.quotebom.CurrentU9BomResult;
@@ -118,8 +119,13 @@ public class TechnicalDataProductMaterialCheck {
         if (rows.stream().anyMatch(row -> !StringUtils.hasText(row.getAuxSubjectCode())
             || !StringUtils.hasText(row.getAuxSubjectName()) || row.getUnitPrice() == null || row.getUnitPrice().signum() < 0))
           return error(context, type, "CMS 辅料的科目或金额不完整，请核实来源");
-        return fact(context, type, TechnicalDataAvailability.AVAILABLE, "CMS_AUXILIARY_AVAILABLE",
-            reference ? "沿用参考成品 " + code + " 的 CMS 非包装辅料" : "已有本报价料号的 CMS 非包装辅料费用",
+        // 本品与参考品只采用其中一份辅料。有效零元同样表示 CMS 已提供用电依据。
+        boolean power = PlateVacuumPower.applies(context.materialOrganizationCode())
+            && rows.stream().anyMatch(row -> PlateVacuumPower.CMS_ELECTRICITY.equals(row.getAuxSubjectCode().trim()));
+        String reason = reference ? "沿用参考成品 " + code + " 的 CMS 非包装辅料" : "已有本报价料号的 CMS 非包装辅料费用";
+        return fact(context, type, TechnicalDataAvailability.AVAILABLE,
+            power ? TechnicalVacuumPower.CMS_INCLUDED : "CMS_AUXILIARY_AVAILABLE",
+            power ? reason + "，已含电费类，无需补录真空炉用电" : reason,
             "CMS_AUX:" + code + ":" + context.accountingMonth()).withCmsParent(code);
       }
       return missing(context, type, reference ? "本产品和参考成品均无生效的 CMS 非包装辅料，请补录辅料"

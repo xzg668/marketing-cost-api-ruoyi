@@ -90,10 +90,55 @@ public class JjbExcelRendererTest {
     }
   }
 
+  @Test void threeExpenseRatesAndSubtotalUseNumericPercentagesBesideTheNames() throws Exception {
+    var base = model(0, 0, 0);
+    var rows = new ArrayList<>(base.rows());
+    rows.set(0, rows.getFirst().toBuilder().rate("0").build());
+    rows.set(2, rows.get(2).toBuilder().rate("0.012345").build());
+    rows.add(3, JjbReadModel.Row.builder().key("THREE_SUBTOTAL").section("THREE_EXPENSES")
+        .kind("SUBTOTAL").name("三项费用小计").rate("0.097345").amount("0.000000").build());
+    var sheet = new JjbReadModel(base.identity(), base.header(), rows, base.monthlyPrices(), base.totals(), base.warnings());
+    try (var book = render(sheet)) {
+      var report = book.getSheet("见机表3");
+      var formatter = new DataFormatter(Locale.CHINA);
+      var formats = Map.of("MGMT_EXP", "0%", "SALES_EXP", "0.0%", "FIN_EXP", "0.0000%", "THREE_SUBTOTAL", "0.0000%");
+      for (var expense : rows.subList(0, 4)) {
+        var name = find(report, expense.name());
+        assertThat(name.getColumnIndex()).isEqualTo(2);
+        var rate = name.getRow().getCell(3);
+        assertThat(rate.getCellType()).isEqualTo(CellType.NUMERIC);
+        assertThat(BigDecimal.valueOf(rate.getNumericCellValue())).isEqualByComparingTo(expense.rate());
+        assertThat(rate.getCellStyle().getDataFormatString()).isEqualTo(formats.get(expense.key()));
+        assertThat(formatter.formatCellValue(rate)).isEqualTo(
+            new BigDecimal(expense.rate()).movePointRight(2).stripTrailingZeros().toPlainString() + "%");
+        amount(name.getRow().getCell(6), expense.amount());
+      }
+      assertThat(find(report, "模具费").getRow().getCell(3).getCellType()).isEqualTo(CellType.BLANK);
+    }
+  }
+
+  @Test void missingExpenseRatesStayBlankAndLongRatesRetainTheirPercentUnit() throws Exception {
+    var base = model(0, 0, 0);
+    var rows = new ArrayList<>(base.rows());
+    rows.set(0, rows.getFirst().toBuilder().rate(null).build());
+    rows.set(1, rows.get(1).toBuilder().rate("0.123456789012345678").remark("（OEM）").build());
+    rows.add(3, JjbReadModel.Row.builder().key("THREE_SUBTOTAL").section("THREE_EXPENSES")
+        .kind("SUBTOTAL").name("三项费用小计").amount("0.000000").build());
+    var sheet = new JjbReadModel(base.identity(), base.header(), rows, base.monthlyPrices(), base.totals(), base.warnings());
+    try (var book = render(sheet)) {
+      var report = book.getSheet("见机表3");
+      assertThat(find(report, "MGMT_EXP").getRow().getCell(3).getCellType()).isEqualTo(CellType.BLANK);
+      assertThat(find(report, "三项费用小计").getRow().getCell(3).getCellType()).isEqualTo(CellType.BLANK);
+      assertThat(find(report, "SALES_EXP").getRow().getCell(3).getStringCellValue()).isEqualTo("12.3456789012345678%（OEM）");
+    }
+  }
+
   @Test void oemSalesRateKeepsNumericExcelCellAndDisplaysTheSavedNote() throws Exception {
     var base = model(0, 0, 0);
-    var rows = base.rows().stream().map(row -> "SALES_EXP".equals(row.code())
-        ? row.toBuilder().rate("0.120000").remark("（OEM）").build() : row).toList();
+    var rows = new ArrayList<>(base.rows());
+    rows.set(1, rows.get(1).toBuilder().rate("0.120000").remark("（OEM）").build());
+    rows.add(3, JjbReadModel.Row.builder().key("THREE_SUBTOTAL").section("THREE_EXPENSES")
+        .kind("SUBTOTAL").name("三项费用小计").rate("0.12").build());
     var value = new JjbReadModel(base.identity(), base.header(), rows, base.monthlyPrices(), base.totals(), base.warnings());
     var bytes = new ByteArrayOutputStream();
     new JjbExcelRenderer().write(value, bytes);
@@ -103,7 +148,11 @@ public class JjbExcelRendererTest {
           .findFirst().orElseThrow().getCell(3);
       assertThat(sales.getCellType()).isEqualTo(CellType.NUMERIC);
       assertThat(sales.getNumericCellValue()).isEqualTo(0.12);
-      assertThat(new DataFormatter(Locale.CHINA).formatCellValue(sales)).endsWith("%（OEM）");
+      for (String name : List.of("MGMT_EXP", "FIN_EXP", "三项费用小计")) {
+        assertThat(find(book.getSheetAt(0), name).getRow().getCell(3).getCellType()).isEqualTo(CellType.BLANK);
+      }
+      assertThat(sales.getCellStyle().getDataFormatString()).isEqualTo("0%\"（OEM）\"");
+      assertThat(new DataFormatter(Locale.CHINA).formatCellValue(sales)).isEqualTo("12%（OEM）");
     }
   }
 

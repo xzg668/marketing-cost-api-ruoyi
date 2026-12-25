@@ -33,7 +33,17 @@ public final class TechnicalBomManufacturing {
       QuoteBomReadContext context, TechnicalBomContent bom, TechnicalBomContent previous, Map<String,Item> changes,
       TechnicalDataActor actor) {
     Map<String,Item> edits = changes == null ? Map.of() : changes;
-    var missing = bom.nodes().stream().filter(n -> n.pending() != null && "RAW".equals(n.pending().kind()))
+    var prior = new HashMap<String, Node>();
+    if (sameSource(bom, previous)) {
+      for (var node : previous.nodes()) if (node.rawMaterial() != null) prior.put(node.input().hierarchy(), node);
+    }
+    // 已补用料独占 .1。后来新增普通下级时，仍需按原母件复核并重新挂接这份用料。
+    var expanded = new HashSet<String>();
+    bom.edits().forEach((path, edit) -> {
+      if ("ADD".equals(edit.action())) expanded.add(TechnicalBomRows.parent(path));
+    });
+    var missing = bom.nodes().stream().filter(n -> n.pending() != null && "RAW".equals(n.pending().kind())
+        || expanded.contains(n.input().hierarchy()) && compatible(n, prior.get(n.input().hierarchy())))
         .collect(Collectors.toMap(n -> n.input().hierarchy(), n -> n, (a,b) -> {
           throw new IllegalArgumentException("自制件层级重复");
         }, LinkedHashMap::new));
@@ -41,10 +51,6 @@ public final class TechnicalBomManufacturing {
       throw new IllegalArgumentException("用料对应的零件已变化，请重新核对 BOM");
     if (missing.isEmpty()) return bom;
 
-    var prior = new HashMap<String, Node>();
-    if (sameSource(bom, previous)) {
-      for (var node : previous.nodes()) if (node.rawMaterial() != null) prior.put(node.input().hierarchy(), node);
-    }
     var parents = new ArrayList<TechnicalDataManufacturingSourceQuery.Node>();
     var items = new ArrayList<Item>();
     var previousRows = new ArrayList<RawMaterial>();
@@ -68,7 +74,7 @@ public final class TechnicalBomManufacturing {
       var drawing = row.drawing() == null ? row.model() : row.drawing().code();
       parents.add(new TechnicalDataManufacturingSourceQuery.Node(id, path, TechnicalBomRows.parent(path), row.name(),
           drawing, row.material(), row.quantity(), row.netWeight(), row.netWeightUnit(), node.resolvedMaterialCode(),
-          State.MISSING_RAW, node.pending().message(), List.of()));
+          State.MISSING_RAW, TechnicalBomContent.Pending.raw().message(), List.of()));
       item.setParentSourceNodeId(id);
       items.add(item);
     }
@@ -79,6 +85,11 @@ public final class TechnicalBomManufacturing {
         .map(RawMaterial::rawMaterialNo).collect(Collectors.toSet()));
     var byPath = materials.stream().collect(Collectors.toMap(raw -> pathById.get(raw.parentSourceNodeId()), raw -> raw));
     var result = new ArrayList<Node>();
+    for (var node : bom.nodes()) {
+      var path = node.input().hierarchy();
+      if (path.endsWith(".1") && byPath.containsKey(TechnicalBomRows.parent(path)))
+        throw new IllegalArgumentException("层级 " + path + " 已有补录用料，请刷新后再新增");
+    }
     if (bom.nodes().size() + materials.size() > TechnicalBomRows.MAX_ROWS)
       throw new IllegalArgumentException("补用料后 BOM 超过 5000 个节点");
     for (var node : bom.nodes()) {

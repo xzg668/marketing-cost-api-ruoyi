@@ -6,6 +6,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.entity.ElectronicDrawingSourceNode;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingRecipe;
+import com.sanhua.marketingcost.service.electronicdrawing.DrawingPartIdentity;
 import com.sanhua.marketingcost.entity.QuoteTechDataVersion;
 import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
@@ -374,7 +375,7 @@ public class TechnicalDataManufacturingApplicationService {
       saveRecipe(context, row, target, request.components(), actor, now);
     } else {
       var direct = source.purchaseUsage().get(target.sourceNodeId());
-      String requested = request.itemNo() == null || request.itemNo().isBlank() ? target.drawingNo() : request.itemNo().trim();
+      String requested = DrawingPartIdentity.itemNo(request.itemNo(), target.drawingNo(), target.name(), target.specification());
       if ("PURCHASE".equals(request.mode()) && direct != null
           && (Objects.equals(requested, target.drawingNo()) || Objects.equals(requested, direct.materialNo()))) {
         if (request.quantityPerPiece() != null || request.pricingUnit() != null)
@@ -436,8 +437,11 @@ public class TechnicalDataManufacturingApplicationService {
     if (target.state() != State.SUPPLY_NEEDED && target.supplyMode() == null)
       throw invalid("仅能填写待确认的末级图号");
     String id = itemNo(requested);
-    var candidates = exact(context, id);
-    if (candidates.isEmpty() && "PURCHASE".equals(request.mode())) {
+    // 名称和材质只能提供候选，不能因为它与另一件料的型号或规格相同而自动选中。
+    boolean descriptionOnly = DrawingPartIdentity.value(target.drawingNo()) == null
+        && id.equals(DrawingPartIdentity.description(target.name(), target.specification()));
+    var candidates = descriptionOnly ? List.<MaterialMasterRaw>of() : exact(context, id);
+    if (!descriptionOnly && candidates.isEmpty() && "PURCHASE".equals(request.mode())) {
       candidates = materials.selectDrawingRecipeCandidates(Set.of(id), context.materialOrgCode()).stream()
           .filter(material -> ElectronicDrawingRecipe.matches(material, id)).toList();
     }
@@ -453,55 +457,30 @@ public class TechnicalDataManufacturingApplicationService {
   private void saveRecipe(ElectronicDrawingWorkContext context, ElectronicDrawingSourceNode parent,
       TechnicalDataManufacturingSourceQuery.Node target, List<ElectronicDrawingRecipe.Entry> entries,
       TechnicalDataActor actor, LocalDateTime now) {
-    if (entries == null || entries.size() != target.recipeComponents().size()
-        || entries.stream().anyMatch(Objects::isNull)) throw invalid("请填写配方每个组分的料号和实际用量");
     var children = drawingNodes.selectList(com.baomidou.mybatisplus.core.toolkit.Wrappers.<ElectronicDrawingSourceNode>lambdaQuery()
         .eq(ElectronicDrawingSourceNode::getSupplementVersionId, context.sourceVersionId())
         .eq(ElectronicDrawingSourceNode::getParentSourceSequence, parent.getSourceSequence()));
     if (!children.isEmpty() && !ElectronicDrawingRecipe.savedGroup(parent, children))
       throw conflict("图库配方的下级关系已变化，请刷新");
-    var codes = new java.util.HashSet<String>();
+    List<ElectronicDrawingSourceNode> resolved;
+    try {
+      resolved = ElectronicDrawingRecipe.resolve(parent, target.recipeComponents(), entries,
+          code -> material(context, code));
+    } catch (IllegalArgumentException error) {
+      throw invalid(error.getMessage());
+    }
     var additions = new ArrayList<ElectronicDrawingSourceNode>();
-    for (var expected : target.recipeComponents()) {
-      var matched = entries.stream().filter(input -> expected.model().equals(input.model())).toList();
-      if (matched.size() != 1) throw invalid("请分别填写原图的各个组分型号");
-      var input = matched.getFirst();
-      var qty = input.quantityPerParent();
-      if (qty == null || qty.signum() <= 0 || qty.stripTrailingZeros().scale() > 8
-          || qty.precision() - qty.scale() > 12) throw invalid(expected.model() + " 请填写大于零且符合精度的实际采购用量");
-      boolean byModel = input.materialNo() == null || input.materialNo().isBlank();
-      if (byModel && !expected.candidates().isEmpty()) throw invalid(expected.model() + " 请选择当前组织的候选料号");
-      var raw = byModel ? null : material(context, input.materialNo());
-      if (raw != null && !expected.candidates().isEmpty()
-          && expected.candidates().stream().noneMatch(candidate -> raw.getMaterialCode().equals(candidate.materialNo()))
-          && !Objects.equals(expected.materialNo(), raw.getMaterialCode()))
-        throw invalid(expected.model() + " 请选择对应的本组织采购料号");
-      String code = byModel ? null : raw.getMaterialCode();
-      String number = byModel ? expected.model() : code;
-      String name = byModel ? expected.model() : raw.getMaterialName();
-      String unit = byModel ? Objects.toString(input.unit(), "").trim() : raw.getUnit();
-      if (!codes.add(number) || unit == null || unit.isBlank() || unit.length() > 32
-          || unit.chars().anyMatch(Character::isISOControl)) throw invalid("配方组分的计价编号须各自明确且有实际采购单位");
-      var child = children.stream().filter(row -> expected.model().equals(row.getDrawingCode())).findFirst().orElse(null);
+    for (var part : resolved) {
+      var child = children.stream().filter(row -> part.getDrawingCode().equals(row.getDrawingCode())).findFirst().orElse(null);
       if (child == null) {
-        child = new ElectronicDrawingSourceNode();
-        child.setSupplementVersionId(context.sourceVersionId());
-        child.setSourceRowNo(parent.getSourceRowNo());
-        child.setSourceSequence("RECIPE:" + parent.getId() + ":" + (additions.size() + 1));
-        child.setParentSourceSequence(parent.getSourceSequence());
-        child.setDrawingCode(expected.model());
-        child.setMatchStatus("TECH_PURCHASE");
-        child.setSourceName(name);
-        child.setQty(qty);
-        child.setQuantityUnit(unit);
-        child.setMaterial(expected.model());
-        child.setResolvedMaterialCode(code);
-        child.setTechnicalItemNo(number);
-        child.setResolvedBy(byModel ? null : Long.toString(actor.userId()));
-        child.setResolvedAt(byModel ? null : now);
-        additions.add(child);
+        if (part.getResolvedMaterialCode() != null) {
+          part.setResolvedBy(Long.toString(actor.userId()));
+          part.setResolvedAt(now);
+        }
+        additions.add(part);
       } else if (drawingNodes.updateRecipeComponent(child.getId(), context.sourceVersionId(), parent.getSourceSequence(),
-          number, code, name, qty, unit, Long.toString(actor.userId()), now) != 1)
+          part.getTechnicalItemNo(), part.getResolvedMaterialCode(), part.getSourceName(), part.getQty(),
+          part.getQuantityUnit(), Long.toString(actor.userId()), now) != 1)
         throw conflict("配方组分已变化，请刷新");
     }
     if (!additions.isEmpty() && drawingNodes.insertBatch(additions) != additions.size())
@@ -546,11 +525,11 @@ public class TechnicalDataManufacturingApplicationService {
         var grams = "kg".equals(basis) ? weight.movePointRight(3) : weight;
         perPiece = "千克".equals(unit) ? grams.movePointLeft(3) : grams;
       }
-      case "米", "升", "毫升", "平方米" -> {
+      case "卷", "米", "升", "毫升", "平方米" -> {
         if (perPiece == null || perPiece.signum() <= 0 || perPiece.stripTrailingZeros().scale() > 12)
           throw invalid("请填写大于 0 的单件计价用量，最多 12 位小数");
       }
-      default -> throw invalid("计价单位仅支持件、千克、克、米、升、毫升、平方米");
+      default -> throw invalid("计价单位仅支持件、卷、千克、克、米、升、毫升、平方米");
     }
     if (row.getQty() == null || row.getQty().signum() <= 0) throw invalid("图库数量必须大于 0");
     var actual = row.getQty().multiply(perPiece).stripTrailingZeros();
@@ -714,7 +693,7 @@ public class TechnicalDataManufacturingApplicationService {
 
   private static String itemNo(String value) {
     String code = Objects.toString(value, "").trim();
-    if (code.isEmpty() || code.length() > 128 || code.equals("/") || code.chars().anyMatch(Character::isISOControl))
+    if (DrawingPartIdentity.value(code) == null || code.length() > 128 || code.chars().anyMatch(Character::isISOControl))
       throw invalid("请填写有效型号或料号（最多 128 字符）");
     return code;
   }
@@ -738,6 +717,20 @@ public class TechnicalDataManufacturingApplicationService {
     materials.selectByDrawingNumbers(Set.of(keyword.toUpperCase(java.util.Locale.ROOT)), org)
         .forEach(row -> matches.putIfAbsent(row.getId(), row));
     return List.copyOf(matches.values());
+  }
+
+  public record DrawingPartOption(String materialNo, String name, String model, String specification,
+      String material, String drawingNo, String unit, String shapeAttr) {}
+
+  public List<DrawingPartOption> partSuggestions(Long productId, String keyword, TechnicalDataActor actor) {
+    var context = context(scope(productId, actor, null));
+    String term = DrawingPartIdentity.value(keyword);
+    if (term == null) return List.of();
+    if (term.length() > 512) throw invalid("查询内容请控制在 512 字符以内");
+    return materials.selectDrawingPartSuggestions(term, context.materialOrgCode()).stream()
+        .map(m -> new DrawingPartOption(m.getMaterialCode(), m.getMaterialName(), m.getMaterialModel(),
+            m.getMaterialSpec(), m.getGlobalSeg4Material(), m.getDrawingNo(), m.getUnit(), m.getShapeAttr()))
+        .toList();
   }
 
   public record DrawingMaterialOption(String materialNo, String name, String drawingNo, String specification, String unit,

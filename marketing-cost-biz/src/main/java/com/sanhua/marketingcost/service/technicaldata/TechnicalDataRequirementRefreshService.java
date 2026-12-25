@@ -34,6 +34,20 @@ public class TechnicalDataRequirementRefreshService {
     this.recipients = recipients;
   }
 
+  /** 上版在原提交后追加的空用电缺口，会令原提交的焊料、包装在准备 BOM 时暂时不可用。 */
+  boolean hasPendingVacuum(Long itemId, String month) {
+    return Boolean.TRUE.equals(jdbc.queryForObject("""
+        SELECT EXISTS(
+          SELECT 1 FROM lp_quote_tech_task t
+          JOIN lp_quote_tech_product p ON p.task_id=t.id AND p.active_flag=1
+          JOIN lp_quote_tech_module m ON m.product_id=p.id AND m.module_type='AUXILIARY'
+          WHERE t.oa_form_item_id=? AND t.accounting_month=? AND t.active_flag=1
+            AND t.task_status='PENDING' AND p.effective_version_id IS NOT NULL
+            AND m.module_status='PENDING' AND m.assignee_user_id IS NULL AND m.current_version_id IS NULL
+            AND m.requirement_reason_code IN (?,?))
+        """, Boolean.class, itemId, month, TechnicalVacuumPower.ONLY, TechnicalVacuumPower.AUX_BOTH));
+  }
+
   /** 核算与财务复查共用。已送审和来源未确认的模块保持原状，不能静默取消审批。 */
   public String reconcile(Long itemId, String month, String organization,
       List<TechnicalDataModuleRequirement> requirements) {

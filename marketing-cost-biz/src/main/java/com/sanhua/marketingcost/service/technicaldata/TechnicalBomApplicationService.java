@@ -30,13 +30,16 @@ public class TechnicalBomApplicationService {
   private final TechnicalNetWeights netWeights;
   private final TechnicalBomUploadResolver uploads;
   private final TechnicalDataAttachmentLifecycle files;
+  private final TechnicalBomOriginals originals;
   private final OaMessageCodec json;
   public TechnicalBomApplicationService(QuoteTechnicalDataRepository repository, TechnicalDataTaskRepository tasks,
       TechnicalDataReadPolicy reads, TechnicalDataSharedModules shared, TechnicalDataVersionContentCodec content,
       TechnicalDataSourceSnapshotFactory snapshots, TechnicalBomContextQuery contexts, TechnicalBomAbsenceQuery absence,
       TechnicalBomReferenceQuery references, TechnicalBomValidation validation, TechnicalBomWorkbook workbooks,
       TechnicalDataAttachmentLifecycle files, OaMessageCodec json, TechnicalBomModuleCoverage coverage,
-      TechnicalBomUploadResolver uploads, TechnicalBomManufacturing manufacturing, TechnicalNetWeights netWeights) {
+      TechnicalBomUploadResolver uploads, TechnicalBomManufacturing manufacturing, TechnicalNetWeights netWeights,
+      TechnicalBomOriginals originals) {
+    this.originals = originals;
     this.netWeights = netWeights;
     this.manufacturing = manufacturing;
     this.uploads = uploads;
@@ -63,8 +66,10 @@ public class TechnicalBomApplicationService {
     var saved=content.technicalBom(version);
     var source=historical?new TechnicalBomAbsenceQuery.Result(saved==null?"GALLERY":"TECHNICAL", null, "显示本次提交保存的BOM资料")
         :absence.read(target.context());
-    return new Response(productId,scope.product().getRowVersion(),selected,!historical&&editable(scope,actor)&&source.allowsEntry(),
-        historical,target.product(),source,saved, historical || saved == null ? Map.of()
+    boolean canEdit = !historical && editable(scope, actor) && source.allowsEntry();
+    return new Response(productId,scope.product().getRowVersion(),selected,canEdit,
+        historical,target.product(),source,canEdit ? TechnicalBomUploadResolver.editableDraft(saved) : saved,
+        historical || saved == null ? Map.of()
             : netWeights.adoptedGrams(scope.task(), saved.nodes().stream()
                 .filter(n -> "制造件".equals(n.input().attribute()))
                 .map(TechnicalBomContent.Node::resolvedMaterialCode).toList()));
@@ -78,12 +83,12 @@ public class TechnicalBomApplicationService {
   public List<TechnicalBomReferenceQuery.Candidate> searchReplacement(Long productId, String keyword, TechnicalDataActor actor) {
     var scope=scope(productId,actor,null); requireEditable(scope,actor);
     var target=contexts.read(scope.task(),scope.product()); requireAbsent(target.context());
-    return references.searchReplacement(target.context(),keyword);
+    return references.search(target.context(),keyword);
   }
   @Transactional(readOnly=true)
   public List<TechnicalBomReferenceQuery.Candidate> searchReplacementForQuote(
       Long itemId, String accountingMonth, String keyword, TechnicalDataActor actor) {
-    return references.searchReplacement(contexts.readQuote(itemId,accountingMonth,actor).context(),keyword);
+    return references.search(contexts.readQuote(itemId,accountingMonth,actor).context(),keyword);
   }
   @Transactional(readOnly=true)
   public Preview reference(Long productId,String code,TechnicalDataActor actor) {
@@ -118,7 +123,7 @@ public class TechnicalBomApplicationService {
     if (request == null || !"REFERENCE".equals(request.getEntryMode()) || !request.getUnknownFields().isEmpty())
       throw invalid("参考BOM检查请求不完整或含不支持的字段");
     var input = referenceInput(target, request, true);
-    var checked = validation.validate(target.context(), target.product(), target.product(), input.rows(), input.lines(), true);
+    var checked = validation.validateReference(target.context(), target.product(), input);
     return new Preview(target.product(), input.rows(), input.reference(), null, checked.issues());
   }
   @Transactional(readOnly=true)
@@ -162,7 +167,7 @@ public class TechnicalBomApplicationService {
   private Preview checkedUpload(TechnicalBomContextQuery.Target target, String fileName, byte[] bytes) {
     var parsed=workbooks.parse(fileName,bytes);
     if (!parsed.issues().isEmpty()) return new Preview(target.product(), parsed.rows(), null, null, parsed.issues());
-    var nodes = uploads.resolve(target.context(), parsed.rows(), Map.of());
+    var nodes = uploads.resolve(target.context(), parsed.rows(), Map.of()).nodes();
     return new Preview(target.product(), nodes.stream().map(TechnicalBomContent.Node::input).toList(), null, null, List.of());
   }
   @Transactional(readOnly=true)
@@ -177,11 +182,14 @@ public class TechnicalBomApplicationService {
         ||!Set.of("REFERENCE","UPLOAD").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("BOM保存请求不完整或含不支持的字段");
     var scope=scope(productId,actor,request.getExpectedVersion()); requireEditable(scope,actor); shared.requireOwnership(productId,"DRAWING_BOM");
     var target=contexts.read(scope.task(),scope.product()); var missing=requireAbsent(target.context());
-    var bom=prepare(scope.product().getId(),target,missing,request);
     var now=LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft=draft(scope.product(),actor,now);
     if(content.drawingBom(draft)!=null) throw invalid("当前草稿已有图库明细，不能用完整技术BOM覆盖图库来源");
     var previous = content.technicalBom(draft);
+    if (previous != null && !previous.edits().isEmpty() && request.getEdits() == null
+        && "REFERENCE".equals(request.getEntryMode()) && previous.reference().productCode().equals(request.getReferenceCode()))
+      throw conflict("本次 BOM 已有增删或手工件，请刷新页面后修改");
+    var bom = prepare(productId, target, missing, request, null, previous);
     bom = manufacturing.attach(scope.task(), scope.product(), draft.getId(), target.context(), bom, previous, request.getMaterials(), actor);
     if (previous != null && content.sameSourceEvidence(previous.inputBasis(), bom.inputBasis())) bom = previous;
     draft.setTechnicalBomJson(content.technicalBomJson(bom)); draft.setUpdatedBy(actor.userId());
@@ -194,111 +202,53 @@ public class TechnicalBomApplicationService {
     module.setLastValidationMessage(bom.ready() ? "BOM 已保存" : "BOM 已保存，还有 " + bom.pendingMessages().size() + " 个零件待处理");
     if(repository.updateModule(module,module.getRowVersion(),now)!=1) throw conflict("BOM模块已变化，请刷新后保存");
     coverage.saved(draft, bom, now);
-    if (previous != null && previous.upload() != null
-        && (bom.upload() == null || !Objects.equals(previous.upload().sha256(), bom.upload().sha256())))
-      files.retireAfterCommit(productId, previous.upload().sha256(), actor.userId());
+    originals.saved(scope.task(), scope.product(), previous == null ? null : previous.upload(), bom.upload(), actor);
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
     if(repository.updateProductPointers(scope.product(),request.getExpectedVersion(),now)!=1) throw conflict("产品资料已变化，请刷新后保存");
     repository.markTaskInProgress(scope.task().getId(),actor.userId(),now);
     return read(productId,null,actor);
   }
-  private TechnicalBomContent prepare(Long productId,TechnicalBomContextQuery.Target target,TechnicalBomAbsenceQuery.Result missing,TechnicalBomSaveRequest request) {
-    return prepare(productId, target, missing, request, null);
-  }
-
   private TechnicalBomContent prepare(Long productId, TechnicalBomContextQuery.Target target,
-      TechnicalBomAbsenceQuery.Result missing, TechnicalBomSaveRequest request, TechnicalBomReferenceQuery.Result currentReference) {
+      TechnicalBomAbsenceQuery.Result missing, TechnicalBomSaveRequest request, TechnicalBomReferenceQuery.Result currentReference,
+      TechnicalBomContent previous) {
     var product = target.product();
     List<TechnicalBomContent.Node> nodes;
     TechnicalBomContent.Reference reference = null;
     TechnicalBomContent.Upload upload = null;
     if("REFERENCE".equals(request.getEntryMode())) {
       var input = currentReference == null ? referenceInput(target, request, false)
-          : referenceRows(target, request, false, currentReference);
+          : TechnicalBomReferenceTree.build(references, target.context(), currentReference, request, false);
       if (request.getSelections() != null) throw invalid("参考 BOM 请使用换件操作");
       reference = input.reference();
-      var checked = validation.validate(target.context(), product, product, input.rows(), input.lines(), true);
+      var checked = validation.validateReference(target.context(), product, input);
       requireValid(checked.issues());
       nodes = checked.nodes();
     } else {
-      if(request.getReferenceCode()!=null||request.getReferenceFingerprint()!=null||request.getQuantities()!=null||request.getReplacements()!=null) throw invalid("上传BOM请修改原表后重新上传，不接受客户端改写解析行");
-      var stored=files.read(productId,request.getFileSha256()); var parsed=workbooks.parse(stored.fileName(),stored.bytes());
+      if(request.getReferenceCode()!=null||request.getReferenceFingerprint()!=null||request.getQuantities()!=null||request.getReplacements()!=null||request.getEdits()!=null) throw invalid("上传BOM请修改原表后重新上传，不接受客户端改写解析行");
+      var stored = files.read(productId, request.getFileSha256());
+      boolean saved = previous != null && previous.upload() != null && previous.upload().sha256().equals(stored.sha256());
+      var parsed = workbooks.parse(stored.fileName(), stored.bytes(), saved);
       requireValid(parsed.issues());
-      nodes = uploads.resolve(target.context(), parsed.rows(), request.getSelections());
-      upload=new TechnicalBomContent.Upload(stored.fileName(),stored.sha256(),stored.bytes().length,TechnicalBomWorkbook.ENTRY);
+      var resolved = uploads.resolve(target.context(), parsed.rows(), request.getSelections());
+      nodes = resolved.nodes();
+      upload = new TechnicalBomContent.Upload(stored.fileName(), stored.sha256(), stored.bytes().length,
+          TechnicalBomWorkbook.ENTRY, resolved.excluded());
     }
     var c=target.context();
     return new TechnicalBomContent(2,request.getEntryMode(),new TechnicalBomContent.Scope(c.oaFormItemId(),c.oaNo(),c.accountingMonth(),c.businessUnitType(),
-        c.priceOrgCode(),c.materialOrganizationCode(),c.productCode()),product,nodes,reference,upload,missing.evidence(),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),request.getReplacements());
+        c.priceOrgCode(),c.materialOrganizationCode(),c.productCode()),product,nodes,reference,upload,missing.evidence(),LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE),
+        request.getReplacements(),request.getEdits());
   }
-  record ReferenceInput(List<TechnicalBomRows.Row> rows, TechnicalBomContent.Reference reference,
-      Map<String,TechnicalBomContent.ReferenceLine> lines) {}
-  ReferenceInput referenceInput(TechnicalBomContextQuery.Target target, TechnicalBomSaveRequest request, boolean preview) {
+  TechnicalBomReferenceTree.Input referenceInput(TechnicalBomContextQuery.Target target, TechnicalBomSaveRequest request, boolean preview) {
     if (request == null || !"REFERENCE".equals(request.getEntryMode()) || !request.getUnknownFields().isEmpty())
       throw invalid("参考BOM请求不完整或含不支持的字段");
     if (request.getFileSha256()!=null) throw invalid("参考BOM不能带上传文件");
     var source=references.read(target.context(),request.getReferenceCode());
     if (!Objects.equals(source.evidence().fingerprint(),request.getReferenceFingerprint()))
       throw conflict("参考BOM已变化，请重新选择并核对用量");
-    return referenceRows(target, request, preview, source);
+    return TechnicalBomReferenceTree.build(references, target.context(), source, request, preview);
   }
 
-  private ReferenceInput referenceRows(TechnicalBomContextQuery.Target target, TechnicalBomSaveRequest request,
-      boolean preview, TechnicalBomReferenceQuery.Result source) {
-    var rows=new LinkedHashMap<String,TechnicalBomRows.Row>();
-    source.rows().forEach(row -> rows.put(row.hierarchy(), row));
-    var lines=new LinkedHashMap<>(source.sourceLines());
-    var replacements=request.getReplacements();
-    if (replacements!=null) {
-      if (replacements.size()>TechnicalBomRows.MAX_ROWS || replacements.keySet().stream().anyMatch(Objects::isNull))
-        throw invalid("参考BOM替换节点无效");
-      for (String key : replacements.keySet().stream().sorted().toList()) {
-        var original=rows.get(key);
-        if (original==null) throw invalid("参考BOM替换节点不存在："+key);
-        if (Objects.equals(original.materialCode(), replacements.get(key))) continue;
-        var replacement=references.replacement(target.context(), original, replacements.get(key));
-        String prefix=key+".";
-        rows.keySet().removeIf(path -> path.startsWith(prefix));
-        lines.keySet().removeIf(path -> path.equals(key)||path.startsWith(prefix));
-        rows.put(key,replacement.row());
-        for (var child : replacement.children()) {
-          String path=prefix+child.hierarchy();
-          rows.put(path,withQuantity(child,path,child.lineNo(),child.quantity()));
-          lines.put(path,replacement.lines().get(child.hierarchy()));
-        }
-        if (rows.size()>TechnicalBomRows.MAX_ROWS) throw invalid("替换后BOM子件不能超过5000行");
-      }
-    }
-    var quantities=request.getQuantities();
-    if (quantities==null || !rows.keySet().containsAll(quantities.keySet())
-        || !preview && !quantities.keySet().equals(rows.keySet()))
-      throw invalid("参考BOM节点不完整，请重新核对替换物料和用量");
-    var ordered=new java.util.ArrayList<TechnicalBomRows.Row>();
-    // A parent always sorts before its descendants; keep original row order for untouched drafts.
-    var keys=replacements==null||replacements.isEmpty()?rows.keySet().stream():rows.keySet().stream().sorted(TechnicalBomApplicationService::compareTreePaths);
-    keys.forEach(key -> {
-      var row=rows.get(key);
-      ordered.add(withQuantity(row,key,replacements==null||replacements.isEmpty()?row.lineNo():ordered.size()+2,
-          quantities.getOrDefault(key,row.quantity())));
-    });
-    return new ReferenceInput(List.copyOf(ordered),source.evidence(),lines);
-  }
-
-  private static int compareTreePaths(String left, String right) {
-    var a=left.split("\\.");
-    var b=right.split("\\.");
-    for (int index=0; index<Math.min(a.length,b.length); index++) {
-      int compared=Integer.compare(a[index].length(),b[index].length());
-      if (compared==0) compared=a[index].compareTo(b[index]);
-      if (compared!=0) return compared;
-    }
-    return Integer.compare(a.length,b.length);
-  }
-
-  private static TechnicalBomRows.Row withQuantity(TechnicalBomRows.Row row, String hierarchy, int line, BigDecimal quantity) {
-    return new TechnicalBomRows.Row(line,hierarchy,row.materialCode(),row.name(),row.model(),row.specification(),
-        quantity,row.unit(),row.attribute(),row.material(),row.netWeight(),row.netWeightUnit());
-  }
   public List<String> validateCurrent(QuoteTechProduct product,QuoteTechDataVersion version) {
     var bom=content.technicalBom(version); if(bom==null) return List.of("尚未保存完整BOM");
     if (!bom.ready()) return bom.pendingMessages();
@@ -309,12 +259,17 @@ public class TechnicalBomApplicationService {
       var request=new TechnicalBomSaveRequest(); request.setEntryMode(bom.entryMode());
       TechnicalBomReferenceQuery.Result reference = null;
       if(bom.reference()!=null) { reference = references.read(target.context(), bom.reference().productCode());
-        var quantities=new LinkedHashMap<String,BigDecimal>(); bom.sourceNodes().forEach(row->quantities.put(row.input().hierarchy(),row.input().quantity())); request.setQuantities(quantities); request.setReplacements(bom.replacements()); }
+        var quantities = new LinkedHashMap<String,BigDecimal>();
+        bom.sourceNodes().forEach(row -> quantities.put(row.input().hierarchy(), row.input().quantity()));
+        request.setQuantities(quantities);
+        request.setReplacements(bom.replacements());
+        request.setEdits(bom.edits());
+      }
       if (bom.upload() != null) {
         request.setFileSha256(bom.upload().sha256());
         request.setSelections(bom.selections());
       }
-      var current=prepare(product.getId(),target,missing,request,reference);
+      var current=prepare(product.getId(),target,missing,request,reference,bom);
       current = manufacturing.attach(task, product, version.getId(), target.context(), current, bom, null, null);
       if (!current.ready()) return current.pendingMessages();
       var savedNodes = reference == null ? bom.nodes() : referenceBusinessNodes(bom.nodes());

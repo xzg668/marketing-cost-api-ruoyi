@@ -159,11 +159,14 @@ public class ApprovedElectronicBomRawSnapshotPublisher {
 
   /** 当前报价准备价格时复用同一字段转换；只返回草稿，不发布原始层或审批版本。 */
   public List<BomRawHierarchy> preview(PublicationContext product, String batchId) {
-    List<QuoteBomSupplementDetail> details = detailMapper.selectList(
-        Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
-            .eq(QuoteBomSupplementDetail::getSupplementVersionId, product.supplementVersionId())
-            .orderByAsc(QuoteBomSupplementDetail::getLineNo));
-    return hierarchy(product, batchId, details, "DRAFT");
+    return hierarchy(product, batchId, previewDetails(product.supplementVersionId()), "DRAFT");
+  }
+
+  /** 图号只保存在组树明细中，转为核算行后无法从料号可靠还原。 */
+  public List<QuoteBomSupplementDetail> previewDetails(Long versionId) {
+    return detailMapper.selectList(Wrappers.<QuoteBomSupplementDetail>lambdaQuery()
+        .eq(QuoteBomSupplementDetail::getSupplementVersionId, versionId)
+        .orderByAsc(QuoteBomSupplementDetail::getLineNo));
   }
 
   /** 已校验的调价来源直接使用已组树明细，不要求在公共原始层再存一份副本。 */

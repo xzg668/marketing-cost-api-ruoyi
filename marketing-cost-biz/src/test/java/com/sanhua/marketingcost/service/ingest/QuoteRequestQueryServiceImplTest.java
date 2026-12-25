@@ -89,7 +89,8 @@ class QuoteRequestQueryServiceImplTest {
             drawingVerificationTaskMapper,
             quoteCostRunVersionMapper,
             quoteIngestLogMapper,
-            quoteCostingWorkspaceService, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth());
+            quoteCostingWorkspaceService, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(),
+            mock(com.sanhua.marketingcost.service.IncompleteQuoteRepricing.class));
     service.setOaWorkflowAccess(mock(com.sanhua.marketingcost.integration.oa.OaWorkflowAccessPolicy.class));
   }
 
