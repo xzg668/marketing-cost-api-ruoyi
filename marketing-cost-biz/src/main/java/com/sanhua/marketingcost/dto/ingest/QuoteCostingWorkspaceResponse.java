@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.dto.ingest;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.entity.QuoteCostingWorkspace;
+import com.sanhua.marketingcost.service.costing.CmsCostIssue;
 import com.sanhua.marketingcost.service.costing.ProductPropertyCoefficients;
 import com.sanhua.marketingcost.service.costing.ProductPropertyResolver;
 import java.time.LocalDateTime;
@@ -30,6 +31,10 @@ public class QuoteCostingWorkspaceResponse {
   private Long lastTaskId;
   private Integer lockVersion;
   private LocalDateTime lastCheckedAt;
+
+  public void setLastErrorMessage(String message) {
+    this.lastErrorMessage = CmsCostIssue.display(message);
+  }
 
   /** 仅在同一轮待办复核确认 OEM 或定制品后消除对应的旧分类缺项。 */
   public static void projectResolvedProfile(QuoteCostingWorkspace workspace, QuoteCostingWorkspaceResponse current,

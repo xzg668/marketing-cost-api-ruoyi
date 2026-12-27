@@ -44,6 +44,12 @@ public class TechnicalBomValidation {
     var normalized = new ArrayList<TechnicalBomRows.Row>();
     var resolved = new LinkedHashMap<String, MaterialMasterRaw>();
     var parents = new HashSet<String>(); rows.forEach(row -> parents.add(TechnicalBomRows.parent(row.hierarchy())));
+    var catalog = new TechnicalBomMaterials();
+    for (var row : rows) {
+      if (!manualCodes.containsKey(row.hierarchy()) && text(row.materialCode()) != null)
+        catalog.add(organization(context, reference.get(row.hierarchy())), row.materialCode().trim());
+    }
+    catalog.load(materials);
     for (var row : rows) {
       // 只有服务端从明确的手工件重建出的行可以没有 U9 档案，查询失败不能转成手工件。
       if (manualCodes.containsKey(row.hierarchy())) {
@@ -51,11 +57,9 @@ public class TechnicalBomValidation {
         continue;
       }
       try {
-        var source = reference.get(row.hierarchy());
-        String materialOrganization = source != null && source.materialOrgCode() != null
-            ? source.materialOrgCode() : context.materialOrganizationCode();
+        String materialOrganization = organization(context, reference.get(row.hierarchy()));
         var candidates = text(row.materialCode()) != null
-            ? materials.selectByLatestBatchAndCodes(List.of(row.materialCode().trim()), null, materialOrganization)
+            ? catalog.candidates(materialOrganization, row.materialCode().trim())
             : materials.selectDrawingProductCandidates(null, text(row.model()), text(row.specification()), materialOrganization);
         if (candidates.size() != 1) throw new IllegalArgumentException("子件未匹配到唯一有效物料，请核实料号／型号／规格");
         var master = candidates.getFirst();
@@ -100,6 +104,11 @@ public class TechnicalBomValidation {
     }
     return new Result(nodes, issues);
   }
+  private static String organization(QuoteBomReadContext context, TechnicalBomContent.ReferenceLine source) {
+    return source != null && source.materialOrgCode() != null
+        ? source.materialOrgCode() : context.materialOrganizationCode();
+  }
+
   private static void identity(List<TechnicalBomRows.Issue> issues, String field, String expected, String actual) {
     if (text(expected) != null && text(actual) != null && !expected.trim().equalsIgnoreCase(actual.trim()))
       issues.add(new TechnicalBomRows.Issue(null, field, field + "与当前OA产品不一致：应为" + expected));

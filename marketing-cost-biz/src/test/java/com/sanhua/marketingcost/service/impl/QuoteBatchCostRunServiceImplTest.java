@@ -162,4 +162,23 @@ class QuoteBatchCostRunServiceImplTest {
     result.setProgress(percentage);
     return result;
   }
+
+  @Test
+  void cms002ExistingFailuresReadTheSameOnWorkbenchAndBatchWithoutChangingTheStoredMessage() {
+    String month = CostPricingPeriodUtils.currentPricingMonth();
+    CostRunTask task = new CostRunTask();
+    task.setStatus("FAILED");
+    when(taskMapper.selectCurrentQuoteTask("OA-1", 11L, month)).thenReturn(task);
+    var workspace = new com.sanhua.marketingcost.dto.ingest.QuoteCostingWorkspaceResponse();
+    for (String old : java.util.List.of("表面处理来源路径缺失或不匹配：1001900001056 #1121441",
+        "料号1109900000159的CMS来源明细归属不一致")) {
+      task.setErrorMessage(old);
+      workspace.setLastErrorMessage(old);
+      var response = service.getCurrentItem("OA-1", 11L, null);
+      assertThat(response.getMessage()).contains("重新核算", "系统管理员")
+          .doesNotContain("来源路径", "CMS", "归属不一致", "#1121441")
+          .isEqualTo(workspace.getLastErrorMessage());
+      assertThat(task.getErrorMessage()).isEqualTo(old);
+    }
+  }
 }

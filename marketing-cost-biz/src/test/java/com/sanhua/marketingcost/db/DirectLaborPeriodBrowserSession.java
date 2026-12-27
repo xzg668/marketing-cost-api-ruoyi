@@ -92,8 +92,8 @@ class DirectLaborPeriodBrowserSession extends OriginalPricingIntegrationTestBase
     }
     var task = new QuoteTechTask(); task.setApplicableOrgCode("210"); task.setBusinessUnitType("COMMERCIAL");
     var product = new QuoteTechProduct(); product.setAccountingMonth(month);
-    var initialReference = references.searchReferences(task, product, key, "REFERENCE").getFirst();
-    var initialAux = auxiliaryReferences.search(task, product, key);
+    var initialReference = references.searchReferences(task, product, key, "REFERENCE", false).getFirst();
+    var initialAux = auxiliaryReferences.search(task, product, key, false);
     assertThat(initialReference.direct().sourcePeriod()).isEqualTo(year + "-01");
     String username = "salary_" + UUID.randomUUID().toString().substring(0, 8);
     String password = UUID.randomUUID().toString();
@@ -141,14 +141,14 @@ class DirectLaborPeriodBrowserSession extends OriginalPricingIntegrationTestBase
     }
     assertThatThrownBy(() -> references.requireReference(task, product, key, initialReference.fingerprint(), "REFERENCE"))
         .hasMessageContaining("工资来源已变化");
-    var updated = references.searchReferences(task, product, key, "REFERENCE").getFirst();
+    var updated = references.searchReferences(task, product, key, "REFERENCE", false).getFirst();
     assertThat(updated.direct().sourcePeriod()).isEqualTo(year + "-03");
     if (extended) {
       assertThat(updated.indirect().sourcePeriod()).isEqualTo(year + "-02");
       assertThat(updated.indirect().amountYuan()).isEqualByComparingTo("3.5");
       assertThatThrownBy(() -> auxiliaryReferences.require(task, product, key, initialAux.getFirst().fingerprint()))
           .hasMessageContaining("CMS 辅料来源已变化");
-      var aux = auxiliaryReferences.search(task, product, key).getFirst().items();
+      var aux = auxiliaryReferences.search(task, product, key, false).getFirst().items();
       assertThat(aux).anySatisfy(row -> {
         assertThat(row.subjectCode()).isEqualTo("0201");
         assertThat(row.sourcePeriod()).isEqualTo(year + "-02");

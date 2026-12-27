@@ -174,6 +174,45 @@ public final class MonthlyProductCost {
       .thenComparing(MaterialAmounts::customerAmount).thenComparing(MaterialAmounts::contributes)
       .thenComparing(MaterialAmounts::separateManufactureRate, Comparator.nullsFirst(Comparator.naturalOrder()));
 
+  private static NumericInputs numericInputs(Ordinary ordinary, List<HouseholdInput> household,
+      List<FeeLine> fees) {
+    return new NumericInputs(ordinary.materials().stream().map(line -> new MaterialAmounts(
+        line.materialCode(), line.quantity(), line.monthlyPriceIds(), line.financeAmount(),
+        line.customerAmount(), line.explanationOf() == null,
+        line.separateRule() == null ? null : line.separateRule().manufactureRate())).sorted(MATERIAL_AMOUNTS_ORDER).toList(), ordinary.nonBomMaterial(),
+        ordinary.directLabor(), ordinary.indirectLabor(), ordinary.lossRate(), ordinary.manufactureRate(),
+        ordinary.coefficient(), ordinary.managementRate(), ordinary.salesRate(), ordinary.financeRate(),
+        ordinary.otherIndependentFees(), ordinary.details().stream().map(row -> new DetailAmounts(
+            row.costCode(), row.category(), row.baseAmount(), row.rate(), row.amount())).toList(),
+        household, fees.stream().map(fee -> new FeeAmounts(fee.code(), fee.amount(), fee.state())).toList());
+  }
+
+  /** 财务试算仅替换本版费率和属性系数，沿用已结算的材料、家用双价、路径及单件费用。 */
+  public static Result calculateWithRates(Result saved, BigDecimal lossRate, BigDecimal coefficient,
+      BigDecimal managementRate, BigDecimal salesRate, BigDecimal financeRate) {
+    var source = saved.ordinaryInputs();
+    var ordinary = new Ordinary(source.materials(), source.nonBomMaterial(), source.directLabor(),
+        source.indirectLabor(), lossRate, source.manufactureRate(), coefficient, managementRate,
+        salesRate, financeRate, source.otherIndependentFees(), source.details());
+    var household = saved.household().stream().map(line -> new HouseholdInput(line.monthlyPriceId(),
+        line.materialCode(), line.pricingUnit(), line.sourceEvidenceHash(), line.price(), line.householdRate(),
+        salesRate, line.quantity(), line.effectiveCustomerPrice())).toList();
+    var amounts = calculate(numericInputs(ordinary, household, saved.fees()));
+    var lines = new ArrayList<HouseholdLine>();
+    for (int i = 0; i < household.size(); i++) {
+      var item = household.get(i);
+      var value = amounts.household().get(i);
+      lines.add(new HouseholdLine(item.monthlyPriceId(), item.materialCode(), item.pricingUnit(),
+          item.sourceEvidenceHash(), item.price(), item.householdRate(), salesRate, item.quantity(),
+          value.amount(), saved.household().get(i).paths(), item.customerPrice(), value.customerAmount()));
+    }
+    return new Result(saved.algorithmVersion(), saved.feePolicyVersion(), ordinary, amounts.ordinary(),
+        saved.adoptedPrices(), saved.effectiveUses(), saved.suppressedPaths(), lines, saved.fees(),
+        amounts.financeMaterialCost(), amounts.householdSubtotal(), amounts.householdContribution(),
+        amounts.productFeeTotal(), amounts.totalCost(), amounts.cuMaterialAdjustment(),
+        amounts.finalQuoteAmount(), saved.technicalInput());
+  }
+
   /** Validated immutable customer binding. Creating it does not execute the cost formula. */
   public static final class Resolved {
     private final MonthlyAdoptionPlan plan;
@@ -184,15 +223,7 @@ public final class MonthlyProductCost {
     private Resolved(MonthlyAdoptionPlan plan, Ordinary ordinary, EffectiveTechnicalDataInput technical,
         List<FeeLine> fees, List<HouseholdInput> household) {
       this.plan = plan; this.ordinary = ordinary; this.technical = technical; this.fees = List.copyOf(fees);
-      inputs = new NumericInputs(ordinary.materials().stream().map(line -> new MaterialAmounts(
-          line.materialCode(), line.quantity(), line.monthlyPriceIds(), line.financeAmount(),
-          line.customerAmount(), line.explanationOf() == null,
-          line.separateRule() == null ? null : line.separateRule().manufactureRate())).sorted(MATERIAL_AMOUNTS_ORDER).toList(), ordinary.nonBomMaterial(),
-          ordinary.directLabor(), ordinary.indirectLabor(), ordinary.lossRate(), ordinary.manufactureRate(),
-          ordinary.coefficient(), ordinary.managementRate(), ordinary.salesRate(), ordinary.financeRate(),
-          ordinary.otherIndependentFees(), ordinary.details().stream().map(row -> new DetailAmounts(
-              row.costCode(), row.category(), row.baseAmount(), row.rate(), row.amount())).toList(),
-          household, fees.stream().map(fee -> new FeeAmounts(fee.code(), fee.amount(), fee.state())).toList());
+      inputs = numericInputs(ordinary, household, fees);
     }
     public NumericInputs inputs() { return inputs; }
     private List<HouseholdLine> bindHousehold(List<HouseholdAmount> numbers, Function<Use, String> bomCode) {

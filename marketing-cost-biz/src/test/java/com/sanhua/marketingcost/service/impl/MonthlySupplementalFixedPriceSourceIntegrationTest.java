@@ -138,7 +138,12 @@ class MonthlySupplementalFixedPriceSourceIntegrationTest {
     var purchase = requests.iterator().next();
     var wrongUnit = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(context().month(),"COMMERCIAL",purchase.materialCode(),
         purchase.family().specification(),"公斤","CNY",TaxBasis.EXCLUDED,null),"210",NonCuConditions.empty(),BigDecimal.ONE);
-    assertThat(source.read(context(),Set.of(wrongUnit)).values()).isEmpty();
+    var grams = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(context().month(),"COMMERCIAL",purchase.materialCode(),
+        purchase.family().specification(),"克","CNY",TaxBasis.EXCLUDED,null),"210",NonCuConditions.empty(),new BigDecimal("0.1"));
+    var mixed = source.read(context(), Set.of(purchase, grams, wrongUnit));
+    assertThat(mixed.values()).containsOnlyKeys(purchase);
+    assertThat(mixed.problems()).containsOnlyKeys(grams, wrongUnit);
+    assertThat(mixed.problems().values()).extracting(Problem::reason).containsOnly(Failure.MISSING);
     jdbc.update("UPDATE lp_quote_tech_product SET effective_version_id=NULL WHERE id=?",fixture.product());
     assertThat(source.read(context(), requests).values()).isEmpty();
   }

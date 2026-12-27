@@ -80,7 +80,7 @@ public class TechnicalReferenceWages {
       throw new IllegalStateException("参考成品生效工资金额异常：" + code);
     var dto = new CostRunCostItemDto();
     dto.setComposition(CmsCostCompositions.labor(List.of(row)));
-    details.complete(List.of(dto), unit);
+    details.completeCurrent(List.of(dto), unit);
     var period = new FinanceSalaryPeriod(code, row.getPeriod(), row.getId(), row.getConfirmedBy(), dto.getComposition());
     return new SalaryLine(item.getId(), item.getLineNo(), item.getLaborType(), row.getAmountYuan(), period);
   }

@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
+import static com.sanhua.marketingcost.service.costing.CmsCostAmounts.toYuan;
+
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.sanhua.marketingcost.dto.CmsEffectiveSourceGenerateResponse;
 import com.sanhua.marketingcost.dto.CmsEffectiveSourceRefreshRequest;
@@ -35,7 +37,6 @@ public class CmsAuxSubjectSourceEffectiveServiceImpl implements CmsAuxSubjectSou
   private static final String FIRST_SUBJECT_AUX_MATERIAL = "辅助材料";
   private static final String EXCLUDED_AUX_SUBJECT_PACKAGING = "包装辅料";
   private static final String SUBJECT_TABLE = "cms_product_subject_cost_raw";
-  private static final BigDecimal CENT_TO_YUAN = new BigDecimal("100");
 
   private final CmsProductSubjectCostRawMapper productSubjectCostRawMapper;
   private final CmsSubjectSettingRawMapper subjectSettingRawMapper;
@@ -419,13 +420,6 @@ public class CmsAuxSubjectSourceEffectiveServiceImpl implements CmsAuxSubjectSou
     if (!CmsSourcePeriod.months(request.getCostYear()).contains(request.getNewPeriod())) {
       throw new IllegalArgumentException("新来源期间必须在上年 12 月至本年度 12 月之间");
     }
-  }
-
-  private BigDecimal toYuan(BigDecimal cent) {
-    if (cent == null) {
-      return BigDecimal.ZERO;
-    }
-    return cent.divide(CENT_TO_YUAN, 6, RoundingMode.HALF_UP);
   }
 
   private String key(String parentCode, String period, String subjectCode) {

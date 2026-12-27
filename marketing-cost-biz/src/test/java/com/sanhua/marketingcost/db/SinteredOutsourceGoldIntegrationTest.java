@@ -51,6 +51,54 @@ class SinteredOutsourceGoldIntegrationTest extends QuoteOrderMaterialShapeIntegr
     }
     jdbc.update("INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,child_material_name,stock_unit,bom_purpose,bom_version,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,child_type) VALUES(?,'U9',NOW(),'210',?,?,?,'只','主制造','MPP12',?,?,1,?,'2099-01-01','NORMAL')",s.product(),parent,code,raw.getMaterialName(),seq,new BigDecimal(quantity),date.toLocalDate());
   }
+  @Test void sinteredAndPurchasedPathsOnOneSurfaceRowRoundTogetherInSavedCost() throws Exception {
+    var s = MaterialShapeSwitchTestData.create(jdbc, hierarchy, rules);
+    String base = s.product() + "-BASE";
+    var period = YearMonth.parse(s.month());
+    addChild(s, base, s.product(), 1, "1", 51, "2", period.atDay(1).atTime(12, 0));
+    jdbc.update("UPDATE lp_material_master_raw SET material_name='烧结基座' WHERE material_code=?", base);
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET material_name='烧结基座' WHERE top_product_code=? AND material_code=?", s.product(), base);
+    jdbc.update("UPDATE lp_bom_u9_source SET child_material_name='烧结基座' WHERE import_batch_id=? AND child_material_no=?", s.product(), base);
+
+    // 同一笔 0202 的两条路径均已含用量。分别折算会比原额多扣 0.000001 元。
+    String paths = s.product() + "(×1)→" + base + "(×1)→0202(自身)(100.000050);"
+        + s.product() + "(×1)→" + s.parent() + "(×2.5)→0202(自身)(100.000050)";
+    jdbc.update("""
+        INSERT INTO cms_product_subject_cost_raw(import_batch_id,row_no,period,parent_code,parent_name,
+          second_subject_code,material_price,material_price_yuan,path,source_row_id,business_unit_type)
+        VALUES(1,1,?,?,?,'0202',200.000100,2.000001,?,UUID(),'COMMERCIAL')
+        """, s.month(), s.product(), s.product(), paths);
+    jdbc.update("""
+        INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,
+          source_table,source_row_ids,amount_yuan,business_unit_type)
+        SELECT ?,'AUX_SUBJECT',parent_code,period,second_subject_code,'表面处理','cms_product_subject_cost_raw',
+          CAST(id AS CHAR),material_price_yuan,business_unit_type
+        FROM cms_product_subject_cost_raw WHERE parent_code=? AND second_subject_code='0202'
+        """, period.getYear(), s.product());
+
+    collect(s);
+    classifyPurchase(s);
+    choose(s, "PURCHASE");
+    var result = calculate(s);
+    assertThat(result.path("pipelineStatus").asText()).as(result.toString()).isEqualTo("SUCCESS");
+    long version = latest(s);
+    assertThat(cost(version, "AUX_0202")).isEqualByComparingTo("0");
+    assertThat(cost(version, "AUX_0201")).isEqualByComparingTo("2.1");
+    String document = jdbc.queryForObject("""
+        SELECT JSON_UNQUOTE(JSON_EXTRACT(jianji_snapshot_json,'$.document'))
+        FROM lp_quote_cost_run_version WHERE id=?
+        """, String.class, version);
+    assertThat(json.readTree(document).at("/calculation/ordinaryInputs/details"))
+        .filteredOn(line -> "AUX_0202".equals(line.path("costCode").asText()))
+        .singleElement().satisfies(line -> {
+          var composition = line.required("composition");
+          assertThat(new BigDecimal(composition.required("sourceAmount").asText())).isEqualByComparingTo("2.000001");
+          assertThat(new BigDecimal(composition.required("excludedAmount").asText())).isEqualByComparingTo("2.000001");
+        });
+    assertThat(calculate(s).path("reusedSuccess").asBoolean()).isTrue();
+    assertThat(latest(s)).isEqualTo(version);
+  }
+
   @Test void manufactureOutsourceRestoreKeepsBlankCostsAndOnlyConfiguredGoldChanges() throws Exception {
     var s=assembly();
     collect(s);

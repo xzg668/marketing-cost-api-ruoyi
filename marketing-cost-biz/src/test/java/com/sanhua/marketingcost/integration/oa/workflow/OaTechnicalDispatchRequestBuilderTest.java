@@ -53,8 +53,8 @@ class OaTechnicalDispatchRequestBuilderTest {
     };
     var body = builder.build(command(product("1", "SUB25-a823d2f7-1", assignments),
         product("2", "SUB25-a823d2f7-2", assignments)), "89092500");
-    String remark = body.path("remark").asText()
-        + "\n补录地址：http://localhost:5173/collaboration/technical-data/forms/991305";
+    String remark = OaTechnicalPeopleRequest.workbenchRemark(
+        "http://localhost:5173/collaboration/technical-data/forms/991305", body.path("remark").asText());
     assertThat(remark).contains("产品SUB25-a823d2f7-1、产品SUB25-a823d2f7-2", "补工资、净损失率", "补包装");
     assertThatCode(() -> OaWorkflowClient.validateRemark(remark)).doesNotThrowAnyException();
   }

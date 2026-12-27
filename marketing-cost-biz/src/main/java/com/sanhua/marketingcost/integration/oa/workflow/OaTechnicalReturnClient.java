@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
-import org.springframework.web.util.HtmlUtils;
 
 /** I05 仅负责退回说明和原生报文；负责人、范围及编辑权限由业务服务校验。 */
 @Component
@@ -84,8 +83,7 @@ public class OaTechnicalReturnClient {
                     })
                 .collect(Collectors.joining("；"))
             + "。";
-    String link = OaTechnicalPeopleRequest.workbenchLink(url);
-    String remark = HtmlUtils.htmlEscape(description, "UTF-8") + "\n" + link;
+    String remark = OaTechnicalPeopleRequest.workbenchRemark(url, description);
     // 多产品的完整明细保留在原表单。OA 有 200 字限制，优先保留原因和原链接。
     if (remark.codePointCount(0, remark.length()) > OaWorkflowClient.REMARK_MAX_LENGTH) {
       long added = request.targets().stream().filter(Target::added).count();
@@ -93,7 +91,7 @@ public class OaTechnicalReturnClient {
           .collect(Collectors.joining("；"));
       String counts = "退回修改 " + (request.targets().size() - added) + " 个产品"
           + (withAdditions ? "，新增补录 " + added + " 个产品" : "");
-      remark = counts + "。" + HtmlUtils.htmlEscape(reasons, "UTF-8") + "\n" + link;
+      remark = OaTechnicalPeopleRequest.workbenchRemark(url, counts + "。" + reasons);
     }
     OaWorkflowClient.validateRemark(remark);
     var body = OaTechnicalPeopleRequest.build(

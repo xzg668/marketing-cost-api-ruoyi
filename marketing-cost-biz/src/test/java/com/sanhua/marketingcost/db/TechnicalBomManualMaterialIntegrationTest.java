@@ -18,12 +18,14 @@ import org.junit.jupiter.api.Test;
 
 @Tag("integration")
 class TechnicalBomManualMaterialIntegrationTest extends TechnicalCompleteBomFixture {
-  @Test void purchaseWithAddedChildrenUsesComponentsAndRestoresOriginalWhenTheyAreRemoved() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void purchaseWithAddedChildrenUsesComponentsAndRestoresOriginalWhenTheyAreRemoved(boolean reopenDraft) throws Exception {
     var source = boms.reference(product, sample, ADMIN);
     var request = new ObjectMapper().readValue("""
         {"entryMode":"REFERENCE","edits":{"1.1":{"action":"ADD",
-          "manual":{"name":"新子件","model":"MODEL-ABC","attribute":"采购件","unit":"米"}}}}
-        """, TechnicalBomSaveRequest.class);
+          "manual":{"name":"新子件","model":"%s","attribute":"采购件","unit":"米"}}}}
+        """.formatted(reopenDraft ? "MODEL-RESUME" : "MODEL-ABC"), TechnicalBomSaveRequest.class);
     request.setReferenceCode(sample);
     request.setReferenceFingerprint(source.reference().fingerprint());
     var amounts = new java.util.LinkedHashMap<String,BigDecimal>();
@@ -34,6 +36,7 @@ class TechnicalBomManualMaterialIntegrationTest extends TechnicalCompleteBomFixt
     request.setExpectedVersion(version());
     var added = boms.save(product, request, ADMIN);
     assertThat(added.bom().nodes().getFirst().input().attribute()).isEqualTo("制造件");
+    if (reopenDraft) request.setReferenceFingerprint(added.bom().reference().fingerprint());
     var edits = request.getEdits();
     request.setEdits(Map.of());
     amounts.remove("1.1");

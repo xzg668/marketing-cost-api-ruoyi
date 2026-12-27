@@ -501,6 +501,41 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_tech_oa_recipient WHERE task_id=?", Integer.class,task)).isZero();
   }
 
+  @Test void overnightCmsReloadReusesSuccessfulCostAndPreparedCheckUntilBusinessInputsChange() {
+    jdbc.update("""
+        INSERT INTO cms_workshop_labor_raw
+          (id,import_batch_id,row_no,period,parent_code,source_row_id,working_cost_cent,path,business_unit_type)
+        VALUES (810001,1,1,?,?,'WAGE-A',100,'/PART-A/','COMMERCIAL')
+        """, month, costingCode);
+    String direct = " WHERE parent_code=? AND source_type='SALARY_DIRECT'";
+    jdbc.update("UPDATE cms_cost_source_effective SET source_table='cms_workshop_labor_raw',source_row_ids='810001'"
+        + direct, costingCode);
+    long original = costWithReference();
+    var request = new ProductCostingRequest(code, item, month, "cms-reload", false);
+    var checked = pipeline.prepare(request);
+    assertThat(checked.getPipelineStatus()).isEqualTo("READY");
+
+    jdbc.update("UPDATE cms_workshop_labor_raw SET id=810002,import_batch_id=2,row_no=8 WHERE id=810001");
+    jdbc.update("UPDATE cms_cost_source_effective SET source_row_ids='810002'" + direct, costingCode);
+    assertThat(runCmsCost()).isEqualTo(original);
+    var result = pipeline.execute(request.afterPreparation(checked.getSourceRevision()));
+    assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
+    assertThat(result.getCostVersionId()).isEqualTo(original);
+    fee(original, "DIRECT_LABOR", "1");
+
+    // 路径参与改外购、委外扣减。合计未变也不能复用已过期的依据。
+    jdbc.update("UPDATE cms_workshop_labor_raw SET path='/PART-B/' WHERE id=810002");
+    long moved = runCmsCost();
+    assertThat(moved).isNotEqualTo(original);
+    jdbc.update("UPDATE cms_workshop_labor_raw SET working_cost_cent=400 WHERE id=810002");
+    jdbc.update("UPDATE cms_cost_source_effective SET amount_yuan=4" + direct, costingCode);
+    long changed = runCmsCost();
+    assertThat(changed).isNotEqualTo(moved);
+    fee(changed, "DIRECT_LABOR", "4");
+    fee(original, "DIRECT_LABOR", "1");
+    assertThat(runCmsCost()).isEqualTo(changed);
+  }
+
   @Test void approvedDirectWageKeepsCmsIndirectThenNewCmsDirectWins() {
     createFixture(false,false);
     var request = new TechnicalDataSalarySaveRequest();

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.integration.oa.OaCostingNotice;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowNotification;
 import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationHandler.Scope;
@@ -48,7 +49,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
       "lp_oa_quote_document(oa_form_id BIGINT,source_system VARCHAR(32),environment VARCHAR(32),external_document_id VARCHAR(128),source_version BIGINT)",
       "lp_oa_workflow_state(id BIGINT,source_system VARCHAR(32),environment VARCHAR(32),workflow_request_id VARCHAR(128),applied_version BIGINT,form_version BIGINT,state VARCHAR(32),sync_error VARCHAR(255))",
       "lp_oa_workflow_notification(flow_id BIGINT,sequence_no BIGINT,message_id BIGINT,semantic_hash CHAR(64))",
-      "lp_oa_integration_message(id BIGINT,direction VARCHAR(32),interface_type VARCHAR(32),status VARCHAR(32),raw_payload LONGTEXT,technical_batch_id VARCHAR(32))",
+      "lp_oa_integration_message(id BIGINT,direction VARCHAR(32),interface_type VARCHAR(32),status VARCHAR(32),raw_payload LONGTEXT,technical_batch_id VARCHAR(32),processed_at DATETIME(3))",
       "lp_oa_technical_batch(id VARCHAR(32),operation VARCHAR(16),status VARCHAR(32))",
       "lp_quote_final_submission(id BIGINT,oa_form_id BIGINT)",
       "lp_quote_tech_shared_module(owner_module_id BIGINT)",
@@ -95,7 +96,7 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     String raw=codec.write(Map.of("eventType",event,"requestId",document));
     var payload=OaWorkflowNotification.parse(codec.readQuotation(raw));
     var hash=codec.canonicalHash(Map.of("notice",payload,"scope", new Scope(List.of(7L),List.of(submission),result,false)));
-    jdbc.update("INSERT INTO lp_oa_integration_message VALUES(?,'INBOUND','WORKFLOW_EVENT','PROCESSED',?,NULL)",100+sequence,raw);
+    jdbc.update("INSERT INTO lp_oa_integration_message VALUES(?,'INBOUND','WORKFLOW_EVENT','PROCESSED',?,NULL,'2026-12-01 11:00')",100+sequence,raw);
     jdbc.update("INSERT INTO lp_oa_workflow_notification VALUES(12,?,?,?)",sequence,100+sequence,hash);
   }
   void state(String value){ jdbc.update("UPDATE lp_oa_workflow_state SET state=?",value); }
@@ -119,6 +120,15 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     state("COMPLETED"); notice("R1",8,"COMPLETED",2,25L);
     assertThat(status()).isEqualTo("ACCEPTED");
     assertThatCode(()->approval.requireForPublication(1L,null)).doesNotThrowAnyException();
+  }
+  @Test void legacyNoticeIncludingAnInFlightSubmissionCannotApproveItRetroactively() {
+    state("COSTING"); notice("R1",8,"COSTING",1,null);
+    jdbc.update("UPDATE lp_oa_integration_message SET processed_at='2026-12-01 09:59' WHERE id=101");
+    assertThat(status()).isEqualTo("WAIT_APPROVAL");
+    assertThat(OaCostingNotice.approvedSubmissions(jdbc,codec,1,12,1,"R1")).isEmpty();
+    notice("R1",8,"COSTING",2,null);
+    assertThat(status()).isEqualTo("ACCEPTED");
+    assertThat(OaCostingNotice.approvedSubmissions(jdbc,codec,1,12,2,"R1")).containsExactly(8L);
   }
   @Test void previousSubmissionAndOtherDocumentCannotApproveCurrentRound() {
     state("RECOSTING"); notice("R1",17,"COSTING",1,null);

@@ -86,19 +86,7 @@ public class OaWorkflowNotificationHandler {
     var result = results.current(document.id());
     var partial = results.partial(result);
     if (partial != null) result = partial;
-    // 同一原流程可以多次补录、重提；去重绑定当前分派及提交版本，不把下一轮同意当成旧通知。
-    var rows = jdbc.queryForList("""
-        SELECT r.id,r.latest_submission_id FROM lp_quote_tech_oa_recipient r
-        JOIN lp_quote_tech_task t ON t.id=r.task_id
-        WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 ORDER BY t.id,r.id
-        """, document.id());
-    var recipientIds = new ArrayList<Long>();
-    var submissionIds = new ArrayList<Long>();
-    for (var row : rows) {
-      recipientIds.add(((Number) row.get("id")).longValue());
-      if (row.get("latest_submission_id") instanceof Number id) submissionIds.add(id.longValue());
-    }
-    return new Scope(List.copyOf(recipientIds), List.copyOf(submissionIds), result == null ? null : result.id(), false);
+    return OaCostingNotice.currentScope(jdbc, document.id(), result == null ? null : result.id());
   }
 
   /** I05 可能与之前的分派收到完全相同的通知，按本次退回的原产品识别负责人。 */

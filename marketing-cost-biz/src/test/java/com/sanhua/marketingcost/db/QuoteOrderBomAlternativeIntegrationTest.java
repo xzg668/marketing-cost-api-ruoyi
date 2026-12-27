@@ -200,6 +200,48 @@ class QuoteOrderBomAlternativeIntegrationTest extends MonthlyRepriceCostingFixtu
     } finally { reset(invalidation); }
   }
 
+  @Test void overnightReloadKeepsThePageUsableAndSavesAgainstTheNewBatches() throws Exception {
+    var s = scenario();
+    var first = s.first();
+    var yesterday = view(first);
+    var previous = selections(first.oa());
+    assertThat(jdbc.update("""
+        UPDATE lp_bom_raw_hierarchy SET id=id+50000, source_u9_row_id=id+80000,
+          source_import_batch_id='NEW_IMPORT', build_batch_id='NEW_BUILD', built_at=NOW()
+        WHERE top_product_code=?
+        """, first.code())).isPositive();
+    var today = view(first);
+    assertThat(today.path("fingerprint")).isEqualTo(yesterday.path("fingerprint"));
+    assertThat(selections(first.oa())).isEqualTo(previous);
+    var saved = call(HttpMethod.PATCH, order(first), choice(yesterday, alt));
+    assertThat(saved.path("changedOccurrences").asInt()).isEqualTo(2);
+    var selected = jdbc.queryForMap("""
+        SELECT source_import_batch_id,source_build_batch_id FROM lp_quote_bom_alternative_selection
+        WHERE oa_form_item_id=? AND selected_material_code=? AND selection_status='ACTIVE'
+        """, first.id(), alt);
+    assertThat(selected).containsEntry("source_import_batch_id", "NEW_IMPORT")
+        .containsEntry("source_build_batch_id", "NEW_BUILD");
+
+    var reopen = view(first);
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET build_batch_id='NEXT_BUILD' WHERE top_product_code=?", first.code());
+    assertThat(call(HttpMethod.PATCH, order(first), choice(reopen, std)).path("changedOccurrences").asInt()).isEqualTo(2);
+  }
+
+  @Test void changedDescendantInAnUnselectedBranchRejectsTheWholeOrder() throws Exception {
+    var s = scenario();
+    var first = s.first();
+    var previous = view(first);
+    var saved = selections(first.oa());
+    assertThat(jdbc.update("""
+        UPDATE lp_bom_raw_hierarchy SET qty_per_parent=2, qty_per_top=10
+        WHERE top_product_code=? AND material_code=?
+        """, s.second().code(), altLeaf)).isOne();
+    var stale = raw(HttpMethod.PATCH, order(first), choice(previous, alt));
+    assertThat(stale.path("code").asInt()).isEqualTo(409);
+    assertThat(stale.path("msg").asText()).contains("ALT_SELECTION_CONFLICT");
+    assertThat(selections(first.oa())).isEqualTo(saved);
+  }
+
   @Test void staleFingerprintAndForgedMaterialCannotOverwriteOtherUsersChoice() throws Exception {
     var s=scenario();var old=view(s.first());choose(s.first(),alt);var saved=selections(s.first().oa());
     var stale=raw(HttpMethod.PATCH,order(s.first()),choice(old,std));assertThat(stale.path("code").asInt()).isEqualTo(409);

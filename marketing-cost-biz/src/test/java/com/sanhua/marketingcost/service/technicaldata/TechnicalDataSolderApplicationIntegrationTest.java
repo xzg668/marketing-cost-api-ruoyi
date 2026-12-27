@@ -120,7 +120,7 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(service.save(productId, reference(source, 0), WANG).content().items()).hasSize(1);
 
     jdbc.update(dates, today.plusDays(1), null, top, path("TOP", "ASM"));
-    assertThat(service.references(productId, top, WANG)).isEmpty();
+    assertThat(service.references(productId, top, true, WANG)).isEmpty();
   }
 
   @Test void personalFreezeAndTargetedReturnKeepOldDrawingAndOnlyReportChangedQuantity() throws Exception {
@@ -320,7 +320,7 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(service.get(productId, null, WANG).content().items()).filteredOn(row -> row.materialNo().endsWith("WELD"))
         .allSatisfy(row -> assertThat(row.drawingNo()).isEqualTo("WELD-DRAWING"));
     var otherBusiness = hierarchy.selectById(rootId); otherBusiness.setBusinessUnitType("PLATE"); hierarchy.updateById(otherBusiness);
-    assertThat(service.references(productId, key + "-TOP", WANG)).isEmpty();
+    assertThat(service.references(productId, key + "-TOP", true, WANG)).isEmpty();
   }
 
   @Test void returnedUnchangedSolderSavesAndSubmitsUsingItsOriginalEvidence() {
@@ -361,7 +361,7 @@ class TechnicalDataSolderApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(codec.solder(frozen)).isEqualTo(saved.content());
   }
 
-  private Reference source() { return service.references(productId, key + "-TOP", WANG).getFirst(); }
+  private Reference source() { return service.references(productId, key + "-TOP", true, WANG).getFirst(); }
   private TechnicalDataSolderSaveRequest reference(Reference source, int expected) {
     var input = new TechnicalDataSolderSaveRequest(); input.setExpectedVersion(expected); input.setEntryMode("REFERENCE");
     input.setReferenceMaterialNo(source.evidence().materialNo()); input.setReferenceFingerprint(source.evidence().fingerprint());

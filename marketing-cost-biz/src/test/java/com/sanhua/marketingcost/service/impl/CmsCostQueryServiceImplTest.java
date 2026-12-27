@@ -289,14 +289,18 @@ class CmsCostQueryServiceImplTest {
     indirect.setPeriod("2026-04");
     indirect.setSourceType("SALARY_INDIRECT");
     indirect.setSourceRowIds("21");
+    indirect.setBusinessUnitType("COMMERCIAL");
     returned.setRecords(List.of(direct, indirect));
     when(effectiveMapper.selectPage(any(Page.class), any(Wrapper.class))).thenReturn(returned);
 
     CmsProductSubjectCostRaw indirectRaw = new CmsProductSubjectCostRaw();
-    indirectRaw.setId(21L);
+    indirectRaw.setId(88L);
+    indirectRaw.setBusinessUnitType("COMMERCIAL");
+    indirectRaw.setParentCode("P-100");
+    indirectRaw.setPeriod("2026-04");
     indirectRaw.setSecondSubjectCode("0302");
     indirectRaw.setSecondSubjectName("辅助人员工资");
-    when(subjectMapper.selectBatchIds(any())).thenReturn(List.of(indirectRaw));
+    when(subjectMapper.selectList(any(Wrapper.class))).thenReturn(List.of(indirectRaw));
 
     var response =
         service.pageEffectiveSources(2026, "P-100", null, null, null, 1, 20, "COMMERCIAL");
@@ -351,5 +355,34 @@ class CmsCostQueryServiceImplTest {
     ArgumentCaptor<Wrapper> captor = ArgumentCaptor.forClass(Wrapper.class);
     verify(mapper).selectList(captor.capture());
     return captor.getValue().getCustomSqlSegment();
+  }
+
+  @Test
+  void salarySubjectCannotBorrowAnUnrelatedSubjectAfterAReload() {
+    var result = new Page<CmsCostSourceEffective>(1,20);
+    var wage = new CmsCostSourceEffective();
+    wage.setSourceType("SALARY_INDIRECT");
+    wage.setBusinessUnitType("COMMERCIAL");
+    wage.setParentCode("P-100");
+    wage.setPeriod("2026-04");
+    wage.setSourceRowIds("21");
+    result.setRecords(List.of(wage));
+    when(effectiveMapper.selectPage(any(Page.class),any(Wrapper.class))).thenReturn(result);
+    var other = new CmsProductSubjectCostRaw();
+    other.setId(21L);
+    other.setBusinessUnitType("COMMERCIAL");
+    other.setParentCode("P-101");
+    other.setPeriod("2026-04");
+    other.setSecondSubjectCode("0202");
+    other.setSecondSubjectName("表面处理类");
+    when(subjectMapper.selectList(any(Wrapper.class))).thenReturn(List.of(other));
+    var record = service.pageEffectiveSources(2026,"P-100",null,null,null,1,20,"COMMERCIAL").getRecords().getFirst();
+    assertThat(record.getSubjectName()).isEqualTo("辅助人员工资");
+    assertThat(record.getSubjectCode()).isNullOrEmpty();
+    ArgumentCaptor<Wrapper> query = ArgumentCaptor.forClass(Wrapper.class);
+    verify(subjectMapper).selectList(query.capture());
+    assertThat(query.getValue().getCustomSqlSegment())
+        .contains("business_unit_type", "parent_code", "period", "second_subject_name");
+    org.mockito.Mockito.verify(subjectMapper,org.mockito.Mockito.never()).selectBatchIds(any());
   }
 }

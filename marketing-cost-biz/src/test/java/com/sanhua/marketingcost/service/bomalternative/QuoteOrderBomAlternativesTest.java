@@ -37,7 +37,7 @@ class QuoteOrderBomAlternativesTest {
       assertThat(request.expectedBuildBatchId()).isEqualTo("BUILD-" + groupKey);
       var changed = group(groupKey, request.selectedMaterialCode(), group.selectionVersion() + 1, group.candidates().getFirst().qtyPerParent().toString());
       data.put(item, new QuoteBomAlternativeApplicationService.Inspection(old.periodMonth(), old.organization(),
-          old.groups().stream().map(g -> g.alternativeGroupKey().equals(groupKey) ? changed : g).toList()));
+          old.groups().stream().map(g -> g.alternativeGroupKey().equals(groupKey) ? changed : g).toList(), old.bomFingerprint()));
       return new QuoteBomAlternativeSelectionResponse(groupKey, changed.selectionVersion(), request.selectedMaterialCode(),
           request.selectedMaterialCode().equals("STD") ? "STANDARD" : "ALTERNATIVE", "MANUAL", false, true, List.of("COST_RUN"));
     });
@@ -46,7 +46,7 @@ class QuoteOrderBomAlternativesTest {
     var item = new QuoteRequestItemResponse(); item.setId(id); item.setMaterialNo("PRODUCT-" + id); item.setProductName("产品" + id); return item;
   }
   static QuoteBomAlternativeApplicationService.Inspection scope(String org, QuoteBomAlternativeGroupResponse... groups) {
-    return new QuoteBomAlternativeApplicationService.Inspection("2026-11", org, List.of(groups));
+    return new QuoteBomAlternativeApplicationService.Inspection("2026-11", org, List.of(groups), "BOM");
   }
   static QuoteBomAlternativeGroupResponse group(String key, String selected, int version, String qty) {
     return new QuoteBomAlternativeGroupResponse(key, "PARENT-" + key, "父件", "/PRODUCT/" + key + "/", 20, "010", "主制造", "F009",
@@ -100,6 +100,12 @@ class QuoteOrderBomAlternativesTest {
   }
   @Test void changedVersionRejectsEntireRequestBeforeAnySave() {
     var before = service.list("OA"); data.put(2L, scope("210", group("G2", "ALT", 2, "5")));
+    assertThatThrownBy(() -> service.change("OA", choose(before, "ALT"), "finance")).hasMessageContaining("已变化");
+    verify(alternatives, never()).saveSelection(any(), any(), any(), any(), any());
+  }
+  @Test void changedCandidateQuantityRejectsTheOldPageEvenWithTheSameSelectionVersion() {
+    var before = service.list("OA");
+    data.put(2L, scope("210", group("G2", "STD", 1, "6")));
     assertThatThrownBy(() -> service.change("OA", choose(before, "ALT"), "finance")).hasMessageContaining("已变化");
     verify(alternatives, never()).saveSelection(any(), any(), any(), any(), any());
   }

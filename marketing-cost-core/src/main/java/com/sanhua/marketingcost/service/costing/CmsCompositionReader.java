@@ -1,69 +1,70 @@
 package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.dto.*;
+import com.sanhua.marketingcost.dto.CostAmountComposition.Source;
 import java.math.*;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-/** Bounded, exact-ID source reads: one batch per raw table, never a whole CMS table scan. */
+/** 核算按业务条件保存当次分项。复核旧技术凭据时仍须逐一核对原记录。 */
 @Service
 public class CmsCompositionReader {
   private final JdbcTemplate jdbc;
   public CmsCompositionReader(JdbcTemplate jdbc) { this.jdbc = jdbc; }
-  private static final Map<String,String> QUERIES = Map.of(
-      "cms_product_subject_cost_raw", "SELECT id,period,parent_code,parent_name,material_price AS cents,material_price_yuan AS yuan,path,"
-          + "second_subject_code AS subject_code,second_subject_name AS subject_name,import_batch_id,row_no,source_row_id "
-          + "FROM cms_product_subject_cost_raw WHERE business_unit_type=? AND id IN (%s)",
-      "cms_plan_cost_raw", "SELECT id,period,parent_code,parent_name,working_hours,import_batch_id,row_no,"
-          + "'计划工资' AS subject_name,CASE WHEN salary_cost=0 THEN salary_cost END AS yuan "
-          + "FROM cms_plan_cost_raw WHERE business_unit_type=? AND id IN (%s)",
-      "cms_workshop_labor_raw", "SELECT id,period,parent_code,parent_name,working_cost_cent AS cents,working_cost_yuan AS yuan,path,"
-          + "last_unit_code AS workshop_code,last_unit_name AS workshop_name,working_hours,funding,import_batch_id,row_no,source_row_id "
-          + "FROM cms_workshop_labor_raw WHERE business_unit_type=? AND id IN (%s)");
+  CmsCostDetails current(String unit, Collection<Source> sources) {
+    return new CmsCostDetails(jdbc, unit, sources);
+  }
+
+  public void completeCurrent(List<CostRunCostItemDto> items, String unit) {
+    complete(items, unit, current(unit, sources(items)));
+  }
+
+  private static List<Source> sources(List<CostRunCostItemDto> items) {
+    return items.stream().map(CostRunCostItemDto::getComposition).filter(Objects::nonNull)
+        .flatMap(c -> c.sources().stream()).toList();
+  }
 
   public void complete(List<CostRunCostItemDto> items, String unit) {
-    var wanted = new TreeMap<String,Set<Long>>();
-    for (var item : items) if (item.getComposition() != null)
-      for (var source : item.getComposition().sources())
-        if (source.table() != null && QUERIES.containsKey(source.table())) wanted.computeIfAbsent(source.table(), ignored -> new TreeSet<>()).addAll(ids(source.rowIds()));
-    var raw = new HashMap<String,Map<Long,Map<String,Object>>>();
-    wanted.forEach((table, values) -> {
-      var byId = new HashMap<Long,Map<String,Object>>(); var all = new ArrayList<>(values);
-      for (int start=0; start<all.size(); start+=256) {
-        var batch = all.subList(start, Math.min(start+256, all.size()));
-        var args = new ArrayList<Object>(); args.add(unit); args.addAll(batch);
-        String sql = QUERIES.get(table).formatted(String.join(",", Collections.nCopies(batch.size(), "?")));
-        for (var row : jdbc.queryForList(sql, args.toArray())) byId.put(((Number)row.get("id")).longValue(), row);
-      }
-      raw.put(table, byId);
-    });
+    complete(items, unit, null);
+  }
+
+  private void complete(List<CostRunCostItemDto> items, String unit, CmsCostDetails current) {
+    var raw = current == null ? CmsCostDetails.recorded(jdbc, unit, sources(items)) : Map.<String,Map<Long,Map<String,Object>>>of();
     for (var item : items) {
       var composition = item.getComposition(); if (composition == null) continue;
       var details = new ArrayList<>(composition.rows()); var notes = new ArrayList<String>();
+      var captured = new ArrayList<Source>();
       for (var source : composition.sources()) {
-        var sourceIds = ids(source.rowIds());
+        if (current != null && CmsCostDetails.supports(source)) {
+          var match = current.match(source);
+          captured.add(new Source(source.table(), match.rowIds(), source.parentCode(), source.period(),
+              source.subjectCode(), source.amountYuan()));
+          if (match.issue() != null) {
+            notes.add("产品 " + source.parentCode() + " 的 " + source.period() + " 费用" + match.issue()
+                + "，本次保留已采用的汇总金额，暂无法列出分项。");
+            continue;
+          }
+          for (var row : match.rows()) {
+            details.add(detail(source, row.get("id").toString(), row));
+          }
+          continue;
+        }
+        captured.add(source);
+        var sourceIds = CmsCostDetails.recordedIds(source.rowIds());
         var rawTotal = BigDecimal.ZERO; boolean complete = !sourceIds.isEmpty();
         if (sourceIds.isEmpty()) notes.add("来源未记录原始明细ID：" + source.parentCode() + " " + source.subjectCode());
         for (Long id : sourceIds) {
           var row = raw.getOrDefault(source.table(), Map.of()).get(id);
-          var detail = new LinkedHashMap<String,String>();
-          detail.put("sourceTable", value(source.table())); detail.put("sourceId", String.valueOf(id));
-          detail.put("parentCode", value(source.parentCode())); detail.put("period", value(source.period()));
-          detail.put("subjectCode", value(source.subjectCode()));
+          var detail = detail(source, String.valueOf(id), null);
           if (row == null || !Objects.equals(value(row.get("parent_code")), value(source.parentCode()))
-              || !Objects.equals(value(row.get("period")), value(source.period()))) {
+              || !Objects.equals(value(row.get("period")), value(source.period()))
+              || ("cms_product_subject_cost_raw".equals(source.table()) && row.get("subject_code") != null
+                  && !Objects.equals(row.get("subject_code"), source.subjectCode()))) {
             detail.put("note", "原始来源缺失或归属不匹配，不能作为本金额的完整明细"); notes.add("存在缺失或不匹配的原始来源");
             complete = false;
           } else {
-            detail.put("parentName", value(row.get("parent_name")));
-            detail.put("subjectName", value(row.get("subject_name")));
-            if (detail.get("subjectCode").isBlank()) detail.put("subjectCode", value(row.get("subject_code")));
-            detail.put("originalCent", value(row.get("cents"))); detail.put("amountYuan", value(row.get("yuan")));
-            detail.put("path", value(row.get("path"))); detail.put("workshopCode", value(row.get("workshop_code")));
-            detail.put("workshopName", value(row.get("workshop_name"))); detail.put("workingHours", value(row.get("working_hours")));
-            detail.put("funding", value(row.get("funding"))); detail.put("sourceBatch", value(row.get("import_batch_id")));
-            detail.put("sourceRow", value(row.get("row_no"))); detail.put("cmsRowId", value(row.get("source_row_id")));
+            detail = detail(source, String.valueOf(id), row);
             if (row.get("yuan") instanceof BigDecimal amount) rawTotal = rawTotal.add(amount);
             else complete = false;
           }
@@ -74,16 +75,27 @@ public class CmsCompositionReader {
           notes.add("原始明细合计 " + rawTotal.toPlainString() + " 元与生效来源 " + source.amountYuan()
               + " 元不同，请核对来源汇总口径；采用金额保持原保存值");
       }
-      item.setComposition(composition.withRows(details, String.join("；", new LinkedHashSet<>(notes))));
+      var result = composition.withRows(details, String.join("；", new LinkedHashSet<>(notes)));
+      item.setComposition(new CostAmountComposition(result.origin(), result.formula(), result.sourceAmount(),
+          result.excludedAmount(), result.note(), captured, result.rows()));
     }
   }
+  private static Map<String,String> detail(Source source, String id, Map<String,Object> row) {
+    var detail = new LinkedHashMap<String,String>();
+    detail.put("sourceTable", value(source.table())); detail.put("sourceId", id);
+    detail.put("parentCode", value(source.parentCode())); detail.put("period", value(source.period()));
+    detail.put("subjectCode", value(source.subjectCode()));
+    if (row == null) return detail;
+    detail.put("parentName", value(row.get("parent_name")));
+    detail.put("subjectName", value(row.get("subject_name")));
+    if (detail.get("subjectCode").isBlank()) detail.put("subjectCode", value(row.get("subject_code")));
+    detail.put("originalCent", value(row.get("cents"))); detail.put("amountYuan", value(row.get("yuan")));
+    detail.put("path", value(row.get("path"))); detail.put("workshopCode", value(row.get("workshop_code")));
+    detail.put("workshopName", value(row.get("workshop_name"))); detail.put("workingHours", value(row.get("working_hours")));
+    detail.put("funding", value(row.get("funding"))); detail.put("sourceBatch", value(row.get("import_batch_id")));
+    detail.put("sourceRow", value(row.get("row_no"))); detail.put("cmsRowId", value(row.get("source_row_id")));
+    return detail;
+  }
+
   private static String value(Object value) { return value == null ? "" : value instanceof BigDecimal d ? d.toPlainString() : value.toString(); }
-  private static List<Long> ids(String value) {
-    if (value == null || value.isBlank()) return List.of();
-    var result = new LinkedHashSet<Long>();
-    for (String entry : value.replace("[", "").replace("]", "").split(",")) {
-      String id = entry.trim(); if (id.matches("[0-9]{1,18}")) result.add(Long.parseLong(id));
-    }
-    return List.copyOf(result);
-  }
 }

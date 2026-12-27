@@ -51,9 +51,10 @@ public class TechnicalDataSolderController {
   @GetMapping("/references")
   public CommonResult<java.util.List<TechnicalDataSolderSource.Reference>> references(
       @PathVariable Long productId,
-      @RequestParam(required = false) String keyword) {
+      @RequestParam(required = false) String keyword,
+      @RequestParam(defaultValue = "false") boolean preferExact) {
     return execute(() -> applicationService.references(
-        productId, keyword, actorProvider.current()));
+        productId, keyword, preferExact, actorProvider.current()));
   }
 
   @PreAuthorize(READ_PERMISSION)

@@ -123,7 +123,7 @@ public class TechnicalDataBomPreviewService {
       TechnicalBomContent.Reference reference = null;
       TechnicalBomValidation.Result checked;
       if (request.inputs().bomReference() != null) {
-        var selected = references.referenceInput(scope.target(), request.inputs().bomReference(), true);
+        var selected = references.previewInput(scope.target(), request.inputs().bomReference(), scope.identity().productId(), actor);
         reference = selected.reference();
         source = "REFERENCE";
         checked = validation.validateReference(c, scope.target().product(), selected);
@@ -175,6 +175,8 @@ public class TechnicalDataBomPreviewService {
       // 汇总生效版可合并不同次提交。访问权限按本板块归属的提交版本核对。
       if (module != null && value.moduleVersionId() != null
           && Objects.equals(reads.version(value.product(), module, actor, null), value.moduleVersionId())) {
+        // 随 BOM 提供的包装没有独立包装表，按下方当前树判断包装是否齐全。
+        if ("PACKAGE".equals(type) && TechnicalBomModuleCoverage.covered(module)) return;
         visible.put(type, value);
       } else {
         issues.add(new Issue(type, "PRIVATE_DRAFT", "原办理人资料尚未提交，不能读取其私有草稿"));

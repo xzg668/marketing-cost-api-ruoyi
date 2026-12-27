@@ -472,8 +472,7 @@ class CostInputRevisionServiceImplTest {
     var missing =
         new EffectiveTechnicalDataException(
             "TECH_DATA_EFFECTIVE_VERSION_MISSING", 11L, "2026-08", List.of("PACKAGE"), "包装未生效");
-    when(technical.effectiveNonPriceFingerprint(11L, "2026-08")).thenThrow(missing);
-    when(technical.effectiveNonPriceFingerprint(12L, "2026-08")).thenReturn("TECH-12");
+    when(technical.resolve(11L, "2026-08")).thenThrow(missing);
     var service = new CostInputRevisionServiceImpl(jdbc, provider, (ignoredForm, ignoredItem, ignoredMonth) -> com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope.unprepared());
     var items = List.of(item(11L, "P-1"), item(12L, "P-2"));
 
@@ -485,11 +484,11 @@ class CostInputRevisionServiceImplTest {
     assertThatThrownBy(() -> service.currentRevision(form(), items.get(0), "2026-08"))
         .isSameAs(missing);
 
-    org.mockito.Mockito.doReturn("TECH-11").when(technical).effectiveNonPriceFingerprint(11L, "2026-08");
+    org.mockito.Mockito.doReturn(null).when(technical).resolve(11L, "2026-08");
     assertThat(service.currentRevisions(form(), items, "2026-08")).containsKeys(11L, 12L);
     org.mockito.Mockito.doThrow(new org.springframework.dao.QueryTimeoutException("DB timeout"))
         .when(technical)
-        .effectiveNonPriceFingerprint(11L, "2026-08");
+        .resolve(11L, "2026-08");
     assertThatThrownBy(() -> service.currentRevisions(form(), items, "2026-08"))
         .isInstanceOf(org.springframework.dao.QueryTimeoutException.class);
   }

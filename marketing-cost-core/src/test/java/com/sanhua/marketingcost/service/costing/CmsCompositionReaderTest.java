@@ -83,4 +83,60 @@ class CmsCompositionReaderTest {
     var oldJson=codec.unwrap(codec.encode(old)).replace(",\"composition\":null","");
     assertThat(codec.decode(codec.wrap(oldJson),MonthlyProductCost.OrdinaryDetail.class).composition()).isNull();
   }
+
+  @Test void currentCompositionCapturesVerifiedNewRowsWithChangedIdsWithoutChangingTheAdoptedAmount() {
+    var data=new HashMap<>(source(900L,"1145900000611","0.221096"));
+    data.put("subject_code","0212");
+    var other=new HashMap<>(data);other.put("id",1L);other.put("subject_code","0202");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(other,data));
+    var row=auxiliary("1");var copy=auxiliary("1");
+    reader.completeCurrent(List.of(row, copy),"COMMERCIAL");
+    assertThat(row.getAmount()).isEqualByComparingTo("0.232151");
+    assertThat(row.getComposition().sources().getFirst().rowIds()).isEqualTo("900");
+    assertThat(row.getComposition().rows()).singleElement().satisfies(d -> assertThat(d)
+        .containsEntry("sourceId","900").containsEntry("amountYuan","0.221096"));
+    assertThat(copy.getComposition()).isEqualTo(row.getComposition());
+    verify(jdbc).queryForList(contains("parent_code=? AND period=? AND second_subject_code=?"),
+        eq("COMMERCIAL"),eq("1145900000611"),eq("2026-02"),eq("0212"));
+  }
+
+  @Test void currentCompositionRetainsOnlyTheAdoptedAggregateDuringPartialReload() {
+    var data=new HashMap<>(source(1L,"1145900000611","0.111096"));
+    data.put("subject_code","0212");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(data));
+    var row=auxiliary("1,2");
+    reader.completeCurrent(List.of(row),"COMMERCIAL");
+    assertThat(row.getComposition().rows()).isEmpty();
+    assertThat(row.getComposition().note()).contains("明细合计","保留已采用的汇总金额");
+    assertThat(row.getComposition().sourceAmount()).isEqualTo("0.221096");
+    assertThat(row.getComposition().sources().getFirst().rowIds()).isEmpty();
+    assertThat(row.getAmount()).isEqualByComparingTo("0.232151");
+  }
+
+  @Test void auxiliaryBreakdownUsesRoundedOriginalCentsAndPreservesImportedEvidence() {
+    var line=new HashMap<>(source(320L,"1145900000611","0.221095"));
+    line.put("cents",new BigDecimal("22.109550"));
+    line.put("subject_code","0212");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(line));
+    var row=auxiliary("17");
+    reader.completeCurrent(List.of(row),"COMMERCIAL");
+    assertThat(row.getComposition().rows()).singleElement().satisfies(d -> assertThat(d)
+        .containsEntry("originalCent","22.109550").containsEntry("amountYuan","0.221096"));
+  }
+
+  @Test void currentZeroSalaryPlanUsesTheSelectedSourceMonthEvenAfterRowIdsChange() {
+    var source = new com.sanhua.marketingcost.entity.CmsCostSourceEffective();
+    source.setSourceTable("cms_plan_cost_raw");
+    source.setParentCode("P");
+    source.setPeriod("2026-09");
+    source.setSourceRowIds("100");
+    source.setAmountYuan(BigDecimal.ZERO);
+    var row = new CostRunCostItemDto();
+    row.setComposition(CmsCostCompositions.labor(List.of(source)));
+    when(jdbc.queryForList(contains("parent_code=? AND period=?"),any(Object[].class))).thenReturn(
+        List.of(Map.of("parent_code","P","period","2026-09","id",201L,"yuan",BigDecimal.ZERO)));
+    reader.completeCurrent(List.of(row),"COMMERCIAL");
+    assertThat(row.getComposition().sources().getFirst().rowIds()).isEqualTo("201");
+    assertThat(row.getComposition().rows().getFirst()).containsEntry("amountYuan","0");
+  }
 }

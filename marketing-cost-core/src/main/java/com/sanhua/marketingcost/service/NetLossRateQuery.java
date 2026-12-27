@@ -179,12 +179,16 @@ public class NetLossRateQuery {
     if (!("CODE".equals(searchBy) || "MODEL".equals(searchBy)) || blank(keyword) || keyword.trim().length() > 100) {
       throw new IllegalArgumentException("请选择成品料号或型号，并填写 1—100 字的查询条件");
     }
-    var matches = materials.selectNetLossProducts(searchBy, keyword.trim(), false, organization, 101);
-    if (matches.size() > 100) throw new IllegalArgumentException("匹配的成品较多，请填写更具体的查询条件");
+    String term = keyword.trim();
+    List<MaterialMasterRaw> matches = List.of();
     if ("MODEL".equals(searchBy)) {
-      var exact = matches.stream().filter(row -> keyword.trim().equalsIgnoreCase(row.getMaterialModel())).toList();
-      if (!exact.isEmpty()) matches = exact;
+      var exact = materials.selectNetLossProducts(searchBy, term, true, organization, 101);
+      if (exact.size() <= 100) {
+        matches = exact.stream().filter(row -> term.equalsIgnoreCase(row.getMaterialModel())).toList();
+      }
     }
+    if (matches.isEmpty()) matches = materials.selectNetLossProducts(searchBy, term, false, organization, 101);
+    if (matches.size() > 100) throw new IllegalArgumentException("匹配的成品较多，请填写更具体的查询条件");
     return resolveProducts(matches.stream()
         .map(row -> new Lookup(row.getMaterialCode(), null, organization, year, businessUnit)).toList(), matches);
   }

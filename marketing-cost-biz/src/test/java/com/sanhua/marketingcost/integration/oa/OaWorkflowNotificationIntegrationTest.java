@@ -28,6 +28,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  @Autowired OaWorkflowNotificationService service;
  @Autowired OaQuotationService quotes;
  @Autowired JdbcTemplate jdbc;
+ @Autowired com.sanhua.marketingcost.service.QuotePricingPeriod pricingPeriods;
  @Autowired MockMvc http;
  String flow(){return "WF-N-"+UUID.randomUUID();}
  void quote(String flow)throws Exception {
@@ -64,6 +65,10 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    return technical(existing,userId,employee,send,prepare,null);
  }
  private TechnicalFixture technical(String existing, long userId, String employee, boolean send, boolean prepare, PlateVacuumEntry power) throws Exception {
+   return technical(existing,userId,employee,send,prepare,power,"2026-09");
+ }
+ private TechnicalFixture technical(String existing, long userId, String employee, boolean send, boolean prepare,
+     PlateVacuumEntry power, String month) throws Exception {
    String scope=power==null?"[\"PROFILE\"]":"[\"SOLDER\"]";
    String f=existing==null?flow():existing;
    if(existing==null) quote(f);
@@ -75,11 +80,11 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
      long item=jdbc.queryForObject("SELECT MAX(id) FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
      jdbc.update("INSERT INTO lp_oa_technical_batch(id,operation,oa_form_id,actor_user_id,request_key,input_fingerprint,status,request_json) VALUES(?,'I02',?,1,?,?,'SUCCESS','{}')",UUID.randomUUID().toString(),form,UUID.randomUUID().toString(),"a".repeat(64));
      if (power!=null) jdbc.update("UPDATE oa_form_item SET sunl_model=? WHERE id=?",power.model(),item);
-     var task=new com.sanhua.marketingcost.entity.QuoteTechTask();task.setTaskNo("T-"+UUID.randomUUID());task.setOaFormId(form);task.setOaFormItemId(item);task.setOaNo(f);task.setAccountingMonth("2026-09");task.setBusinessUnitType("COMMERCIAL");task.setApplicableOrgCode("210");task.setAssigneeUserId(userId);task.setAssigneeName("测试技术员");task=persistence.createTask(task);
+     var task=new com.sanhua.marketingcost.entity.QuoteTechTask();task.setTaskNo("T-"+UUID.randomUUID());task.setOaFormId(form);task.setOaFormItemId(item);task.setOaNo(f);task.setAccountingMonth(month);task.setBusinessUnitType("COMMERCIAL");task.setApplicableOrgCode("210");task.setAssigneeUserId(userId);task.setAssigneeName("测试技术员");task=persistence.createTask(task);
      var flow=technicalFlows.bindFlow(task,PEER);
      jdbc.update("UPDATE lp_oa_technical_flow SET external_flow_id=? WHERE id=?",f,flow.id());
      jdbc.update("UPDATE lp_quote_tech_task SET oa_flow_id=?,external_task_status='PUBLISHED',oa_assignment_version=1 WHERE id=?",flow.id(),task.getId());
-     var product=new com.sanhua.marketingcost.entity.QuoteTechProduct();product.setTaskId(task.getId());product.setOaFormItemId(item);product.setQuoteNo(f);product.setAccountingMonth("2026-09");product.setContentSchemaVersion(2);product.setSourceModel(power==null?"TEST":power.model());product.setSourceSnapshotJson("{\"businessUnitType\":\"COMMERCIAL\",\"materialOrganizationCode\":\"COMMERCIAL\"}");product.setSourceFingerprint("b".repeat(64));product=persistence.createProduct(product);
+     var product=new com.sanhua.marketingcost.entity.QuoteTechProduct();product.setTaskId(task.getId());product.setOaFormItemId(item);product.setQuoteNo(f);product.setAccountingMonth(month);product.setContentSchemaVersion(2);product.setSourceModel(power==null?"TEST":power.model());product.setSourceSnapshotJson("{\"businessUnitType\":\"COMMERCIAL\",\"materialOrganizationCode\":\"COMMERCIAL\"}");product.setSourceFingerprint("b".repeat(64));product=persistence.createProduct(product);
      var draft=new com.sanhua.marketingcost.entity.QuoteTechDataVersion();draft.setProductId(product.getId());draft.setVersionNo(1);draft.setContentSchemaVersion(2);draft.setProductModel(product.getSourceModel());draft.setProductProperty("标准品");draft.setNewProductFlag(0);
      draft.setProductFeesJson("{\"includesNewToolingMouldCertificationFee\":false,\"unitToolingFee\":0,\"unitMouldFee\":0,\"unitCertificationFee\":0,\"currency\":\"CNY\"}");var plateDecision=plateMaterials.current(List.of(product)).get(product.getId());
      if (power!=null) draft.setSolderItemsJson(technicalCodec.solderJson(new Solder(List.of(),"PLATE_VACUUM_ONLY",null,power)));
@@ -95,7 +100,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
      String requestId="TS-"+UUID.randomUUID();long sent=outgoing(requestId,"TECH_SUBMIT");
      jdbc.update("INSERT INTO lp_quote_tech_submission(task_id,product_id,technical_version_id,submission_round,request_id,expected_task_version,expected_product_version,content_schema_version,content_fingerprint,content_snapshot_json,summary_json,assignee_user_id,submitted_by,prepared_at,recipient_id,module_types_json,outbound_message_id) VALUES(?,?,?,1,?,0,0,2,?,'{}','{}',?,?,NOW(6),?,?,?)",task.getId(),product.getId(),frozen.getId(),requestId,frozen.getContentFingerprint(),userId,userId,person,scope,sent);
      long submission=jdbc.queryForObject("SELECT id FROM lp_quote_tech_submission WHERE outbound_message_id=?",Long.class,sent);
-     if(power!=null) jdbc.update("UPDATE lp_quote_tech_submission SET source_form_version=(SELECT source_version FROM lp_oa_quote_document WHERE oa_form_id=?) WHERE id=?",form,submission);
+     jdbc.update("UPDATE lp_quote_tech_submission SET source_form_version=(SELECT source_version FROM lp_oa_quote_document WHERE oa_form_id=?) WHERE id=?",form,submission);
      people.prepared(person,submission,1);
      if(send) technicalFlows.markSending(submission);
      return new TechnicalFixture(f,key,task.getId(),product.getId(),person,submission,requestId,frozen.getId(),draft.getId());
@@ -107,8 +112,8 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  @org.springframework.boot.test.mock.mockito.MockBean com.sanhua.marketingcost.service.BusinessUnitRepriceLockGuard repriceLock;
  @org.springframework.boot.test.mock.mockito.MockBean com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowClient nativeWorkflow;
  @Autowired com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService materials;
- @Test void submittedTechnicalDataIsAcceptedLocallyWithoutAnyApprovalCallback() throws Exception {
-   var f=technical();
+ @Test void ordinarySupplementWaitsForTheCostingNoticeBeforeReviewOrPublication() throws Exception {
+   var f=technical(null,1,"001001",true,true,null,pricingPeriods.currentMonth("COMMERCIAL"));
    accepted(f);
    jdbc.update("UPDATE sys_user SET employee_no='001001' WHERE user_id=1");
    var authentication=new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("admin",null,List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ingest:quote:cost-run:execute")));
@@ -137,9 +142,23 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
          "call",com.sanhua.marketingcost.integration.oa.workflow.OaWorkflowResult.Status.SUCCESS,200,"0","success",f.flow(),null,1));
      org.mockito.Mockito.when(costingBatches.submit(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString())).thenReturn(new com.sanhua.marketingcost.dto.quotecosting.QuoteBatchCostRunResponse());
      assertThat(materials.state(oaNo).canCost()).isTrue();
-     assertThatThrownBy(()->access.requireCostPublication(formId)).hasMessageContaining("技术资料已更新");
-     org.mockito.Mockito.verifyNoInteractions(nativeWorkflow);
      long item=jdbc.queryForObject("SELECT oa_form_item_id FROM lp_quote_tech_task WHERE id=?",Long.class,f.taskId());
+     var pending = materials.state(oaNo,item);
+     assertThat(pending.canCost()).isFalse();
+     assertThat(pending.supplements()).extracting(row -> row.status()).containsExactly("WAIT_APPROVAL");
+     for (boolean force : List.of(false,true)) {
+       var request = new com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Request(item,null,force);
+       assertThatThrownBy(() -> materials.prepareAndCost(oaNo,request,"admin")).hasMessageContaining("待领导审批");
+     }
+     var queued = materials.prepareQueuedProduct(new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(
+         oaNo,item,null,"admin",false));
+     assertThat(queued.getPipelineStatus()).isEqualTo("BLOCKED");
+     assertThat(queued.getMessage()).contains("待领导审批");
+     assertThatThrownBy(()->access.requireCostPublication(formId)).hasMessageContaining("待领导审批");
+     org.mockito.Mockito.verifyNoInteractions(costing, nativeWorkflow);
+     receive(event(f.flow(),"COSTING"));
+     assertThat(materials.state(oaNo,item).canCost()).isTrue();
+     assertThatThrownBy(()->access.requireCostPublication(formId)).hasMessageContaining("技术资料已更新");
      org.mockito.Mockito.when(costingContexts.resolveRevision(org.mockito.ArgumentMatchers.any())).thenAnswer(call->call.getArgument(0));
      var outcome=materials.prepareAndCost(oaNo,new com.sanhua.marketingcost.service.costing.QuoteCostingPreparationService.Request(item,null,false),"admin");
      assertThat(outcome.preparation().status()).isEqualTo("AVAILABLE");
@@ -248,6 +267,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  @Test void itemCostingAcceptsOnlyTheSelectedItemWhileAnotherIsInProgress() throws Exception {
    var a=technical();var b=technical(a.flow(),9900002,"002002");
    accepted(a);
+   receive(event(a.flow(),"COSTING"));
    var first=taskMapper.selectById(a.taskId());
    var other=taskMapper.selectById(b.taskId());
    long form=first.getOaFormId(),item=first.getOaFormItemId(),pending=other.getOaFormItemId();
@@ -261,6 +281,10 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    assertThatThrownBy(()->costingSubmissions.requireAccepted(form)).hasMessageContaining("本单技术资料尚未全部成功提交");
    assertThat(confirmItem(form,item)).isFalse();
    accepted(b);
+   // 第二款在第一份通知到达时仍在发送，不能借用第一款的通知。新通知的正文可以完全相同。
+   costingSubmissions.requireAccepted(form,item);
+   assertThatThrownBy(()->costingSubmissions.requireSubmitted(form,pending)).hasMessageContaining("待领导审批");
+   receive(event(a.flow(),"COSTING"));
    costingSubmissions.requireAccepted(form,item);
    assertThatThrownBy(()->costingSubmissions.requireAccepted(form,pending)).hasMessageContaining("点击核算");
    confirmItem(form,pending);
@@ -269,6 +293,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  @Test void itemCostingDoesNotAcceptOtherSubmittedProducts() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");
    accepted(a);accepted(b);
+   receive(event(a.flow(),"COSTING"));
    var first=taskMapper.selectById(a.taskId());
    long form=first.getOaFormId(),item=first.getOaFormItemId(),other=taskMapper.selectById(b.taskId()).getOaFormItemId();
    confirmItem(form,item);
@@ -283,6 +308,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  @Test void itemCostingRequiresNewConfirmationOnlyForTheChangedAssignment() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");
    accepted(a);accepted(b);
+   receive(event(a.flow(),"COSTING"));
    var first=taskMapper.selectById(a.taskId());
    long form=first.getOaFormId(),item=first.getOaFormItemId(),other=taskMapper.selectById(b.taskId()).getOaFormItemId();
    confirmItem(form,item);
@@ -299,6 +325,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
  @Test void itemCostingRejectsUnpublishedSelectedTaskEvenWhenAnotherIsSubmitted() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");
    accepted(a);accepted(b);
+   receive(event(a.flow(),"COSTING"));
    var first=taskMapper.selectById(a.taskId());
    jdbc.update("UPDATE lp_quote_tech_task SET external_task_status='UNKNOWN' WHERE id=?",a.taskId());
    assertThatThrownBy(()->confirmItem(first.getOaFormId(),first.getOaFormItemId())).hasMessageContaining("完整的提交版本");
@@ -322,6 +349,7 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    technicalFlows.dispatchUnconfirmed(rejected.taskId(),false,"回执未知");
    assertThat(technicalFlows.refreshFinance(flowId)).isFalse();
    rejectDispatch(rejected,message);
+   receive(event(submitted.flow(),"COSTING"));
    assertThat(costingSubmissions.hasPendingSubmissions(form,item)).isFalse();
    new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx->{
      costingSubmissions.beginReview(form,1L,item);
@@ -346,13 +374,14 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    people.unconfirmed(message,true,"明确拒收");
    technicalFlows.dispatchUnconfirmed(f.taskId(),true,"明确拒收");
  }
- @Test void successfulSubmissionsNeedNoApprovalEventAndStillWaitForOtherTechnicians() throws Exception {
+ @Test void allSubmissionsArrivingDoesNotReplaceApprovalOrWaitForFewerTechnicians() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");var other=technical(a.flow(),9900002,"002002");
    accepted(a);accepted(b);
    long form=jdbc.queryForObject("SELECT oa_form_id FROM lp_quote_tech_task WHERE id=?",Long.class,a.taskId());
    assertThat(costingSubmissions.hasPendingSubmissions(form)).isTrue();
    accepted(other);
    assertThat(costingSubmissions.hasPendingSubmissions(form)).isFalse();
+   assertThatThrownBy(() -> costingSubmissions.requireSubmitted(form)).hasMessageContaining("待领导审批");
    assertThat(submissionState(a)).isEqualTo("SENT");
    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_state WHERE workflow_request_id=?",Long.class,a.flow())).isZero();
  }

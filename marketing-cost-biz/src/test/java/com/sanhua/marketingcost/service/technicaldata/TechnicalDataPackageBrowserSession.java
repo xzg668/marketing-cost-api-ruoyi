@@ -88,7 +88,7 @@ class TechnicalDataPackageBrowserSession extends TechnicalDataPackageApplication
       weld.setSourceLineKey("BROWSER-WELD-" + UUID.randomUUID());
       weld.setParentCode(key + "-T1"); weld.setLevel(1); weld.setPath("/" + key + "-T1/" + key + "-WELD/");
       weld.setQtyPerParent(new BigDecimal("0.000069")); weld.setQtyPerTop(new BigDecimal("0.000069")); hierarchy.insert(weld);
-      var source = solder.references(productId, key + "-T1", actor).getFirst();
+      var source = solder.references(productId, key + "-T1", true, actor).getFirst();
       var input = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSolderSaveRequest();
       input.setExpectedVersion(repository.findProduct(productId).orElseThrow().getRowVersion()); input.setEntryMode("REFERENCE");
       input.setReferenceMaterialNo(source.evidence().materialNo()); input.setReferenceFingerprint(source.evidence().fingerprint());

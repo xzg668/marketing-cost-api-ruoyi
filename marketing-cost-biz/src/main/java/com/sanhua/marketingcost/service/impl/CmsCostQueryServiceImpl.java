@@ -283,48 +283,44 @@ public class CmsCostQueryServiceImpl implements CmsCostQueryService {
     return new CmsCostSourceEffectiveLogPageResponse(page.getTotal(), page.getRecords());
   }
 
-  private void fillSalarySubjectDisplay(List<CmsCostSourceEffective> rows) {
-    if (rows == null || rows.isEmpty()) {
-      return;
+  private record SalaryKey(String unit, String product, String period) {
+    static SalaryKey of(CmsCostSourceEffective row) {
+      return new SalaryKey(row.getBusinessUnitType(), row.getParentCode(), row.getPeriod());
     }
-    LinkedHashSet<Long> indirectSourceIds = new LinkedHashSet<>();
-    for (CmsCostSourceEffective row : rows) {
+  }
+
+  private void fillSalarySubjectDisplay(List<CmsCostSourceEffective> rows) {
+    var missing = new ArrayList<CmsCostSourceEffective>();
+    for (var row : rows) {
       if (SALARY_DIRECT.equals(row.getSourceType())) {
         row.setSubjectCode(DIRECT_LABOR_SUBJECT_CODE);
         row.setSubjectName(DIRECT_LABOR_SUBJECT_NAME);
-      } else if (SALARY_INDIRECT.equals(row.getSourceType())
-          && (!StringUtils.hasText(row.getSubjectCode()) || !StringUtils.hasText(row.getSubjectName()))
-          && StringUtils.hasText(row.getSourceRowIds())) {
-        indirectSourceIds.addAll(parseLongIds(row.getSourceRowIds()));
+      } else if (SALARY_INDIRECT.equals(row.getSourceType())) {
+        if (!StringUtils.hasText(row.getSubjectName())) row.setSubjectName(INDIRECT_LABOR_SUBJECT_NAME);
+        if (!StringUtils.hasText(row.getSubjectCode())) missing.add(row);
       }
     }
-    if (indirectSourceIds.isEmpty()) {
-      return;
+    if (missing.isEmpty()) return;
+    // 历史数据可能缺科目，只有同事业部、成品和月份能唯一确定辅助工资科目时才补显示。
+    var keys = missing.stream().map(SalaryKey::of).distinct().toList();
+    var query = new QueryWrapper<CmsProductSubjectCostRaw>()
+        .select("DISTINCT business_unit_type, parent_code, period, second_subject_code")
+        .eq("second_subject_name", INDIRECT_LABOR_SUBJECT_NAME)
+        .and(group -> {
+          for (var key : keys) {
+            group.or(part -> part.eq("business_unit_type", key.unit()).eq("parent_code", key.product())
+                .eq("period", key.period()));
+          }
+        });
+    var codes = new LinkedHashMap<SalaryKey, LinkedHashSet<String>>();
+    for (var raw : productSubjectCostRawMapper.selectList(query)) {
+      if (!StringUtils.hasText(raw.getSecondSubjectCode())) continue;
+      var key = new SalaryKey(raw.getBusinessUnitType(), raw.getParentCode(), raw.getPeriod());
+      codes.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(raw.getSecondSubjectCode());
     }
-    Map<Long, CmsProductSubjectCostRaw> rawById = new LinkedHashMap<>();
-    List<CmsProductSubjectCostRaw> rawRows = productSubjectCostRawMapper.selectBatchIds(indirectSourceIds);
-    if (rawRows != null) {
-      for (CmsProductSubjectCostRaw rawRow : rawRows) {
-        if (rawRow.getId() != null) {
-          rawById.put(rawRow.getId(), rawRow);
-        }
-      }
-    }
-    for (CmsCostSourceEffective row : rows) {
-      if (!SALARY_INDIRECT.equals(row.getSourceType())) {
-        continue;
-      }
-      if (StringUtils.hasText(row.getSubjectCode()) && StringUtils.hasText(row.getSubjectName())) {
-        continue;
-      }
-      for (Long id : parseLongIds(row.getSourceRowIds())) {
-        CmsProductSubjectCostRaw rawRow = rawById.get(id);
-        if (rawRow != null) {
-          row.setSubjectCode(rawRow.getSecondSubjectCode());
-          row.setSubjectName(rawRow.getSecondSubjectName());
-          break;
-        }
-      }
+    for (var row : missing) {
+      var matching = codes.get(SalaryKey.of(row));
+      if (matching != null && matching.size() == 1) row.setSubjectCode(matching.getFirst());
     }
   }
 
@@ -342,24 +338,6 @@ public class CmsCostQueryServiceImpl implements CmsCostQueryService {
         }
       }
     }
-  }
-
-  private List<Long> parseLongIds(String sourceRowIds) {
-    if (!StringUtils.hasText(sourceRowIds)) {
-      return Collections.emptyList();
-    }
-    List<Long> ids = new ArrayList<>();
-    for (String value : trim(sourceRowIds).split("[,，;；\\s]+")) {
-      if (!StringUtils.hasText(value)) {
-        continue;
-      }
-      try {
-        ids.add(Long.parseLong(value.trim()));
-      } catch (NumberFormatException ignored) {
-        // 老数据可能不是纯数字 ID，展示字段无法回查时跳过。
-      }
-    }
-    return ids;
   }
 
   private <T> void applyParentCodeFilter(QueryWrapper<T> query, String parentCode) {

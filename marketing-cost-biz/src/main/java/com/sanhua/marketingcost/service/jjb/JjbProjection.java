@@ -100,15 +100,7 @@ public class JjbProjection {
         if (line == null) { ordinaryRows.add(row); continue; }
         var moved = row.toBuilder().section("SEPARATE_PARTS");
         if ("PART".equals(row.kind())) {
-          var input = calc.ordinaryInputs();
-          var rule = line.separateRule();
-          moved.amount(money(com.sanhua.marketingcost.service.costing.SeparatePartCost.amount(line, input, false)))
-              .baseAmount(money(line.financeAmount())).rate(decimal(rule.manufactureRate())).shape(rule.pricingShape())
-              .separateCalculation(Map.of("ruleId", String.valueOf(rule.id()), "revision", String.valueOf(rule.revision()),
-                  "baseAmount", money(line.financeAmount()), "lossRate", decimal(input.lossRate()),
-                  "manufactureRate", decimal(rule.manufactureRate()),
-                  "threeExpenseRate", threeExpenseRate))
-              .remark("基础金额×(1+成品净损失率)÷(1−零件制造费用率)×(1+成品三项费用率)");
+          separatePart(moved, line, calc.ordinaryInputs(), threeExpenseRate);
         }
         separateRows.add(moved.build());
       }
@@ -449,7 +441,19 @@ public class JjbProjection {
     String value=text(node,field);return value==null?null:decimal(new BigDecimal(value));
   }
 
-  private Map<String,String> householdCalculation(com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Snapshot snapshot,
+  static void separatePart(Row.RowBuilder moved, MonthlyProductCost.MaterialLine line,
+      MonthlyProductCost.Ordinary input, String threeExpenseRate) {
+    var rule = line.separateRule();
+    moved.amount(money(com.sanhua.marketingcost.service.costing.SeparatePartCost.amount(line, input, false)))
+        .baseAmount(money(line.financeAmount())).rate(decimal(rule.manufactureRate())).shape(rule.pricingShape())
+        .separateCalculation(Map.of("ruleId", String.valueOf(rule.id()), "revision", String.valueOf(rule.revision()),
+            "baseAmount", money(line.financeAmount()), "lossRate", decimal(input.lossRate()),
+            "manufactureRate", decimal(rule.manufactureRate()),
+            "threeExpenseRate", threeExpenseRate))
+        .remark("基础金额×(1+成品净损失率)÷(1−零件制造费用率)×(1+成品三项费用率)");
+  }
+
+  Map<String,String> householdCalculation(com.sanhua.marketingcost.service.costing.MonthlyCostVersionService.Snapshot snapshot,
       MonthlyProductCost.HouseholdLine line) {
     var pair=snapshot.priceScenarios().stream().filter(value->value.monthlyPriceId()==line.monthlyPriceId()).findFirst().orElse(null);
     if(pair==null)return Map.of();
@@ -547,16 +551,25 @@ public class JjbProjection {
       if ("MATERIAL".equals(code)) row.remark(joinRemark(c.getRemark(),
           "含部品、辅料、包装和部门经费；直接、辅助人工另计；按保存的核算口径汇总，六位小数明细加总可能存在舍入尾差"));
       if(calc!=null) {
-        BigDecimal rate=switch(code) {
-          case "LOSS" -> calc.ordinaryInputs().lossRate();case "MANUFACTURE" -> calc.ordinaryInputs().manufactureRate();
-          case "ADJUSTED_MANUFACTURE_COST" -> calc.ordinaryInputs().coefficient();case "MGMT_EXP" -> calc.ordinaryInputs().managementRate();
-          case "SALES_EXP" -> calc.ordinaryInputs().salesRate();case "FIN_EXP" -> calc.ordinaryInputs().financeRate();default -> c.getRate();};
+        BigDecimal rate=effectiveRate(code, calc.ordinaryInputs(), c.getRate());
         row.rate(decimal(rate));
       }
       rows.add(row.build());
     }
   }
-  private static void validateMonthlyCosts(MonthlyProductCost.Result c,Map<String,List<CostRunCostItem>> costs) {
+  static BigDecimal effectiveRate(String code, MonthlyProductCost.Ordinary input, BigDecimal original) {
+    return switch (code) {
+      case "LOSS" -> input.lossRate();
+      case "MANUFACTURE" -> input.manufactureRate();
+      case "ADJUSTED_MANUFACTURE_COST" -> input.coefficient();
+      case "MGMT_EXP" -> input.managementRate();
+      case "SALES_EXP" -> input.salesRate();
+      case "FIN_EXP" -> input.financeRate();
+      default -> original;
+    };
+  }
+
+  static Map<String, BigDecimal> monthlyAmounts(MonthlyProductCost.Result c) {
     var expected=new LinkedHashMap<String,BigDecimal>();
     expected.put("MATERIAL",c.financeMaterialCost()); expected.put("DIRECT_LABOR",c.ordinaryInputs().directLabor());
     expected.put("INDIRECT_LABOR",c.ordinaryInputs().indirectLabor());expected.put("LOSS",c.ordinary().loss());
@@ -570,6 +583,11 @@ public class JjbProjection {
           .map(line -> com.sanhua.marketingcost.service.costing.SeparatePartCost.amount(line, c.ordinaryInputs(), false))
           .reduce(BigDecimal.ZERO, BigDecimal::add));
     c.ordinaryInputs().details().forEach(d -> expected.putIfAbsent(d.costCode(),d.amount()));
+    return expected;
+  }
+
+  private static void validateMonthlyCosts(MonthlyProductCost.Result c,Map<String,List<CostRunCostItem>> costs) {
+    var expected = monthlyAmounts(c);
     var allowed = new HashSet<>(expected.keySet());
     allowed.add("TOTAL");
     for (var fee : ProductFeeCode.values()) allowed.add(fee.costCode());
@@ -587,11 +605,12 @@ public class JjbProjection {
       .baseAmount(money(c.getBaseAmount())).rate(decimal(c.getRate())).priceSource(c.getSourceTable()).remark(c.getRemark())
       .sources(List.of(source(c))).costItemIds(List.of(c.getId())); }
   private Source source(CostRunCostItem c) {return new Source(c.getSourceTable(),c.getSourceId(),c.getRemark());}
+  static String threeExpenseRate(MonthlyProductCost.Ordinary inputs) {
+    return decimal(inputs.managementRate().add(inputs.salesRate()).add(inputs.financeRate()));
+  }
+
   private static String threeExpenseRate(MonthlyProductCost.Result calc, Map<String, List<CostRunCostItem>> costs) {
-    if (calc != null) {
-      var inputs = calc.ordinaryInputs();
-      return decimal(inputs.managementRate().add(inputs.salesRate()).add(inputs.financeRate()));
-    }
+    if (calc != null) return threeExpenseRate(calc.ordinaryInputs());
     // 旧版无快照。科目缺失、重复或未记录费率时只保留原明细，不能把未知费率当成零。
     BigDecimal total = BigDecimal.ZERO;
     for (String code : THREE) {

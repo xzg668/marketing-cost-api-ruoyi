@@ -14,7 +14,7 @@ class CmsShapeCostAdjustmentTest {
   JdbcTemplate jdbc=mock(JdbcTemplate.class);
   CmsShapeCostAdjustment adjustment=new CmsShapeCostAdjustment(jdbc);
   private Map<String,Object> row(String path,String amount) {
-    return Map.of("id",10L,"parent_code","P","period","2026-11","path",path,"amount_yuan",new BigDecimal(amount));
+    return Map.of("id",10L,"parent_code","P","period","2026-11","path",path,"cents",new BigDecimal(amount).movePointRight(2),"subject_code","0201");
   }
   private CmsCostSourceEffective salary(String amount) {
     var s=new CmsCostSourceEffective();s.setParentCode("P");s.setPeriod("2026-11");
@@ -22,7 +22,7 @@ class CmsShapeCostAdjustmentTest {
   }
   private AuxCostItemDto auxiliary(String amount) {
     var s=new AuxCostItemDto();s.setMaterialCode("P");s.setSourcePeriod("2026-11");s.setSource("CMS_EFFECTIVE");
-    s.setSourceTable("cms_product_subject_cost_raw");s.setSourceRowIds("10");s.setUnitPrice(new BigDecimal(amount));return s;
+    s.setAuxSubjectCode("0201");s.setSourceTable("cms_product_subject_cost_raw");s.setSourceRowIds("10");s.setUnitPrice(new BigDecimal(amount));return s;
   }
   @Test void deductsChangedMaterialsOwnHoursAndKeepsChildAndOtherBranch() {
     when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(row(
@@ -57,10 +57,70 @@ class CmsShapeCostAdjustmentTest {
   @Test void missingSourceIdsBlocksInsteadOfDeductingUnrelatedTotal() {
     var source=salary("2");source.setSourceRowIds(null);
     assertThatThrownBy(()->adjustment.salary(source,"COMMERCIAL",Map.of("A",BigDecimal.ONE)))
-        .hasMessageContaining("料号A").hasMessageContaining("CMS原始明细ID");
+        .hasMessageContaining("产品 P").hasMessageContaining("明细不全").hasMessageContaining("重新核算");
   }
   @Test void noShapeChangesRetainsExistingPathWithoutAdditionalReads() {
     var source=salary("8");assertThat(adjustment.salary(source,"COMMERCIAL",Map.of())).isSameAs(source);
     verifyNoInteractions(jdbc);
+  }
+
+  @Test void cms002UnrelatedWageIsNotCountedOrIdentifiedByTheOldRecordNumber() {
+    var wage=salary("2");
+    wage.setSourceType("SALARY_DIRECT");
+    wage.setParentCode("1109900000159");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(row("other","2")));
+    assertThatThrownBy(()->adjustment.salary(wage,"COMMERCIAL",Map.of("202850188",BigDecimal.ONE)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("1109900000159").hasMessageContaining("直接工资")
+        .hasMessageContaining("明细不全").hasMessageContaining("系统管理员").hasMessageContaining("重新核算")
+        .hasMessageNotContaining("CMS").hasMessageNotContaining("归属");
+  }
+
+  @Test void cms002ShapeChangesStillRequireAuxiliaryEvidenceEvenWithoutSinteredBases() {
+    var source=auxiliary("0.147922");source.setAuxSubjectCode("0202");source.setAuxSubjectName("表面处理类");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of());
+    assertThatThrownBy(()->adjustment.auxiliary(source,"COMMERCIAL",Map.of("A",BigDecimal.ONE)))
+        .hasMessageContaining("表面处理").hasMessageContaining("系统管理员").hasMessageContaining("辅料")
+        .hasMessageNotContaining("CMS");
+  }
+
+  @Test void reloadWithNewIdsFindsTheSameWageByUnitProductAndAdoptedPeriod() {
+    var wage=salary("8");
+    wage.setSourceRowIds("98891");
+    when(jdbc.queryForList(contains("parent_code=?"),any(Object[].class))).thenReturn(List.of(
+        row("P(×1)→A(×1)(20);P(×1)→C(×1)(20)", "8")));
+    var result = adjustment.salary(wage,"COMMERCIAL",Map.of("A",BigDecimal.ONE));
+    assertThat(result.getAmountYuan()).isEqualByComparingTo("4");
+    assertThat(result.getShapeExclusionRows().getFirst()).containsEntry("sourceId","10");
+    assertThat(wage.getSourceRowIds()).isEqualTo("98891");
+  }
+
+  @Test void partialReloadCannotUseAPartialWageOrDeductFromAnotherSubject() {
+    var wage=salary("8");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(row("P(×1)→A(×1)(20)", "3")));
+    assertThatThrownBy(()->adjustment.salary(wage,"COMMERCIAL",Map.of("A",BigDecimal.ONE)))
+        .hasMessageContaining("工资").hasMessageContaining("合计").hasMessageContaining("重新核算");
+    var aux=auxiliary("3");aux.setAuxSubjectCode("0202");
+    var other=new HashMap<>(row("P(×1)→A(×1)(300)", "3"));other.put("subject_code","0205");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(other));
+    assertThatThrownBy(()->adjustment.auxiliary(aux,"COMMERCIAL",Map.of("A",BigDecimal.ONE)))
+        .hasMessageContaining("表面处理").hasMessageContaining("明细");
+  }
+
+  @Test void directWageUsesThePublishedCentRoundingEvenWhenImportedYuanWasTruncated() {
+    var line = new HashMap<>(row("P(×1)→A(×1)(10)", "0.059040"));
+    line.put("cents", new BigDecimal("5.904050"));
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(line));
+    var result = adjustment.salary(salary("0.059041"),"COMMERCIAL",Map.of("A",BigDecimal.ONE));
+    assertThat(result.getShapeExcludedAmount()).isEqualByComparingTo("0.059041");
+    assertThat(result.getAmountYuan()).isZero();
+  }
+
+  @Test void equalTotalAloneDoesNotIdentifyTheCompleteOriginalGroup() {
+    var source = salary("8");
+    source.setSourceRowIds("[18,19]");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(row("P(×1)→A(×1)(10)","8")));
+    assertThatThrownBy(()->adjustment.salary(source,"COMMERCIAL",Map.of("A",BigDecimal.ONE)))
+        .hasMessageContaining("明细").hasMessageContaining("重新核算");
   }
 }

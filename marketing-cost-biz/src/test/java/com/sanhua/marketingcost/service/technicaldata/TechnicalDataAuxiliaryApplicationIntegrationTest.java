@@ -70,7 +70,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   }
 
   @Test void oldPlateReturnAddsPowerToTheReturnedAuxiliaryOnly() {
-    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
     var saved = service.save(productId, reference(source, "12", 0), WANG);
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
     var product = repository.lockProduct(productId).orElseThrow();
@@ -164,7 +164,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
 
   @Test void auxiliaryAndVacuumFreezeSeparatelyAndReturnDoesNotRepriceTheOriginalAuxiliary() {
     requirePower(TechnicalVacuumPower.AUX_BOTH);
-    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
     var input = reference(source, "12", 0);
     input.setVacuumChoice("NO");
     var saved = service.save(productId, input, WANG);
@@ -233,7 +233,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   @Test void 已生效工艺只认报价料号且仅在无料号时按型号匹配() {
     furnaceRate();
     var published = furnaceCatalog.processes();
-    var request = reference(service.references(productId, key + "-REF", WANG).getFirst(), "12", 0);
+    var request = reference(service.references(productId, key + "-REF", true, WANG).getFirst(), "12", 0);
     var estimate = service.calculateFurnace(productId,
         new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, List.of(weld)), WANG);
     request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", estimate.versions(), List.of(weld)));
@@ -270,7 +270,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
           com.sanhua.marketingcost.dto.FurnaceType.PART_STAINLESS));
     var preview = service.calculateFurnace(productId,
         new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input(null, null, rows), WANG);
-    var request = reference(service.references(productId, key + "-REF", WANG).getFirst(), "12", 0);
+    var request = reference(service.references(productId, key + "-REF", true, WANG).getFirst(), "12", 0);
     request.setFurnace(new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", preview.versions(), rows));
     assertThat(service.save(productId, request, WANG).furnace().total()).isEqualTo("0.0532");
     assertThat(service.get(productId, null, WANG).furnace()).isEqualTo(preview);
@@ -309,7 +309,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   @Test
   void furnaceFreezesWithoutChangingAuxiliaryAndAChangeAlonePreventsReuse() {
     furnaceRate();
-    var ref = service.references(productId, key + "-REF", WANG).getFirst();
+    var ref = service.references(productId, key + "-REF", true, WANG).getFirst();
     var request = reference(ref, "12", 0);
     var input = new com.sanhua.marketingcost.service.furnace.FurnaceCosts.Input("2026", java.util.Map.of(com.sanhua.marketingcost.dto.FurnaceType.VALVE_STAINLESS,"2026-01/1"), List.of(weld));
     assertThatThrownBy(() -> service.calculateFurnace(productId, input, LI)).isInstanceOf(TechnicalDataTaskException.class);
@@ -371,7 +371,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   }
 
   @Test void directlyEditedAmountAndOriginalRemainDistinctAcrossFreezeAndTargetedReturn() throws Exception {
-    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
     var saved = service.save(productId, reference(source, "12", 0), WANG);
     assertThat(saved.moduleStatus()).isEqualTo("READY");
     assertThat(saved.totalAmount()).isEqualByComparingTo("12.25");
@@ -394,7 +394,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   }
 
   @Test void missingAmountSavesOnlyDraftAndZeroCanBeExplicitlyConfirmed() {
-    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
     var incomplete = service.save(productId, reference(source, null, 0), WANG);
     assertThat(incomplete.totalAmount()).isNull(); assertThat(incomplete.moduleStatus()).isEqualTo("EDITING");
     assertThat(validation.validate(taskId, 101L, WANG).valid()).isFalse();
@@ -405,7 +405,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   }
 
   @Test void rejectsCrossPersonWriteStaleSourcesUnknownFieldsAndPartialSourceWithoutMutation() {
-    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
     assertThatThrownBy(() -> service.save(productId, reference(source, "12", 0), LI)).hasMessageContaining("未分派给本人");
     var forged = reference(source, "12", 0); forged.getItems().getFirst().addUnknownField("multiplier", 2);
     assertThatThrownBy(() -> service.save(productId, forged, WANG)).hasMessageContaining("不支持");
@@ -460,7 +460,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   }
 
   @Test void returnedUnchangedAuxiliaryKeepsSubmittedAmountsAfterPublicSourceChanges() {
-    var source = service.references(productId, key + "-REF", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
     var input = reference(source, "12", 0);
     var saved = service.save(productId, input, WANG);
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
@@ -479,13 +479,13 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   }
 
   @Test void renamedCmsSubjectKeepsLastSavedAuxiliaryAmountsAndAllowsSubmission() {
-    var original = service.references(productId, key + "-REF", WANG).getFirst();
+    var original = service.references(productId, key + "-REF", true, WANG).getFirst();
     var saved = service.save(productId, reference(original, "12", 0), WANG);
     var row = cms.selectById(original.items().getFirst().sourceId());
     row.setSubjectName("原科目新显示名称");
     cms.updateById(row);
 
-    assertThat(service.references(productId, key + "-REF", WANG).getFirst().fingerprint()).isNotEqualTo(original.fingerprint());
+    assertThat(service.references(productId, key + "-REF", true, WANG).getFirst().fingerprint()).isNotEqualTo(original.fingerprint());
     assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
     assertThat(repository.findAuxItems(frozen.getId()).getFirst().getAmount()).isEqualByComparingTo("12");

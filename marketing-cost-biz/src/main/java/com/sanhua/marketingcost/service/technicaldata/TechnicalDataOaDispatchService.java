@@ -11,7 +11,6 @@ import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.util.HtmlUtils;
 
 /** 一张原 OA 单据的一次分派：本地准备、单次原生 I02、确认后开放填写。 */
 @Service
@@ -205,13 +204,11 @@ public class TechnicalDataOaDispatchService {
   }
 
   static String dispatchRemark(String description, String url, int productCount) {
-    String label = "\n补录地址：";
-    String link = OaTechnicalPeopleRequest.workbenchLink(url);
-    String full = HtmlUtils.htmlEscape(description, "UTF-8") + label + link;
-    String concise = "技术补录：" + productCount + "个产品。\n" + link;
-    for (String html : List.of(full, concise)) {
+    for (String detail : List.of(description, "技术补录：" + productCount + "个产品。")) {
+      String html = OaTechnicalPeopleRequest.workbenchRemark(url, detail);
       if (html.codePointCount(0, html.length()) <= OaWorkflowClient.REMARK_MAX_LENGTH) return html;
     }
+    String link = OaTechnicalPeopleRequest.workbenchLink(url);
     OaWorkflowClient.validateRemark(link);
     return link;
   }

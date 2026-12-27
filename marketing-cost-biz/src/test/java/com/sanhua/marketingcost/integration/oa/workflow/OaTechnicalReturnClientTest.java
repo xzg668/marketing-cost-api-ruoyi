@@ -122,8 +122,9 @@ class OaTechnicalReturnClientTest {
     assertThat(body.at("/otherParams/src").asText()).isEqualTo("save");
     assertThat(body.at("/formData/dataDetails/0/dataOptions")).hasSize(1);
     assertThat(body.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("001234");
-    assertThat(body.path("remark").asText()).contains("产品A", "核实包装", "新增产品C", "漏选补录")
-        .endsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>");
+    assertThat(body.path("remark").asText())
+        .startsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>\n退回补录：")
+        .containsOnlyOnce("<a ").contains("产品A", "核实包装", "新增产品C", "漏选补录");
   }
 
   @Test
@@ -134,8 +135,8 @@ class OaTechnicalReturnClientTest {
       products.add(new OaTechnicalReturnClient.Target("B-" + i, List.of("PACKAGE"), "001234", "小王", "补齐包装", true));
     var request = request(products);
     var remark = client.preview(request).path("remark").asText();
-    assertThat(remark).contains("退回修改 1 个产品", "新增补录 12 个产品", "核实价格", "补齐包装")
-        .endsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>")
+    assertThat(remark).isEqualTo("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>\n"
+        + "退回修改 1 个产品，新增补录 12 个产品。核实价格；补齐包装")
         .hasSizeLessThanOrEqualTo(OaWorkflowClient.REMARK_MAX_LENGTH);
     assertThatThrownBy(() -> client.preview(request(List.of(new OaTechnicalReturnClient.Target(
         "C", List.of("PACKAGE"), "001234", "小王", "补".repeat(200), true))))).hasMessageContaining("200");
@@ -147,8 +148,8 @@ class OaTechnicalReturnClientTest {
     var request = request(List.of(new OaTechnicalReturnClient.Target(
         "A<B", List.of("PRICE"), "001234", "小王", "核对 <a>金额 & 数量")));
     assertThat(client.preview(request).path("remark").asText())
-        .contains("A&lt;B", "&lt;a&gt;金额 &amp; 数量").containsOnlyOnce("<a ")
-        .endsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>");
+        .startsWith("<a href=\"" + request.workbenchUrl() + "\">补录链接</a>\n退回修改：")
+        .contains("A&lt;B", "&lt;a&gt;金额 &amp; 数量").containsOnlyOnce("<a ");
   }
 
   @Test

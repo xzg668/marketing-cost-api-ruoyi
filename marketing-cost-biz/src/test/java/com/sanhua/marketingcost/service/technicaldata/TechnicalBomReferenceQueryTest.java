@@ -34,12 +34,22 @@ class TechnicalBomReferenceQueryTest {
       new OaMessageCodec(new ObjectMapper().findAndRegisterModules()), new TechnicalBomSubtree(port, materials));
   private final QuoteBomReadContext context = new QuoteBomReadContext(1L, 2L, "OA-NEW", "2026-11", "COMMERCIAL", "NEW",
       "当前新品", "", "NEW-MODEL", "210", "COMMERCIAL", LocalDate.of(2026,11,1), LocalDateTime.of(2026,11,16,12,0));
+  private final java.util.Map<Long, BomRawHierarchy> hierarchyRows = new java.util.HashMap<>();
+  private final java.util.Map<String, MaterialMasterRaw> masters = new java.util.HashMap<>();
+
+  @org.junit.jupiter.api.BeforeEach void batchReads() {
+    when(hierarchy.selectBatchIds(anyList())).thenAnswer(call ->
+        call.<List<Long>>getArgument(0).stream().map(hierarchyRows::get).toList());
+    when(materials.selectByLatestBatchAndCodes(anyList(), isNull(), eq("COMMERCIAL"))).thenAnswer(call ->
+        call.<List<String>>getArgument(0).stream().map(masters::get).filter(java.util.Objects::nonNull).toList());
+  }
+
   private QuoteBomSourceLineDto line(long id, int level, String parent, String code, String path, String quantity, Long u9Id) {
     var raw = new BomRawHierarchy(); raw.setId(id); raw.setPriceOrgCode("210"); raw.setPath(path); raw.setSourceImportBatchId("BATCH"); raw.setMaterialCode(code); raw.setBomVersion("F001");
-    when(hierarchy.selectById(id)).thenReturn(raw);
+    hierarchyRows.put(id, raw);
     var master = new MaterialMasterRaw(); master.setMaterialCode(code); master.setMaterialName(code + "名称"); master.setUnit("kg");
     master.setMaterialModel(code + "-MODEL"); master.setOrganizationCode("COMMERCIAL");
-    when(materials.selectByLatestBatchAndCodes(List.of(code), null, "COMMERCIAL")).thenReturn(List.of(master));
+    masters.put(code, master);
     return new QuoteBomSourceLineDto(id, (int) id, level, "TOP", parent, code, code + "名称", "", code + "-MODEL", null,
         level == 1 ? "制造件" : "采购件", "301", "原材料", "kg", "采购件", "主要材料", "主制造", "F001",
         new BigDecimal(quantity), null, null, path, (int) id, id, u9Id, 0, "210", "COMMERCIAL");
@@ -48,6 +58,47 @@ class TechnicalBomReferenceQueryTest {
     when(formal.readReference(eq("TOP"), eq("2026-11"), eq("主制造"), eq(context.bomEffectiveDate()), eq(context.organization())))
         .thenReturn(new FormalBomReadResult("TOP", "2026-11", "主制造", true, lines, null));
   }
+
+  @Test void effectiveDateSelectsTheBomButDoesNotInvalidateUnchangedRows() {
+    var root = line(1, 0, "TOP", "TOP", "/TOP/", "1", null);
+    var child = line(2, 1, "TOP", "MAKE", "/TOP/MAKE@1/", "3", null);
+    source(List.of(root, child));
+    var original = service.read(context, "TOP");
+    var date = context.bomEffectiveDate().plusDays(2);
+    var later = new QuoteBomReadContext(1L, 2L, "OA-NEW", "2026-11", "COMMERCIAL", "NEW",
+        "当前新品", "", "NEW-MODEL", "210", "COMMERCIAL", date, date.atStartOfDay());
+    var changed = line(2, 1, "TOP", "MAKE", "/TOP/MAKE@1/", "4", null);
+    when(formal.readReference("TOP", "2026-11", "主制造", date, context.organization()))
+        .thenReturn(new FormalBomReadResult("TOP", "2026-11", "主制造", true, List.of(root, child), null))
+        .thenReturn(new FormalBomReadResult("TOP", "2026-11", "主制造", true, List.of(root, changed), null));
+
+    var unchanged = service.read(later, "TOP");
+    assertThat(unchanged.evidence().effectiveDate()).isEqualTo(date);
+    assertThat(unchanged.evidence().fingerprint()).isEqualTo(original.evidence().fingerprint());
+    var revised = service.read(later, "TOP");
+    assertThat(revised.rows().getFirst().quantity()).isEqualByComparingTo("4");
+    assertThat(revised.evidence().fingerprint()).isNotEqualTo(original.evidence().fingerprint());
+  }
+
+  @Test void reimportedHierarchyIdsDoNotInvalidateTheSameBusinessLines() {
+    var root = line(1, 0, "TOP", "TOP", "/TOP/", "1", null);
+    var child = line(2, 1, "TOP", "PART", "/TOP/PART@1/", "3", null);
+    source(List.of(root, child));
+    var original = service.read(context, "TOP");
+    var reloaded = new ObjectMapper().<com.fasterxml.jackson.databind.node.ObjectNode>valueToTree(child);
+    reloaded.put("sourceId", 82L).put("sourceRawHierarchyId", 82L).put("lineNo", 99);
+    line(82, 1, "TOP", "PART", "/TOP/PART@1/", "3", null);
+    source(List.of(root, new ObjectMapper().convertValue(reloaded, QuoteBomSourceLineDto.class)));
+    var same = service.read(context, "TOP");
+    assertThat(same.sourceLines().get("1").hierarchyId()).isEqualTo(82L);
+    assertThat(same.evidence().fingerprint()).isEqualTo(original.evidence().fingerprint());
+
+    reloaded.put("bomVersion", "F002");
+    hierarchyRows.get(82L).setBomVersion("F002");
+    source(List.of(root, new ObjectMapper().convertValue(reloaded, QuoteBomSourceLineDto.class)));
+    assertThat(service.read(context, "TOP").evidence().fingerprint()).isNotEqualTo(original.evidence().fingerprint());
+  }
+
   @Test void onlyAnExplicitlyAbsentReplacementCanAskTheTechnicianForMaterials() {
     var make = new MaterialMasterRaw();
     make.setMaterialCode("NEW-MAKE");
@@ -73,7 +124,7 @@ class TechnicalBomReferenceQueryTest {
     source(List.of(root, parent, raw, duplicateParent, duplicateRaw));
     var ods = new BomU9Source(); ods.setId(10L); ods.setPriceOrgCode("210"); ods.setParentMaterialNo("MAKE");
     ods.setChildMaterialNo("RAW"); ods.setBomVersion("F001"); ods.setImportBatchId("BATCH");
-    ods.setQtyPerParent(new BigDecimal("2")); ods.setParentBaseQty(new BigDecimal("100")); when(u9.selectById(10L)).thenReturn(ods);
+    ods.setQtyPerParent(new BigDecimal("2")); ods.setParentBaseQty(new BigDecimal("100")); when(u9.selectBatchIds(List.of(10L))).thenReturn(List.of(ods));
     var result = service.read(context, "TOP");
     assertThat(result.rows()).extracting(TechnicalBomRows.Row::hierarchy).containsExactly("1", "1.1", "2", "2.1");
     assertThat(result.rows().get(1).quantity()).isEqualByComparingTo("0.02");
@@ -84,6 +135,9 @@ class TechnicalBomReferenceQueryTest {
     assertThat(result.sourceLines().get("1.1").parentBaseQuantity()).isEqualByComparingTo("100");
     assertThat(context.productCode()).isEqualTo("NEW");
     assertThat(ods.getQtyPerParent()).isEqualByComparingTo("2");
+    verify(materials, times(2)).selectByLatestBatchAndCodes(anyList(), isNull(), eq("COMMERCIAL"));
+    verify(hierarchy).selectBatchIds(List.of(2L, 3L, 4L, 5L));
+    verify(u9).selectBatchIds(List.of(10L));
     verify(u9, never()).updateById(any(BomU9Source.class));
   }
   @Test void ambiguousMaterialAndMissingParentAreNotSilentlySelected() {
@@ -100,9 +154,12 @@ class TechnicalBomReferenceQueryTest {
         new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(),""),BomU9Source.class);
     var root=line(1,0,"TOP","TOP","/TOP/","1",null);
     var pack=line(2,1,"TOP","PACK","/TOP/PACK@20/","1",null);
-    var raw=hierarchy.selectById(2L);raw.setSourceType("U9");raw.setParentCode("TOP");raw.setSortSeq(20);
+    var raw=hierarchyRows.get(2L);raw.setSourceType("U9");raw.setParentCode("TOP");raw.setSortSeq(20);
     raw.setBomPurpose("主制造");raw.setEffectiveFrom(LocalDate.of(2026,10,8));raw.setEffectiveTo(LocalDate.of(9999,12,31));
     var ods=new BomU9Source();ods.setParentBaseQty(new BigDecimal("100"));
+    ods.setImportBatchId("BATCH"); ods.setPriceOrgCode("210"); ods.setParentMaterialNo("TOP");
+    ods.setChildMaterialNo("PACK"); ods.setChildSeq(20); ods.setBomPurpose("主制造"); ods.setBomVersion("F001");
+    ods.setEffectiveFrom(raw.getEffectiveFrom()); ods.setEffectiveTo(raw.getEffectiveTo());
     when(u9.selectList(any())).thenReturn(List.of(ods));source(List.of(root,pack));
     var result=service.read(context,"TOP");
     assertThat(result.rows().getFirst().quantity()).isEqualByComparingTo("0.01");
@@ -124,7 +181,7 @@ class TechnicalBomReferenceQueryTest {
     ((com.fasterxml.jackson.databind.node.ObjectNode) document).put("priceOrgCode", "220").put("materialOrganizationCode", "PLATE");
     child = mapper.convertValue(document, QuoteBomSourceLineDto.class);
     var raw = new BomRawHierarchy(); raw.setId(2L); raw.setPriceOrgCode("220"); raw.setMaterialCode("PLATE-PART"); raw.setBomVersion("F001");
-    when(hierarchy.selectById(2L)).thenReturn(raw);
+    hierarchyRows.put(2L, raw);
     var master = new MaterialMasterRaw(); master.setMaterialCode("PLATE-PART"); master.setUnit("kg"); master.setOrganizationCode("PLATE");
     when(materials.selectByLatestBatchAndCodes(List.of("PLATE-PART"), null, "PLATE")).thenReturn(List.of(master));
     source(List.of(root, child));

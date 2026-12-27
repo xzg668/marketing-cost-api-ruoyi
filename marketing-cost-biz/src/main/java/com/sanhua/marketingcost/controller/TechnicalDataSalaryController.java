@@ -62,8 +62,9 @@ public class TechnicalDataSalaryController {
   @GetMapping("/references")
   public CommonResult<List<TechnicalDataSalaryCmsSource>> references(
       @PathVariable Long productId, @RequestParam String keyword,
-      @RequestParam(defaultValue = "REFERENCE") String entryMode) {
-    return execute(() -> applicationService.references(productId, keyword, entryMode, actorProvider.current()));
+      @RequestParam(defaultValue = "REFERENCE") String entryMode,
+      @RequestParam(defaultValue = "false") boolean preferExact) {
+    return execute(() -> applicationService.references(productId, keyword, entryMode, preferExact, actorProvider.current()));
   }
 
   @PreAuthorize(EDIT_PERMISSION)

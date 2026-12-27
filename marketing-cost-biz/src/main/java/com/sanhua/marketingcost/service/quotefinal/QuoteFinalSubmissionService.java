@@ -20,6 +20,7 @@ import com.sanhua.marketingcost.service.costing.ProductCostingSuccessLookup;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActor;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataOaContext;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.stereotype.Service;
@@ -83,6 +84,7 @@ public class QuoteFinalSubmissionService {
   private final OaMessageCodec codec;
   private final ObjectMapper json;
   private final TechnicalDataOaContext oaContext;
+  private final TechnicalModuleAcceptance technicalApproval;
   private final OaFinalCostSubmissionClient oa;
   private final OaWorkflowAccessPolicy access;
   private final TransactionTemplate transaction;
@@ -91,7 +93,9 @@ public class QuoteFinalSubmissionService {
       OaFormItemMapper items, ProductCostingContextResolver contexts, ProductCostingSuccessLookup successes,
       OaMessageRepository messages, OaMessageCodec codec, ObjectMapper json, TechnicalDataOaContext oaContext,
       OaFinalCostSubmissionClient oa, OaWorkflowAccessPolicy access, PlatformTransactionManager manager,
-      QuotePricingPeriod pricingPeriods, DivisionQuoters quoters, IncompleteQuoteRepricing repricing) {
+      QuotePricingPeriod pricingPeriods, DivisionQuoters quoters, IncompleteQuoteRepricing repricing,
+      TechnicalModuleAcceptance technicalApproval) {
+    this.technicalApproval = technicalApproval;
     this.repricing = repricing;
     this.quoters = quoters;
     this.pricingPeriods = pricingPeriods;
@@ -357,6 +361,7 @@ public class QuoteFinalSubmissionService {
     var products = items.selectList(Wrappers.<OaFormItem>lambdaQuery().eq(OaFormItem::getOaFormId, form.getId())
         .orderByAsc(OaFormItem::getSeq).orderByAsc(OaFormItem::getId));
     var rowIds = repository.sourceRows(form.getId());
+    var awaiting = technicalApproval.awaitingApproval(form.getId(), null);
     List<CostLine> result = new ArrayList<>();
     for (var item : products) {
       if (saved.containsKey(item.getId())) {
@@ -365,6 +370,13 @@ public class QuoteFinalSubmissionService {
       }
       String product = item.getMaterialNo() == null ? item.getSunlModel() : item.getMaterialNo();
       String shipping = item.getShippingFee() == null ? null : item.getShippingFee().toPlainString();
+      // 原提交快照已在上方保留。待批款的历史成功版本不作为本轮可提交成本。
+      if (awaiting.contains(item.getId())) {
+        result.add(new CostLine(item.getId(), product, null, null, null, shipping, null, null,
+            item.getBusinessType(), rowIds.get(item.getId()), item.getSeq(), "NOT_READY",
+            "技术资料待领导审批，审批通过后可核算", null, null));
+        continue;
+      }
       try {
         var context = contexts.resolve(new ProductCostingRequest(form.getOaNo(), item.getId(), period, operator, false));
         // 展示与提交同一份最新成功保存结果。公共价格、费率变化由报价员主动重新核算，

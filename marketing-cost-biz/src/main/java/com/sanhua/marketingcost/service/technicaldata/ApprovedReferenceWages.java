@@ -3,7 +3,7 @@ package com.sanhua.marketingcost.service.technicaldata;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSalaryContent.ApprovedDirect;
 import com.sanhua.marketingcost.entity.QuoteTechSalaryItem;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
-import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyAcceptance;
+import com.sanhua.marketingcost.integration.oa.OaCostingNotice;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -67,7 +67,7 @@ public class ApprovedReferenceWages {
     var result = new HashMap<String,ApprovedDirect>();
     for (var c : candidates) {
       if (result.containsKey(c.code())) continue;
-      if (!c.signed() && !ElectronicDrawingSupplyAcceptance.matchesCostingNotice(db.getJdbcTemplate(),json,c.form(),
+      if (!c.signed() && !OaCostingNotice.matchesCurrentScope(db.getJdbcTemplate(),json,c.form(),
           c.workflow(),c.applied(),c.document())) continue;
       var item = new QuoteTechSalaryItem();
       item.setSourceReferenceId(c.source());

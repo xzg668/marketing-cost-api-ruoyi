@@ -47,7 +47,7 @@ class TechnicalDataAuxiliarySourceQueryIntegrationTest extends BomMapperTestBase
     source("A", "FOREIGN", "其他事业部", "999", 2026, "2026-09", "PLATE", "AUX_SUBJECT");
     source("A", "SALARY", "直接人工", "999", 2026, "2026-09", "COMMERCIAL", "SALARY_DIRECT");
     source("B", "OTHER", "另一成品", "999", 2026, "2026-09", "COMMERCIAL", "AUX_SUBJECT");
-    var candidates = query.search(task, product, key + "-MODEL-A");
+    var candidates = query.search(task, product, key + "-MODEL-A", false);
     assertThat(candidates).hasSize(1);
     var source = candidates.getFirst(); assertThat(source.materialNo()).isEqualTo(key + "-A");
     assertThat(source.items()).hasSize(2).extracting(row -> row.subjectCode()).containsExactly("OK1", "OK2");
@@ -58,12 +58,12 @@ class TechnicalDataAuxiliarySourceQueryIntegrationTest extends BomMapperTestBase
         .extracting(row -> row.getAuxSubjectCode()).containsExactly("OK1", "OK2");
     assertThat(costingAux.selectEffectiveAuxCostItems(2026, java.util.List.of(key + "-A"), "COMMERCIAL", "2026-08"))
         .extracting(row -> row.getAuxSubjectCode()).containsExactly("OK1");
-    assertThat(query.search(task, product, key + "-B").getFirst().items()).hasSize(1);
+    assertThat(query.search(task, product, key + "-B", false).getFirst().items()).hasSize(1);
   }
 
   @Test void sourceChangeEmptyScopeAndMissingSubjectCannotBecomeValidReference() {
     var sourceRow = source("A", "CLEAN", "清洗辅料", "0", 2026, "2026-08", "COMMERCIAL", "AUX_SUBJECT");
-    var selected = query.search(task, product, key + "-A").getFirst();
+    var selected = query.search(task, product, key + "-A", false).getFirst();
     assertThat(query.require(task, product, selected.materialNo(), selected.fingerprint()).items().getFirst().sourceAmount()).isZero();
     cms.update(null, Wrappers.<CmsCostSourceEffective>lambdaUpdate().eq(CmsCostSourceEffective::getId, sourceRow.getId())
         .set(CmsCostSourceEffective::getAmountYuan, new BigDecimal("12")));
@@ -73,11 +73,36 @@ class TechnicalDataAuxiliarySourceQueryIntegrationTest extends BomMapperTestBase
     product.setAccountingMonth("2026-09");
     cms.update(null, Wrappers.<CmsCostSourceEffective>lambdaUpdate().eq(CmsCostSourceEffective::getId, sourceRow.getId())
         .set(CmsCostSourceEffective::getSubjectName, ""));
-    var incomplete = query.search(task, product, key + "-A").getFirst();
+    var incomplete = query.search(task, product, key + "-A", false).getFirst();
     assertThatThrownBy(() -> query.require(task, product, incomplete.materialNo(), incomplete.fingerprint())).hasMessageContaining("科目编码或名称");
     task.setBusinessUnitType("PLATE"); task.setApplicableOrgCode("220");
-    assertThat(query.search(task, product, key + "-A")).isEmpty();
+    assertThat(query.search(task, product, key + "-A", false)).isEmpty();
     assertThatThrownBy(() -> query.require(task, product, selected.materialNo(), selected.fingerprint())).hasMessageContaining("没有可用");
+  }
+
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+  @Test void aPageOfProductsReadsSubjectsAndMastersInBatchesAndKeepsEachProductsEvidence() {
+    for (String suffix : new String[]{"B", "A", "C", "D", "E", "F"}) {
+      source(suffix, "02", "工具辅料", "0.5", 2026, "2026-09", "COMMERCIAL", "AUX_SUBJECT");
+      source(suffix, "01", "辅料" + suffix, "1.25", 2026, "2026-08", "COMMERCIAL", "AUX_SUBJECT");
+    }
+    long before = selects();
+    var results = query.search(task, product, key, false);
+    assertThat(selects() - before).as("候选、科目和料品各批读一次").isLessThanOrEqualTo(3);
+    assertThat(results).hasSize(6);
+    for (int i = 0; i < results.size(); i++) {
+      var result = results.get(i);
+      String suffix = String.valueOf((char) ('A' + i));
+      assertThat(result.materialNo()).isEqualTo(key + "-" + suffix);
+      assertThat(result.name()).isEqualTo(i < 2 ? "参考成品" + suffix : null);
+      assertThat(result.items()).extracting(item -> item.subjectName()).containsExactly("辅料" + suffix, "工具辅料");
+      assertThat(query.require(task, product, result.materialNo(), result.fingerprint())).isEqualTo(result);
+    }
+  }
+
+  private long selects() {
+    return Long.parseLong(jdbc.queryForMap("SHOW SESSION STATUS LIKE 'Com_select'").get("Value").toString());
   }
 
   private CmsCostSourceEffective source(String suffix, String subject, String name, String amount,

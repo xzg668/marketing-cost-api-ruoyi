@@ -234,8 +234,17 @@ public class TechnicalDataPricePreviewService {
       if(!TechnicalDataPriceRequirements.missingPriceGap(gap)) issues.add(gap.getMessage());
     }
     if(all.isEmpty()) issues.add("尚未取得实际用价需求，不能判定价格已齐全");
-    boolean unknown=bom.state()!=State.AVAILABLE || !issues.isEmpty() || filled.stream().anyMatch(d->"ERROR".equals(d.status())
-        || "ASSIGNED".equals(d.status()) || "WAIT_APPROVAL".equals(d.status()) && !entries.containsKey(d.entryKey()));
+    // 有些取价错误只在明细上。手动检查和提交校验都要看到失败原因，不能因零缺价判为已齐。
+    if (issues.isEmpty()) {
+      filled.stream().filter(d -> "ERROR".equals(d.status())).findFirst().ifPresent(d -> {
+        var input = d.input();
+        String material = input.materialCode() == null || input.materialCode().isBlank()
+            ? input.specification() : input.materialCode();
+        issues.add(material + "（" + input.unit() + "）" + d.message());
+      });
+    }
+    boolean unknown=bom.state()!=State.AVAILABLE || !issues.isEmpty() || filled.stream().anyMatch(d->
+        "ASSIGNED".equals(d.status()) || "WAIT_APPROVAL".equals(d.status()) && !entries.containsKey(d.entryKey()));
     Readiness technical=filled.stream().anyMatch(d->d.requiresEntry()||!d.inputIssues().isEmpty())?Readiness.INCOMPLETE
         :unknown?Readiness.UNCONFIRMED:Readiness.READY;
     boolean mappingMissing=prepared.getGaps().stream().anyMatch(TechnicalDataPriceRequirements::financeScrapMapping);

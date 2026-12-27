@@ -26,7 +26,10 @@ public interface EffectiveTechnicalDataQueryService {
 
   /** Public material prices have their own adoption revision; product modules remain current inputs. */
   default String effectiveNonPriceFingerprint(Long oaFormItemId, String accountingMonth) {
-    var input = resolve(oaFormItemId, accountingMonth);
+    return nonPriceFingerprint(resolve(oaFormItemId, accountingMonth));
+  }
+
+  static String nonPriceFingerprint(EffectiveTechnicalDataInput input) {
     if (input == null) return "NO_EFFECTIVE_TECHNICAL_DATA";
     var codec = new com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec(
         new com.fasterxml.jackson.databind.ObjectMapper());
@@ -38,7 +41,8 @@ public interface EffectiveTechnicalDataQueryService {
     var identity = com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(codec.unwrap(codec.encode(
         java.util.Arrays.asList(input.accountingMonth(), modules, input.packageRequired(), input.auxiliaryRequired(),
             input.salaryRequired(), input.packageTotalAmount(), input.auxiliaryTotalAmount(), input.salaryTotalAmount(),
-            input.packageItems(), input.auxiliaryItems(), input.salaryItems(), input.productFees(), input.netLossRate(),
+            input.packageItems(), input.auxiliaryItems(),
+            input.salaryItems().stream().map(EffectiveTechnicalDataQueryService::salaryBasis).toList(), input.productFees(), input.netLossRate(),
             input.productProperty(), input.materialItems(), input.plateMaterial()))));
     if (input.furnace() != null) {
       identity = com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(
@@ -48,5 +52,14 @@ public interface EffectiveTechnicalDataQueryService {
     if (input.auxiliaryProductCode() == null && !input.salaryRequired()) return identity;
     return com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(
         identity + "/CMS_BY_SUBJECT/" + input.auxiliaryProductCode());
+  }
+
+  // 财务选月的参考工资按料号、月份、生效来源及实际金额识别，明细行号仍保留在展示和历史快照中。
+  private static EffectiveTechnicalDataInput.SalaryLine salaryBasis(EffectiveTechnicalDataInput.SalaryLine line) {
+    var selected = line.financePeriod();
+    if (selected == null || selected.effectiveId() == null) return line;
+    return new EffectiveTechnicalDataInput.SalaryLine(line.id(), line.lineNo(), line.laborType(), line.amount(),
+        new EffectiveTechnicalDataInput.FinanceSalaryPeriod(selected.materialNo(), selected.period(),
+            selected.effectiveId(), selected.operator(), null));
   }
 }

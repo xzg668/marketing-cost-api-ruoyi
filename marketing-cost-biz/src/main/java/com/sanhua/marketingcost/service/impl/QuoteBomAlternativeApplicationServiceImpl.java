@@ -28,6 +28,7 @@ import com.sanhua.marketingcost.service.bomalternative.BomAlternativeGroupResolu
 import com.sanhua.marketingcost.service.bomalternative.BomAlternativeGroupResolver;
 import com.sanhua.marketingcost.service.bomalternative.BomAlternativePruneRequest;
 import com.sanhua.marketingcost.service.bomalternative.BomChildType;
+import com.sanhua.marketingcost.service.bomalternative.OrderBomAlternativeFingerprint;
 import com.sanhua.marketingcost.service.bomalternative.QuoteBomAlternativeAuditService;
 import com.sanhua.marketingcost.service.bomalternative.QuoteBomAlternativeRebuildCommand;
 import com.sanhua.marketingcost.service.bomalternative.QuoteBomAlternativeRebuildResult;
@@ -145,7 +146,8 @@ public class QuoteBomAlternativeApplicationServiceImpl
         groups.add(toGroupResponse(group, fallback, snapshot.rows()));
       }
     }
-    return new Inspection(context.periodMonth(), context.organization().priceOrgCode(), List.copyOf(groups));
+    return new Inspection(context.periodMonth(), context.organization().priceOrgCode(), List.copyOf(groups),
+        groups.isEmpty() ? null : OrderBomAlternativeFingerprint.structure(snapshot.rows()));
   }
 
   @Override

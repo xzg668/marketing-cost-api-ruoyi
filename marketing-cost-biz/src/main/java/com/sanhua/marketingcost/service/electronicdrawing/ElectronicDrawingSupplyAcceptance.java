@@ -1,13 +1,9 @@
 package com.sanhua.marketingcost.service.electronicdrawing;
 
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
-import com.sanhua.marketingcost.integration.oa.OaWorkflowNotification;
-import com.sanhua.marketingcost.integration.oa.OaWorkflowNotificationHandler.Scope;
+import com.sanhua.marketingcost.integration.oa.OaCostingNotice;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -38,7 +34,7 @@ public class ElectronicDrawingSupplyAcceptance {
       if (original != null) decision = original;
     }
     if (!"CHECK_NOTICE".equals(decision.state())) return decision.state();
-    return matchesCostingNotice(jdbc,codec,decision.formId(),decision.workflowId(),decision.applied(),decision.documentId()) ? "ACCEPTED" : "WAIT_APPROVAL";
+    return OaCostingNotice.matchesCurrentScope(jdbc,codec,decision.formId(),decision.workflowId(),decision.applied(),decision.documentId()) ? "ACCEPTED" : "WAIT_APPROVAL";
   }
 
   private Decision declaration(Long itemId, String month, Long sourceId) {
@@ -160,38 +156,6 @@ public class ElectronicDrawingSupplyAcceptance {
         """, (rs, i) -> new DrawingQuantityChange.Line(rs.getString(1), rs.getString(2),
             rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBoolean(5)), current);
     return DrawingQuantityChange.keepsSupplies(copy.original(), copy.revised(), rows);
-  }
-
-  public static boolean matchesCostingNotice(JdbcTemplate jdbc, OaMessageCodec codec, long formId, long workflowId,
-      long applied, String documentId) {
-    // Completion can follow an accepted costing transition. The completion notice itself
-    // does not approve technical inputs. Only a real COSTING notice for this round counts.
-    var notices = jdbc.queryForList("""
-        SELECT n.semantic_hash,m.raw_payload FROM lp_oa_workflow_notification n
-        JOIN lp_oa_integration_message m ON m.id=n.message_id
-        WHERE n.flow_id=? AND n.sequence_no<=? AND m.direction='INBOUND' AND m.interface_type='WORKFLOW_EVENT'
-          AND m.status='PROCESSED' AND JSON_UNQUOTE(JSON_EXTRACT(m.raw_payload,'$.eventType'))='COSTING'
-        ORDER BY n.sequence_no DESC LIMIT 1
-        """, workflowId, applied);
-    if (notices.isEmpty()) return false;
-    var row = notices.getFirst();
-    var notice = OaWorkflowNotification.parse(codec.readQuotation((String)row.get("raw_payload")));
-    if (!documentId.equals(notice.requestId())) return false;
-    var people = new ArrayList<Long>();
-    var submissions = new ArrayList<Long>();
-    jdbc.query("""
-        SELECT r.id,r.latest_submission_id FROM lp_quote_tech_oa_recipient r JOIN lp_quote_tech_task t ON t.id=r.task_id
-        WHERE t.oa_form_id=? AND t.active_flag=1 AND r.active_flag=1 ORDER BY t.id,r.id
-        """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
-          people.add(rs.getLong(1));
-          var id = rs.getObject(2,Long.class);
-          if (id != null) submissions.add(id);
-        }, formId);
-    var results = new ArrayList<Long>();
-    results.add(null);
-    results.addAll(jdbc.queryForList("SELECT id FROM lp_quote_final_submission WHERE oa_form_id=?", Long.class, formId));
-    return results.stream().anyMatch(result -> codec.canonicalHash(Map.of("notice",notice,"scope",
-        new Scope(people,submissions,result,false))).equals(row.get("semantic_hash")));
   }
 
   public void requireForPublication(long formId, Long itemId) {

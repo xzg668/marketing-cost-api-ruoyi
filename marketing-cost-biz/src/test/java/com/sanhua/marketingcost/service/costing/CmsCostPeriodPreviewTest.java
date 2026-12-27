@@ -4,6 +4,9 @@ import static java.math.BigDecimal.ONE;
 import static java.math.BigDecimal.ZERO;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.FinanceSalaryPeriod;
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput.SalaryLine;
+import com.sanhua.marketingcost.entity.CmsCostSourceEffective;
 import com.sanhua.marketingcost.entity.DepartmentFundRate;
 import java.math.BigDecimal;
 import java.util.List;
@@ -49,5 +52,32 @@ class CmsCostPeriodPreviewTest {
     var amounts = OrdinaryCostAmounts.calculate(BigDecimal.TEN, ONE, ZERO, ZERO, ZERO, ONE, ZERO, ZERO, ZERO, ZERO);
     return new MonthlyProductCost.Result("test", "test", input, amounts, List.of(), List.of(), Set.of(),
         List.of(), List.of(), BigDecimal.TEN, ZERO, ZERO, ZERO, amounts.total(), ZERO, amounts.total(), null);
+  }
+
+  @Test void reloadingTheSameWageDoesNotChangeTheFinanceSelection() {
+    var source = new CmsCostSourceEffective();
+    source.setId(30L);
+    source.setSourceTable("cms_workshop_labor_raw");
+    source.setParentCode("P");
+    source.setSubjectCode("0301");
+    source.setSourceRowIds("50,51");
+    source.setPeriod("2026-09");
+    source.setAmountYuan(ONE);
+    var selected = new FinanceSalaryPeriod("P", "2026-09", 30L, "finance",
+        CmsCostCompositions.labor(List.of(source)));
+    var stored = new SalaryLine(1L, 1, "DIRECT", ONE, selected);
+    source.setSourceRowIds("100,101");
+    assertThat(CmsCostPeriodService.matchesSavedSalary(stored, source)).isTrue();
+    source.setAmountYuan(BigDecimal.TEN);
+    assertThat(CmsCostPeriodService.matchesSavedSalary(stored, source)).isFalse();
+    source.setAmountYuan(ONE);
+    source.setSubjectCode("0302");
+    assertThat(CmsCostPeriodService.matchesSavedSalary(stored, source)).isFalse();
+    source.setSubjectCode("0301");
+    source.setParentCode("ANOTHER");
+    assertThat(CmsCostPeriodService.matchesSavedSalary(stored, source)).isFalse();
+    source.setParentCode("P");
+    source.setPeriod("2026-10");
+    assertThat(CmsCostPeriodService.matchesSavedSalary(stored, source)).isFalse();
   }
 }

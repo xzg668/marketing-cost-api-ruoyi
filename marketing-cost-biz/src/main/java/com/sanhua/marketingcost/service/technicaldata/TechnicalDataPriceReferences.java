@@ -4,11 +4,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPriceReference;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.PriceParameters;
 import com.sanhua.marketingcost.entity.PriceLinkedItem;
+import com.sanhua.marketingcost.entity.PriceVariableBinding;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.PriceLinkedItemMapper;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -29,8 +31,14 @@ public class TechnicalDataPriceReferences {
         .eq(PriceLinkedItem::getBusinessUnitType, task.getBusinessUnitType());
     if ("CODE".equals(searchBy)) query.eq(PriceLinkedItem::getMaterialCode, keyword.trim());
     else query.like(PriceLinkedItem::getSpecModel, keyword.trim());
-    return rows.selectList(query.orderByDesc(PriceLinkedItem::getPricingMonth).orderByDesc(PriceLinkedItem::getId).last("LIMIT 50"))
-        .stream().map(this::snapshot).toList();
+    var matches = rows.selectList(query.orderByDesc(PriceLinkedItem::getPricingMonth)
+        .orderByDesc(PriceLinkedItem::getId).last("LIMIT 50"));
+    if (matches.isEmpty()) return List.of();
+    var current = bindings.selectList(Wrappers.lambdaQuery(PriceVariableBinding.class)
+        .in(PriceVariableBinding::getLinkedItemId, matches.stream().map(PriceLinkedItem::getId).toList())
+        .isNull(PriceVariableBinding::getExpiryDate)).stream()
+        .collect(Collectors.groupingBy(PriceVariableBinding::getLinkedItemId));
+    return matches.stream().map(row -> snapshot(row, current.getOrDefault(row.getId(), List.of()))).toList();
   }
 
   public TechnicalDataPriceReference require(QuoteTechTask task, Long id, String fingerprint) {
@@ -55,7 +63,7 @@ public class TechnicalDataPriceReferences {
       throw new IllegalArgumentException("该参考公式已作废，请重新查询");
     if ("STAGED".equals(row.getRuleStatus()) || "NOT_SELECTED".equals(row.getRuleStatus()))
       throw new IllegalArgumentException("该参考公式尚未生效");
-    return snapshot(row);
+    return snapshot(row, bindings.findCurrentByLinkedItemId(row.getId()));
   }
 
   private TechnicalDataTaskException changed() {
@@ -63,11 +71,11 @@ public class TechnicalDataPriceReferences {
         "参考公式已变化，请重新查询；本次输入仍保留");
   }
 
-  private TechnicalDataPriceReference snapshot(PriceLinkedItem row) {
+  private TechnicalDataPriceReference snapshot(PriceLinkedItem row, List<PriceVariableBinding> active) {
     // 旧价格行没有重量、费用单位列，不能默认为克；使用者须明确本次参数单位。
     var params = new PriceParameters(row.getBlankWeight(), row.getNetWeight(), null, row.getProcessFee(), row.getAgentFee(), null);
-    var copiedBindings = bindings.findCurrentByLinkedItemId(row.getId()).stream()
-        .sorted(java.util.Comparator.comparing(com.sanhua.marketingcost.entity.PriceVariableBinding::getTokenName))
+    var copiedBindings = active.stream()
+        .sorted(java.util.Comparator.comparing(PriceVariableBinding::getTokenName))
         .map(binding -> new TechnicalDataPriceReference.Binding(binding.getTokenName(), binding.getFactorCode(),
             binding.getPriceSource(), binding.getFactorIdentityId(), binding.getBuScoped())).toList();
     if (copiedBindings.stream().map(TechnicalDataPriceReference.Binding::tokenName).distinct().count() != copiedBindings.size()) {

@@ -46,8 +46,19 @@ public class JjbReadService {
   public View resolve(String oaNo,String product,Long itemId,Long versionId,String runNo) {
     return view(access.resolve(oaNo,product,itemId,versionId,runNo));
   }
+  record TrialSource(JjbReadModel sheet, MonthlyCostVersionService.Snapshot snapshot) {}
+
+  TrialSource trialSource(String oaNo, Long itemId, Long versionId) {
+    var owned = access.read(oaNo, itemId, versionId);
+    var saved = versions.read(owned.businessUnit(), versionId);
+    return new TrialSource(view(owned, saved).sheet(), saved.snapshot());
+  }
+
   private View view(JjbVersionAccess.Owned owned) {
-    var saved=versions.read(owned.businessUnit(),owned.version().getId());
+    return view(owned, versions.read(owned.businessUnit(), owned.version().getId()));
+  }
+
+  private View view(JjbVersionAccess.Owned owned, MonthlyCostVersionService.Stored saved) {
     for(var row:saved.parts()) if(!matches(saved.version(),row.getOaNo(),row.getOaFormItemId(),row.getCostRunNo(),row.getProductCode(),row.getBusinessUnitType()))
       throw new IllegalStateException("保存部品的版本归属不一致");
     for(var row:saved.costs()) if(!matches(saved.version(),row.getOaNo(),row.getOaFormItemId(),row.getCostRunNo(),row.getProductCode(),row.getBusinessUnitType()))

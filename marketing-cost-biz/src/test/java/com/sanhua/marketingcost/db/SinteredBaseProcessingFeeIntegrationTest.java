@@ -102,6 +102,9 @@ class SinteredBaseProcessingFeeIntegrationTest extends MonthlyRepriceCostingFixt
     long item = jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?", Long.class, form);
     jdbc.update("INSERT IGNORE INTO lp_product_property_rule(business_unit_type,property_year,product_attr,uplift_rate) VALUES('COMMERCIAL',?,'标准品',0)", date.getYear());
     ordinarySources(product, material, form, date);
+    new OrdinaryCostingTestSources(jdbc, rawHierarchy).existingAuxiliaryAndSolder(product, java.time.YearMonth.parse(month));
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='NORMAL' WHERE top_product_code=? AND material_code=?",
+        product, product + "-SOLDER");
     comparisonFixedPrice(material, "2", date);
     // Use the observed November fee in a controlled source; no production price/adoption is changed.
     comparisonFixedPrice(base, "2.876106194690265487", date);
@@ -121,7 +124,7 @@ class SinteredBaseProcessingFeeIntegrationTest extends MonthlyRepriceCostingFixt
     org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(auth);
     try {
       jdbc.update("UPDATE lp_bom_settlement_rule SET enabled=0 WHERE rule_code=?", RULE);
-      buildOriginalFixture(form, item, product, month, date, material, Map.of());
+      buildOriginalFixture(form, item, product, month, date, material, Map.of(product + "-SOLDER", "kg"));
       var before = pipeline.execute(new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(product, item, null, "sintered-test", true));
       assertThat(before.getPipelineStatus()).as(before.getMessage()).isEqualTo("SUCCESS");
       var old = jdbc.queryForMap("SELECT id,total_cost,final_quote_amount,jianji_snapshot_json FROM lp_quote_cost_run_version WHERE id=?", before.getCostVersionId());

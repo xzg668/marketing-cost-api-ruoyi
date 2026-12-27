@@ -194,6 +194,17 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
       @Param("organizationCode") String organizationCode,
       @Param("limit") int limit);
 
+  /** 先找当前组织的完整料号和型号，型号前缀仅用于命中索引。 */
+  @Select("""
+      SELECT material_code, material_name, material_model, material_spec, unit, shape_attr
+      FROM lp_material_master_raw
+      WHERE active_flag=1 AND organization_code=#{organization}
+        AND (material_code=#{term} OR (LEFT(TRIM(material_model),8)=LEFT(#{term},8) AND TRIM(material_model)=#{term}))
+      ORDER BY material_code LIMIT #{limit}
+      """)
+  List<MaterialMasterRaw> selectExactTechnicalOptions(@Param("term") String term,
+      @Param("organization") String organization, @Param("limit") int limit);
+
   /** 参考成品、换件和新增下级共用。先在当前组织内匹配，再截取候选，型号中的 % 和 _ 按原字符查询。 */
   @Select("""
       SELECT material_code, material_name, material_model, material_spec, unit, shape_attr
@@ -230,7 +241,10 @@ public interface MaterialMasterRawMapper extends BaseMapper<MaterialMasterRaw> {
       "SELECT * FROM lp_material_master_raw",
       "WHERE active_flag = 1 AND organization_code = #{organizationCode}",
       "<if test='materialCode != null'>AND material_code = #{materialCode}</if>",
-      "<if test='model != null'>AND BINARY UPPER(TRIM(material_model)) = UPPER(#{model})</if>",
+      "<if test='model != null'>",
+      "  AND LEFT(TRIM(material_model), 8) = LEFT(#{model}, 8)",
+      "  AND BINARY UPPER(TRIM(material_model)) = UPPER(#{model})",
+      "</if>",
       "<if test='specification != null'>AND BINARY UPPER(TRIM(material_spec)) = UPPER(#{specification})</if>",
       "<if test='materialCode == null and model == null'>AND 1 = 0</if>",
       "ORDER BY material_code",

@@ -18,7 +18,11 @@ final class JjbCalculationExplanation {
 
   JjbCostExplanation describe(Snapshot snapshot, List<Row> rows) {
     if (snapshot == null || snapshot.calculation() == null) return null;
-    var calc = snapshot.calculation(); var input = calc.ordinaryInputs();
+    return describe(snapshot, rows, snapshot.calculation());
+  }
+
+  JjbCostExplanation describe(Snapshot snapshot, List<Row> rows, MonthlyProductCost.Result calc) {
+    var input = calc.ordinaryInputs();
     var notes = new LinkedHashMap<Long, Price>();
     for (var adopted : calc.adoptedPrices()) {
       long id = adopted.selection().monthlyPriceId();

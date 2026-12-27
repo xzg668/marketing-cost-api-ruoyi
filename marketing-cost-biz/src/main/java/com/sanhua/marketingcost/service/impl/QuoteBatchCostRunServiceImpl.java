@@ -18,6 +18,7 @@ import com.sanhua.marketingcost.service.BusinessUnitRepriceLockGuard;
 import com.sanhua.marketingcost.service.CostRunTaskProgressService;
 import com.sanhua.marketingcost.service.CostRunTaskSubmissionService;
 import com.sanhua.marketingcost.service.QuoteBatchCostRunService;
+import com.sanhua.marketingcost.service.costing.CmsCostIssue;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -144,7 +145,7 @@ public class QuoteBatchCostRunServiceImpl implements QuoteBatchCostRunService {
     response.setBatchNo(task.getBatchNo());
     response.setStatus(task.getStatus());
     response.setProgress(task.getProgress());
-    response.setMessage(task.getErrorMessage());
+    response.setMessage(CmsCostIssue.display(task.getErrorMessage()));
     return response;
   }
 
@@ -163,7 +164,7 @@ public class QuoteBatchCostRunServiceImpl implements QuoteBatchCostRunService {
     response.setStatus(status);
     response.setBusinessOutcome(progress.getBusinessOutcome());
     response.setExecutionNo(batch == null ? null : batch.getExecutionNo());
-    response.setMessage(batch == null ? null : batch.getErrorMessage());
+    response.setMessage(batch == null ? null : CmsCostIssue.display(batch.getErrorMessage()));
     response.setTotalCount(progress.getTotalCount());
     response.setQueuedCount(
         progress.getPendingCount() + progress.getRetryableCount());

@@ -204,7 +204,7 @@ public class CmsCostPeriodService {
       row.setMaterialCode(scope.materialCode());
       row.setAuxSubjectCode(expense.subject());
       row.setUnitPrice(candidate.getAmountYuan());
-      SinteredBaseSurfaceCosts.apply(List.of(row), unit, auxRows);
+      SinteredBaseSurfaceCosts.apply(List.of(row), unit, auxRows, details, SinteredBaseSurfaceCosts.BomScope.from(context));
       row = shapes.auxiliary(row, unit, exclusions);
       item.setComposition(CmsCostCompositions.auxiliary(row));
       BigDecimal rate = rules.decimalValue(CostBusinessRuleProvider.CMS_AUX_UPLIFT_RATE,
@@ -215,7 +215,7 @@ public class CmsCostPeriodService {
       item.setComposition(CmsCostCompositions.labor(List.of(adopted)));
       proposed = adopted.getAmountYuan();
     }
-    details.complete(List.of(item), unit);
+    details.completeCurrent(List.of(item), unit);
     var composition = item.getComposition();
     var cost = CmsCostPeriodPreview.calculate(scope.calculation(), expense.code(), expense.label(), proposed,
         expense.detail() == null ? null : expense.detail().amount());
@@ -227,15 +227,20 @@ public class CmsCostPeriodService {
 
   private static State state(Scope scope, CmsCostSourceEffective source) {
     if (scope.technicalReference() && !TechnicalReferenceWages.confirmed(source)) source = null;
-    var saved = scope.technicalReference() ? scope.referenceLine().financePeriod() : null;
-    String selectedIds = source == null ? null : source.getSourceRowIds();
-    boolean matches = saved != null && source != null && Objects.equals(saved.period(), source.getPeriod())
-        && Objects.equals(saved.effectiveId(), source.getId())
-        && scope.referenceLine().amount().compareTo(source.getAmountYuan()) == 0
-        && saved.composition().sources().stream().anyMatch(row -> Objects.equals(row.rowIds(), selectedIds));
+    boolean matches = matchesSavedSalary(scope.referenceLine(), source);
     return new State(scope.materialCode(), scope.pricingMonth().getYear(), source == null ? null : source.getPeriod(),
         source == null ? null : CmsCostCompositions.number(source.getAmountYuan()),
         scope.expense().label(), scope.expense().auxiliary() ? scope.pricingMonth().getMonthValue() : null, scope.technicalReference(), matches);
+  }
+
+  static boolean matchesSavedSalary(SalaryLine line, CmsCostSourceEffective source) {
+    var saved = line != null ? line.financePeriod() : null;
+    return saved != null && source != null && Objects.equals(saved.period(), source.getPeriod())
+        && Objects.equals(saved.effectiveId(), source.getId())
+        && line.amount().compareTo(source.getAmountYuan()) == 0
+        && saved.composition().sources().stream().anyMatch(row ->
+            Objects.equals(row.parentCode(), source.getParentCode()) && Objects.equals(row.period(), source.getPeriod())
+                && Objects.equals(row.table(), source.getSourceTable()) && Objects.equals(row.subjectCode(), source.getSubjectCode()));
   }
 
   private static Change change(Scope scope, State source, boolean changed) {

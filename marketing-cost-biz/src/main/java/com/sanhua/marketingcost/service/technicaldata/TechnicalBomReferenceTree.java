@@ -10,58 +10,115 @@ import com.sanhua.marketingcost.service.technicaldata.TechnicalBomRows.Row;
 import java.math.BigDecimal;
 import java.util.*;
 
-/** 预览、保存、再提交都从同一份参考来源按层级重建。编辑仅描述与原树的差异，不接受客户端提交整棵树。 */
+/** 首次选用从 U9 展开，续编从本产品保存的树开始。客户端只提供编辑命令和各位置用量。 */
 final class TechnicalBomReferenceTree {
   record Input(List<Row> rows, TechnicalBomContent.Reference reference, Map<String,ReferenceLine> lines,
       Map<String,String> manualCodes) {}
 
   private final Map<String,Row> rows = new LinkedHashMap<>();
-  private final Map<String,ReferenceLine> lines;
+  private final Map<String,ReferenceLine> lines = new LinkedHashMap<>();
   private final Map<String,String> manualCodes = new HashMap<>();
   private final TechnicalBomReferenceQuery references;
   private final QuoteBomReadContext context;
 
-  private TechnicalBomReferenceTree(TechnicalBomReferenceQuery references, QuoteBomReadContext context,
-      TechnicalBomReferenceQuery.Result source) {
+  private TechnicalBomReferenceTree(TechnicalBomReferenceQuery references, QuoteBomReadContext context) {
     this.references = references;
     this.context = context;
-    source.rows().forEach(row -> rows.put(row.hierarchy(), row));
-    lines = new LinkedHashMap<>(source.sourceLines());
   }
 
   static Input build(TechnicalBomReferenceQuery references, QuoteBomReadContext context,
       TechnicalBomReferenceQuery.Result source, TechnicalBomSaveRequest request, boolean preview) {
-    var tree = new TechnicalBomReferenceTree(references, context, source);
-    var edits = changes(request);
+    var tree = new TechnicalBomReferenceTree(references, context);
+    source.rows().forEach(row -> tree.rows.put(row.hierarchy(), row));
+    tree.lines.putAll(source.sourceLines());
+    return tree.edit(source.evidence(), Map.of(), request, preview);
+  }
+
+  static Input resume(TechnicalBomReferenceQuery references, QuoteBomReadContext context,
+      TechnicalBomContent saved, TechnicalBomSaveRequest request, boolean preview) {
+    var tree = new TechnicalBomReferenceTree(references, context);
+    var previous = changes(saved.edits(), saved.replacements());
+    // 已补的用料由制造模块挂接，不把它当成可编辑的普通下级。
+    for (var node : saved.sourceNodes()) {
+      var path = node.input().hierarchy();
+      tree.rows.put(path, node.input());
+      if (node.reference() != null) tree.lines.put(path, node.reference());
+      var edit = previous.get(path);
+      if (edit != null && edit.manual() != null) tree.manualCodes.put(path, node.resolvedMaterialCode());
+    }
+    return tree.edit(saved.reference(), previous, request, preview);
+  }
+
+  private Input edit(TechnicalBomContent.Reference evidence, Map<String,TechnicalBomReferenceEdit> previous,
+      TechnicalBomSaveRequest request, boolean preview) {
+    var edits = changes(request.getEdits(), request.getReplacements());
     var amounts = request.getQuantities();
     if (amounts == null) throw invalid("请填写参考 BOM 用量");
-    // 父件先换，才知道新的下级有哪些。旧草稿的换件也在同一棵树上处理。
-    for (String path : edits.keySet().stream().sorted().toList()) {
-      tree.apply(path, edits.get(path), amounts.get(path));
+    // 页面每次传全部编辑。删除自增的行表现为撤回 ADD，原树上的行则显式传 REMOVE。
+    var paths = new TreeSet<>(previous.keySet());
+    paths.addAll(edits.keySet());
+    var changed = new HashSet<String>();
+    var removedChildren = new HashSet<String>();
+    for (String path : paths) {
+      var edit = edits.get(path);
+      var before = previous.get(path);
+      if (hasChangedParent(path, changed)) {
+        if (edit != null) apply(path, edit, amounts.get(path));
+        continue;
+      }
+      if (edit != null && edit.equals(before)) {
+        requireQuantity(path, edit, amounts.get(path));
+        continue;
+      }
+      changed.add(path);
+      if (before != null && "ADD".equals(before.action())) {
+        removeBranch(path);
+        if (edit == null) {
+          String parent = TechnicalBomRows.parent(path);
+          if (parent != null) removedChildren.add(parent);
+          continue;
+        }
+      }
+      if (edit == null) throw invalid("请保留已保存的编辑，或重新引用 BOM");
+      apply(path, edit, amounts.get(path));
     }
-    if (!tree.rows.keySet().containsAll(amounts.keySet()) || !preview && !amounts.keySet().equals(tree.rows.keySet()))
+    for (var parent : removedChildren) restorePurchase(parent, edits.get(parent));
+    if (!rows.keySet().containsAll(amounts.keySet()) || !preview && !amounts.keySet().equals(rows.keySet()))
       throw invalid("参考BOM节点不完整，请重新核对替换物料和用量");
-    var keys = tree.rows.keySet().stream();
+    var keys = rows.keySet().stream();
     if (!edits.isEmpty()) keys = keys.sorted(TechnicalBomReferenceTree::comparePaths);
     var ordered = new ArrayList<Row>();
     for (var path : keys.toList()) {
-      var row = tree.rows.get(path);
+      var row = rows.get(path);
       int line = edits.isEmpty() ? row.lineNo() : ordered.size() + 2;
       ordered.add(withQuantity(row, path, line, amounts.getOrDefault(path, row.quantity())));
     }
-    return new Input(List.copyOf(ordered), source.evidence(), Map.copyOf(tree.lines), Map.copyOf(tree.manualCodes));
+    return new Input(List.copyOf(ordered), evidence, Map.copyOf(lines), Map.copyOf(manualCodes));
   }
 
-  private static Map<String,TechnicalBomReferenceEdit> changes(TechnicalBomSaveRequest request) {
+  private static boolean hasChangedParent(String path, Set<String> changed) {
+    for (String parent = TechnicalBomRows.parent(path); parent != null; parent = TechnicalBomRows.parent(parent))
+      if (changed.contains(parent)) return true;
+    return false;
+  }
+
+  private static Map<String,TechnicalBomReferenceEdit> changes(Map<String,TechnicalBomReferenceEdit> operations,
+      Map<String,String> replacements) {
     var edits = new LinkedHashMap<String,TechnicalBomReferenceEdit>();
-    if (request.getEdits() != null) edits.putAll(request.getEdits());
-    if (request.getReplacements() != null) request.getReplacements().forEach((path, code) -> {
+    if (operations != null) edits.putAll(operations);
+    if (replacements != null) replacements.forEach((path, code) -> {
       if (edits.containsKey(path)) throw invalid("同一层级不能重复换件：" + path);
       edits.put(path, new TechnicalBomReferenceEdit("REPLACE", code, null));
     });
     if (edits.size() > TechnicalBomRows.MAX_ROWS || edits.containsValue(null) || edits.containsKey(null))
       throw invalid("参考BOM编辑节点无效");
     return edits;
+  }
+
+  private static void requireQuantity(String path, TechnicalBomReferenceEdit edit, BigDecimal quantity) {
+    if ("REMOVE".equals(edit.action())) return;
+    if (quantity == null || quantity.signum() <= 0 && ("ADD".equals(edit.action()) || edit.manual() != null))
+      throw invalid("层级 " + path + " 请填写大于 0 的实际用量");
   }
 
   private void apply(String path, TechnicalBomReferenceEdit edit, BigDecimal quantity) {
@@ -80,12 +137,12 @@ final class TechnicalBomReferenceTree {
         return;
       }
       if (!"REPLACE".equals(edit.action())) throw invalid("请明确新增、换件或删除操作");
-      if (edit.manual() == null && Objects.equals(original.materialCode(), edit.materialCode())) return;
+      if (edit.manual() == null && !manualCodes.containsKey(path)
+          && Objects.equals(original.materialCode(), edit.materialCode())) return;
       removeBranch(path);
     }
     if ((edit.manual() == null) == (edit.materialCode() == null)) throw invalid("请选择一个 U9 料号或手工填写零件");
-    if (quantity == null || quantity.signum() <= 0 && (adding || edit.manual() != null))
-      throw invalid("层级 " + path + " 请填写大于 0 的实际用量");
+    requireQuantity(path, edit, quantity);
     if (edit.manual() != null) {
       rows.put(path, manualPart(path, edit.manual(), quantity));
     } else {
@@ -118,6 +175,21 @@ final class TechnicalBomReferenceTree {
     }
   }
 
+  /** 撤回最后一个新增用料时才检查母件的原属性，不重新读取或展开参考 BOM。 */
+  private void restorePurchase(String path, TechnicalBomReferenceEdit edit) {
+    var row = rows.get(path);
+    if (!"制造件".equals(row.attribute()) || rows.keySet().stream().anyMatch(k -> k.startsWith(path + "."))) return;
+    if (edit != null && edit.manual() != null) {
+      rows.put(path, manualPart(path, edit.manual(), row.quantity()));
+      return;
+    }
+    var line = lines.get(path);
+    var org = line != null && line.materialOrgCode() != null ? line.materialOrgCode() : context.materialOrganizationCode();
+    if (references.purchased(row.materialCode(), org))
+      rows.put(path, new Row(row.lineNo(), path, row.materialCode(), row.name(), row.model(), row.specification(),
+          row.quantity(), row.unit(), "采购件", row.material(), row.netWeight(), row.netWeightUnit()));
+  }
+
   private Row manualPart(String path, TechnicalBomReferenceEdit.Manual part, BigDecimal quantity) {
     String model = DrawingPartIdentity.value(part.model());
     String name = DrawingPartIdentity.value(part.name());
@@ -140,6 +212,7 @@ final class TechnicalBomReferenceTree {
     String prefix = path + ".";
     rows.keySet().removeIf(key -> key.equals(path) || key.startsWith(prefix));
     lines.keySet().removeIf(key -> key.equals(path) || key.startsWith(prefix));
+    manualCodes.keySet().removeIf(key -> key.equals(path) || key.startsWith(prefix));
   }
 
   private static int comparePaths(String left, String right) {

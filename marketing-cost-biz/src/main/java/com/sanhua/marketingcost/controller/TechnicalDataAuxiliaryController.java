@@ -49,8 +49,9 @@ public class TechnicalDataAuxiliaryController {
 
   @PreAuthorize(READ_PERMISSION)
   @GetMapping("/references")
-  public CommonResult<List<TechnicalDataAuxiliaryCmsSource>> references(@PathVariable Long productId, @RequestParam String keyword) {
-    return execute(() -> applicationService.references(productId, keyword, actorProvider.current()));
+  public CommonResult<List<TechnicalDataAuxiliaryCmsSource>> references(@PathVariable Long productId, @RequestParam String keyword,
+      @RequestParam(defaultValue = "false") boolean preferExact) {
+    return execute(() -> applicationService.references(productId, keyword, preferExact, actorProvider.current()));
   }
 
   @PreAuthorize(EDIT_PERMISSION)

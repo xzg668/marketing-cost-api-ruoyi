@@ -28,8 +28,8 @@ final class JjbCalculationExcel {
     sheet.setDisplayGridlines(false);
   }
 
-  void write(JjbReadModel model) {
-    merged("成本计算明细",title);
+  void write(JjbReadModel model, JjbFinanceTrial.Preview trial) {
+    merged(trial == null ? "成本计算明细" : "成本计算明细（财务试算版）",title);
     merged("产品："+model.identity().productCode()+"　报价单："+model.identity().oaNo()+"　核算月份："+model.identity().pricingMonth()+"　版本："+Objects.toString(model.identity().versionNo(),"#"+model.identity().versionId()),text);
     var explanation = model.explanation();
     if (explanation == null) {
@@ -76,9 +76,35 @@ final class JjbCalculationExcel {
     total("材料成本差异",model.totals().cuMaterialAdjustment(),
         sum(differences, model.totals().cuMaterialAdjustment()));
     total("不含税总成本2",model.totals().finalQuoteAmount(),model.totals().totalCost()+" + ("+model.totals().cuMaterialAdjustment()+") = "+model.totals().finalQuoteAmount());
-    merged(explanation.note(),text);
+    merged(trial == null ? explanation.note() : "财务试算版，金额单位为元/件。材料单价、用量沿用原版本。",text);
+    if (trial != null) comparison(trial);
     sheet.createFreezePane(1,headerRow+1);
     configure();
+  }
+
+  private void comparison(JjbFinanceTrial.Preview trial) {
+    merged("三、试算与正式版本对比（元/件）", heading);
+    if (trial.adjustments().isEmpty()) merged("与正式版本相同，未调整参数。", text);
+    for (String change : trial.adjustments()) merged(change, text);
+    var labels = row();
+    merge(labels, 0, 2, "项目", heading);
+    merge(labels, 3, 5, "正式成本", heading);
+    merge(labels, 6, 7, "试算成本", heading);
+    merge(labels, 8, 9, "增减（试算减正式）", heading);
+    var before = trial.original();
+    var after = trial.sheet().totals();
+    var delta = trial.difference();
+    compare("不含税总成本1", before.totalCost(), after.totalCost(), delta.totalCost());
+    compare("材料成本差异", before.cuMaterialAdjustment(), after.cuMaterialAdjustment(), delta.cuMaterialAdjustment());
+    compare("不含税总成本2", before.finalQuoteAmount(), after.finalQuoteAmount(), delta.finalQuoteAmount());
+  }
+
+  private void compare(String name, String before, String after, String delta) {
+    var row = row();
+    merge(row, 0, 2, name, text);
+    amount(row, 3, before); merge(row, 3, 5, null, money);
+    amount(row, 6, after); merge(row, 6, 7, null, money);
+    amount(row, 8, delta); merge(row, 8, 9, null, money);
   }
 
   private static String prices(List<Price> values, Function<Price,String> field, String owner) {

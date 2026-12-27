@@ -80,7 +80,9 @@ public class CostAmountCompositionService {
     if (code.startsWith("AUX_")) {
       var rows=auxiliary.selectEffectiveAuxCostItems(year,List.of(v.getProductCode()),v.getBusinessUnitType(),v.getPricingMonth());
       rows=rows==null?List.of():rows.stream().filter(row->code.equals("AUX_"+row.getAuxSubjectCode())).toList();
-      SinteredBaseSurfaceCosts.apply(rows,v.getBusinessUnitType(),auxiliary);
+      var bom = new SinteredBaseSurfaceCosts.BomScope(v.getOaFormItemId(), v.getPricingMonth(),
+          v.getRepriceNo() == null ? null : v.getPricePrepareNo());
+      SinteredBaseSurfaceCosts.apply(rows, v.getBusinessUnitType(), auxiliary, raw, bom);
       var selected=rows.stream().map(CmsCostCompositions::auxiliary).toList();
       var sources=selected.stream().flatMap(row->row.sources().stream()).toList();
       var original=selected.stream().map(row->decimal(row.sourceAmount())).reduce(BigDecimal.ZERO,BigDecimal::add);
@@ -114,7 +116,7 @@ public class CostAmountCompositionService {
       }
     } else return new CostAmountComposition("UNAVAILABLE","本次金额按保存的核算依据列示。",number(item.getBaseAmount()),"0",
         "此项目未记录CMS来源分项。",List.of(),List.of());
-    raw.complete(List.of(dto),v.getBusinessUnitType());
+    raw.completeCurrent(List.of(dto),v.getBusinessUnitType());
     return dto.getComposition().currentReference();
   }
 

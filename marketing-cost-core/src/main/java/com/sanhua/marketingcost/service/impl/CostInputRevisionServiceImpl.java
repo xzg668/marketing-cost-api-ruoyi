@@ -1,5 +1,7 @@
 package com.sanhua.marketingcost.service.impl;
 
+import com.sanhua.marketingcost.dto.EffectiveTechnicalDataInput;
+import com.sanhua.marketingcost.service.costing.CmsCostInputRevision;
 import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
 
 import com.sanhua.marketingcost.entity.OaForm;
@@ -38,7 +40,6 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
 
   static final List<String> SOURCE_TABLES =
       List.of(
-          "cms_cost_source_effective",
           "lp_department_fund_rate",
           "lp_quality_loss_rate",
           "lp_manufacture_rate",
@@ -260,7 +261,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
         sourceRevision(),
         form,
         item,
-        effectiveTechnicalFingerprint(item, pricingMonth),
+        effectiveTechnicalData(item, pricingMonth),
         pricingMonth);
   }
 
@@ -284,7 +285,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
                     sourceRevision,
                     form,
                     item,
-                    effectiveTechnicalFingerprint(item, pricingMonth),
+                    effectiveTechnicalData(item, pricingMonth),
                     pricingMonth));
           } catch (EffectiveTechnicalDataException missing) {
             // 不复用该产品的旧成功；worker 逐品执行时记录明确的技术资料缺口。
@@ -314,7 +315,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       String sourceRevision,
       OaForm form,
       OaFormItem item,
-      String effectiveTechnicalFingerprint,
+      EffectiveTechnicalDataInput technical,
       String pricingMonth) {
     var oem = quoteItemOem == null ? null : quoteItemOem.forItem(item.getId());
     boolean direct = oem != null && quoteItemOem.directPurchase(form, item, oem);
@@ -371,6 +372,10 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
           append(canonical, "cmsProduct", wageCode);
         }
       }
+      String auxiliaryCode = technical != null && technical.auxiliaryProductCode() != null
+          ? technical.auxiliaryProductCode() : wageCode;
+      append(canonical, "cms", CmsCostInputRevision.read(
+          jdbcTemplate, unit, year, pricingMonth, wageCode, auxiliaryCode));
       var correction = financeWages == null ? null : financeWages.latestCorrection(wageCode, year, unit);
       if (correction != null && correction.active()) {
         append(canonical, "financeDirectWageOverride", List.of(correction.id(), correction.revision()));
@@ -454,14 +459,14 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "pricePriorityPolicy", "MONTH_ORG_V1");
     append(canonical, "pricePriority", priorityRevision(item, pricingMonth, monthly));
     append(canonical, "householdScope", householdRevision(item.getBusinessUnitType(), monthly.householdObservers()));
-    if (effectiveTechnicalFingerprint != null && !"NO_EFFECTIVE_TECHNICAL_DATA".equals(effectiveTechnicalFingerprint)) {
+    if (technical != null) {
       var acceptedPackaging = jdbcTemplate.queryForList(
           "SELECT effective_version_id,content_fingerprint FROM lp_quote_bare_package_accepted WHERE material_code=? AND business_unit_type=? AND price_org_code=? ORDER BY product_id",
           productCode, form.getBusinessUnitType(), MaterialOrganization.quoteDataForQuoteProduct(
               form.getProcessCode(), form.getOaNo(), item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), productCode).priceOrgCode());
       if (!acceptedPackaging.isEmpty()) append(canonical, "acceptedBarePackaging", acceptedPackaging);
     }
-    append(canonical, "effectiveTechnicalData", effectiveTechnicalFingerprint);
+    append(canonical, "effectiveTechnicalData", EffectiveTechnicalDataQueryService.nonPriceFingerprint(technical));
     // 下游退回要求真正生成新成本；只纳入本报价、本月的退回记录，不改旧成功版本。
     Long returned =
         jdbcTemplate.queryForObject(
@@ -942,15 +947,15 @@ SELECT MAX(pricing_month) FROM (
         .append('\u001f');
   }
 
-  private String effectiveTechnicalFingerprint(OaFormItem item, String pricingMonth) {
+  private EffectiveTechnicalDataInput effectiveTechnicalData(OaFormItem item, String pricingMonth) {
     if (effectiveTechnicalDataQueryService == null
         || item == null
         || item.getId() == null
         || pricingMonth == null
         || pricingMonth.isBlank()) {
-      return "NO_EFFECTIVE_TECHNICAL_DATA";
+      return null;
     }
-    return effectiveTechnicalDataQueryService.effectiveNonPriceFingerprint(
+    return effectiveTechnicalDataQueryService.resolve(
         item.getId(), pricingMonth.trim());
   }
 

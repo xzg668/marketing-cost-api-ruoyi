@@ -7,6 +7,9 @@ public class AuxCostItemDto {
   @lombok.Getter @lombok.Setter private String sourceTable;
   @lombok.Getter @lombok.Setter private String sourcePeriod;
   @lombok.Getter @lombok.Setter private BigDecimal excludedSurfaceAmount;
+  /** 本次扣费已选的完整路径。只用于本次逐行核对，不写入底稿或复用指纹。 */
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  @lombok.Getter @lombok.Setter private transient java.util.Set<String> excludedSurfacePaths;
   @lombok.Getter @lombok.Setter private String exclusionEvidence;
   @lombok.Getter @lombok.Setter private BigDecimal shapeExcludedAmount;
   @lombok.Getter @lombok.Setter private java.util.List<java.util.Map<String,String>> shapeExclusionRows;

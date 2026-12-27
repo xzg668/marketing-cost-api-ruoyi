@@ -11,7 +11,8 @@ public interface QuoteBomAlternativeApplicationService {
 
   /** Read current candidates without creating or reconciling saved selections. */
   record Inspection(String periodMonth, String organization,
-      List<com.sanhua.marketingcost.dto.quotebom.QuoteBomAlternativeGroupResponse> groups) {}
+      List<com.sanhua.marketingcost.dto.quotebom.QuoteBomAlternativeGroupResponse> groups,
+      String bomFingerprint) {}
 
   Inspection inspectAlternativeGroups(String oaNo, Long oaFormItemId, String periodMonth);
 

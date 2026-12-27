@@ -228,6 +228,8 @@ class OaWorkflowClientTest {
 
     assertThat(adapter.updateTechnicians(adapter.preview(request)).status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
     var sent = json.readTree(requestBody);
+    assertThat(sent.path("remark").asText()).isEqualTo(
+        "<a href=\"https://quote.example.test/forms/1\">补录链接</a>\n退回修改：产品P1 工资（张三）：核实工资。");
     assertThat(sent.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo("jsy");
     assertThat(sent.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("0002");
     assertThat(sent.at("/otherParams/src").asText()).isEqualTo("save");

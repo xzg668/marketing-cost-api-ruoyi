@@ -42,13 +42,31 @@ public interface AuxCostItemMapper {
       @Param("businessUnitType") String businessUnitType,
       @Param("pricingMonth") String pricingMonth);
 
-  record SurfacePath(long id,String parentCode,String period,String path,java.math.BigDecimal amount) {}
+  record BomMaterial(String code, String name) {}
+
+  /** 调价使用本次价格准备批次对应的树，报价使用该产品当月的生效树。 */
   @Select("""
-      <script>SELECT id,parent_code,period,path,material_price_yuan AS amount
-      FROM cms_product_subject_cost_raw WHERE business_unit_type=#{unit} AND second_subject_code='0202'
-      AND id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></script>
+      <script>
+      SELECT DISTINCT n.material_code, n.material_name
+      FROM lp_quote_effective_bom_node n
+      <choose>
+        <when test="repricePrepareNo != null">
+          JOIN (
+            SELECT DISTINCT CONVERT(b.build_batch_id USING utf8mb4) COLLATE utf8mb4_unicode_ci AS build_batch_id
+            FROM lp_price_prepare_item p JOIN lp_bom_costing_row b ON b.id=p.bom_row_id
+            WHERE p.prepare_no=#{repricePrepareNo} AND p.oa_form_item_id=#{itemId}
+              AND p.period_month=#{month} AND p.business_unit_type=#{unit}
+          ) prepared ON prepared.build_batch_id=n.build_batch_id
+        </when>
+        <otherwise>
+          JOIN lp_quote_costing_workspace w ON w.current_bom_build_batch_id=n.build_batch_id
+          WHERE w.oa_form_item_id=#{itemId} AND w.period_month=#{month} AND w.business_unit_type=#{unit}
+        </otherwise>
+      </choose>
+      </script>
       """)
-  List<SurfacePath> surfacePaths(@Param("unit") String unit,@Param("ids") Collection<Long> ids);
+  List<BomMaterial> surfaceBom(@Param("unit") String unit, @Param("itemId") Long itemId,
+      @Param("month") String month, @Param("repricePrepareNo") String repricePrepareNo);
 
   @Select("""
       <script>SELECT DISTINCT material_code FROM lp_material_master_raw

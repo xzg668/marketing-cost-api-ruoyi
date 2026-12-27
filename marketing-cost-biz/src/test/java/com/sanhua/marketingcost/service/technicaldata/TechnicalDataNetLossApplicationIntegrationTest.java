@@ -79,6 +79,14 @@ class TechnicalDataNetLossApplicationIntegrationTest extends BomMapperTestBase {
     rate("BR", "0.03", 2026, "PLATE");
   }
 
+  @Test void completeModelRemainsSelectableAmongMoreThanOneHundredPartialMatches() {
+    for (int i = 0; i < 105; i++) material("LIKE" + i, "10", null, "SAME-" + i, "COMMERCIAL");
+    assertThat(service.references(productId, "MODEL", key + "-same", WANG))
+        .extracting(value -> value.source().materialNo()).containsExactly(key + "-A", key + "-B");
+    assertThatThrownBy(() -> service.references(productId, "MODEL", key + "-SAM", WANG))
+        .hasMessageContaining("更具体");
+  }
+
   @Test void sameModelRequiresExplicitFinishedProductAndReferenceKeepsFullSourcePrecision() {
     var matches = service.references(productId, "MODEL", key + "-SAME", WANG);
     assertThat(matches).extracting(value -> value.source().materialNo()).containsExactly(key + "-A", key + "-B");

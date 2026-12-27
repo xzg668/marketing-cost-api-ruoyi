@@ -54,15 +54,18 @@ public interface TechnicalDataPackageReferenceMapper {
   @Select("""
       SELECT DISTINCT h.top_product_code
         FROM lp_bom_raw_hierarchy h
-        LEFT JOIN lp_material_master_raw m
-          ON m.material_code=h.material_code AND m.organization_code=#{materialOrg} AND m.active_flag=1
+        LEFT JOIN (
+          SELECT DISTINCT material_code FROM lp_material_master_raw
+           WHERE organization_code=#{materialOrg} AND active_flag=1
+             AND (LOCATE(#{keyword},material_model)>0 OR LOCATE(#{keyword},drawing_no)>0
+               OR LOCATE(#{keyword},material_spec)>0)
+        ) m ON m.material_code=h.material_code
        WHERE h.source_type='U9' AND h.price_org_code=#{priceOrg}
          AND (h.business_unit_type=#{businessUnit} OR h.business_unit_type IS NULL)
          AND h.effective_from<=#{effectiveDate}
          AND (h.effective_to IS NULL OR h.effective_to>=#{effectiveDate})
          AND (LOCATE(#{keyword},h.material_code)>0 OR LOCATE(#{keyword},h.material_name)>0
-           OR LOCATE(#{keyword},h.material_spec)>0 OR LOCATE(#{keyword},m.material_model)>0
-           OR LOCATE(#{keyword},m.drawing_no)>0 OR LOCATE(#{keyword},m.material_spec)>0)
+           OR LOCATE(#{keyword},h.material_spec)>0 OR m.material_code IS NOT NULL)
        ORDER BY h.top_product_code
        LIMIT 101
       """)

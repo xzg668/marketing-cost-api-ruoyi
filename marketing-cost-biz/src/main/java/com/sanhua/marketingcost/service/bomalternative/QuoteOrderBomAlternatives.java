@@ -8,7 +8,6 @@ import com.sanhua.marketingcost.service.QuoteBomAlternativeApplicationService;
 import com.sanhua.marketingcost.service.QuoteProductBomPreparationService;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.ingest.QuoteRequestQueryService;
-import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec;
 import com.sanhua.marketingcost.service.reprice.QuotationWrite;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.util.*;
@@ -65,6 +64,7 @@ public class QuoteOrderBomAlternatives {
     String month = pricingPeriods.currentMonth();
     var grouped = new TreeMap<String, List<Occurrence>>();
     var scopes = new HashMap<String, QuoteBomAlternativeApplicationService.Inspection>();
+    var structures = new TreeMap<Long, String>();
     var problems = new ArrayList<Problem>();
     var items = detail.getItems().stream().sorted(Comparator.comparing(item -> item.getId())).toList();
     if (feature.isEnabled()) for (var item : items) {
@@ -79,6 +79,7 @@ public class QuoteOrderBomAlternatives {
         }
         for (var group : inspection.groups()) {
           if (group.candidates().stream().noneMatch(candidate -> "ALTERNATIVE".equals(candidate.childType()))) continue;
+          structures.put(item.getId(), inspection.bomFingerprint());
           var standard = standard(group);
           // Deliberately exclude product path and quantity: both remain local to each occurrence.
           String key = QuoteMaterialShapeScope.Alternative.relationKey(inspection.periodMonth(),
@@ -108,9 +109,9 @@ public class QuoteOrderBomAlternatives {
           codes.size() != 1, occurrences.stream().anyMatch(occurrence -> occurrence.group().reviewRequired())));
     });
     rows.sort(Comparator.comparing(Row::standardMaterialCode).thenComparing(Row::key));
-    String fingerprint = MonthlyPriceDocumentCodec.sha256(BusinessUnitContext.getCurrentBusinessUnitType() + "|"
-        + detail.getId() + "|" + month + "|"
-        + items.stream().map(item -> item.getId() + ":" + item.getMaterialNo()).toList() + "|" + rows + "|" + problems);
+    String fingerprint = OrderBomAlternativeFingerprint.order(BusinessUnitContext.getCurrentBusinessUnitType(),
+        detail.getId(), month, items.stream().map(item -> item.getId() + ":" + item.getMaterialNo()).toList(),
+        structures, rows, problems);
     return new View(detail.getId(), fingerprint, feature.isEnabled(), List.copyOf(rows), List.copyOf(problems));
   }
 

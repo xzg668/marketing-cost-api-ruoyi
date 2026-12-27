@@ -1,6 +1,9 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
+import com.sanhua.marketingcost.bom.U9BomBaseQuantity;
 import com.sanhua.marketingcost.dto.quotebom.QuoteBomSourceLineDto;
+import com.sanhua.marketingcost.entity.BomRawHierarchy;
+import com.sanhua.marketingcost.entity.BomU9Source;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.BomRawHierarchyMapper;
@@ -41,8 +44,13 @@ public class TechnicalBomReferenceQuery {
     }
   }
   public record Result(TechnicalBomRows.Product product, List<TechnicalBomRows.Row> rows,
-      TechnicalBomContent.Reference evidence, Map<String, TechnicalBomContent.ReferenceLine> sourceLines) {
-    public Result { rows = List.copyOf(rows); sourceLines = Map.copyOf(sourceLines); }
+      TechnicalBomContent.Reference evidence, Map<String, TechnicalBomContent.ReferenceLine> sourceLines,
+      List<QuoteBomSourceLineDto> formalLines) {
+    public Result {
+      rows = List.copyOf(rows);
+      sourceLines = Map.copyOf(sourceLines);
+      formalLines = List.copyOf(formalLines);
+    }
   }
   public List<Candidate> search(QuoteBomReadContext context, String keyword) {
     String query = text(keyword);
@@ -92,30 +100,72 @@ public class TechnicalBomReferenceQuery {
         .thenComparing(QuoteBomSourceLineDto::path)));
     var output = new ArrayList<TechnicalBomRows.Row>();
     Map<String, TechnicalBomContent.ReferenceLine> evidence = new LinkedHashMap<>();
-    append(root, "", children, output, evidence, context, 0);
+    var sources = loadSources(lines.stream().filter(line -> line != root).toList());
+    append(root, "", children, output, evidence, sources, 0);
     if (output.size() != lines.size() - 1) throw new IllegalArgumentException("参考BOM存在不连通节点");
     output = expandLeaves(context, output, evidence);
     var product = new TechnicalBomRows.Product(code, master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec());
-    String fingerprint = json.dataFingerprint(List.of(context.organization(), context.bomEffectiveDate(), lines, output, evidence));
+    // 按生效日选版本。重导生成的主键和展示行号只作追溯，业务路径、顺序、版本和用量均参与比较。
+    var facts = lines.stream().sorted(Comparator.comparing(QuoteBomSourceLineDto::path))
+        .map(TechnicalBomReferenceQuery::businessLine).toList();
+    var quantities = new LinkedHashMap<String, TechnicalBomContent.ReferenceLine>();
+    evidence.forEach((key, line) -> quantities.put(key, line.withoutRowIds()));
+    String fingerprint = json.dataFingerprint(List.of(context.organization(), facts, output, quantities));
     var source = new TechnicalBomContent.Reference(code, master.getMaterialName(), master.getMaterialModel(), master.getMaterialSpec(),
         context.materialOrganizationCode(), context.priceOrgCode(), "主制造", lines.stream().map(QuoteBomSourceLineDto::bomVersion).filter(Objects::nonNull).distinct().sorted().toList(), context.bomEffectiveDate(), fingerprint);
-    return new Result(product, output, source, evidence);
+    return new Result(product, output, source, evidence, lines);
   }
+
+  private static QuoteBomSourceLineDto businessLine(QuoteBomSourceLineDto line) {
+    return new QuoteBomSourceLineDto(null, null, line.level(), line.topProductCode(), line.parentCode(),
+        line.materialCode(), line.materialName(), line.materialSpec(), line.materialModel(), line.drawingNo(),
+        line.shapeAttr(), line.mainCategoryCode(), line.mainCategoryName(), line.unit(), line.sourceCategory(),
+        line.costElementCode(), line.bomPurpose(), line.bomVersion(), line.qtyPerParent(), line.qtyPerTop(),
+        line.parentBaseQty(), line.path(), line.sortSeq(), null, null, line.manualFlag(), line.priceOrgCode(),
+        line.materialOrganizationCode(), line.childType(), line.alternativeGroupKey());
+  }
+
+  /** 旧网页首次选用时，仍需核实当前明细。 */
+  boolean matchesPreviousReference(QuoteBomReadContext context, Result current, String expected) {
+    return json.dataFingerprint(List.of(context.organization(),
+        current.formalLines(), current.rows(), current.sourceLines())).equals(expected);
+  }
+
+  boolean purchased(String code, String materialOrganization) {
+    return "采购件".equals(attribute(uniqueMaterial(code, materialOrganization).getShapeAttr()));
+  }
+
+  private record Sources(TechnicalBomMaterials materials, Map<Long, BomRawHierarchy> hierarchy,
+      Map<Long, BomU9Source> u9, Map<Long, BigDecimal> bases) {}
+
+  private Sources loadSources(List<QuoteBomSourceLineDto> lines) {
+    var catalog = new TechnicalBomMaterials();
+    for (var line : lines) catalog.add(line.materialOrganizationCode(), line.materialCode());
+    catalog.load(materials);
+    var rawIds = lines.stream().map(QuoteBomSourceLineDto::sourceRawHierarchyId).filter(Objects::nonNull).distinct().toList();
+    var raw = new HashMap<Long, BomRawHierarchy>();
+    if (!rawIds.isEmpty()) for (var row : hierarchy.selectBatchIds(rawIds)) raw.put(row.getId(), row);
+    var u9Ids = lines.stream().map(QuoteBomSourceLineDto::sourceU9BomId).filter(Objects::nonNull).distinct().toList();
+    var originals = new HashMap<Long, BomU9Source>();
+    if (!u9Ids.isEmpty()) for (var row : u9.selectBatchIds(u9Ids)) originals.put(row.getId(), row);
+    return new Sources(catalog, raw, originals, U9BomBaseQuantity.readAll(u9, raw.values()));
+  }
+
   private void append(QuoteBomSourceLineDto parent, String parentHierarchy, Map<String, List<QuoteBomSourceLineDto>> children,
-      List<TechnicalBomRows.Row> output, Map<String, TechnicalBomContent.ReferenceLine> evidence, QuoteBomReadContext context, int depth) {
+      List<TechnicalBomRows.Row> output, Map<String, TechnicalBomContent.ReferenceLine> evidence, Sources sources, int depth) {
     if (depth >= TechnicalBomRows.MAX_DEPTH) throw new IllegalArgumentException("参考BOM层级超过限制");
     var values = children.getOrDefault(path(parent.path()), List.of());
     for (int index = 0; index < values.size(); index++) {
       var line = values.get(index);
       String key = parentHierarchy.isEmpty() ? String.valueOf(index + 1) : parentHierarchy + "." + (index + 1);
-      var master = uniqueMaterial(line.materialCode(), line.materialOrganizationCode());
-      var raw = line.sourceRawHierarchyId() == null ? null : hierarchy.selectById(line.sourceRawHierarchyId());
+      var master = uniqueMaterial(line.materialCode(), sources.materials().candidates(line.materialOrganizationCode(), line.materialCode()));
+      var raw = sources.hierarchy().get(line.sourceRawHierarchyId());
       if (raw == null || !Objects.equals(raw.getMaterialCode(), line.materialCode())
           || !Objects.equals(raw.getBomVersion(), line.bomVersion()))
         throw new IllegalArgumentException("参考BOM原始行已变化：" + line.materialCode());
-      var source = line.sourceU9BomId() == null ? null : u9.selectById(line.sourceU9BomId());
+      var source = sources.u9().get(line.sourceU9BomId());
       if (line.sourceU9BomId() != null && source == null) throw new IllegalArgumentException("参考BOM原始用量行已不存在：" + line.materialCode());
-      BigDecimal original = line.qtyPerParent(), base = com.sanhua.marketingcost.bom.U9BomBaseQuantity.read(u9, raw);
+      BigDecimal original = line.qtyPerParent(), base = sources.bases().get(raw.getId());
       if (source != null) {
         if (!Objects.equals(source.getPriceOrgCode(), raw.getPriceOrgCode())
             || !Objects.equals(source.getParentMaterialNo(), parent.materialCode())
@@ -132,7 +182,7 @@ public class TechnicalBomReferenceQuery {
           relative, line.unit(), attribute, master.getGlobalSeg4Material(), net, net == null ? "" : "g"));
       evidence.put(key, new TechnicalBomContent.ReferenceLine(line.sourceRawHierarchyId(), line.sourceU9BomId(), line.path(), line.bomVersion(), original, base, relative,
           line.priceOrgCode(), line.materialOrganizationCode()));
-      append(line, key, children, output, evidence, context, depth + 1);
+      append(line, key, children, output, evidence, sources, depth + 1);
     }
   }
   record Replacement(TechnicalBomRows.Row row, List<TechnicalBomRows.Row> children,
@@ -222,7 +272,9 @@ public class TechnicalBomReferenceQuery {
     return base == null ? child : child.divide(base, 12, RoundingMode.HALF_UP).stripTrailingZeros();
   }
   private MaterialMasterRaw uniqueMaterial(String code, String organization) {
-    var found = materials.selectByLatestBatchAndCodes(List.of(code), null, organization);
+    return uniqueMaterial(code, materials.selectByLatestBatchAndCodes(List.of(code), null, organization));
+  }
+  private static MaterialMasterRaw uniqueMaterial(String code, List<MaterialMasterRaw> found) {
     if (found.size() != 1) throw new IllegalArgumentException("料号在当前组织没有唯一有效档案：" + code);
     return found.getFirst();
   }

@@ -42,7 +42,7 @@ class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase
     source("INDIRECT", "0.099600", 2026, "2026-01", "COMMERCIAL");
     source("DIRECT", "999", 2025, "2025-01", "COMMERCIAL");
     source("DIRECT", "888", 2026, "2026-01", "HOUSEHOLD");
-    var selected = query.searchReferences(task, target, key + "-MODEL", "REFERENCE").getFirst();
+    var selected = query.searchReferences(task, target, key + "-MODEL", "REFERENCE", false).getFirst();
     assertThat(selected.materialNo()).isEqualTo(key + "-REF");
     assertThat(selected.issues()).isEmpty();
     assertThat(selected.direct().sourcePeriod()).isEqualTo("2026-11");
@@ -56,11 +56,11 @@ class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase
 
   @Test void singleSalaryCannotStandInForBothButUploadCanReferenceOnlyIndirectAndZeroIsValid() {
     source("INDIRECT", "0", 2026, "2026-02", "COMMERCIAL");
-    var incomplete = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var incomplete = query.searchReferences(task, target, key, "REFERENCE", false).getFirst();
     assertThat(incomplete.issues()).contains("参考成品缺少直接人工工资");
     assertThatThrownBy(() -> query.requireReference(task, target, incomplete.materialNo(), incomplete.fingerprint(), "REFERENCE"))
         .hasMessageContaining("缺少直接人工工资");
-    var indirect = query.searchReferences(task, target, key, "UPLOAD").getFirst();
+    var indirect = query.searchReferences(task, target, key, "UPLOAD", false).getFirst();
     assertThat(indirect.issues()).isEmpty();
     assertThat(indirect.direct()).isNull();
     assertThat(indirect.indirect().amountYuan()).isZero();
@@ -70,21 +70,21 @@ class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase
   @Test void changedAmountsInvalidPeriodsAndForeignYearCannotReuseTheSelectedReference() {
     var direct = source("DIRECT", "4", 2026, "2026-01", "COMMERCIAL");
     source("INDIRECT", "0.1", 2026, "2026-02", "COMMERCIAL");
-    var chosen = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var chosen = query.searchReferences(task, target, key, "REFERENCE", false).getFirst();
     direct.setAmountYuan(new BigDecimal("5")); cms.updateById(direct);
     assertThatThrownBy(() -> query.requireReference(task, target, chosen.materialNo(), chosen.fingerprint(), "REFERENCE"))
         .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("已变化");
     direct.setPeriod("2025-12"); cms.updateById(direct);
-    var december = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var december = query.searchReferences(task, target, key, "REFERENCE", false).getFirst();
     assertThat(december.issues()).isEmpty();
     assertThat(december.direct().sourcePeriod()).isEqualTo("2025-12");
     assertThat(query.requireReference(task, target, december.materialNo(), december.fingerprint(), "REFERENCE"))
         .isEqualTo(december);
     direct.setPeriod("2025-11"); cms.updateById(direct);
-    assertThat(query.searchReferences(task, target, key, "REFERENCE").getFirst().issues())
+    assertThat(query.searchReferences(task, target, key, "REFERENCE", false).getFirst().issues())
         .contains("直接人工工资来源期间超出本核算年度的 CMS 取数范围");
     target.setAccountingMonth("2027-01");
-    assertThat(query.searchReferences(task, target, key, "REFERENCE")).isEmpty();
+    assertThat(query.searchReferences(task, target, key, "REFERENCE", false)).isEmpty();
     assertThatThrownBy(() -> query.requireReference(task, target, chosen.materialNo(), chosen.fingerprint(), "REFERENCE"))
         .hasMessageContaining("缺少");
   }
@@ -92,7 +92,7 @@ class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase
   @Test void laterQuotesUseTheApprovedDirectAdjustmentUntilFinanceChoosesAnotherMonth() {
     var direct = source("DIRECT", "7.199122", 2026, "2025-12", "COMMERCIAL");
     source("INDIRECT", "0.1789", 2026, "2025-12", "COMMERCIAL");
-    var selected = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var selected = query.searchReferences(task, target, key, "REFERENCE", false).getFirst();
     var approved = new TechnicalDataSalaryContent.ApprovedDirect(113L, "2025-12", direct.getAmountYuan(),
         new TechnicalDataSalaryContent.DirectAdjustment("FACTOR", new BigDecimal("1.1")));
     var approvals = org.mockito.Mockito.mock(ApprovedReferenceWages.class);
@@ -121,7 +121,7 @@ class TechnicalDataSalaryReferenceQueryIntegrationTest extends BomMapperTestBase
   @Test void twoQuotesUsingTheSameReferenceFollowBothFinanceSelections() {
     var direct = source("DIRECT", "4.65", 2026, "2025-12", "COMMERCIAL");
     var indirect = source("INDIRECT", "0.03", 2026, "2025-12", "COMMERCIAL");
-    var saved = query.searchReferences(task, target, key, "REFERENCE").getFirst();
+    var saved = query.searchReferences(task, target, key, "REFERENCE", false).getFirst();
     var codec = new TechnicalDataVersionContentCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
     var resolver = new TechnicalReferenceWages(codec, null, cms,
         org.mockito.Mockito.mock(com.sanhua.marketingcost.service.costing.CmsCompositionReader.class),approvedWages);

@@ -61,6 +61,11 @@ public class TechnicalDataSalaryApplicationService {
         ? TechnicalDataSalaryRules.validate(rows, codec) : List.<String>of();
     var items = rows.stream().map(row -> {
       var evidence = codec.salaryEvidence(row);
+      // 旧草稿只从已存依据生成新的选择校验值，不回查现价或修改历史版本。
+      if (!historical && evidence != null && evidence.reference() != null) {
+        evidence = new ItemEvidence(evidence.laborType(), sources.selection(evidence.reference()), evidence.upload(),
+            evidence.noIndirectSalary(), evidence.directAdjustment(), evidence.manual());
+      }
       return new TechnicalDataSalaryResponse.Item(row.getId(), row.getLaborType(),
           evidence == null ? null : evidence.sourceAmount(), row.getAmount(), evidence);
     }).toList();
@@ -77,9 +82,9 @@ public class TechnicalDataSalaryApplicationService {
   }
 
   @Transactional(readOnly = true)
-  public List<TechnicalDataSalaryCmsSource> references(Long productId, String keyword, String entryMode, TechnicalDataActor actor) {
+  public List<TechnicalDataSalaryCmsSource> references(Long productId, String keyword, String entryMode, boolean preferExact, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
-    return sources.searchReferences(scope.task(), scope.product(), keyword, entryMode);
+    return sources.searchReferences(scope.task(), scope.product(), keyword, entryMode, preferExact);
   }
 
   @Transactional(readOnly = true)

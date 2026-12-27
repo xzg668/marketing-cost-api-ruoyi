@@ -76,13 +76,15 @@ class MonthlyRepriceBatchCoverageIntegrationTest extends MonthlyRepriceCostingFi
           long item=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
           if(i==0) {
             template=form;ordinarySources(product,material,form,date);comparisonFixedPrice(material,"2",date);
+            new OrdinaryCostingTestSources(jdbc,rawHierarchy).existingAuxiliaryAndSolder(product,YearMonth.from(date));
+            jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='NORMAL' WHERE top_product_code=? AND material_code=?",product,product+"-SOLDER");
             for(int line=1;line<bomLines;line++) {
               String additional=material+"-"+line;
               comparisonAdditionalPart(product,material,additional,"1",date);
               comparisonFixedPrice(additional,"2",date);
             }
           }
-          buildOriginalFixture(form,item,product,old,date,material,Map.of());
+          buildOriginalFixture(form,item,product,old,date,material,Map.of(product+"-SOLDER","kg"));
           var result=pipeline.execute(new com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest(oa,item,null,"coverage-acceptance",true));
           assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
           var source=new Source(product,customer,oa,item,result.getCostVersionId());
@@ -131,8 +133,9 @@ class MonthlyRepriceBatchCoverageIntegrationTest extends MonthlyRepriceCostingFi
         System.out.println("REPRICE_WRITES bom_lines="+bomLines+" execute_ms="+(System.nanoTime()-started)/1_000_000+" counters="+delta);
       }
       var expectedMaterials=sources.stream().filter(source->!partialCheck || source.product().equals(tasks.get(2).getProductCode()))
-          .flatMap(source -> java.util.stream.IntStream.range(0,bomLines)
-          .mapToObj(line -> source.product()+"-PART"+(line==0?"":"-"+line))).collect(java.util.stream.Collectors.toSet());
+          .flatMap(source -> java.util.stream.Stream.concat(java.util.stream.Stream.of(source.product()+"-SOLDER"),
+              java.util.stream.IntStream.range(0,bomLines).mapToObj(line -> source.product()+"-PART"+(line==0?"":"-"+line))))
+          .collect(java.util.stream.Collectors.toSet());
       var unionLookups=org.mockito.Mockito.mockingDetails(monthlyPrices).getInvocations().stream()
           .filter(call -> call.getMethod().getName().equals("lookup"))
           .map(call -> (Collection<com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceRequest>)call.getArgument(0))

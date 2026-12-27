@@ -106,6 +106,11 @@ public record TechnicalBomContent(int schemaVersion, String entryMode, Scope sco
   public record ReferenceLine(Long hierarchyId, Long u9RowId, String sourcePath, String bomVersion,
       BigDecimal sourceChildQuantity, BigDecimal parentBaseQuantity, BigDecimal originalQuantityPerParent,
       String priceOrgCode, String materialOrgCode) {
+    ReferenceLine withoutRowIds() {
+      return new ReferenceLine(null, null, sourcePath, bomVersion, sourceChildQuantity, parentBaseQuantity,
+          originalQuantityPerParent, priceOrgCode, materialOrgCode);
+    }
+
     public ReferenceLine(Long hierarchyId, Long u9RowId, String sourcePath, String bomVersion,
         BigDecimal sourceChildQuantity, BigDecimal parentBaseQuantity, BigDecimal originalQuantityPerParent) {
       this(hierarchyId, u9RowId, sourcePath, bomVersion, sourceChildQuantity, parentBaseQuantity, originalQuantityPerParent, null, null);

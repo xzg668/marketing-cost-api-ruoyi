@@ -21,12 +21,21 @@ public class JjbExcelRenderer {
   };
 
   public int write(JjbReadModel model, OutputStream output) throws IOException {
+    return render(model, null, output);
+  }
+
+  public void writeTrial(JjbFinanceTrial.Preview trial, OutputStream output) throws IOException {
+    render(trial.sheet(), trial, output);
+  }
+
+  private int render(JjbReadModel model, JjbFinanceTrial.Preview trial, OutputStream output) throws IOException {
     Objects.requireNonNull(model, "保存的见机表不能为空");
+    String title = "产品成本计算一览表" + (trial == null ? "" : "（财务试算版）");
     try (var input = JjbExcelRenderer.class.getResourceAsStream("/templates/jianji-v1-layout.xlsx")) {
       if (input == null) throw new IOException("见机表版式模板缺失");
       try (var workbook = new XSSFWorkbook(input)) {
-        var layout = new Layout(workbook);
-        layout.header(model);
+        var layout = new Layout(workbook, trial != null);
+        layout.header(model, title);
         for (int i = 0; i < model.rows().size(); ) {
           String section = model.rows().get(i).section();
           int start = i;
@@ -34,6 +43,7 @@ public class JjbExcelRenderer {
           layout.group(section, model.rows().subList(start, i));
         }
         layout.totals(model.totals());
+        if (trial != null) layout.note("财务试算版　仅供分析，未修改正式成本。调整项目及每件成本增减详见“成本计算明细”。");
         layout.note("成本版本：" + text(model.identity().versionNo()) + "；核算月份："
             + text(model.identity().pricingMonth()) + "；版本财务Cu：" + text(model.header().financeCuPrice())
             + " " + text(model.header().copperUnit()) + "。金额为元/件；完整保存依据见单元格批注。"
@@ -42,9 +52,9 @@ public class JjbExcelRenderer {
         layout.comment(layout.sheet.getRow(0).getCell(0), model.identity().toString()
             + "\n月度价格依据：" + model.monthlyPrices());
         layout.configurePrint();
-        new JjbCalculationExcel(workbook).write(model);
-        workbook.getProperties().getCoreProperties().setTitle("产品成本计算一览表 - " + model.identity().costRunNo());
-        workbook.getProperties().getCoreProperties().setDescription("保存成本版本 " + model.identity().versionId());
+        new JjbCalculationExcel(workbook).write(model, trial);
+        workbook.getProperties().getCoreProperties().setTitle(title + " - " + model.identity().costRunNo());
+        workbook.getProperties().getCoreProperties().setDescription((trial == null ? "保存成本版本 " : "财务试算版，原成本版本 ") + model.identity().versionId());
         workbook.write(output);
       }
     }
@@ -61,7 +71,10 @@ public class JjbExcelRenderer {
     int next;
     float pageHeight;
 
-    Layout(XSSFWorkbook wb) {
+    final boolean trial;
+
+    Layout(XSSFWorkbook wb, boolean trial) {
+      this.trial = trial;
       this.wb = wb;
       sheet = wb.getSheetAt(0);
       for (int r = 0; r < 75; r++) {
@@ -76,9 +89,9 @@ public class JjbExcelRenderer {
       drawing = sheet.createDrawingPatriarch();
     }
 
-    void header(JjbReadModel m) {
+    void header(JjbReadModel m, String heading) {
       Row title = create(0);
-      merge(title, 0, 14, "产品成本计算一览表");
+      merge(title, 0, 14, heading);
       String[][] labels = {
         {"OA单号", null, null, "报价员", null, "申请部门", null, "申请处室", null, "不锈钢-316L\n（元/吨）", null, "电解铜\n（元/吨）", null, "电解铝\n（元/吨）", null},
         {"客户名称", null, null, "客户编号", null, "是否通过海外\n仓库发终端客户", null, "销售价格\n是否联动", null, "不锈钢-304\n（元/吨）", null, "电解锌\n（元/吨）", null, "/", null},
@@ -220,13 +233,14 @@ public class JjbExcelRenderer {
     }
 
     void expenseRate(Row row, JjbReadModel.Row expense, boolean oem) {
-      if (expense.rate() == null || (oem && !isOemSalesRate(expense))) return;
+      if (expense.rate() == null || (!trial && oem && !isOemSalesRate(expense))) return;
+      boolean markOem = oem && isOemSalesRate(expense);
       // 按保存费率的有效小数位显示，避免部分表格软件显示多余的小数点或浮点尾数。
       int places = new BigDecimal(expense.rate()).stripTrailingZeros().scale() - 2;
       String format = places > 0 ? "0." + "0".repeat(places) + "%" : "0%";
-      numeric(row, 3, expense.rate(), oem ? format + "\"" + QuoteItemOem.RATE_NOTE + "\"" : format);
+      numeric(row, 3, expense.rate(), markOem ? format + "\"" + QuoteItemOem.RATE_NOTE + "\"" : format);
       if (row.getCell(3).getCellType() == CellType.STRING) {
-        string(row, 3, percent(expense.rate()) + (oem ? QuoteItemOem.RATE_NOTE : ""));
+        string(row, 3, percent(expense.rate()) + (markOem ? QuoteItemOem.RATE_NOTE : ""));
       }
     }
 

@@ -89,7 +89,7 @@ public class TechnicalBomController {
   public CommonResult<TechnicalBomApplicationService.Response> save(@PathVariable Long productId,@RequestBody TechnicalBomSaveRequest request) {
     return execute(()-> {
       var actor=actors.current();
-      service.save(productId,request,actor);
+      service.saveDraft(productId,request,actor);
       prices.afterSaved(productId,actor);
       return service.read(productId,null,actor);
     });

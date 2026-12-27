@@ -44,6 +44,14 @@ class CostingMaterialLookupIndexesIntegrationTest extends OriginalPricingIntegra
     assertThat(materials.selectNetLossProducts("MODEL", "lookup-model", true, "COMMERCIAL", 2))
         .extracting(row -> row.getMaterialCode()).containsExactly("LOOKUP-EXACT");
     assertThat(materials.selectNetLossProducts("MODEL", "NOT-FOUND", true, "COMMERCIAL", 2)).isEmpty();
+    // 技术 BOM 校验与电子取图的型号匹配仍须区分重音，同时不能扫描整个组织。
+    long before = rowsRead();
+    assertThat(materials.selectDrawingProductCandidates(null, "LOOKUP-model", null, "COMMERCIAL"))
+        .extracting(row -> row.getMaterialCode()).containsExactly("LOOKUP-COMPONENT");
+    assertThat(materials.selectDrawingProductCandidates(null, "LOOKÚP-model", null, "COMMERCIAL"))
+        .extracting(row -> row.getMaterialCode()).containsExactly("LOOKUP-EXACT");
+    assertThat(materials.selectDrawingProductCandidates(null, "NOT-FOUND", null, "COMMERCIAL")).isEmpty();
+    assertThat(rowsRead() - before).isLessThan(100);
     String sql = "SELECT * FROM lp_material_master_raw WHERE active_flag=1 AND organization_code='COMMERCIAL' "
         + "AND (main_category_code LIKE '10%' OR main_category_code LIKE '11%') "
         + "AND LEFT(TRIM(material_model),8)=LEFT('NOT-FOUND',8) AND TRIM(material_model)='NOT-FOUND' ORDER BY material_code LIMIT 2";
@@ -52,6 +60,11 @@ class CostingMaterialLookupIndexesIntegrationTest extends OriginalPricingIntegra
         "idx_raw_material_active");
     assertThat(jdbc.queryForList("SELECT material_code FROM lp_material_master_raw WHERE material_code IN ('LOOKUP-EXACT','LOOKUP-PLATE') AND active_flag=1 ORDER BY id", String.class))
         .containsExactly("LOOKUP-EXACT", "LOOKUP-PLATE");
+  }
+
+  private long rowsRead() {
+    return jdbc.queryForList("SHOW SESSION STATUS WHERE Variable_name IN ('Handler_read_next','Handler_read_prev','Handler_read_rnd_next')")
+        .stream().mapToLong(row -> Long.parseLong(row.get("Value").toString())).sum();
   }
 
   private void assertUsesIndex(String sql, String index) throws Exception {

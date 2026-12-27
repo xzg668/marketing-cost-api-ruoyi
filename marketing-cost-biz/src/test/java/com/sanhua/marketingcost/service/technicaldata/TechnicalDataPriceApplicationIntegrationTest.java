@@ -359,6 +359,37 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     verifyNoInteractions(requirements);
   }
 
+  @Test void formulaReferencesReadOnlyCurrentBindingsInOneBatch() {
+    var task = repository.findTask(repository.findProduct(productId).orElseThrow().getTaskId()).orElseThrow();
+    String code = "REF-" + material;
+    for (int i = 1; i <= 4; i++) {
+      var row = new PriceLinkedItem();
+      row.setMaterialCode(code); row.setBusinessUnitType("COMMERCIAL"); row.setPricingMonth("2026-0" + i);
+      row.setFormulaExpr("[price]"); row.setEffectiveFrom(java.time.LocalDate.of(2026, i, 1));
+      row.setTaxIncluded(0); row.setUnit("只"); row.setSupplierName("测试"); row.setDeleted(0);
+      row.setRuleStatus("ACTIVE"); row.setOrgCode("210"); linked.insert(row);
+      jdbc.update("""
+          INSERT INTO lp_price_variable_binding(linked_item_id,token_name,factor_code,effective_date,expiry_date,source,deleted)
+          VALUES(?, 'price', ?, '2026-01-01', NULL, 'MANUAL', 0),
+                (?, 'expired', 'OLD', '2025-01-01', '2025-12-31', 'MANUAL', 0),
+                (?, 'deleted', 'VOID', '2025-01-01', NULL, 'MANUAL', 1)
+          """, row.getId(), "M" + i, row.getId(), row.getId());
+    }
+    var query = new TechnicalDataPriceReferences(linked, messages, bindings);
+    long before = selects();
+    var results = query.search(task, "CODE", code);
+    assertThat(selects() - before).isEqualTo(2L);
+    assertThat(results).extracting(r -> r.bindings().getFirst().factorCode()).containsExactly("M4", "M3", "M2", "M1");
+    for (var ref : results) {
+      assertThat(ref.bindings()).hasSize(1);
+      assertThat(query.require(task, ref.id(), ref.fingerprint())).isEqualTo(ref);
+    }
+  }
+
+  private long selects() {
+    return Long.parseLong(jdbc.queryForMap("SHOW SESSION STATUS LIKE 'Com_select'").get("Value").toString());
+  }
+
   @Test void approvedReferenceRunsActualFormulaAndRetainsOriginalSource() {
     var product=repository.findProduct(productId).orElseThrow(); var task=repository.findTask(product.getTaskId()).orElseThrow();
     jdbc.update("INSERT INTO oa_form(oa_no,business_unit_type) VALUES(?,?)",task.getOaNo(),"COMMERCIAL");

@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflo
 import com.sanhua.marketingcost.mapper.monthly.MonthlySupplementalFixedPriceSourceMapper;
 import com.sanhua.marketingcost.mapper.monthly.MonthlySupplementalFixedPriceSourceMapper.Ownership;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import com.sanhua.marketingcost.service.technicaldata.*;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionPlan.*;
@@ -126,6 +127,11 @@ public final class MonthlySupplementalFixedPriceSource {
         if(!owner.claimOrganization().equals(request.priceOrgCode())) {
           problems.put(request,new Problem(Failure.MISSING,"本组织没有适用的技术补录固定价"));continue;
         }
+        // 旧图库价格按图号占用，未区分单位。同图号的件价不能用于按重量计价的物料。
+        if (ElectronicDrawingSupplyMode.isPriceCode(owner.materialCode()) && !f.unit().equals(owner.unit())) {
+          problems.put(request, new Problem(Failure.MISSING, "本计价单位没有适用的图库补录固定价"));
+          continue;
+        }
         if(!owner.claimBusinessUnit().equals(context.businessUnitType())
             || !owner.currency().equals(request.family().currency())
             || !"CNY".equals(owner.currency()))
@@ -197,8 +203,7 @@ public final class MonthlySupplementalFixedPriceSource {
   static boolean isDrawingScrap(MonthlyPriceRequest request) {
     return !request.family().specificationOnly() && "KG".equals(request.family().unit())
         && request.family().taxBasis() == TaxBasis.EXCLUDED
-        && Objects.equals(request.family().specification(), com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode
-            .scrapPriceSpecification(request.materialCode()));
+        && Objects.equals(request.family().specification(), ElectronicDrawingSupplyMode.scrapPriceSpecification(request.materialCode()));
   }
 
   private Approved approve(Context context,Long form,MonthlyPriceRequest request,Ownership owner,ProductCapture data,Flow flow,String basis) {

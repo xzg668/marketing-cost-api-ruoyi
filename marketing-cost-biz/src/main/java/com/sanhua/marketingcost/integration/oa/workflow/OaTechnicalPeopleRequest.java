@@ -13,6 +13,10 @@ public final class OaTechnicalPeopleRequest {
     return "<a href=\"" + HtmlUtils.htmlEscape(url, "UTF-8") + "\">补录链接</a>";
   }
 
+  public static String workbenchRemark(String url, String description) {
+    return workbenchLink(url) + "\n" + HtmlUtils.htmlEscape(description, "UTF-8");
+  }
+
   public static ObjectNode build(
       ObjectMapper json,
       String dataKey,

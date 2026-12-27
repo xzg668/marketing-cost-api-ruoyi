@@ -150,9 +150,9 @@ public class TechnicalDataAuxiliaryApplicationService {
   }
 
   @Transactional(readOnly = true)
-  public List<TechnicalDataAuxiliaryCmsSource> references(Long productId, String keyword, TechnicalDataActor actor) {
+  public List<TechnicalDataAuxiliaryCmsSource> references(Long productId, String keyword, boolean preferExact, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
-    return sources.search(scope.task(), scope.product(), keyword);
+    return sources.search(scope.task(), scope.product(), keyword, preferExact);
   }
 
   @Transactional(readOnly = true)

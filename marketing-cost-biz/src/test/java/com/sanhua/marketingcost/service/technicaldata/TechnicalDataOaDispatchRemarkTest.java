@@ -7,26 +7,25 @@ import org.junit.jupiter.api.Test;
 
 class TechnicalDataOaDispatchRemarkTest {
   private static final String URL = "https://quote.example/collaboration/technical-data/forms/52";
-  private static final String LABEL = "\n补录地址：";
   private static final String LINK = "<a href=\"" + URL + "\">补录链接</a>";
 
-  @Test void escapesDescriptionAndAddressForHtml() {
+  @Test void putsTheEscapedLinkFirstAndEscapesTheDescription() {
     String result = TechnicalDataOaDispatchService.dispatchRemark(
         "技术补录：产品A<B>：张三（0002）补工资。", "https://quote.example/A&B/forms/52", 1);
 
-    assertThat(result).isEqualTo("技术补录：产品A&lt;B&gt;：张三（0002）补工资。"
-        + LABEL + "<a href=\"https://quote.example/A&amp;B/forms/52\">补录链接</a>");
+    assertThat(result).isEqualTo("<a href=\"https://quote.example/A&amp;B/forms/52\">补录链接</a>\n"
+        + "技术补录：产品A&lt;B&gt;：张三（0002）补工资。");
   }
 
   @Test void shortensTheDescriptionAndKeepsTheFullLinkWhenHtmlWouldExceedTheLimit() {
-    int available = 200 - (LABEL + LINK).length();
-    String atLimit = "测".repeat(available);
-    assertThat(TechnicalDataOaDispatchService.dispatchRemark(atLimit, URL, 8)).isEqualTo(atLimit + LABEL + LINK);
+    int available = 200 - LINK.length() - 1;
+    String atLimit = "测".repeat(available - 1) + "🔧";
+    assertThat(TechnicalDataOaDispatchService.dispatchRemark(atLimit, URL, 8)).isEqualTo(LINK + "\n" + atLimit);
 
     assertThat(TechnicalDataOaDispatchService.dispatchRemark(atLimit + "试", URL, 8))
-        .isEqualTo("技术补录：8个产品。\n" + LINK);
+        .isEqualTo(LINK + "\n技术补录：8个产品。");
     assertThat(TechnicalDataOaDispatchService.dispatchRemark("测".repeat(201), URL, 18))
-        .isEqualTo("技术补录：18个产品。\n" + LINK);
+        .isEqualTo(LINK + "\n技术补录：18个产品。");
   }
 
   @Test void keepsTheLinkAloneWhenThereIsNoSpaceLeftForTheShortDescription() {

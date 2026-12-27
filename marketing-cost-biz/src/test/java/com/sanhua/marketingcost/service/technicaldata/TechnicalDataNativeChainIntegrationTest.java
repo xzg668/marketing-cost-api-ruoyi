@@ -136,9 +136,9 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   @Test void dispatchSendsAnOpenSupplementLinkWithTheExistingTechnicianField() {
     var fixture = dispatched(1, false);
     var request = batches.find(fixture.dispatchId(), false).request();
-    assertThat(request.path("remark").asText()).endsWith(
-        "\n补录地址：<a href=\"http://localhost:5173/collaboration/technical-data/forms/"
-            + fixture.formId() + "\">补录链接</a>");
+    assertThat(request.path("remark").asText()).startsWith(
+        "<a href=\"http://localhost:5173/collaboration/technical-data/forms/"
+            + fixture.formId() + "\">补录链接</a>\n技术补录：").containsOnlyOnce("<a ");
     assertThat(request.path("userid").asText()).isEqualTo("11101516");
     assertThat(request.path("requestId").asText()).isEqualTo("FLOW-" + fixture.formId());
     assertThat(request.at("/otherParams/src").asText()).isEqualTo("submit");
@@ -152,8 +152,8 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     var fixture = dispatched(14, false);
     var request = batches.find(fixture.dispatchId(), false).request();
     assertThat(request.path("remark").asText()).isEqualTo(
-        "技术补录：14个产品。\n<a href=\"http://localhost:5173/collaboration/technical-data/forms/"
-            + fixture.formId() + "\">补录链接</a>");
+        "<a href=\"http://localhost:5173/collaboration/technical-data/forms/"
+            + fixture.formId() + "\">补录链接</a>\n技术补录：14个产品。");
     assertThat(request.at("/formData/dataDetails/0/dataKey").asText()).isEqualTo("jsy");
     assertThat(request.at("/formData/dataDetails/0/dataOptions/0/optionId").asText()).isEqualTo("12211470");
     verify(oa).submit(eq(request));
@@ -1279,11 +1279,13 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(sharedModules.find(third,"PROFILE")).isNull();
     materialActor();
     var tx = new TransactionTemplate(manager);
+    notifyWithoutEmployees(b, "COSTING", "本单审批通过");
     tx.executeWithoutResult(status -> costingSubmissions.accept(b.formId(),1L));
     assertThat(sharedModules.find(third,"PROFILE").taskId()).isEqualTo(newer);
     assertThat(views.detail(older,DING).products().getFirst().profile().unitToolingFee()).isEqualTo("2.5");
     save(older,DING,"3.5");
     assertThat(documents.submit(a.formId(),request(a.formId(),DING),DING).status()).isEqualTo("SUCCESS");
+    notifyWithoutEmployees(a, "COSTING", "本单审批通过");
     tx.executeWithoutResult(status -> costingSubmissions.accept(a.formId(),1L));
     assertThat(sharedModules.find(third,"PROFILE").taskId()).isEqualTo(newer);
     var olderProduct = views.detail(older,ADMIN).products().getFirst();
@@ -1472,17 +1474,21 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_technical_batch WHERE oa_form_id=? AND operation='I02'", Integer.class, form)).isOne();
   }
 
-  @Test void returnedTechnicianCanResubmitAndOriginalQuoterCanCostWithoutApprovalCallback() {
+  @Test void initialAndReturnedTechnicalSubmissionsBothRequireTheirOwnCostingNotice() {
     var f=dispatched(1,false,true);
     long task=f.taskIds().getFirst();save(task,DING,"2.50");saveRate(task,"0.3");
     assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
     materialActor();
     assertThat(access.quoterNode(f.formId()).workItemId()).startsWith("LOCAL-INITIAL:");
-    new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.beginReview(f.formId(),1L));
+    var tx = new TransactionTemplate(manager);
+    assertThatThrownBy(() -> tx.executeWithoutResult(t -> costingSubmissions.beginReview(f.formId(),1L)))
+        .hasMessageContaining("待领导审批");
+    notifyWithoutEmployees(f, "COSTING", "首次审批通过");
+    tx.executeWithoutResult(t -> costingSubmissions.beginReview(f.formId(),1L));
     assertThat(jdbc.queryForObject("SELECT finance_user_id FROM lp_oa_technical_flow WHERE oa_form_id=?",Long.class,f.formId())).isEqualTo(1L);
     assertThat(jdbc.queryForObject("SELECT finance_confirmed_fingerprint FROM lp_oa_technical_flow WHERE oa_form_id=?",String.class,f.formId())).isNull();
     assertThatThrownBy(()->access.requireCostPublication(f.formId())).hasMessageContaining("检查补录内容后点击核算");
-    new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.accept(f.formId(),1L));
+    tx.executeWithoutResult(t -> costingSubmissions.accept(f.formId(),1L));
     access.requireCostPublication(f.formId());
     var notice=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
         .put("requestId","FLOW-"+f.formId()).put("eventType","TECHNICAL").put("reason","请核对单件费用");
@@ -1497,11 +1503,16 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.workbench(f.formId(), DING).canSubmit()).isTrue();
     assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
     assertThat(access.quoterNode(f.formId()).workItemId()).startsWith("LOCAL-TECHNICAL:");
-    new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.accept(f.formId(),1L));
+    assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().status()).isEqualTo("WAIT_APPROVAL");
+    assertThatThrownBy(() -> tx.executeWithoutResult(t -> costingSubmissions.accept(f.formId(),1L,item)))
+        .hasMessageContaining("待领导审批");
+    assertThatThrownBy(() -> access.requireCostPublication(f.formId(),item)).hasMessageContaining("待领导审批");
+    notifyWithoutEmployees(f, "COSTING", "再次审批通过");
+    tx.executeWithoutResult(t -> costingSubmissions.accept(f.formId(),1L));
     access.requireCostPublication(f.formId());
     assertThat(taskMapper.selectById(task).getTaskStatus()).isEqualTo("SUBMITTED");
     assertThat(gapStatus.forForm(f.formId(),item,"2026-09").getFirst().pendingModules()).isEmpty();
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_notification WHERE flow_id=(SELECT id FROM lp_oa_workflow_state WHERE workflow_request_id=?)",Long.class,"FLOW-"+f.formId())).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_oa_workflow_notification WHERE flow_id=(SELECT id FROM lp_oa_workflow_state WHERE workflow_request_id=?)",Long.class,"FLOW-"+f.formId())).isEqualTo(3);
   }
 
   @Test void restartingFailedReturnShowsTheNewlyRequiredGalleryModulesBeforeSending() {
@@ -1529,6 +1540,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   @Test void failedReturnKeepsSubmittedMaterialsAndOriginalCostAcceptance() {
     var f=submittedFixture(1,true); long task=f.taskIds().getFirst();
+    notifyWithoutEmployees(f, "COSTING", "本轮已到核算员");
     new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.accept(f.formId(),1L));
     var original=jdbc.queryForMap("SELECT finance_confirmed_fingerprint,finance_confirmed_by,finance_confirmed_at FROM lp_oa_technical_flow WHERE oa_form_id=?",f.formId());
     var versions=jdbc.queryForList("SELECT * FROM lp_quote_tech_data_version ORDER BY id");
@@ -1551,6 +1563,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   @Test void unknownReturnPreservesMaterialsButBlocksConcurrentCostPublication() {
     var f=submittedFixture(1,false);
+    notifyWithoutEmployees(f, "COSTING", "本轮已到核算员");
     new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.accept(f.formId(),1L));
     doReturn(new OaWorkflowResult("reject",OaWorkflowResult.Status.UNKNOWN,null,"TIMEOUT","待核实","FLOW-"+f.formId(),null,1)).when(oa).reject(any());
     assertThat(returns.submit(returnRequest(f.taskIds().getFirst(),"PROFILE"),ADMIN).status()).isEqualTo("UNKNOWN");
@@ -1561,6 +1574,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   @Test void locallyAcceptedDataCanStillBeReturnedBeforeFinalCostSubmission() {
     var f=submittedFixture(1,false);
+    notifyWithoutEmployees(f, "COSTING", "本轮已到核算员");
     new TransactionTemplate(manager).executeWithoutResult(tx->costingSubmissions.accept(f.formId(),1L));
     access.requireCostPublication(f.formId());
     verifyNoInteractions(oa);
@@ -1572,6 +1586,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   @Test void costingKeepsOnlyTheUnchangedProductAcceptedAcrossAnActualReturnAndResubmission() {
     var f = submittedFixture(2,true);
+    notifyWithoutEmployees(f, "COSTING", "本轮已到核算员");
     long task = f.taskIds().getFirst();
     long first = taskMapper.selectById(task).getOaFormItemId();
     long other = taskMapper.selectById(f.taskIds().getLast()).getOaFormItemId();
@@ -1587,6 +1602,8 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     save(task,DING,"9.99");
     assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
     costingSubmissions.requireAccepted(f.formId(),other);
+    assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("待领导审批");
+    notifyWithoutEmployees(f, "COSTING", "退回款再次通过");
     assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("点击核算");
     tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,first));
     costingSubmissions.requireAccepted(f.formId());
@@ -1594,6 +1611,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   @Test void returnEntireProductThenResubmitAndPreserveOtherProductAndHistory() {
     var f=submittedFixture(2,true);long task=f.taskIds().getFirst();
+    notifyWithoutEmployees(f, "COSTING", "初次审批");
     var before=repository.findProducts(task).getFirst();
     long oldProfile=repository.findModules(before.getId()).stream().filter(m->"PROFILE".equals(m.getModuleType())).findFirst().orElseThrow().getCurrentVersionId();
     assertThat(gapStatus.forForm(f.formId(), before.getOaFormItemId(), "2026-09").getFirst().pendingModules()).isEmpty();
@@ -1628,6 +1646,9 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(documents.submitted(f.formId(),resubmit.batchId(),ADMIN).tasks()).hasSize(1);
     var current=people.current(task).getFirst();
     assertThat(submissionMapper.selectById(current.latestSubmissionId()).getModuleTypesJson()).contains("PROFILE","NET_LOSS");
+    assertThat(gapStatus.forForm(f.formId(), before.getOaFormItemId(), "2026-09").getFirst().status()).isEqualTo("WAIT_APPROVAL");
+    assertThat(gapStatus.forForm(f.formId(), untouched.getOaFormItemId(), "2026-09").getFirst().pendingModules()).isEmpty();
+    notifyWithoutEmployees(f, "COSTING", "退回后审批");
     assertThat(gapStatus.forForm(f.formId(), before.getOaFormItemId(), "2026-09").getFirst().pendingModules()).isEmpty();
     assertThat(returns.submit(returnRequest(task,"PROFILE","NET_LOSS"),ADMIN).status()).isEqualTo("SUCCESS");
     assertThat(gapStatus.forForm(f.formId(), before.getOaFormItemId(), "2026-09").getFirst().pendingModules()).hasSize(2);
@@ -1651,6 +1672,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
 
   @Test void unknownReturnNeverReopensOrResendsEvenWithNewKey() {
     var f=submittedFixture(1,false);long task=f.taskIds().getFirst();
+    notifyWithoutEmployees(f, "COSTING", "本轮已到核算员");
     doReturn(new OaWorkflowResult("test",OaWorkflowResult.Status.UNKNOWN,null,"TIMEOUT","结果未确认","FLOW-"+f.formId(),null,1)).when(oa).submit(any());
     var req=returnRequest(task,"PROFILE");
     var result=returns.submit(req,ADMIN);assertThat(result.status()).isEqualTo("UNKNOWN");
@@ -2309,7 +2331,9 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     var retry=returns.retryRejection(failed.batchId(),failed.attempt(),List.of(new TechnicalDataReturnService.Reason(task,reason)),ADMIN);
     assertThat(retry.status()).isEqualTo("SUCCESS");
     var order=inOrder(oa);
-    order.verify(oa).submit(argThat(body->body.path("remark").asText().contains(reason)
+    order.verify(oa).submit(argThat(body->body.path("remark").asText().startsWith(
+            "<a href=\"http://localhost:5173/collaboration/technical-data/forms/" + f.formId() + "\">补录链接</a>\n")
+        && body.path("remark").asText().contains(reason)
         && body.at("/otherParams/src").asText().equals("save")
         && !body.path("remark").asText().contains("请调整填写金额")
         && body.path("requestId").asText().equals("FLOW-"+f.formId())));

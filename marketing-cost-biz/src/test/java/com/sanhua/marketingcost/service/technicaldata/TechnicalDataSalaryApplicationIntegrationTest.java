@@ -80,13 +80,28 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
 
   @Autowired ApprovedReferenceWages approvedWages;
 
+  @Test void rawRowRenumberingBetweenLookupAndSavePreservesTheReferenceButTakesCurrentEvidence() {
+    var input = request(0);
+    direct.setSourceRowIds("98765,98766");
+    cms.updateById(direct);
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.items().getFirst().source().cmsItem().sourceRowIds()).isEqualTo("98765,98766");
+    assertThat(saved.totalAmount()).isEqualByComparingTo("4.150477");
+    input.setExpectedVersion(saved.expectedVersion());
+    direct.setPeriod("2026-12");
+    cms.updateById(direct);
+    assertThatThrownBy(() -> service.save(productId, input, WANG)).hasMessageContaining("已变化");
+    assertThat(service.get(productId, null, WANG).expectedVersion()).isEqualTo(saved.expectedVersion());
+  }
+
   @Test void refreshedCmsEvidenceKeepsLastSavedWageAmountsAndAllowsSubmission() {
     var saved = service.save(productId, request(0), WANG);
     direct.setSourceRowIds("98765");
     cms.updateById(direct);
 
     assertThat(request(saved.expectedVersion()).getReferenceFingerprint())
-        .isNotEqualTo(saved.items().getFirst().source().reference().fingerprint());
+        .isEqualTo(saved.items().getFirst().source().reference().fingerprint());
+    assertThat(saved.items().getFirst().source().cmsItem().sourceRowIds()).isEqualTo("11,12");
     assertThat(validation.validate(taskId, WANG.userId(), WANG).issues()).isEmpty();
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), WANG.userId());
     assertThat(frozen.getSalaryTotalAmount()).isEqualByComparingTo("4.150477");
@@ -108,7 +123,7 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
     assertThat(saved.items().getFirst().source().manual().note()).isEqualTo("按试制工时复核");
     assertThat(validation.validate(taskId,101L,WANG).valid()).isTrue();
     req.setExpectedVersion(saved.expectedVersion());req.setHasIndirectSalary(true);
-    var ref=service.references(productId,key+"-REF","UPLOAD",WANG).getFirst();
+    var ref=service.references(productId,key+"-REF","UPLOAD",true,WANG).getFirst();
     req.setReferenceMaterialNo(ref.materialNo());req.setReferenceFingerprint(ref.fingerprint());
     var withIndirect=service.save(productId,req,WANG);
     assertThat(withIndirect.totalAmount()).isEqualByComparingTo("7.298722");
@@ -428,14 +443,14 @@ class TechnicalDataSalaryApplicationIntegrationTest extends BomMapperTestBase {
   }
 
   private TechnicalDataSalarySaveRequest uploadRequest(int expected, String hash) {
-    var source = service.references(productId, key + "-REF", "UPLOAD", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", "UPLOAD", true, WANG).getFirst();
     var input = new TechnicalDataSalarySaveRequest(); input.setExpectedVersion(expected); input.setEntryMode("UPLOAD");
     input.setFileSha256(hash); input.setReferenceMaterialNo(source.materialNo()); input.setReferenceFingerprint(source.fingerprint());
     return input;
   }
 
   private TechnicalDataSalarySaveRequest request(int expected) {
-    var source = service.references(productId, key + "-REF", "REFERENCE", WANG).getFirst();
+    var source = service.references(productId, key + "-REF", "REFERENCE", true, WANG).getFirst();
     var input = new TechnicalDataSalarySaveRequest(); input.setExpectedVersion(expected); input.setEntryMode("REFERENCE");
     input.setReferenceMaterialNo(source.materialNo()); input.setReferenceFingerprint(source.fingerprint()); return input;
   }

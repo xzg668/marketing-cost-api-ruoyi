@@ -42,14 +42,26 @@ public class TechnicalDataSolderSourceQuery {
     this.u9 = u9; this.json = json;
   }
 
-  public List<Reference> references(QuoteTechTask task, QuoteTechProduct product, String keyword) {
+  public List<Reference> references(QuoteTechTask task, QuoteTechProduct product, String keyword, boolean preferExact) {
     String query = text(keyword, 100, "参考查询条件");
-    var candidates = materials.selectOptionsByLatestBatchKeyword(query, null, organization(task), 31);
+    String org = organization(task);
+    LocalDate date = CostPricingPeriodUtils.currentPricingDate();
+    var checked = new LinkedHashMap<String, Reference>();
+    if (preferExact) {
+      var exact = references(task, product, materials.selectExactTechnicalOptions(query, org, 31), date, checked);
+      if (!exact.isEmpty()) return exact;
+    }
+    return references(task, product, materials.selectOptionsByLatestBatchKeyword(query, null, org, 31), date, checked);
+  }
+
+  private List<Reference> references(QuoteTechTask task, QuoteTechProduct product, List<MaterialMasterRaw> candidates,
+      LocalDate effectiveDate, Map<String, Reference> checked) {
     if (candidates.size() > 30) throw new IllegalArgumentException("结果较多，请输入更具体的成品料号或型号");
     var result = new ArrayList<Reference>();
-    LocalDate effectiveDate = CostPricingPeriodUtils.currentPricingDate();
     for (var candidate : candidates) {
-      var source = reference(task, product, candidate.getMaterialCode(), effectiveDate);
+      String code = candidate.getMaterialCode();
+      if (!checked.containsKey(code)) checked.put(code, reference(task, product, code, effectiveDate));
+      var source = checked.get(code);
       if (source != null && !source.items().isEmpty()) result.add(source);
     }
     return List.copyOf(result);

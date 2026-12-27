@@ -22,7 +22,7 @@ public final class MonthlyPreparationEvidence {
   public String compact(PricePrepareItem row) {
     String original = row.getInputSnapshotJson();
     if (original == null || original.isBlank()) return original;
-    if (MonthlyPreparationPrice.KIND.equals(row.getResultRefType())) return codec.compact(original);
+    if (MonthlyPreparationPrice.KIND.equals(row.getResultRefType())) return codec.compactPreparation(original);
     try {
       var root = json.readTree(original);
       if (!(root instanceof ObjectNode object)

@@ -46,6 +46,7 @@ final class MonthlyPreparationFinanceProjection {
     BigDecimal customerUnitPrice = source.getUnitPrice();
     if (MonthlyPreparationPrice.KIND.equals(source.getResultRefType())) {
       var captured = codec.decode(source.getInputSnapshotJson(), MonthlyPreparationPrice.class);
+      if (!preview) result.setInputSnapshotJson(codec.forPreparationCopy(source.getInputSnapshotJson()));
       // 两个关联列由正式采用事务回填。试算取本次计算底稿，不能借用历史采用 ID。
       boolean transientRow = preview && source.getMonthlyPriceId() == null && source.getMonthlyPricingType() == null;
       boolean referenceMatches = Objects.equals(source.getMonthlyPriceId(), captured.selection().monthlyPriceId())

@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.dto.FurnaceCostSheet;
 import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
 import com.sanhua.marketingcost.service.vacuum.PlateVacuumCharge;
 import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources;
+import com.sanhua.marketingcost.service.costing.SinteredBaseSurfaceCosts;
 import com.sanhua.marketingcost.service.costing.OaCostingDivision;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
@@ -705,7 +706,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
             evidence.excludedAmount(), evidence.note(), CmsCostCompositions.labor(laborSources).sources(), parameters));
       }
     }
-    if (cmsCompositionReader != null) cmsCompositionReader.complete(items, costSourceContext.businessUnitType);
+    if (cmsCompositionReader != null) cmsCompositionReader.completeCurrent(items, costSourceContext.businessUnitType);
     return new ResolvedOrdinaryCost(items, otherExpenseTotal, feeResult.hasRequiredAmounts());
   }
 
@@ -1025,6 +1026,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       CostRunContext context,
       List<CostRunPartItemDto> currentPartItems) {
     var resolved=resolveBaseCostSourceContext(oaNo,productCode,context,currentPartItems);
+    resolved.surfaceBom = SinteredBaseSurfaceCosts.BomScope.from(context);
     if(context!=null && quoteShapeInputs!=null) {
       resolved.shapeChanges=quoteShapeInputs.cmsExclusions(context);
       context.setCmsShapeExclusions(resolved.shapeChanges);
@@ -2181,8 +2183,8 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
         ? costSourceContext.prepared.auxiliary() : auxCostItemMapper.selectEffectiveAuxCostItems(
             costSourceContext.costYear, materialCodes, costSourceContext.businessUnitType, costSourceContext.pricingMonth);
     if (cmsItems != null) {
-      if(costSourceContext.prepared==null) com.sanhua.marketingcost.service.costing.SinteredBaseSurfaceCosts.apply(
-          cmsItems,costSourceContext.businessUnitType,auxCostItemMapper);
+      SinteredBaseSurfaceCosts.apply(cmsItems, costSourceContext.businessUnitType,
+          auxCostItemMapper, cmsCompositionReader, costSourceContext.surfaceBom);
       for (AuxCostItemDto cmsItem : cmsItems) {
         if(cmsShapeAdjustment!=null && !costSourceContext.shapeChanges.isEmpty())
           cmsItem=cmsShapeAdjustment.auxiliary(cmsItem,costSourceContext.businessUnitType,costSourceContext.shapeChanges);
@@ -2969,6 +2971,7 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     private CostRunFeeQuery.CompressorOemSelection oemSelection;
     private OemCompressorRates.Rate compressorRate;
     private boolean compressorPurchase;
+    private SinteredBaseSurfaceCosts.BomScope surfaceBom;
     private java.util.Map<String,BigDecimal> shapeChanges=java.util.Map.of();
     private com.sanhua.marketingcost.service.costing.CostRunPreparedInputs prepared;
     private boolean requireProductProperty;

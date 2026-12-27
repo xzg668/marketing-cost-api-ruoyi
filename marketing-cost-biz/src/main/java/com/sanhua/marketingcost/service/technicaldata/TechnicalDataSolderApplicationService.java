@@ -60,9 +60,9 @@ public class TechnicalDataSolderApplicationService {
   }
 
   @Transactional(readOnly = true)
-  public List<Reference> references(Long productId, String keyword, TechnicalDataActor actor) {
+  public List<Reference> references(Long productId, String keyword, boolean preferExact, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
-    return sources.references(scope.task(), scope.product(), keyword);
+    return sources.references(scope.task(), scope.product(), keyword, preferExact);
   }
 
   @Transactional(readOnly = true)

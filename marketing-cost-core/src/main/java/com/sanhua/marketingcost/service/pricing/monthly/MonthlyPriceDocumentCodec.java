@@ -1,5 +1,6 @@
 package com.sanhua.marketingcost.service.pricing.monthly;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
@@ -19,7 +20,14 @@ import org.springframework.stereotype.Component;
 /** Shared lossless JSON text envelope, separate from database JSON numeric interpretation. */
 @Component
 public final class MonthlyPriceDocumentCodec {
-  private record Document(int schemaVersion, String document) {}
+  // V1 原文，V2 整篇压缩，V3 仅用于需由数据库核对月价关联的直采备价。
+  private record Document(int schemaVersion, String document, @JsonInclude(JsonInclude.Include.NON_NULL) String packed) {
+    Document(int version, String document) { this(version, document, null); }
+    Document {
+      if (document == null || schemaVersion < 1 || schemaVersion > 3 || (schemaVersion == 3) != (packed != null))
+        throw new IllegalArgumentException("Unsupported monthly price document envelope");
+    }
+  }
   private record DecodedKey(String encoded, Class<?> type) {}
   private record DecodedValue(Object value, int weight) {}
   private static final int MAX_EXPANDED_BYTES = 64 * 1024 * 1024;
@@ -105,15 +113,32 @@ public final class MonthlyPriceDocumentCodec {
     boolean reusable=encoded!=null && encoded.length()<=CACHED_TEXT_LIMIT;
     String cached=reusable?documents.getIfPresent(encoded):null;
     if(cached!=null)return cached;
-    try {
-      Document value = json.readValue(encoded, Document.class);
-      if (value == null || value.document()==null || (value.schemaVersion()!=1 && value.schemaVersion()!=2)) {
-        throw new IllegalArgumentException("Unsupported monthly price document envelope");
+    var value = envelope(encoded);
+    String document = switch (value.schemaVersion()) {
+      case 1 -> value.document();
+      case 2 -> expand(value.document());
+      case 3 -> {
+        String original = expand(value.packed());
+        MonthlyPreparationLink.verify(json, original, value.document());
+        yield original;
       }
-      String document=value.schemaVersion()==1 ? value.document() : expand(value.document());
-      if(reusable && document.length()<=CACHED_TEXT_LIMIT)documents.put(encoded,document);
-      return document;
+      default -> throw new IllegalArgumentException("Unsupported monthly price document envelope");
+    };
+    if (reusable && document.length() <= CACHED_TEXT_LIMIT) documents.put(encoded, document);
+    return document;
+  }
+
+  private Document envelope(String encoded) {
+    try {
+      var value = json.readValue(encoded, Document.class);
+      if (value == null) throw new IllegalArgumentException("Missing monthly price document envelope");
+      return value;
     } catch (java.io.IOException failure) { throw new IllegalArgumentException("Invalid document envelope", failure); }
+  }
+
+  /** 新财务行复用原 OA 依据。仅旧 V2 需补出数据库可读的关联字段。 */
+  public String forPreparationCopy(String encoded) {
+    return envelope(encoded).schemaVersion() == 2 ? compactPreparation(encoded) : encoded;
   }
 
   private static Cache<String,String> textCache() {
@@ -124,15 +149,28 @@ public final class MonthlyPriceDocumentCodec {
 
   /** Explicit opt-in for lossless storage; callers retain outer metadata needed by SQL readers. */
   public String compact(String encoded) {
+    return compact(encoded, false);
+  }
+
+  public String compactPreparation(String encoded) {
+    return compact(encoded, true);
+  }
+
+  private String compact(String encoded, boolean exposeLink) {
     String document = unwrap(encoded);
+    String original = exposeLink ? wrap(document) : encoded;
     byte[] bytes = document.getBytes(StandardCharsets.UTF_8);
-    if (bytes.length < 1024) return encoded;
+    if (bytes.length < 1024) return original;
     if (bytes.length > MAX_EXPANDED_BYTES) throw new IllegalArgumentException("Monthly document exceeds storage limit");
     try {
       var output = new java.io.ByteArrayOutputStream();
       try (var gzip = new java.util.zip.GZIPOutputStream(output)) { gzip.write(bytes); }
-      String packed = json.writeValueAsString(new Document(2,java.util.Base64.getEncoder().encodeToString(output.toByteArray())));
-      return packed.length() < encoded.length() ? packed : encoded;
+      String payload = java.util.Base64.getEncoder().encodeToString(output.toByteArray());
+      var envelope = exposeLink
+          ? new Document(3, MonthlyPreparationLink.project(json, document), payload)
+          : new Document(2, payload);
+      String packed = json.writeValueAsString(envelope);
+      return packed.length() < original.length() ? packed : original;
     } catch (java.io.IOException failure) { throw new IllegalArgumentException("Cannot compact monthly document",failure); }
   }
 

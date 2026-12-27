@@ -8,7 +8,9 @@ import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.sanhua.marketingcost.mapper.AuxCostItemMapper;
 import com.sanhua.marketingcost.mapper.CmsCostSourceEffectiveMapper;
 import com.sanhua.marketingcost.mapper.CostRunManufacturingSourceMapper;
+import com.sanhua.marketingcost.service.costing.CmsCompositionReader;
 import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources;
+import com.sanhua.marketingcost.service.costing.SinteredBaseSurfaceCosts;
 import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources.Demand;
 import com.sanhua.marketingcost.service.costing.CostRunManufacturingSources.Sources;
 import java.math.BigDecimal;
@@ -68,7 +70,11 @@ class CostRunManufacturingSourcesIntegrationTest {
         .getContentAsString(StandardCharsets.UTF_8);
     int start = migration.indexOf("CREATE TABLE IF NOT EXISTS cms_cost_source_effective (");
     jdbc.execute(migration.substring(start, migration.indexOf(";", start) + 1));
-    jdbc.execute("CREATE TABLE cms_product_subject_cost_raw(id BIGINT PRIMARY KEY,parent_code VARCHAR(100),period VARCHAR(7),path TEXT,material_price_yuan DECIMAL(20,6),business_unit_type VARCHAR(32),second_subject_code VARCHAR(10))");
+    jdbc.execute("CREATE TABLE cms_product_subject_cost_raw(id BIGINT PRIMARY KEY,parent_code VARCHAR(100),period VARCHAR(7),path TEXT,material_price_yuan DECIMAL(20,6),business_unit_type VARCHAR(32),second_subject_code VARCHAR(10),parent_name VARCHAR(100),material_price DECIMAL(20,6),second_subject_name VARCHAR(100),import_batch_id BIGINT,row_no INT,source_row_id VARCHAR(64))");
+    jdbc.execute("CREATE TABLE lp_quote_effective_bom_node(build_batch_id VARCHAR(64) COLLATE utf8mb4_unicode_ci, material_code VARCHAR(64), material_name VARCHAR(128))");
+    jdbc.execute("CREATE TABLE lp_quote_costing_workspace(current_bom_build_batch_id VARCHAR(64) COLLATE utf8mb4_unicode_ci,oa_form_item_id BIGINT,period_month CHAR(7),business_unit_type VARCHAR(32))");
+    jdbc.execute("CREATE TABLE lp_price_prepare_item(prepare_no VARCHAR(64),bom_row_id BIGINT,oa_form_item_id BIGINT,period_month CHAR(7),business_unit_type VARCHAR(32))");
+    jdbc.execute("CREATE TABLE lp_bom_costing_row(id BIGINT PRIMARY KEY,build_batch_id VARCHAR(64) CHARACTER SET utf8mb3 COLLATE utf8mb3_bin)");
     jdbc.execute("CREATE TABLE lp_material_master_raw(material_code VARCHAR(100),organization_code VARCHAR(32),active_flag INT,material_name VARCHAR(100))");
     var config = new MybatisConfiguration();
     config.setMapUnderscoreToCamelCase(true);
@@ -80,7 +86,7 @@ class CostRunManufacturingSourcesIntegrationTest {
     var session = new SqlSessionTemplate(factory.getObject());
     salary = session.getMapper(CmsCostSourceEffectiveMapper.class);
     auxiliary = session.getMapper(AuxCostItemMapper.class);
-    reader = new CostRunManufacturingSources(session.getMapper(CostRunManufacturingSourceMapper.class), auxiliary);
+    reader = new CostRunManufacturingSources(session.getMapper(CostRunManufacturingSourceMapper.class));
   }
 
   @AfterAll static void stop() { if (!Boolean.getBoolean("mpp.mysql.retain")) MYSQL.stop(); }
@@ -88,7 +94,7 @@ class CostRunManufacturingSourcesIntegrationTest {
   @Test void sinteredSurfacePathsAreRemovedBeforeUpliftWithOtherBranchesAndSourcesPreserved() {
     String code=code(), base=code();
     jdbc.update("INSERT INTO lp_material_master_raw VALUES(?,'COMMERCIAL',1,'烧结基座')",base);
-    jdbc.update("INSERT INTO cms_product_subject_cost_raw VALUES(901,?,'2026-02',?,1.593273,'COMMERCIAL','0202')",code,
+    jdbc.update("INSERT INTO cms_product_subject_cost_raw(id,parent_code,period,path,material_price,material_price_yuan,business_unit_type,second_subject_code) VALUES(9001,?,'2026-02',?,159.327300,1.593273,'COMMERCIAL','0202')",code,
         code+"(×1)→"+base+"(×1)→GOLD(×1)(115.9882);"+code+"(×1)→"+base+"(×1)(35.7603);"+code+"(×1)→OTHER(×1)(7.5788)");
     row(code,2026,"COMMERCIAL","2026-02","AUX_SUBJECT","0202","表面处理","1.593273");
     row(code,2026,"COMMERCIAL","2026-02","AUX_SUBJECT","0201","辅料","2.5");
@@ -96,6 +102,21 @@ class CostRunManufacturingSourcesIntegrationTest {
     var before=jdbc.queryForList("SELECT * FROM cms_cost_source_effective WHERE parent_code=? ORDER BY id",code);
     var result=reader.readBatch(List.of(demand(code,"2026-11"))).getFirst();
     var surface=result.auxiliary().stream().filter(r->r.getAuxSubjectCode().equals("0202")).findFirst().orElseThrow();
+    assertThat(surface.getUnitPrice()).isEqualByComparingTo("1.593273");
+    jdbc.update("INSERT INTO lp_quote_costing_workspace VALUES('QUOTE',10,'2026-11','COMMERCIAL'),('OTHER',10,'2026-10','COMMERCIAL')");
+    jdbc.update("INSERT INTO lp_quote_effective_bom_node VALUES('QUOTE','OTHER','阀座'),('OTHER',?,'烧结基座'),('MONTH',?,'烧结基座')",base,base);
+    jdbc.update("INSERT INTO lp_price_prepare_item VALUES('REPRICE',1,10,'2026-11','COMMERCIAL')");
+    jdbc.update("INSERT INTO lp_bom_costing_row VALUES(1,'MONTH')");
+    var details = new CmsCompositionReader(jdbc);
+    var quote = new SinteredBaseSurfaceCosts.BomScope(10L,"2026-11",null);
+    var reprice = new SinteredBaseSurfaceCosts.BomScope(10L,"2026-11","REPRICE");
+    SinteredBaseSurfaceCosts.apply(result.auxiliary(), "COMMERCIAL", auxiliary, details, quote);
+    assertThat(surface.getUnitPrice()).isEqualByComparingTo("1.593273");
+    assertThat(surface.getExcludedSurfaceAmount()).isNull();
+    assertThat(auxiliary.surfaceBom("HOUSEHOLD",10L,"2026-11",null)).isEmpty();
+    assertThat(auxiliary.surfaceBom("COMMERCIAL",10L,"2026-11","OTHER_BATCH")).isEmpty();
+    SinteredBaseSurfaceCosts.apply(result.auxiliary(), "COMMERCIAL", auxiliary, details, reprice);
+    assertThat(surface.getExclusionEvidence()).contains("#9001");
     assertThat(surface.getUnitPrice()).isEqualByComparingTo("0.075788");
     assertThat(surface.getExcludedSurfaceAmount()).isEqualByComparingTo("1.517485");
     assertThat(surface.getUnitPrice().multiply(new BigDecimal("1.05")).setScale(6,java.math.RoundingMode.HALF_UP)).isEqualByComparingTo("0.079577");

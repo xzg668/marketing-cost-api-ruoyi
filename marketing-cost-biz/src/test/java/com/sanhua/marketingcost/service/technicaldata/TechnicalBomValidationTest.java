@@ -17,10 +17,15 @@ class TechnicalBomValidationTest {
   final TechnicalBomRows.Product product=new TechnicalBomRows.Product("TOP","成品",null,null);
   final QuoteBomReadContext context=new QuoteBomReadContext(1L,2L,"OA","2026-11","COMMERCIAL","TOP","成品",null,null,
       "210","COMMERCIAL",LocalDate.of(2026,11,1),LocalDateTime.of(2026,11,1,0,0));
+  final Map<String,MaterialMasterRaw> masters = new HashMap<>();
+  @org.junit.jupiter.api.BeforeEach void batchReads() {
+    when(materials.selectByLatestBatchAndCodes(anyList(), isNull(), eq("COMMERCIAL"))).thenAnswer(call ->
+        call.<List<String>>getArgument(0).stream().map(masters::get).filter(Objects::nonNull).toList());
+  }
   void master(String code,String unit) {
     var row=new MaterialMasterRaw();row.setMaterialCode(code);row.setUnit(unit);row.setMainCategoryCode("30101");
     row.setMainCategoryName("原材料");row.setCostElement("No101");
-    when(materials.selectByLatestBatchAndCodes(eq(List.of(code)),isNull(),eq("COMMERCIAL"))).thenReturn(List.of(row));
+    masters.put(code, row);
   }
   TechnicalBomRows.Row row(String path,String code,String qty,String unit,String attribute) {
     return new TechnicalBomRows.Row(path.length()+1,path,code,code,null,null,new BigDecimal(qty),unit,attribute,null,null,null);
@@ -39,6 +44,7 @@ class TechnicalBomValidationTest {
     var result=validation.validate(context,product,product,List.of(row("1","MAKE","2","只","制造件"),
         row("1.1","RAW","250","g","采购件"),row("2","RAW","3","kg","采购件")),Map.of());
     assertThat(result.issues()).isEmpty();assertThat(result.nodes()).hasSize(3);
+    verify(materials).selectByLatestBatchAndCodes(List.of("MAKE","RAW"), null, "COMMERCIAL");
     assertThat(result.nodes().get(1).quantityPerTop()).isEqualByComparingTo("0.5");
     assertThat(result.nodes().get(2).quantityPerTop()).isEqualByComparingTo("3");
   }

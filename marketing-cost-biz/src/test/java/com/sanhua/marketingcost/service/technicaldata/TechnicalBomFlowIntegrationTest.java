@@ -612,7 +612,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     var evidence=new TechnicalBomContent.Reference("REF","已有成品","MODEL","","COMMERCIAL","210","主制造",List.of("F001"),ctx.bomEffectiveDate(),"f".repeat(64));
     var rows=List.of(rows("250").getFirst());
     when(references.read(any(),eq("REF"))).thenReturn(new TechnicalBomReferenceQuery.Result(
-        new TechnicalBomRows.Product("REF","已有成品","MODEL",""),rows,evidence,Map.of()));
+        new TechnicalBomRows.Product("REF","已有成品","MODEL",""),rows,evidence,Map.of(),List.of()));
     var request=new TechnicalBomSaveRequest();
     request.setEntryMode("REFERENCE"); request.setExpectedVersion(0); request.setReferenceCode("REF");
     request.setReferenceFingerprint(evidence.fingerprint()); request.setQuantities(Map.of("1",new BigDecimal("4")));
@@ -783,7 +783,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     var evidence=new TechnicalBomContent.Reference("REAL-FINISHED","已有成品","REF-MODEL","","COMMERCIAL","210","主制造",List.of("F001"),c.bomEffectiveDate(),"f".repeat(64));
     var sourceRows=rows("250"); var lines=new LinkedHashMap<String,TechnicalBomContent.ReferenceLine>();
     sourceRows.forEach(row->lines.put(row.hierarchy(),new TechnicalBomContent.ReferenceLine((long)row.lineNo(),null,"/REAL/"+row.hierarchy()+"/","F001",row.quantity(),BigDecimal.ONE,row.quantity())));
-    when(references.read(any(),eq("REAL-FINISHED"))).thenReturn(new TechnicalBomReferenceQuery.Result(new TechnicalBomRows.Product("REAL-FINISHED","已有成品","REF-MODEL",""),sourceRows,evidence,lines));
+    when(references.read(any(),eq("REAL-FINISHED"))).thenReturn(new TechnicalBomReferenceQuery.Result(new TechnicalBomRows.Product("REAL-FINISHED","已有成品","REF-MODEL",""),sourceRows,evidence,lines,List.of()));
     var preview=service.reference(productId,"REAL-FINISHED",ADMIN); assertThat(preview.product().code()).isEmpty();
     var request=new TechnicalBomSaveRequest(); request.setEntryMode("REFERENCE"); request.setExpectedVersion(0); request.setReferenceCode("REAL-FINISHED"); request.setReferenceFingerprint(evidence.fingerprint());
     request.setQuantities(Map.of("1",new BigDecimal("4"),"1.10",new BigDecimal("250"),"2",new BigDecimal("3")));
@@ -796,7 +796,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     lines.forEach((path, row) -> refreshedLines.put(path, new TechnicalBomContent.ReferenceLine(row.hierarchyId() + 100,
         row.u9RowId(), row.sourcePath(), "F002", row.sourceChildQuantity(), row.parentBaseQuantity(), row.originalQuantityPerParent())));
     when(references.read(any(),eq("REAL-FINISHED"))).thenReturn(new TechnicalBomReferenceQuery.Result(
-        new TechnicalBomRows.Product("REAL-FINISHED","已有成品","REF-MODEL",""),sourceRows,refreshed,refreshedLines));
+        new TechnicalBomRows.Product("REAL-FINISHED","已有成品","REF-MODEL",""),sourceRows,refreshed,refreshedLines,List.of()));
     var product = repository.findProduct(productId).orElseThrow();
     var version = repository.findVersion(saved.versionId()).orElseThrow();
     assertThat(service.validateCurrent(product, version)).isEmpty();
@@ -825,7 +825,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     var ref=key+"-REF";
     var evidence=new TechnicalBomContent.Reference(ref,"已有成品","REF-MODEL","","COMMERCIAL","210","主制造",List.of("F001"),c.bomEffectiveDate(),"f".repeat(64));
     when(references.read(any(),eq(ref))).thenReturn(new TechnicalBomReferenceQuery.Result(
-        new TechnicalBomRows.Product(ref,"已有成品","REF-MODEL",""),rows("250"),evidence,Map.of()));
+        new TechnicalBomRows.Product(ref,"已有成品","REF-MODEL",""),rows("250"),evidence,Map.of(),List.of()));
     var request=new TechnicalBomSaveRequest(); request.setEntryMode("REFERENCE"); request.setExpectedVersion(0);
     request.setReferenceCode(ref); request.setReferenceFingerprint(evidence.fingerprint());
     request.setQuantities(Map.of("1",new BigDecimal("4"),"1.10",new BigDecimal("250"),"2",new BigDecimal("3")));

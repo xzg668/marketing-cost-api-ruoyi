@@ -121,7 +121,8 @@ final class MaterialShapeSwitchTestData {
       String path=p+"(×1)→"+a+"(×2.5)→"+pair[1]+"(自身)("+pair[2]+");"+p+"(×1)→OTHER(×1)→"+pair[1]+"(自身)("+pair[3]+")";
       j.update("INSERT INTO cms_product_subject_cost_raw(import_batch_id,row_no,period,parent_code,parent_name,second_subject_code,material_price,material_price_yuan,path,source_row_id,business_unit_type) VALUES(1,1,?,?,?,?,?,?,?,UUID(),'COMMERCIAL')",month,p,p,pair[1],new BigDecimal(pair[4]).movePointRight(2),new BigDecimal(pair[4]),path);
       long id=j.queryForObject("SELECT id FROM cms_product_subject_cost_raw WHERE parent_code=? AND second_subject_code=?",Long.class,p,pair[1]);
-      if(pair[0].equals("SALARY_INDIRECT")) j.update("UPDATE cms_cost_source_effective SET source_table='cms_product_subject_cost_raw',source_row_ids=?,amount_yuan=2 WHERE parent_code=? AND source_type='SALARY_INDIRECT'",String.valueOf(id),p);
+      // 通用夹具中的科目是占位文字，改用本次实际生成的二级科目，与同步生成的生效来源一致。
+      if(pair[0].equals("SALARY_INDIRECT")) j.update("UPDATE cms_cost_source_effective SET subject_code=?,source_table='cms_product_subject_cost_raw',source_row_ids=?,amount_yuan=2 WHERE parent_code=? AND source_type='SALARY_INDIRECT'",pair[1],String.valueOf(id),p);
       else j.update("INSERT INTO cms_cost_source_effective(cost_year,source_type,parent_code,period,subject_code,subject_name,source_table,source_row_ids,amount_yuan,business_unit_type) VALUES(?,'AUX_SUBJECT',?,?,'0201','工艺辅料','cms_product_subject_cost_raw',?,3,'COMMERCIAL')",year,p,month,String.valueOf(id));
     }
   }

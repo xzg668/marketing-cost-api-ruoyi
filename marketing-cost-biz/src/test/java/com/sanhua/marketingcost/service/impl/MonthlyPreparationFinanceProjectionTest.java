@@ -55,6 +55,52 @@ class MonthlyPreparationFinanceProjectionTest {
     assertThat(com.sanhua.marketingcost.service.scrap.ScrapPriceCalculationEvidence.isScrap(codec.compact(row.getInputSnapshotJson()))).isFalse();
   }
 
+  @Test void repriceDirectLinkExposesTheAdoptedPriceToSqlAndReadsOldCompressedEvidence() throws Exception {
+    for (var row : List.of(direct(false), direct(true))) {
+      var original = row.getInputSnapshotJson();
+      var inputs = evidence.read(row);
+      var expected = projection.project(row);
+      var packed = codec.compact(original);
+      assertThat(packed.length()).isLessThan(original.length());
+      row.setInputSnapshotJson(packed);
+      assertThat(evidence.read(row)).isEqualTo(inputs);
+      var financial = projection.project(row);
+      assertThat(financial.getAmount()).isEqualByComparingTo(expected.getAmount());
+      assertThat(codec.unwrap(financial.getInputSnapshotJson())).isEqualTo(codec.unwrap(original));
+      assertThat(financial.getInputSnapshotJson().length()).isLessThan(original.length());
+
+      // V413 reads document directly, without going through the Java decoder.
+      var stored = evidence.compact(row);
+      assertThat(financial.getInputSnapshotJson()).isEqualTo(stored);
+      assertThat(row.getInputSnapshotJson()).isEqualTo(packed);
+      assertThat(codec.unwrap(stored)).isEqualTo(codec.unwrap(original));
+      var document = json.readTree(stored).path("document").textValue();
+      var price = json.readTree(document);
+      assertThat(price.at("/selection/monthlyPriceId").asLong()).isEqualTo(1L);
+      assertThat(price.at("/request/family/materialCode").asText()).isEqualTo(row.getMaterialCode());
+      assertThat(price.at("/request/priceOrgCode").asText()).isEqualTo("210");
+    }
+  }
+
+  @Test void repriceLinkMustMatchTheOriginalIncludingDrawingIdentity() throws Exception {
+    var row = direct(false);
+    var original = (ObjectNode) json.readTree(codec.unwrap(row.getInputSnapshotJson()));
+    ((ObjectNode) original.path("request")).putObject("drawingUse")
+        .put("bomMaterialCode","2018501131201").put("bomSpecification","基座").put("drawingNumber","图-001");
+    original.put("memo", "重复源数据".repeat(20000));
+    String exact = json.writeValueAsString(original);
+    row.setInputSnapshotJson(codec.wrap(exact));
+    var stored = evidence.compact(row);
+    assertThat(stored.length()).isLessThan(exact.length());
+    assertThat(codec.unwrap(stored)).isEqualTo(exact);
+    var envelope = (ObjectNode) json.readTree(stored);
+    var visible = (ObjectNode) json.readTree(envelope.path("document").textValue());
+    assertThat(visible.at("/request/drawingUse")).isEqualTo(original.at("/request/drawingUse"));
+    ((ObjectNode) visible.at("/request/drawingUse")).put("drawingNumber","另一张图");
+    envelope.put("document",json.writeValueAsString(visible));
+    assertThatThrownBy(() -> codec.unwrap(envelope.toString())).isInstanceOf(IllegalArgumentException.class);
+  }
+
   @Test void compactPreparationsRetainBothScenariosAndEveryOwnAggregateCoordinate() throws Exception {
     for (var source : List.of(direct(false), direct(true), make(), pack())) {
       String original = source.getInputSnapshotJson();

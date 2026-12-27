@@ -41,12 +41,14 @@ public class TechnicalDataSalarySourceQuery {
   }
 
   public List<TechnicalDataSalaryCmsSource> searchReferences(
-      QuoteTechTask task, QuoteTechProduct product, String keyword, String entryMode) {
+      QuoteTechTask task, QuoteTechProduct product, String keyword, String entryMode, boolean preferExact) {
     if (keyword == null || keyword.isBlank() || keyword.trim().length() > 100) {
       throw new IllegalArgumentException("请输入 1—100 字的参考成品料号、名称或型号");
     }
     int year = YearMonth.parse(product.getAccountingMonth()).getYear();
-    var codes = search.searchProducts(keyword.trim(), materialOrg(task), task.getBusinessUnitType(), year);
+    String org = materialOrg(task), unit = task.getBusinessUnitType();
+    List<String> codes = preferExact ? search.exactProducts(keyword.trim(), org, unit, year) : List.of();
+    if (codes.isEmpty()) codes = search.searchProducts(keyword.trim(), org, unit, year);
     if (codes.size() > 100) throw new IllegalArgumentException("参考成品较多，请输入更具体的查询条件");
     return references(task, product, codes, entryMode);
   }
@@ -54,7 +56,8 @@ public class TechnicalDataSalarySourceQuery {
   public TechnicalDataSalaryCmsSource requireReference(QuoteTechTask task, QuoteTechProduct product,
       String code, String fingerprint, String entryMode) {
     var source = currentReference(task, product, code, entryMode);
-    if (!Objects.equals(source.fingerprint(), fingerprint)) throw new TechnicalDataTaskException(
+    if (!Objects.equals(source.fingerprint(), fingerprint)
+        && !Objects.equals(json.canonicalHash(withFingerprint(source, null)), fingerprint)) throw new TechnicalDataTaskException(
         TechnicalDataTaskErrorCode.VERSION_CONFLICT, "CMS 工资来源已变化，请重新查询；本次选择仍保留");
     return source;
   }
@@ -88,9 +91,27 @@ public class TechnicalDataSalarySourceQuery {
           && !approved.get(code).period().equals(row.getPeriod()))) adopted=null;
       var unsigned = new TechnicalDataSalaryCmsSource(code, master == null ? null : master.getMaterialName(),
           master == null ? null : master.getMaterialModel(), year, task.getBusinessUnitType(), null, direct, indirect, issues, adopted);
-      return new TechnicalDataSalaryCmsSource(code, unsigned.name(), unsigned.model(), year, task.getBusinessUnitType(),
-          json.canonicalHash(unsigned), direct, indirect, issues, adopted);
+      return selection(unsigned);
     }).toList();
+  }
+
+  /** ETL 重导会替换原表行号。校验本次采用的工资，实际行号仍随查询结果和保存快照留存。 */
+  TechnicalDataSalaryCmsSource selection(TechnicalDataSalaryCmsSource source) {
+    var basis = new TechnicalDataSalaryCmsSource(source.materialNo(), source.name(), source.model(),
+        source.costYear(), source.businessUnitType(), null, wage(source.direct()), wage(source.indirect()),
+        source.issues(), source.approvedDirect());
+    return withFingerprint(source, json.dataFingerprint(basis));
+  }
+
+  private static TechnicalDataSalaryCmsSource.Item wage(TechnicalDataSalaryCmsSource.Item item) {
+    if (item == null) return null;
+    return new TechnicalDataSalaryCmsSource.Item(null, item.laborType(), item.subjectCode(), item.subjectName(),
+        item.sourcePeriod(), item.sourceTable(), null, item.amountYuan());
+  }
+
+  private static TechnicalDataSalaryCmsSource withFingerprint(TechnicalDataSalaryCmsSource source, String fingerprint) {
+    return new TechnicalDataSalaryCmsSource(source.materialNo(), source.name(), source.model(), source.costYear(),
+        source.businessUnitType(), fingerprint, source.direct(), source.indirect(), source.issues(), source.approvedDirect());
   }
 
   private TechnicalDataSalaryCmsSource.Item item(List<CmsCostSourceEffective> sources, String code,

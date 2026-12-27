@@ -4,7 +4,12 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sanhua.marketingcost.dto.priceprepare.PricePrepareCalculationResult;
 import com.sanhua.marketingcost.dto.technicaldata.*;
+import com.sanhua.marketingcost.service.PricePrepareService;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
+import com.sanhua.marketingcost.service.pricing.monthly.MonthlyMaterialPrices.Problem;
+import com.sanhua.marketingcost.service.pricing.monthly.QuotationPriceSession;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.*;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.Module;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
@@ -12,6 +17,7 @@ import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -108,6 +114,30 @@ class TechnicalDataPreviewServiceTest {
         new TechnicalDataPreviewRequest.Inputs(null,List.of(row),null,null,null,null,null,null,null));
     assertThatThrownBy(()->service.preview(10L,request,actor)).isInstanceOf(IllegalArgumentException.class);
     verifyNoInteractions(sources);
+  }
+
+  @Test void materialPriceErrorReachesTheCheckResultEvenWhenPreparationHasNoGapRow() {
+    var prepare = mock(PricePrepareService.class);
+    var inspection = new TechnicalDataPricePreviewService(contexts, boms, prepare, codec, repository,
+        null, null, null, null, null, inputs, mock(TechnicalDataPriceRequirements.class));
+    var identity = new Identity(10L, 1L, "2026-11", "COMMERCIAL", "210", "COMMERCIAL", "P", null, null, 101L);
+    var scope = new TechnicalDataPreviewContext.Context(null, identity, Set.of(), List.of());
+    var bom = new TechnicalDataBomPreviewService.Result(identity, State.AVAILABLE, "GALLERY", "BOM-A",
+        null, List.of(), List.of(), List.of(), new TechnicalBomCalculationInput(null, null, null, Map.of(), null));
+    var material = new QuotationPriceSession.Input("BALL", "210", "克", "S3", null, null, null,
+        new BigDecimal("0.1"), QuotationPriceSession.Purpose.MATERIAL);
+    var prepared = new PricePrepareCalculationResult();
+    prepared.setInspectedInputs(new QuotationPriceSession.Read(Map.of(),
+        Map.of(material, new Problem(Failure.INVALID_INPUT, "价格依据不一致"))));
+    when(prepare.calculateInput(bom.calculation())).thenReturn(prepared);
+
+    var result = inspection.preview(scope, request(null, null), actor, bom);
+    assertThat(result.technicalReadiness()).isEqualTo(Readiness.UNCONFIRMED);
+    assertThat(result.issues()).singleElement().asString().contains("BALL", "价格依据不一致");
+    assertThat(result.demands()).singleElement().satisfies(d -> {
+      assertThat(d.status()).isEqualTo("ERROR");
+      assertThat(d.requiresEntry()).isFalse();
+    });
   }
 
   @Test void confirmedSalaryGapSurvivesIndependentPriceException() {
