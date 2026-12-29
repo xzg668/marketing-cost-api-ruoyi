@@ -173,7 +173,7 @@ public interface BomCostingRowMapper extends BaseMapper<BomCostingRow> {
       + "AND s.sync_status != 'SUCCESS')")
   boolean hasUnsubmittedTechnicalBatch(@Param("batch") String batch);
 
-  /** 当前月份的技术退回修订还未发布时，已存的上一批结算行不能代表本轮 BOM。 */
+  /** 图库重新组树或直接更正已有自制件用料时，上一批结算行不能代表尚未提交的修订。 */
   @Select("""
       SELECT EXISTS (
         SELECT 1 FROM lp_quote_bom_preparation_record p
@@ -184,6 +184,15 @@ public interface BomCostingRowMapper extends BaseMapper<BomCostingRow> {
           AND p.active_flag = 1 AND v.active_flag = 1 AND p.preparation_status = 'NEED_TECH'
           AND p.electronic_workflow_stage = 'E_DRAWING_COMPOSED'
           AND v.version_status = 'DRAFT' AND v.reused_from_version_id IS NOT NULL)
+      OR EXISTS (
+        SELECT 1 FROM lp_quote_tech_product product
+        JOIN lp_quote_tech_task task ON task.id = product.task_id AND task.active_flag = 1
+        JOIN lp_quote_tech_module m ON m.product_id = product.id AND m.module_type = 'MANUFACTURING'
+        WHERE product.oa_form_item_id = #{itemId} AND product.accounting_month = #{month}
+          AND product.active_flag = 1 AND task.task_status <> 'CANCELLED'
+          AND m.requirement_reason_code = 'MANUFACTURING_USAGE_CORRECTION'
+          AND m.current_version_id IS NOT NULL
+          AND (product.effective_version_id IS NULL OR m.module_status NOT IN ('SUBMITTED','APPROVED')))
       """)
   boolean hasPendingDrawingRevision(@Param("itemId") Long itemId, @Param("month") String month);
 

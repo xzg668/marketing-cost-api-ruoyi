@@ -270,13 +270,13 @@ public class TechnicalManufacturingInputs {
           .anyMatch(row -> material.parentMaterialNo().equals(row.parentMaterialCode()))) continue;
       var evidence = material.evidence();
       if ("NO_SCRAP_CONFIRMED".equals(evidence.scrapStatus())) continue;
-      // 完整树已给出唯一原料和重量，只缺回收料。让技术在原位置选料，保留其他物料的取价。
+      // 完整树已给出唯一投料。缺净重时也要把该位置带给办理人，不能用毛重代替净重。
       if ("MISSING".equals(evidence.scrapStatus()) && !input.completeBomMaterial()
           && ("TECH_BOM:" + material.parentSourceNodeId()).equals(material.itemKey())) {
-        var weights = TechnicalDataManufacturingRules.calculationInput(material);
         missingMappings.add(new BomScrapMappingGap(input.parentPath(), material.parentSourceNodeId(),
             material.parentMaterialNo(), evidence.parentName(), material.rawMaterialNo(), evidence.rawMaterialName(),
-            weights.grossWeightG(), weights.netWeightG()));
+            TechnicalDataManufacturingUnits.grossWeightG(material.grossWeightKg()),
+            material.netWeightKg() == null ? null : material.netWeightKg().movePointRight(3)));
         continue;
       }
       if (!"MATCHED".equals(evidence.scrapStatus()) || evidence.scrapMappings().size() != 1) {

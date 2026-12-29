@@ -20,7 +20,8 @@ public class TechnicalDataWorkflowService {
   public record Status(List<Person> participants, boolean financeReady, boolean financeConfirmed,
       boolean canFinanceReview, String submissionFingerprint, List<String> editableModules,
       List<String> assignedModules, boolean canAdminister, boolean canViewSupplementOverview,
-      List<TechnicalDataDependencies.Issue> dependencyIssues, boolean canSubmitAssignedDirect) {}
+      List<TechnicalDataDependencies.Issue> dependencyIssues, boolean canSubmitAssignedDirect,
+      boolean canCorrectMakePartUsage) {}
   public record Person(long recipientId, long assigneeUserId, String assigneeName, List<String> moduleTypes,
       String departmentName, String leaderName, String status, int round, Long submissionId,
       String returnReason, boolean canSubmit) {}
@@ -46,12 +47,14 @@ public class TechnicalDataWorkflowService {
   @Transactional(readOnly = true)
   public Status status(long taskId, TechnicalDataActor actor) {
     var task = tasks.selectById(taskId);
-    if (actor == null || !actor.canReadTask(task, modules.selectByTaskId(taskId))) throw forbidden("无权读取此产品流程");
+    var rows = modules.selectByTaskId(taskId);
+    if (actor == null || !actor.canReadTask(task, rows)) throw forbidden("无权读取此产品流程");
     var flow = task.getOaFlowId() == null ? null : workflow.findFlow(task.getOaFlowId());
     boolean overview=actor.canViewSupplementOverview() || actor.oaSession()
-        && actor.assignedModules(task, modules.selectByTaskId(taskId)).isEmpty();
+        && actor.assignedModules(task, rows).isEmpty();
     boolean locallySubmitted = TechnicalDataAdminDirectSave.isLocalAssignedPublished(task);
-    var people = recipients.current(taskId).stream()
+    var current = recipients.current(taskId);
+    var people = current.stream()
         .filter(person -> overview || Objects.equals(person.userId(),actor.userId()))
         .map(person -> {
           var snapshot=person.latestSubmissionId()==null?null:submissions.selectById(person.latestSubmissionId());
@@ -65,11 +68,12 @@ public class TechnicalDataWorkflowService {
     String basis = flow == null ? null : fingerprint(flow.id());
     boolean ready = flow != null && flow.financeReady();
     return new Status(people, ready, ready && Objects.equals(basis, flow.confirmedFingerprint()),
-        canFinance(actor, flow), basis, modules.selectByTaskId(taskId).stream()
+        canFinance(actor, flow), basis, rows.stream()
             .filter(module -> actor.canEditModule(task, module)
                 || packageAccess.canAdjustPackage(actor, module)).map(module -> module.getModuleType()).toList(),
-        actor.assignedModules(task, modules.selectByTaskId(taskId)), actor.admin(), overview,
-        dependencies.submittedIssues(modules.selectByTaskId(taskId)), actor.canSubmitAssignedDirect(task));
+        actor.assignedModules(task, rows), actor.admin(), overview,
+        dependencies.submittedIssues(rows), actor.canSubmitAssignedDirect(task),
+        TechnicalMakePartCorrection.forTask(task, rows, current, actor) != null);
   }
 
   private boolean canFinance(TechnicalDataActor actor, Flow flow) {

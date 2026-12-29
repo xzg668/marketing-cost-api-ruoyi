@@ -154,7 +154,7 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
   }
 
   @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"MANUAL", "NONE", "FINANCE"})
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"MANUAL", "NONE", "FINANCE", "NET_EDIT"})
   void technicalRecoveryUsesOnlyApprovedChoiceAndRetainsFinancialMapping(String mode) throws Exception {
     String raw = material + "-RAW", scrap = "废不锈钢316L-" + code;
     saveKnownRaw(raw, TECH);
@@ -165,8 +165,9 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
     bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
         version(), "1", raw, null, "输错的废料", false), TECH);
     boolean none = mode.equals("NONE");
+    boolean corrected = mode.equals("NET_EDIT");
     bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
-        version(), "1", raw, null, none ? null : scrap, none), TECH);
+        version(), "1", raw, null, none ? null : scrap, none, corrected ? new BigDecimal("125") : null), TECH);
     priceCheck.afterSaved(product, TECH);
     var price = priceEditor.get(product, null, TECH);
     var gaps = price.requirements().items().stream().filter(TechnicalDataPriceRequirement::requiresEntry).toList();
@@ -179,6 +180,8 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
     assertThat(jdbc.queryForList(sql, String.class, raw)).isEmpty();
     submitCompletedTask();
     assertThat(jdbc.queryForList(sql, String.class, raw)).as("提交成功仍在待批").isEmpty();
+    String corrections = "SELECT after_value FROM lp_business_change_log WHERE biz_type='PART_NET_WEIGHT' AND oa_form_item_id=?";
+    assertThat(jdbc.queryForList(corrections, String.class, item)).isEmpty();
     if (mode.equals("FINANCE")) jdbc.update("""
         INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type)
         VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')
@@ -188,6 +191,8 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
     notices.receive(peer, notice.toString());
     notices.receive(peer, notice.toString());
     var stored = jdbc.queryForList(sql, String.class, raw);
+    // OA 通知后等待报价员在核算时采用提交版本，不能提前把本单净重开放给其他单。
+    assertThat(jdbc.queryForList(corrections, String.class, item)).isEmpty();
     if (mode.equals("FINANCE")) {
       assertThat(stored).containsExactly("财务已维护");
       return;
@@ -209,8 +214,11 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
     var id = result.product().getCostVersionId();
     assertThat(jdbc.queryForObject(cost, BigDecimal.class, id, raw)).isEqualByComparingTo("25");
     var recovered = jdbc.queryForList(cost, BigDecimal.class, id, scrap);
+    if (corrected) assertThat(jdbc.queryForList(corrections, String.class, item)).containsExactly("125");
+    else assertThat(jdbc.queryForList(corrections, String.class, item)).isEmpty();
     if (none) assertThat(recovered).isEmpty();
-    else assertThat(recovered).singleElement().satisfies(amount -> assertThat(amount).isEqualByComparingTo("-3"));
+    else assertThat(recovered).singleElement().satisfies(amount ->
+        assertThat(amount).isEqualByComparingTo(corrected ? "-2.5" : "-3"));
   }
 
   private void saveRecoveryPrice(TechnicalDataPriceResponse price, TechnicalDataPriceRequirement gap, BigDecimal amount) {
@@ -412,7 +420,7 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
 
   @org.junit.jupiter.api.Test
   void firstOpenDistinguishesAnAbsentBomFromTheCurrentTechniciansDraft() throws Exception {
-    firstOpenAfterMissingDrawing();
+    firstOpenDrawingFailure(false);
     assertThatThrownBy(() -> trees.getEffectiveBom(code, item))
         .isInstanceOfSatisfying(QuoteEffectiveBomQueryException.class,
             ex -> assertThat(ex.getCode()).isEqualTo("EFFECTIVE_BOM_NOT_FOUND"));
@@ -427,23 +435,28 @@ class TechnicalBomApprovalIntegrationTest extends TechnicalCompleteBomFixture {
         Integer.class, item)).isZero();
   }
 
-  private void firstOpenAfterMissingDrawing() {
-    // 004 只有型号、图库已确认无图，没有旧的 BOM 准备记录。
+  private void firstOpenDrawingFailure(boolean rejected) {
+    // 只有型号，图库未找到图纸或请求被拒，没有旧的 BOM 准备记录。
     reset(wire);
     createFixture(true);
     assertThat(jdbc.update("DELETE FROM lp_quote_bom_preparation_record WHERE oa_form_item_id=?", item)).isOne();
-    when(gallery.verify(any())).thenThrow(new DrawingVerificationException(
+    when(gallery.verify(any())).thenThrow(rejected ? new DrawingVerificationException(
+        DrawingVerificationException.Code.HTTP_ERROR, "电子图库核验失败，HTTP 400", 400, "{}", null)
+        : new DrawingVerificationException(
         DrawingVerificationException.Code.HTTP_ERROR, "HTTP 404", 404,
         "{\"detail\":{\"code\":\"plmNotFound\",\"message\":\"未找到对应图纸\"}}", null));
     var scope = drawingScopes.load(item, "COMMERCIAL", "210", month);
-    assertThat(drawings.start(scope, null).orElseThrow().getErrorCode()).isEqualTo("PLM_NOT_FOUND");
+    var task = drawings.start(scope, null).orElseThrow();
+    assertThat(task.getErrorCode()).isEqualTo(rejected ? "DRAWING_HTTP_400" : "PLM_NOT_FOUND");
+    assertThat(boms.read(product, null, TECH).source().state()).isEqualTo(rejected ? "MANUAL_ENTRY" : "MISSING");
   }
 
   @ParameterizedTest
   @CsvSource({"UPLOAD,CURRENT", "REFERENCE,CURRENT", "UPLOAD,OLDER_FLOW", "REFERENCE,OLDER_FLOW", "UPLOAD,RESTORED",
-      "REFERENCE,FIRST_OPEN", "UPLOAD,FIRST_OPEN"})
+      "REFERENCE,FIRST_OPEN", "UPLOAD,FIRST_OPEN", "REFERENCE,REJECTED", "UPLOAD,REJECTED"})
   void newlyAssignedProductNeedsOnlyOneDispatchAndOneApproval(String mode, String scenario) throws Exception {
-    if ("FIRST_OPEN".equals(scenario)) firstOpenAfterMissingDrawing();
+    if ("FIRST_OPEN".equals(scenario)) firstOpenDrawingFailure(false);
+    if ("REJECTED".equals(scenario)) firstOpenDrawingFailure(true);
     if ("OLDER_FLOW".equals(scenario)) {
       // 旧单沿用原 OA 流程。办理人、产品、当前提交版和核算通知仍须完全一致。
       assertThat(jdbc.update("UPDATE lp_oa_technical_flow SET accounting_month=? WHERE oa_form_id=?",

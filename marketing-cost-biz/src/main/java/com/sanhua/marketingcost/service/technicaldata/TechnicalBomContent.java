@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomSelection;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomReferenceEdit;
 import java.math.BigDecimal;
@@ -74,14 +75,29 @@ public record TechnicalBomContent(int schemaVersion, String entryMode, Scope sco
     public static Pending raw() { return new Pending("RAW", "请补用料和废料", List.of()); }
   }
 
-  /** 技术只选择回收料。原料、加工方式和用量仍来自这条 BOM 关系。 */
+  /** 技术确认回收料和单件净重。直接投料决定毛重，原始单重保存在 input 中。 */
   public record ScrapChoice(String rawMaterialNo,
       @JsonInclude(JsonInclude.Include.NON_NULL)
       com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.ManufacturingScrap scrap,
-      @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean noScrap) {
+      @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean noScrap,
+      @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal netWeightG,
+      @JsonInclude(JsonInclude.Include.NON_NULL) NetWeightChange netWeightChange) {
     public ScrapChoice {
       if (noScrap != (scrap == null)) throw new IllegalArgumentException("请确认是否有回收废料");
     }
+  }
+
+  /** 原来缺下级的自制件和已有投料的自制件共用同一条单件净重更正规则。 */
+  Map<String, NetWeightChange> effectiveWeights(Map<String, NetWeightChange> adopted) {
+    var result = new java.util.HashMap<>(adopted);
+    for (var node : nodes) {
+      var local = node.weightChange();
+      if (local != null && TechnicalNetWeights.materialNumber(node.resolvedMaterialCode())) {
+        result.merge(node.resolvedMaterialCode(), local, (existing, next) ->
+            TechnicalDataManufacturingRules.effectiveChange(next, existing));
+      }
+    }
+    return result;
   }
 
   TechnicalBomContent withScrapChoice(String hierarchy, ScrapChoice choice) {
@@ -123,6 +139,15 @@ public record TechnicalBomContent(int schemaVersion, String entryMode, Scope sco
       @JsonInclude(JsonInclude.Include.NON_NULL) TechnicalBomSelection selection,
       @JsonInclude(JsonInclude.Include.NON_NULL) RawMaterial rawMaterial,
       @JsonInclude(JsonInclude.Include.NON_NULL) ScrapChoice scrapChoice) {
+    NetWeightChange weightChange() {
+      if (scrapChoice != null) return scrapChoice.netWeightChange();
+      return rawMaterial == null || rawMaterial.evidence() == null ? null : rawMaterial.evidence().netWeightChange();
+    }
+
+    BigDecimal sourceNetG() {
+      return input.netWeight() == null ? null
+          : TechnicalDataManufacturingUnits.sourceWeightG(input.netWeight(), input.netWeightUnit());
+    }
     public Node(TechnicalBomRows.Row input, String resolvedMaterialCode, String categoryCode,
         String categoryName, String costElementCode, String purchasingUnit, BigDecimal quantityPerParent,
         BigDecimal quantityPerTop, ReferenceLine reference, Pending pending, TechnicalBomSelection selection,

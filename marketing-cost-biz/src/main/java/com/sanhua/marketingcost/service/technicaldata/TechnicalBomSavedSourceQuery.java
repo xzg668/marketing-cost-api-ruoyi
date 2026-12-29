@@ -51,7 +51,8 @@ public class TechnicalBomSavedSourceQuery {
           || !Objects.equals(task.getId(),owner.taskId()) || !scope.material().equals(product.getMaterialNo().trim())) {
         throw new IllegalStateException("完整BOM与生效资料归属不一致");
       }
-      if(!absence.read(context).allowsEntry()) return null;
+      // 图库拒绝请求时，只允许本产品的办理人主动补录，不能自动借用其他单的 BOM。
+      if(!"MISSING".equals(absence.read(context).state())) return null;
     } else if(!Objects.equals(task.getOaFormId(),context.oaFormId())||!Objects.equals(task.getOaNo(),context.oaNo())) {
       throw new IllegalStateException("完整BOM不属于本次报价产品、月份或组织");
     }

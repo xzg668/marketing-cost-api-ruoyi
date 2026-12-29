@@ -620,7 +620,8 @@ public class TechnicalDataManufacturingApplicationService {
     }
   }
 
-  record UsageTarget(QuoteTechTask task, QuoteTechProduct product, Assessment source, Manufacturing saved) {}
+  record UsageTarget(QuoteTechTask task, QuoteTechProduct product, Assessment source, Manufacturing saved,
+      TechnicalMakePartCorrection correction) {}
 
   UsageTarget usageTarget(Long productId, TechnicalDataActor actor) {
     var scope = scope(productId, actor, null);
@@ -629,21 +630,27 @@ public class TechnicalDataManufacturingApplicationService {
 
   private UsageTarget usageTarget(Scope scope, TechnicalDataActor actor, ElectronicDrawingWorkContext context) {
     var product = scope.product();
+    var assigned = actor.canEditModule(scope.task(), scope.module());
+    var correction = assigned ? null : TechnicalMakePartCorrection.forTask(scope.task(),
+        tasks.findModules(product.getId()), recipients.current(scope.task().getId()), actor);
     if (!Objects.equals(product.getActiveFlag(), 1) || !Objects.equals(product.getContentSchemaVersion(), 2)
-        || !actor.canEditModule(scope.task(), scope.module()))
+        || !assigned && correction == null)
       throw forbidden("当前制造件模块未分派给本人或已提交审批");
     var id = product.getCurrentEditVersionId();
-    if (id == null || !Objects.equals(scope.module().getCurrentVersionId(), id)
-        || context.compositionFingerprint() == null) throw conflict("请先核实当前制造件关系");
-    var draft = repository.findVersion(id).orElseThrow();
-    if (!"DRAFT".equals(draft.getVersionStatus()) || !product.getId().equals(draft.getProductId()))
+    if (context.compositionFingerprint() == null || context.sourceVersionId() == null)
+      throw conflict("请先核实当前制造件关系");
+    var draft = id == null ? null : repository.findVersion(id).orElseThrow();
+    if (draft != null && (!"DRAFT".equals(draft.getVersionStatus()) || !product.getId().equals(draft.getProductId())))
       throw conflict("当前资料已提交，不能覆盖");
     var edit = editSource(scope, actor, context, draft, codec.manufacturing(draft));
     var saved = edit.saved();
-    if (saved == null || saved.evidence() == null || edit.source().unavailableReason() != null
+    if (correction != null && saved == null && !edit.source().hasMissing() && !edit.source().hasUnresolved())
+      return new UsageTarget(scope.task(), product, edit.source(), new Manufacturing(List.of(), null), correction);
+    if (!assigned || id == null || !Objects.equals(scope.module().getCurrentVersionId(), id)
+        || saved == null || saved.evidence() == null || edit.source().unavailableReason() != null
         || !Objects.equals(saved.evidence().drawingSourceVersionId(), edit.source().sourceVersionId()))
       throw conflict("图库版本已变化，请先核实当前制造件关系");
-    return new UsageTarget(scope.task(), product, edit.source(), saved);
+    return new UsageTarget(scope.task(), product, edit.source(), saved, null);
   }
 
   void saveUsage(Long productId, TechnicalDataActor actor, TechnicalMakePartDetails.Line line,
@@ -667,6 +674,10 @@ public class TechnicalDataManufacturingApplicationService {
       var evidence = new ManufacturingEvidence(scope.product().getOaFormItemId(), scope.product().getAccountingMonth(),
           source.sourceVersionId(), source.fingerprint(), now);
       var content = new Manufacturing(previous.items(), evidence, previous.supplies(), uses);
+      if (target.correction() != null) {
+        target.correction().include(scope.task(), scope.module(), source.fingerprint(), now, moduleMapper, recipients);
+        scope = scope(productId, actor, request.expectedVersion());
+      }
       // 只改本单自制件的计价输入。已确认的图库关系不作废、不复制。
       persist(scope, actor, content, source, validate(scope.product(), content, source), now);
     });
@@ -702,7 +713,7 @@ public class TechnicalDataManufacturingApplicationService {
         true, recovery.selected(), process, model, false, !Objects.equals(raw.getMaterialModel(), model));
     return new RawMaterial(MakePartUsage.key(line.parentPath(), line.originalMaterialNo()), line.parentPath(),
         context.sourceVersionId(), line.parentMaterialNo(), code, raw.getDrawingNo(), net.movePointLeft(3),
-        quantity, raw.getUnit(), null, gross, null, evidence);
+        quantity, raw.getUnit(), null, gross, request.netLengthFor(line.netLengthMm()), evidence);
   }
 
   private void persist(Scope scope, TechnicalDataActor actor, Manufacturing content,

@@ -126,6 +126,9 @@ public class TechnicalDataRequirementRefreshService {
   }
 
   private boolean changed(QuoteTechModule module, TechnicalDataModuleRequirement next) {
+    // 图库齐全与本轮主动更正可同时成立。下级换版在制造件提交校验中按位置重新核实。
+    if (module.getCurrentVersionId() != null && TechnicalMakePartCorrection.CORRECTION.equals(module.getRequirementReasonCode())
+        && "MANUFACTURING_SOURCE_AVAILABLE".equals(next.reasonCode())) return false;
     // 别的报价较早生效不撤销本单已经填写的资料，也不改变原技术员的提交范围。
     if (module.getCurrentVersionId() != null && TechnicalDataSharedModuleQuery.legacyReference(next.reasonCode())) return false;
     // 费用申请固定属于报价行和月份；公共来源变化可以阻断核算，但不能把该模块改为共享资料。

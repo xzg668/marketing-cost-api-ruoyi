@@ -32,6 +32,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class DrawingVerificationService {
   private static final String PLM_NOT_FOUND = "PLM_NOT_FOUND";
+  private static final String HTTP_400 = "DRAWING_HTTP_400";
+
+  /** 400 只说明当前请求被拒。旧任务的状态码仅保存在客户端生成的错误消息中。 */
+  public static boolean requestRejected(DrawingVerificationTask task) {
+    return "FAILED".equals(task.getTaskState()) && task.getCurrentResultId() == null
+        && task.getConsumedResultId() == null && task.getExternalTaskId() == null
+        && (HTTP_400.equals(task.getErrorCode()) || "HTTP_ERROR".equals(task.getErrorCode())
+            && "电子图库核验失败，HTTP 400".equals(task.getErrorMessage()));
+  }
 
   public static boolean confirmedMissing(DrawingVerificationTask task) {
     return task != null && "FAILED".equals(task.getTaskState())
@@ -132,10 +141,10 @@ public class DrawingVerificationService {
         var next = Objects.requireNonNull(transaction.execute(status -> missing(scope, task, useMonthly)));
         return next.created() ? request(scope, next.task(), useMonthly) : next.task();
       }
+      String code = failure.getCode() == DrawingVerificationException.Code.HTTP_ERROR
+          && Integer.valueOf(400).equals(failure.getHttpStatus()) ? HTTP_400 : failure.getCode().name();
       transaction.executeWithoutResult(
-          status ->
-              tasks.failRequest(
-                  task.getId(), failure.getCode().name(), failure.getMessage(), now()));
+          status -> tasks.failRequest(task.getId(), code, failure.getMessage(), now()));
       return tasks.selectById(task.getId());
     }
     // 保存失败向调用者报告；REQUESTING 留在库中，恢复时只读现状，不重发可能已经成功的 POST。

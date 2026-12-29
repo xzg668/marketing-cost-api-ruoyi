@@ -27,9 +27,7 @@ public class TechnicalBomCostingInputs {
 
   public Map<String,TechnicalManufacturingInputs.Input> read(TechnicalBomContent bom,Long versionId) {
     var paths=paths(bom,versionId); var result=new LinkedHashMap<String,TechnicalManufacturingInputs.Input>();
-    var published = netWeights.findAll(bom.scope().businessUnit(), bom.scope().priceOrgCode(),
-        bom.nodes().stream().filter(n -> "制造件".equals(n.input().attribute()))
-            .map(TechnicalBomContent.Node::resolvedMaterialCode).toList());
+    var published = netWeights.forBom(bom);
     for(var parent:bom.nodes()) {
       if (parent.rawMaterial() != null && parent.quantityPerTop().signum() > 0) {
         String path = paths.get(parent.input().hierarchy());
@@ -42,12 +40,10 @@ public class TechnicalBomCostingInputs {
       var children=children(bom,parent.input().hierarchy());
       if(children.size()!=1||!"采购件".equals(children.getFirst().input().attribute())) continue;
       var raw=children.getFirst(); String unit=TechnicalBomValidation.unit(raw.purchasingUnit());
-      var change = published.get(parent.resolvedMaterialCode());
-      if (!Set.of("g","kg").contains(Objects.toString(unit,"")) || change == null && parent.input().netWeight() == null) continue;
-      BigDecimal net = change != null ? change.afterG()
-          : TechnicalDataManufacturingUnits.sourceWeightG(parent.input().netWeight(), parent.input().netWeightUnit());
+      if (!Set.of("g","kg").contains(Objects.toString(unit,""))) continue;
+      var change = published.getOrDefault(parent.resolvedMaterialCode(), parent.weightChange());
+      BigDecimal net = TechnicalBomRecovery.netWeightG(parent, change);
       BigDecimal gross=TechnicalBomValidation.convert(raw.quantityPerParent(),unit,"g");
-      if(gross.compareTo(net)<0) throw new IllegalArgumentException("完整BOM制造件原料用量小于单件净重："+parent.resolvedMaterialCode());
       var mappings=scraps.listMappings(raw.resolvedMaterialCode(),bom.scope().businessUnit(),bom.scope().accountingMonth()).stream()
           .map(ManufacturingScrap::fromMapping).toList();
       var confirmation=mappings.isEmpty()?noScrap.findEffective(raw.resolvedMaterialCode(),bom.scope().accountingMonth(),bom.scope().businessUnit()):null;
@@ -60,10 +56,18 @@ public class TechnicalBomCostingInputs {
         mappings = choice.noScrap() ? List.of() : List.of(choice.scrap());
         state = choice.noScrap() ? "NO_SCRAP_CONFIRMED" : "MATCHED";
       }
-      var evidence=new ManufacturingNodeEvidence(parent.input().name(),parent.input().model(),parent.input().quantity(),parent.input().netWeight(),parent.input().netWeightUnit(),
-          raw.input().name(),raw.input().specification(),state,mappings,false,false,selected);
+      // 待补回收的行必须先送达技术员，才能纠正档案里大于投料的净重。确认后仍按原规则校验。
+      if (!"MISSING".equals(state)) {
+        if (net == null) continue;
+        if (gross.compareTo(net) < 0)
+          throw new IllegalArgumentException("完整BOM制造件原料用量小于单件净重：" + parent.resolvedMaterialCode());
+      }
+      boolean filled = parent.input().netWeight() == null && net != null;
+      var evidence=new ManufacturingNodeEvidence(parent.input().name(),parent.input().model(),parent.input().quantity(),
+          filled ? net : parent.input().netWeight(), filled ? "g" : parent.input().netWeightUnit(),
+          raw.input().name(),raw.input().specification(),state,mappings,false,filled,selected);
       var input=new RawMaterial("TECH_BOM:"+parent.input().hierarchy(),parent.input().hierarchy(),null,parent.resolvedMaterialCode(),raw.resolvedMaterialCode(),null,
-          net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+versionId,gross.movePointLeft(3),null,evidence.withNetWeightChange(change));
+          net == null ? null : net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+versionId,gross.movePointLeft(3),null,evidence.withNetWeightChange(change));
       String path=paths.get(parent.input().hierarchy()); result.put(path,new TechnicalManufacturingInputs.Input(versionId,path,input));
     }
     return Map.copyOf(result);

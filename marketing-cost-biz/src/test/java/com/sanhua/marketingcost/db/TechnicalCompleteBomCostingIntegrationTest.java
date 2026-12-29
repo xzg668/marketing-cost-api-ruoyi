@@ -1319,6 +1319,73 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"100", "", "260"})
+  void referenceRecoveryAllowsTechnicalNetWeightEvenWhenMasterIsMissingOrTooHeavy(String original) {
+    String raw = material + "-RAW";
+    jdbc.update("UPDATE lp_material_master_raw SET shape_attr='制造件',global_seg_3_theoretical_net_weight=? WHERE material_code=?",
+        original, material);
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET shape_attr='制造件',is_leaf=0 WHERE top_product_code=? AND material_code=?",
+        sample, material);
+    addReferenceChild(raw, "紫铜板", "50", YearMonth.parse(month).atDay(1), 1);
+    jdbc.update("UPDATE lp_material_master_raw SET unit='KG' WHERE material_code=?", raw);
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='KG' WHERE material_code=?", raw);
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET qty_per_parent=0.25,qty_per_top=0.625 WHERE top_product_code=? AND material_code=?",
+        sample, raw);
+    saveFullReference();
+    var preview = temporaryBoms.preview(item, new TechnicalDataPreviewRequest(month, null, null, product, version(), null, null), ADMIN);
+    assertThat(preview.scrapGaps()).singleElement().satisfies(gap -> {
+      assertThat(gap.grossWeightG()).isEqualByComparingTo("250");
+      if (original.isEmpty()) assertThat(gap.netWeightG()).isNull();
+      else assertThat(gap.netWeightG()).isEqualByComparingTo(original);
+    });
+    var path = preview.scrapGaps().getFirst().hierarchy();
+    if (!"100".equals(original)) {
+      int initial = version();
+      assertThatThrownBy(() -> bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
+          initial, path, raw, null, "铜废料", false), ADMIN)).hasMessageContaining("净重");
+      assertThat(version()).isEqualTo(initial);
+    }
+    bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
+        version(), path, raw, null, "铜废料", false, new BigDecimal("125.5")), ADMIN);
+    var saved = boms.read(product, null, ADMIN);
+    var node = saved.bom().nodes().stream().filter(n -> path.equals(n.input().hierarchy())).findFirst().orElseThrow();
+    if (original.isEmpty()) {
+      assertThat(node.input().netWeight()).isNull();
+      assertThat(node.scrapChoice().netWeightG()).isEqualByComparingTo("125.5");
+    } else {
+      assertThat(node.input().netWeight()).isEqualByComparingTo(original);
+      assertThat(saved.adoptedNetWeightsG().get(material)).isEqualByComparingTo("125.5");
+    }
+    assertThat(temporaryBoms.preview(item, new TechnicalDataPreviewRequest(month, null, null, product, version(), null, null), ADMIN)
+        .scrapGaps()).isEmpty();
+  }
+
+  @Test void recoveryWeightCanBeCorrectedBeforeAndAfterChoosingScrapWithoutChangingSource() throws Exception {
+    String raw = material + "-RAW";
+    var request = saveKnownRaw(raw, ADMIN);
+    int initial = version();
+    for (String weight : List.of("-1", "0", "250.01")) {
+      assertThatThrownBy(() -> bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
+          initial, "1", raw, null, "铜废料", false, new BigDecimal(weight)), ADMIN)).hasMessageContaining("净重");
+      assertThat(version()).isEqualTo(initial);
+    }
+    bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
+        initial, "1", raw, null, "铜废料", false, new BigDecimal("121.25")), ADMIN);
+    var saved = boms.read(product, null, ADMIN).bom().nodes().getFirst();
+    assertThat(saved.input().netWeight()).isEqualByComparingTo("100");
+    assertThat(saved.scrapChoice().netWeightChange().beforeG()).isEqualByComparingTo("100");
+    assertThat(saved.scrapChoice().netWeightChange().afterG()).isEqualByComparingTo("121.25");
+    bomOptions.selectRecovery(product, new TechnicalBomNodeOptions.RecoveryRequest(
+        version(), "1", raw, null, "铜废料", false, new BigDecimal("125.50")), ADMIN);
+    request.setExpectedVersion(version());
+    var reopened = boms.save(product,request,ADMIN).bom().nodes().getFirst();
+    assertThat(reopened.input().netWeight()).isEqualByComparingTo("100");
+    assertThat(reopened.scrapChoice().netWeightChange().beforeG()).isEqualByComparingTo("121.25");
+    assertThat(reopened.scrapChoice().netWeightChange().afterG()).isEqualByComparingTo("125.50");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_business_change_log WHERE biz_type='PART_NET_WEIGHT' AND oa_form_item_id=?",Integer.class,item)).isZero();
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void missingRecoveryOnKnownRawRequiresOnlyScrapOnBom(boolean chooseByMaterial) throws Exception {
     String raw = material + "-RAW", scrap = material + "-SCRAP";

@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalBomSaveRequest;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.ManufacturingScrap;
 import com.sanhua.marketingcost.entity.*;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
@@ -69,10 +70,7 @@ public class TechnicalBomApplicationService {
     boolean canEdit = !historical && editable(scope, actor) && source.allowsEntry();
     return new Response(productId,scope.product().getRowVersion(),selected,canEdit,
         historical,target.product(),source,canEdit ? TechnicalBomUploadResolver.editableDraft(saved) : saved,
-        historical || saved == null ? Map.of()
-            : netWeights.adoptedGrams(scope.task(), saved.nodes().stream()
-                .filter(n -> "制造件".equals(n.input().attribute()))
-                .map(TechnicalBomContent.Node::resolvedMaterialCode).toList()));
+        saved == null ? Map.of() : netWeights.grams(saved, historical));
   }
   @Transactional(readOnly=true)
   public List<TechnicalBomReferenceQuery.Candidate> search(Long productId,String keyword,TechnicalDataActor actor) {
@@ -212,9 +210,10 @@ public class TechnicalBomApplicationService {
     persist(scope, draft, previous, bom, actor, request.getExpectedVersion(), now);
   }
 
-  /** 选废料只更新一个已核实的关系，不重新引用成品或重建上传明细。 */
-  void saveScrap(Long productId, int expectedVersion, String hierarchy, TechnicalBomContent.ScrapChoice choice,
-      TechnicalDataActor actor) {
+  /** 只更新本位置的回收选择和净重。毛重始终按已保存的单件投料换算。 */
+  void saveScrap(Long productId, TechnicalBomNodeOptions.RecoveryRequest request,
+      ManufacturingScrap scrap, TechnicalDataActor actor) {
+    int expectedVersion = request.expectedVersion();
     var scope = scope(productId, actor, expectedVersion);
     requireEditable(scope, actor);
     shared.requireOwnership(productId, "DRAWING_BOM");
@@ -223,7 +222,8 @@ public class TechnicalBomApplicationService {
     var draft = draft(scope.product(), actor, now);
     var previous = content.technicalBom(draft);
     if (previous == null) throw conflict("BOM 已变化，请刷新后选择回收废料");
-    persist(scope, draft, previous, previous.withScrapChoice(hierarchy, choice), actor, expectedVersion, now);
+    var bom = TechnicalBomRecovery.choose(previous, request, scrap, netWeights.forBom(previous), actor, now);
+    persist(scope, draft, previous, bom, actor, expectedVersion, now);
   }
 
   private void persist(Scope scope, QuoteTechDataVersion draft, TechnicalBomContent previous, TechnicalBomContent bom,

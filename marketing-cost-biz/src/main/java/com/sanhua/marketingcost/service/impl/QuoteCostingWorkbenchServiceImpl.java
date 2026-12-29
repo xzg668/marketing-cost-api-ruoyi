@@ -356,8 +356,9 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
       workspace=pending;
     }
     // 退回修订尚待重新发布。这里仅读取工作台，不能拿上一版结算行预览本轮价格。
-    if (!generated && workspace != null && TAB_DONE.equals(quoteBomStatus(rows, workspace))
-        && bomCostingRowMapper.hasPendingDrawingRevision(item.getId(), periodMonth)) {
+    boolean pendingDrawing = !generated && workspace != null && TAB_DONE.equals(quoteBomStatus(rows, workspace))
+        && bomCostingRowMapper.hasPendingDrawingRevision(item.getId(), periodMonth);
+    if (pendingDrawing) {
       var revised = new QuoteCostingWorkspace();
       org.springframework.beans.BeanUtils.copyProperties(workspace, revised);
       revised.setWorkspaceStatus(TAB_STALE);
@@ -405,7 +406,8 @@ public class QuoteCostingWorkbenchServiceImpl implements QuoteCostingWorkbenchSe
           || issues.stream().noneMatch(issue -> issue.parentCode().equals(row.getParentCode()))).toList();
     }
     response.setBomRows(toBomRows(rows));
-    reflectChangedInputs(form, item, periodMonth, workspace, response);
+    // 修订中没有可供比对的本轮正式输入，保留上次核算和当前图库的查看入口。
+    if (!pendingDrawing) reflectChangedInputs(form, item, periodMonth, workspace, response);
     response.setTabs(tabs(workflowStatus));
     return response;
   }

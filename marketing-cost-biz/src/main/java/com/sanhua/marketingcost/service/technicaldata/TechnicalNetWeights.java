@@ -38,6 +38,11 @@ public class TechnicalNetWeights {
   }
 
   private record Submission(long taskId, long moduleId, long versionId, String type) {}
+  private record Correction(String code, String position, NetWeightChange change) {
+    static Correction from(RawMaterial row) {
+      return new Correction(row.parentMaterialNo(), row.parentSourceNodeId(), row.evidence().netWeightChange());
+    }
+  }
 
   // 原流程已锁定任务或流程。复核对应模块本轮审批，不能将仅送达的内容开放给其他报价。
   private boolean publish(Long formId, Long itemId, Long productId) {
@@ -54,7 +59,7 @@ public class TechnicalNetWeights {
           AND ((m.module_type='MANUFACTURING' AND JSON_CONTAINS_PATH(v.manufacturing_json,'one',
                '$.items[*].evidence.netWeightChange'))
             OR (m.module_type='DRAWING_BOM' AND JSON_CONTAINS_PATH(v.technical_bom_json,'one',
-               '$.nodes[*].rawMaterial.evidence.netWeightChange')))
+               '$.nodes[*].rawMaterial.evidence.netWeightChange','$.nodes[*].scrapChoice.netWeightChange')))
           AND NOT EXISTS (SELECT 1 FROM lp_business_change_log l
             WHERE l.biz_domain=:domain AND l.biz_type=:type AND l.biz_id=v.id AND l.biz_detail_id=m.id)
         ORDER BY v.id
@@ -66,15 +71,18 @@ public class TechnicalNetWeights {
       var task = repository.findTask(submission.taskId()).orElseThrow();
       if (!approvals.accepted(task, submission.moduleId(), submission.versionId())) continue;
       var version = repository.findVersion(submission.versionId()).orElseThrow();
-      List<RawMaterial> rows = "MANUFACTURING".equals(submission.type())
-          ? content.manufacturing(version).items()
-          : content.technicalBom(version).nodes().stream().map(TechnicalBomContent.Node::rawMaterial)
-              .filter(java.util.Objects::nonNull).toList();
-      var recorded = new java.util.HashSet<String>();
+      var rows = "MANUFACTURING".equals(submission.type())
+          ? content.manufacturing(version).items().stream().map(Correction::from).toList()
+          : content.technicalBom(version).nodes().stream()
+              .map(n -> n.rawMaterial() != null ? Correction.from(n.rawMaterial())
+                  : new Correction(n.resolvedMaterialCode(), n.input().hierarchy(), n.weightChange())).toList();
+      var latest = new LinkedHashMap<String, Correction>();
       for (var row : rows) {
-        var change = row.evidence().netWeightChange();
-        if (change == null || change.inherited() || !materialNumber(row.parentMaterialNo())
-            || !recorded.add(row.parentMaterialNo())) continue;
+        var change = row.change();
+        if (change == null || change.inherited() || !materialNumber(row.code())) continue;
+        latest.merge(row.code(), row, (a, b) -> b.change().changedAt().isAfter(a.change().changedAt()) ? b : a);
+      }
+      for (var row : latest.values()) {
         record(task, submission, row);
         changed = true;
       }
@@ -87,8 +95,8 @@ public class TechnicalNetWeights {
         && !code.matches("^(MODEL|SPEC)[:#].*");
   }
 
-  private void record(QuoteTechTask task, Submission submission, RawMaterial row) {
-    var change = row.evidence().netWeightChange();
+  private void record(QuoteTechTask task, Submission submission, Correction row) {
+    var change = row.change();
     var log = new BusinessChangeLog();
     log.setBizDomain(DOMAIN);
     log.setBizType(TYPE);
@@ -97,7 +105,7 @@ public class TechnicalNetWeights {
     log.setTaskId(task.getId());
     log.setOaNo(task.getOaNo());
     log.setOaFormItemId(task.getOaFormItemId());
-    log.setFieldName(FIELD + row.parentMaterialNo());
+    log.setFieldName(FIELD + row.code());
     log.setFieldLabel("单件净重（g）");
     log.setBeforeValue(change.beforeG().toPlainString());
     log.setAfterValue(change.afterG().toPlainString());
@@ -105,8 +113,8 @@ public class TechnicalNetWeights {
     log.setChangedByName(change.changedByName());
     log.setChangedAt(change.changedAt());
     log.setChangeSource("TECHNICAL_DATA");
-    log.setChangeReason("BOM 补录采用 " + row.parentMaterialNo() + "，位置 " + row.parentSourceNodeId());
-    log.setIdempotencyKey(TYPE + ":" + submission.versionId() + ":" + submission.moduleId() + ":" + row.parentSourceNodeId());
+    log.setChangeReason("BOM 补录采用 " + row.code() + "，位置 " + row.position());
+    log.setIdempotencyKey(TYPE + ":" + submission.versionId() + ":" + submission.moduleId() + ":" + row.position());
     if (changes.insert(log) != 1) throw new IllegalStateException("单件净重更正未能保存");
   }
 
@@ -137,6 +145,21 @@ public class TechnicalNetWeights {
 
   public static boolean usesPartWeight(String shape) {
     return "MANUFACTURE".equals(shape) || "OUTSOURCE".equals(shape);
+  }
+
+  /** 当前草稿的更正和同组织已采用更正按料号合并，预览与核算共用。 */
+  Map<String, NetWeightChange> forBom(TechnicalBomContent bom) {
+    var published = findAll(bom.scope().businessUnit(), bom.scope().priceOrgCode(), bom.nodes().stream()
+        .filter(n -> "制造件".equals(n.input().attribute()))
+        .map(TechnicalBomContent.Node::resolvedMaterialCode).toList());
+    return bom.effectiveWeights(published);
+  }
+
+  Map<String, BigDecimal> grams(TechnicalBomContent bom, boolean historical) {
+    var values = new LinkedHashMap<String, BigDecimal>();
+    (historical ? bom.effectiveWeights(Map.of()) : forBom(bom))
+        .forEach((code, change) -> values.put(code, change.afterG()));
+    return values;
   }
 
   /** 其他产品编辑页只需要采用的克数，不返回源单号和办理人。 */

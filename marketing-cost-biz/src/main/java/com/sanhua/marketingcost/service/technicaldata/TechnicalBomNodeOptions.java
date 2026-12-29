@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingMaterialMatcher;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
@@ -70,7 +71,12 @@ public class TechnicalBomNodeOptions {
   }
 
   public record RecoveryRequest(Integer expectedVersion, String hierarchy, String rawMaterialNo,
-      String scrapMaterialNo, String scrapText, boolean noScrap) {}
+      String scrapMaterialNo, String scrapText, boolean noScrap, BigDecimal netWeightG) {
+    public RecoveryRequest(Integer expectedVersion, String hierarchy, String rawMaterialNo,
+        String scrapMaterialNo, String scrapText, boolean noScrap) {
+      this(expectedVersion, hierarchy, rawMaterialNo, scrapMaterialNo, scrapText, noScrap, null);
+    }
+  }
 
   @Transactional
   public void selectRecovery(Long productId, RecoveryRequest request, TechnicalDataActor actor) {
@@ -92,8 +98,7 @@ public class TechnicalBomNodeOptions {
     }
     var scrap = catalog.resolve(scope.businessUnit(), scope.accountingMonth(), scope.materialOrgCode(),
         request.scrapMaterialNo(), request.scrapText(), request.noScrap());
-    var choice = new TechnicalBomContent.ScrapChoice(request.rawMaterialNo(), scrap, request.noScrap());
-    service.saveScrap(productId, request.expectedVersion(), request.hierarchy(), choice, actor);
+    service.saveScrap(productId, request, scrap, actor);
   }
 
   private Located resolve(Long productId, String hierarchy, Integer expectedVersion, TechnicalDataActor actor) {

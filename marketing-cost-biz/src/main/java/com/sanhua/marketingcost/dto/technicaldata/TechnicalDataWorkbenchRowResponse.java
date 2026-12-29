@@ -20,4 +20,6 @@ public record TechnicalDataWorkbenchRowResponse(
     TechnicalDataSourceCheckResponse sourceCheck,
     String sourceSystem,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-    Long redispatchRecipientId) {}
+    Long redispatchRecipientId,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+    boolean canCorrectMakePartUsage) {}

@@ -29,7 +29,7 @@ class TechnicalMakePartDetailsTest {
     var node = new ManufacturingNodeEvidence("垫圈", "DRAW", BigDecimal.ONE, new BigDecimal("0.82"),
         "g", "不锈钢带", "316L", "NO_SCRAP_CONFIRMED", List.of(), false, true, true, "原材料加工");
     var material = new RawMaterial(MakePartUsage.key(PATH, original), PATH, 316L, "P", raw, null,
-        new BigDecimal("0.00082"), new BigDecimal("0.00125"), "kg", null, new BigDecimal("0.00125"), null, node);
+        new BigDecimal("0.00082"), new BigDecimal("0.00125"), "kg", null, new BigDecimal("0.00125"), new BigDecimal("12.75"), node);
     return new MakePartUsage(PATH, original, material);
   }
 
@@ -39,13 +39,13 @@ class TechnicalMakePartDetailsTest {
 
   private static Line line(String path, String code) {
     return new Line(path, "P", "组件", "S01", code, code, "原料", "规格", "型号", "kg",
-        new BigDecimal("0.00125"), new BigDecimal("0.00125"), new BigDecimal("0.82"), true, List.of(), false);
+        new BigDecimal("0.00125"), new BigDecimal("0.00125"), new BigDecimal("0.82"), null, true, List.of(), false);
   }
 
   private static Change change(int version, String original, String code) {
     var item = new TechnicalDataManufacturingSaveRequest.Item();
     item.setRawMaterialNo(code);
-    return new Change(version, 316L, FP, "r", PATH, original, false, item);
+    return new Change(version, 316L, FP, "r", PATH, original, false, item, false);
   }
 
   @Test void selectRequiresExactPositionAndNeverMergesTwoInputsOfTheSameParent() {
@@ -79,6 +79,7 @@ class TechnicalMakePartDetailsTest {
     var input = TechnicalDataManufacturingRules.calculationInput(read.makePartUsages().getFirst().material());
     assertThat(input.grossWeightG()).isEqualByComparingTo("1.25");
     assertThat(input.netWeightG()).isEqualByComparingTo("0.82");
+    assertThat(input.netLengthMm()).isEqualByComparingTo("12.75");
     assertThat(input.purchasingQuantity()).isEqualByComparingTo("0.00125");
   }
 
@@ -88,6 +89,7 @@ class TechnicalMakePartDetailsTest {
     var result = mapped.getFirst();
     assertThat(result.parentPath()).isEqualTo("/MODEL:P/ED:9/ED:66/U9SRC:1/");
     assertThat(result.material().sourceVersionId()).isEqualTo(317L);
+    assertThat(result.material().netLengthMm()).isEqualByComparingTo("12.75");
     assertThat(result.material().itemKey()).isEqualTo(MakePartUsage.key(result.parentPath(), "A"));
     assertThat(result.material().evidence()).isEqualTo(content.makePartUsages().getFirst().material().evidence());
     assertThat(TechnicalMakePartDetails.revisedUsages(content, 318L, 318L, Map.of())).isEmpty();
@@ -130,5 +132,25 @@ class TechnicalMakePartDetailsTest {
     assertThat(saved.originalMaterialNo()).isEqualTo("A");
     assertThat(saved.rawMaterialNo()).isEqualTo("C");
     assertThat(saved.grossWeightKg()).isEqualByComparingTo("0.00125");
+    assertThat(saved.netLengthMm()).isEqualByComparingTo("12.75");
+    assertThat(TechnicalMakePartDetails.line(parent, "A", List.of(row), null, null).netLengthMm()).isNull();
+  }
+
+  @Test void lengthCanBeEditedOrClearedWithoutLosingItFromAnOlderWindow() throws Exception {
+    var json = new ObjectMapper();
+    var old = json.readValue("{\"material\":{\"rawMaterialNo\":\"A\"}}", Change.class);
+    var prior = new BigDecimal("12.75");
+    assertThat(old.netLengthFor(prior)).isEqualByComparingTo(prior);
+    assertThat(old.netLengthFor(null)).isNull();
+    var clear = json.readValue("{\"material\":{\"netLengthMm\":null},\"clearNetLength\":true}", Change.class);
+    assertThat(clear.netLengthFor(prior)).isNull();
+    var edited = change(2, "A", "A");
+    edited.material().setNetLengthMm(new BigDecimal("0.000125"));
+    assertThat(edited.netLengthFor(prior)).isEqualByComparingTo("0.000125");
+    for (var bad : List.of(BigDecimal.ZERO, BigDecimal.ONE.negate())) {
+      edited.material().setNetLengthMm(bad);
+      assertThatThrownBy(() -> edited.netLengthFor(prior)).isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("净长");
+    }
   }
 }

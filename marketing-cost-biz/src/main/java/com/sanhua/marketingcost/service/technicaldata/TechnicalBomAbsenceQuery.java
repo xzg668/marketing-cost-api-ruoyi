@@ -15,12 +15,11 @@ import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import java.util.Objects;
 import org.springframework.stereotype.Component;
 
-/** Current source facts, never a filename/button-based decision or a failed-read fallback. */
+/** 区分已有来源、确认无图、可人工补录和待检查，不用页面操作反推图库状态。 */
 @Component
 public class TechnicalBomAbsenceQuery {
   public record Result(String state, String evidence, String message) {
-    public boolean allowsEntry() { return "MISSING".equals(state); }
-
+    public boolean allowsEntry() { return "MISSING".equals(state) || "MANUAL_ENTRY".equals(state); }
   }
   private final LiveU9BomGateway u9;
   private final QuoteBomMonthlySnapshotMapper monthly;
@@ -57,6 +56,9 @@ public class TechnicalBomAbsenceQuery {
       if (task != null) {
         if (!verifications.matchesCurrentInputs(drawing, task)) return blocked("图库检查不属于本产品的当前资料，请重新检查");
         if (DrawingVerificationService.confirmedMissing(task)) return missing("PLM_NOT_FOUND:" + task.getId());
+        if (DrawingVerificationService.requestRejected(task))
+          return new Result("MANUAL_ENTRY", "U9_NOT_FOUND|DRAWING_HTTP_400:" + task.getId(),
+              "电子图库未接受图号 " + task.getDrawingNo() + " 的请求（HTTP 400）。本产品缺少 U9 BOM。如已确认无图，可上传 BOM 或参考成品 BOM。");
         if (!"RECEIVED".equals(task.getTaskState()) || task.getCurrentResultId() == null)
           return blocked("图库检查尚未完成或待确认，不能当作没有图库明细");
         var result = results.findById(task.getCurrentResultId());

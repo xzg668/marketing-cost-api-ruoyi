@@ -81,6 +81,39 @@ class TechnicalBomAbsenceQueryTest {
     task.setErrorCode("HTTP_ERROR");
     assertThat(query.read(context).allowsEntry()).isFalse();
   }
+  @Test void technicalEntryForCurrentRejectedRequestDoesNotDeclarePlmMissingOrRetry() {
+    when(u9.readLive(context)).thenReturn(CurrentU9BomResult.notFound("无U9"));
+    var scope=drawing(ElectronicDrawingWorkflowStage.FAILED);
+    when(contexts.load(2L,"COMMERCIAL","210","2026-11")).thenReturn(scope);
+    var task=new com.sanhua.marketingcost.entity.DrawingVerificationTask();
+    task.setId(117L);
+    task.setDrawingNo("RFGB03E-0. 5 -1757-MX");
+    task.setTaskState("FAILED");
+    task.setErrorCode("HTTP_ERROR");
+    task.setErrorMessage("电子图库核验失败，HTTP 400");
+    when(verification.current(scope)).thenReturn(java.util.Optional.of(task));
+    assertThat(query.read(context).allowsEntry()).isFalse();
+    when(verification.matchesCurrentInputs(scope,task)).thenReturn(true);
+    var rejected=query.read(context);
+    assertThat(rejected.allowsEntry()).as(rejected.message()).isTrue();
+    assertThat(rejected.message()).contains("400","上传","参考");
+    assertThat(rejected.evidence()).isEqualTo("U9_NOT_FOUND|DRAWING_HTTP_400:117");
+    assertThat(DrawingVerificationService.confirmedMissing(task)).isFalse();
+    task.setCurrentResultId(12L);
+    assertThat(query.read(context).allowsEntry()).isFalse();
+    task.setCurrentResultId(null);
+    task.setTaskState("AWAITING_CONFIRMATION");
+    assertThat(query.read(context).allowsEntry()).isFalse();
+    task.setTaskState("FAILED");
+    for (String error : java.util.List.of("401","403","404","429","500","503","4000")) {
+      task.setErrorMessage("电子图库核验失败，HTTP "+error);
+      assertThat(query.read(context).allowsEntry()).as(error).isFalse();
+    }
+    task.setErrorCode("PLM_NOT_FOUND");
+    assertThat(query.read(context).evidence()).isEqualTo("U9_NOT_FOUND|PLM_NOT_FOUND:117");
+    verify(verification,never()).start(any(),any());
+    verify(verification,never()).restart(any(),any(),any());
+  }
   private ElectronicDrawingWorkContext drawing(String stage) {
     return new ElectronicDrawingWorkContext(null,0,1L,null,1L,2L,null,"OA","NEW",null,
         "新品","","MODEL","NON_BARE",null,"2026-11","210","COMMERCIAL","COMMERCIAL",

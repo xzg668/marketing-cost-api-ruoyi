@@ -381,7 +381,7 @@ public class TechnicalDataPublicSourceCheck {
             TechnicalDataModuleType.MANUFACTURING,
             TechnicalDataAvailability.UNCONFIRMED,
             "MANUFACTURING_WAIT_DRAWING",
-            "先取得图库明细，再检查制造件原材料关系",
+            "取得 BOM 明细后，系统会检查制造件用料",
             null);
       var result = manufacturing.inspect(drawing);
       String reference =

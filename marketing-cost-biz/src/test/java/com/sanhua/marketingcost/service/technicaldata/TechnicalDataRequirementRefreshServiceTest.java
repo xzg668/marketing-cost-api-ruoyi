@@ -14,6 +14,20 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 class TechnicalDataRequirementRefreshServiceTest {
+  @Test void aCompletePublicDrawingCannotRemoveTheOwnersSavedCorrectionFromAnUnassignedDraft() {
+    var mapper = mock(QuoteTechModuleMapper.class);
+    var task = new QuoteTechTask(); task.setId(1L); task.setTaskStatus("UNASSIGNED");
+    var make = new QuoteTechModule(); make.setId(2L); make.setModuleType("MANUFACTURING");
+    make.setCurrentVersionId(12L); make.setModuleStatus("READY"); make.setRequiredFlag(1);
+    make.setRequirementReasonCode(TechnicalMakePartCorrection.CORRECTION); make.setSourceAvailability("MISSING");
+    when(mapper.selectByTaskId(1L)).thenReturn(List.of(make));
+    var service = new TechnicalDataRequirementRefreshService(mapper, mock(JdbcTemplate.class),
+        mock(QuoteTechTaskMapper.class), new OaMessageCodec(new ObjectMapper()), mock(TechnicalDataOaRecipientRepository.class));
+    var gallery = new TechnicalDataModuleRequirement("MANUFACTURING", false, "MANUFACTURING_SOURCE_AVAILABLE",
+        "图库已有下级", TechnicalDataAvailability.AVAILABLE, "当前图库", LocalDateTime.now());
+    service.refresh(task, List.of(gallery));
+    verify(mapper, never()).refreshRequirement(any(), any(), any(), any());
+  }
   @Test void aRequestedFeeProfileNeverBecomesOrdinarySharedDataOnLaterSourceChecks() {
     var mapper = mock(QuoteTechModuleMapper.class);
     var tasks = mock(QuoteTechTaskMapper.class);

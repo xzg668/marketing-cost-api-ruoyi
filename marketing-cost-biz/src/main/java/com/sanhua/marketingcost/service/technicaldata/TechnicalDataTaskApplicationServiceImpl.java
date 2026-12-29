@@ -391,8 +391,8 @@ public class TechnicalDataTaskApplicationServiceImpl
     Map<Long, TechnicalDataProductResponse> responses = assembleProducts(products, actor);
     Map<Long, List<QuoteTechModule>> modules = repository.findModules(products.stream().map(QuoteTechProduct::getId).toList())
         .stream().collect(Collectors.groupingBy(QuoteTechModule::getProductId));
-    var currentPeople = recipients.currentByTask(tasks.values().stream().filter(actor::canCoordinateTask)
-        .filter(task -> task.getAssigneeUserId() != null).map(QuoteTechTask::getId).toList());
+    var currentPeople = recipients.currentByTask(tasks.values().stream()
+        .filter(task -> actor.canEdit() || actor.canCoordinateTask(task)).map(QuoteTechTask::getId).toList());
     records.addAll(products.stream()
         .map(product -> {
           QuoteTechTask task = tasks.get(product.getTaskId());
@@ -402,16 +402,18 @@ public class TechnicalDataTaskApplicationServiceImpl
                 "产品关联的技术资料任务不存在：" + product.getTaskId());
           }
           // 定位页使用所查核算月执行缺口检查；打开已保存资料始终使用原任务和产品 ID。
+          var productModules = modules.getOrDefault(product.getId(), List.of());
+          var people = currentPeople.getOrDefault(task.getId(), List.of());
           return new TechnicalDataWorkbenchRowResponse(
               task.getId(), task.getTaskNo(), task.getOaNo(), month == null ? task.getAccountingMonth() : month,
               task.getAssigneeUserId(), task.getAssigneeName(), visibleTaskStatus(task, List.of(responses.get(product.getId())), actor),
               task.getTaskVersion(), task.getReviewRound(), task.getDueAt(),
-              actor.assignedModules(task, modules.getOrDefault(product.getId(), List.of())),
-              modules.getOrDefault(product.getId(), List.of()).stream()
+              actor.assignedModules(task, productModules),
+              productModules.stream()
                   .filter(module -> actor.canEditModule(task, module)).map(QuoteTechModule::getModuleType).toList(),
               responses.get(product.getId()), null, task.getSourceSystem(),
-              TechnicalDataRedispatch.openRecipient(task, product, modules.getOrDefault(product.getId(), List.of()),
-                  currentPeople.getOrDefault(task.getId(), List.of())));
+              actor.canCoordinateTask(task) ? TechnicalDataRedispatch.openRecipient(task, product, productModules, people) : null,
+              TechnicalMakePartCorrection.forTask(task, productModules, people, actor) != null);
         })
         .toList());
     // 统计遵循月份、关键字和权限范围，不受当前页或状态筛选影响。

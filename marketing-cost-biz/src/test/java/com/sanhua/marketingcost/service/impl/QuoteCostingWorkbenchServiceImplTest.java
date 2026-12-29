@@ -173,12 +173,15 @@ class QuoteCostingWorkbenchServiceImplTest {
     when(bomCostingRowMapper.hasPendingDrawingRevision(10L, SAMPLE_PERIOD_MONTH)).thenReturn(true, false);
     var previous = workspace("OLD-BUILD", "SUCCESS");
     previous.setCurrentCostVersionId(1309L);
+    previous.setLastSuccessSourceRevision("saved-before-correction");
     when(workspaceService.find(10L, SAMPLE_PERIOD_MONTH)).thenReturn(Optional.of(previous));
 
     var pending = service.getWorkbench("OA-001", 10L);
     assertThat(pending.getWorkflowStatus().getQuoteBomStatus()).isEqualTo("STALE");
     assertThat(pending.getWorkflowStatus().getCurrentBlockedStep()).isEqualTo("QUOTE_BOM");
     assertThat(pending.getCostingWorkspace().getCurrentCostVersionId()).isEqualTo(1309L);
+    assertThat(pending.getCostingWorkspace().getWorkspaceStatus()).isEqualTo("STALE");
+    verifyNoInteractions(inputRevisions);
     assertThat(previous.getWorkspaceStatus()).isEqualTo("SUCCESS");
     verifyNoInteractions(priceTypeRecognitionService, effectiveBomCostingService, costRunVersionInvalidationService);
     verify(workspaceService, never()).update(any(), anyInt());

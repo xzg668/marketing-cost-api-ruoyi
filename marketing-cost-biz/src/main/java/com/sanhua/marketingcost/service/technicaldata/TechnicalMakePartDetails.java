@@ -42,7 +42,8 @@ public class TechnicalMakePartDetails {
 
   public record Line(String parentPath, String parentMaterialNo, String parentName, String parentModel,
       String originalMaterialNo, String rawMaterialNo, String rawName, String rawSpec, String rawModel,
-      String unit, BigDecimal quantityPerParent, BigDecimal grossWeightKg, BigDecimal netWeightG, boolean noScrap,
+      String unit, BigDecimal quantityPerParent, BigDecimal grossWeightKg, BigDecimal netWeightG,
+      BigDecimal netLengthMm, boolean noScrap,
       List<ManufacturingScrap> scraps, boolean corrected) {}
 
   public record Sheet(Integer expectedVersion, Long sourceVersionId, String sourceFingerprint,
@@ -50,7 +51,15 @@ public class TechnicalMakePartDetails {
 
   public record Change(Integer expectedVersion, Long sourceVersionId, String sourceFingerprint,
       String sourceRevision, String parentPath, String originalMaterialNo, boolean explicitScrap,
-      TechnicalDataManufacturingSaveRequest.Item material) {}
+      TechnicalDataManufacturingSaveRequest.Item material, boolean clearNetLength) {
+    /** 旧窗口修改重量时不传净长。只有用户明确清空时才删除已保存的值。 */
+    BigDecimal netLengthFor(BigDecimal previous) {
+      var length = material.getNetLengthMm();
+      if (length == null) return clearNetLength ? null : previous;
+      if (length.signum() <= 0) throw new IllegalArgumentException("单件净长须大于 0 mm，未知时可留空");
+      return length;
+    }
+  }
 
   public Sheet read(Long productId, TechnicalDataActor actor) {
     var target = manufacturing.usageTarget(productId, actor);
@@ -127,6 +136,7 @@ public class TechnicalMakePartDetails {
         original, first.getChildMaterialNo(), first.getChildMaterialName(), first.getChildMaterialSpec(),
         use == null ? model : use.material().evidence().rawMaterialModel(), first.getStockUnit(), first.getQtyPerParent(),
         first.getGrossWeightG() == null ? null : first.getGrossWeightG().movePointLeft(3), first.getNetWeightG(),
+        use == null ? null : use.material().netLengthMm(),
         Boolean.TRUE.equals(first.getNoScrapConfirmed()), scraps, use != null);
   }
 
