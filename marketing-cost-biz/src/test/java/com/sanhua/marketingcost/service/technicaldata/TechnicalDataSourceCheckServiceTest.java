@@ -50,8 +50,9 @@ class TechnicalDataSourceCheckServiceTest {
       propertyTable, masters, auxiliary, monthly, hybrid);
   private final TechnicalDataPublicSourceCheck publicSources = new TechnicalDataPublicSourceCheck(u9, salary, codec,
       drawings, manufacturing, packaging, netLoss, shared, drawingSources, scope, mock(com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingReusedManufacturing.class), mock(TechnicalBomSavedSourceQuery.class), absence, productTypes, productMaterials);
+  private final QuoteTechnicalDataRepository tasks = mock(QuoteTechnicalDataRepository.class);
   private final TechnicalDataSourceCheckService service = new TechnicalDataSourceCheckService(publicSources, prices,
-      codec, mock(QuoteTechnicalDataRepository.class), mock(TechnicalDataPriceRequirements.class), mock(TechnicalDataPriceOwnership.class));
+      codec, tasks, mock(TechnicalDataPriceRequirements.class), mock(TechnicalDataPriceOwnership.class));
   private final QuoteBomReadContext context = new QuoteBomReadContext(1L, 2L, "OA-1", "2026-09", "COMMERCIAL",
       "PRODUCT", "产品", "SPEC", "MODEL", "210", "211", LocalDate.of(2026,9,15), LocalDateTime.of(2026,9,15,12,0));
   private QuoteCostingWorkspace workspace;
@@ -68,6 +69,22 @@ class TechnicalDataSourceCheckServiceTest {
     wire.setMaterialCategory1("181811432"); wire.setFrozenPricingUnit("g"); wire.setQtyPerTop(BigDecimal.ONE);
     when(monthly.readU9(context,"BOM-1",null)).thenReturn(List.of(wire));
     when(prices.calculate(any())).thenReturn(priceResult(List.of(), "READY"));
+  }
+
+  @Test void onlyDispatchWithAnExistingTaskCanCheckPricesInItsSavedMonth() {
+    service.checkForDispatch(context, workspace);
+    verify(prices).calculate(any());
+    verify(prices, never()).calculateForTechnical(any());
+
+    var product = new QuoteTechProduct();
+    product.setTaskId(243L);
+    when(tasks.findActiveProduct(2L, "2026-09")).thenReturn(java.util.Optional.of(product));
+    when(tasks.findTask(243L)).thenReturn(java.util.Optional.of(new QuoteTechTask()));
+    when(prices.calculateForTechnical(any())).thenReturn(priceResult(List.of(), "READY"));
+    service.checkForDispatch(context, workspace);
+    verify(prices).calculateForTechnical(argThat(r -> r.getOaFormItemId() == 2L && "2026-09".equals(r.getPeriodMonth())));
+    service.check(context, workspace);
+    verify(prices, times(2)).calculate(any());
   }
 
   @Test void selectedOemIsStandardWithoutLookingUpClassificationOrReopeningSubmittedProfiles() {

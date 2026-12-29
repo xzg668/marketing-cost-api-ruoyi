@@ -36,6 +36,7 @@ import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
 import com.sanhua.marketingcost.mapper.QuoteBomPreparationRecordMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.service.QuoteEffectiveBomApplicationService;
+import com.sanhua.marketingcost.service.QuoteProductBomPreparationService;
 import com.sanhua.marketingcost.service.bomalternative.BomAlternativeBranchPruner;
 import com.sanhua.marketingcost.service.bomalternative.BomAlternativeGroup;
 import com.sanhua.marketingcost.service.bomalternative.BomAlternativeGroupIssue;
@@ -113,6 +114,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
   private static final int MAX_DEPTH = 128;
   private static final String DEFAULT_BOM_PURPOSE = "主制造";
 
+  private final QuoteProductBomPreparationService preparations;
   private final QuoteBomPreparationRecordMapper preparationMapper;
   private final OaFormItemMapper oaFormItemMapper;
   private final OaFormMapper oaFormMapper;
@@ -138,6 +140,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions technicalContributions;
 
   public QuoteEffectiveBomApplicationServiceImpl(
+      QuoteProductBomPreparationService preparations,
       QuoteBomPreparationRecordMapper preparationMapper,
       OaFormItemMapper oaFormItemMapper,
       OaFormMapper oaFormMapper,
@@ -165,6 +168,7 @@ public class QuoteEffectiveBomApplicationServiceImpl
     this.quantityBasis = quantityBasis;
     this.completeBom = completeBom;
     this.pricingPeriods = pricingPeriods;
+    this.preparations = preparations;
     this.preparationMapper = preparationMapper;
     this.oaFormItemMapper = oaFormItemMapper;
     this.oaFormMapper = oaFormMapper;
@@ -413,6 +417,15 @@ public class QuoteEffectiveBomApplicationServiceImpl
               : evaluation.response().blockIssues().getFirst().message();
       throw failure("EFFECTIVE_BOM_BLOCKED", detail);
     }
+    // 首次从已审批技术树生成报价物料时，按正式核算流程建立记录。查看草稿不执行此步骤。
+    if (TechnicalBomPreparationSource.isTechnical(snapshot.getBomSource())
+        && activePreparation(context.oaFormItemId()) == null) {
+      var prepared = preparations.prepareByOaFormItem(
+          context.oaFormItemId(), CostPricingPeriodUtils.currentPricingDate(), context.costPeriodMonth());
+      if (!prepared.ready() || !snapshot.getBomSource().equals(prepared.bodyBomSource())) {
+        throw failure("EFFECTIVE_BOM_BLOCKED", "本产品的 BOM 来源已变化，请刷新后重新检查");
+      }
+    }
     return new QuoteEffectiveBomCostingCandidate(
         evaluation.response(),
         evaluation.alternativeSelectionIds(),
@@ -659,8 +672,11 @@ public class QuoteEffectiveBomApplicationServiceImpl
 
   private QueryContext requireContext(String oaNo, Long oaFormItemId) {
     var preparation = activePreparation(oaFormItemId);
-    if (preparation == null) throw failure("EFFECTIVE_BOM_NOT_FOUND", "当前报价产品没有有效的BOM准备记录");
-    return resolveContext(oaNo, oaFormItemId, preparation);
+    var context = resolveContext(oaNo, oaFormItemId, preparation);
+    if (preparation == null && !completeBom.hasLocalBom(readContext(context))) {
+      throw failure("EFFECTIVE_BOM_NOT_FOUND", "当前报价产品没有有效的BOM准备记录");
+    }
+    return context;
   }
 
   private QuoteBomPreparationRecord activePreparation(Long oaFormItemId) {

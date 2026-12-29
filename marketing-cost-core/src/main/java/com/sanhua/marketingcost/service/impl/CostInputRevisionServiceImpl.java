@@ -98,6 +98,16 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
           + " AND n.shape_resolution_source='QUOTATION_SELECTION'"
           + " AND n.effective_material_shape='PURCHASE' LIMIT 1";
 
+  // 仅本期正在使用的完整补录 BOM 上卷件需要按新口径再算。排除旧批次和普通 U9。
+  static final String TECHNICAL_ROLLUP_SCOPE_SQL = """
+      SELECT 1 FROM lp_quote_costing_workspace w
+      JOIN lp_bom_costing_row b ON b.oa_form_item_id=w.oa_form_item_id
+          AND CONVERT(b.build_batch_id USING utf8mb4) COLLATE utf8mb4_bin
+              = CONVERT(w.current_bom_build_batch_id USING utf8mb4) COLLATE utf8mb4_bin
+      WHERE w.oa_form_item_id=? AND w.period_month=? AND b.settlement_row_type='SPECIAL_ROLLUP_PARENT'
+          AND b.bom_version LIKE 'TB-%' LIMIT 1
+      """;
+
   // 旧计价树按批次冻结。重建以后仍可识别同一来源曾经重复计价，连续核算的输入修订保持稳定。
   static final String DRAWING_PURCHASE_SCOPE_SQL = """
       SELECT 1 FROM lp_quote_costing_workspace w
@@ -413,6 +423,9 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     }
     if (!jdbcTemplate.queryForList(PURCHASE_LAYER_SCRAP_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
       append(canonical, "purchaseLayerScrapPolicy", "SOLE_QUOTATION_PURCHASE_NO_PROCESSING_RECOVERY_V1");
+    }
+    if (!jdbcTemplate.queryForList(TECHNICAL_ROLLUP_SCOPE_SQL, item.getId(), pricingMonth).isEmpty()) {
+      append(canonical, "technicalRollupPolicy", "SELECTED_INPUTS_BY_PATH_AND_SOURCE_VERSION_V1");
     }
     if (!jdbcTemplate.queryForList("""
         SELECT 1 FROM lp_bom_costing_row b

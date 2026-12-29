@@ -27,6 +27,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -243,36 +245,47 @@ public class TechnicalDataTaskApplicationServiceImpl
       java.util.Map<Long, String> checks, TechnicalDataActor actor) {
     if (actor == null || !actor.canPublish() || actor.oaSession() || !actor.canAccessForm(formId))
       throw forbidden("无权追加本单补录产品");
-    var command = new Command(requestId, month, TechnicalDataDispatchPlan.individual(assigneeId, null),
-        null, checks.keySet().stream().sorted().toList());
+    var command = new Command(requestId, dispatchMonths(checks.keySet(), month, null),
+        TechnicalDataDispatchPlan.individual(assigneeId, null), null);
     return prepareProducts(command, checks, actor, formId, null);
   }
 
   private List<QuoteTechTask> prepareProducts(Command command, java.util.Map<Long, String> checks,
       TechnicalDataActor actor, Long returnFormId, List<TechnicalDataTaskPublishResponse.Item> results) {
     Map<Long, SysUser> assignees = new LinkedHashMap<>();
-    for (long itemId : command.itemIds()) {
+    for (long itemId : command.productMonths().keySet()) {
       assignees.computeIfAbsent(command.plan().owner(itemId), assigneeResolver::resolve);
     }
     List<QuoteTechTask> selected = new ArrayList<>();
     // 一个本地事务：某项归属或数据校验失败时整批回滚，调用方不会遇到半批成功。
-    for (Long itemId : command.itemIds()) {
+    for (var entry : command.productMonths().entrySet()) {
+      long itemId = entry.getKey();
       SysUser assignee = assignees.get(command.plan().owner(itemId));
-      var source = sourceReader.lockAndRead(itemId, command.accountingMonth());
+      String month = entry.getValue();
+      var source = sourceReader.lockAndRead(itemId, month);
       if (!actor.canAccessForm(source.product().oaFormId())) throw forbidden("无权访问该报价范围的单据");
       if (returnFormId != null && !returnFormId.equals(source.product().oaFormId()))
         throw invalid("只能追加同一张 OA 单的产品");
       oaWorkflowAccess.requireOaHandling(source.product().oaFormId());
       requireCurrentCheck(checks.get(itemId), source, returnFormId == null ? "分派" : "追加");
-      requireSupplementGap(source);
-      QuoteTechTask task = repository.lockActiveTask(itemId, command.accountingMonth()).orElse(null);
-      if (returnFormId != null && task != null && (!command.accountingMonth().equals(task.getAccountingMonth())
+      boolean redispatch = command.plan().redispatchRecipients().containsKey(itemId);
+      if (!redispatch) requireSupplementGap(source);
+      QuoteTechTask task = repository.lockActiveTask(itemId, month).orElse(null);
+      if (returnFormId != null && task != null && (!month.equals(task.getAccountingMonth())
           || !"UNASSIGNED".equals(task.getTaskStatus()) || task.getAssigneeUserId() != null))
         throw invalid("只能追加本月尚未分派的产品，请刷新后重新选择");
       String action = task == null ? "CREATED" : "REUSED";
-      if (task == null) {
+      if (redispatch) {
+        if (task == null || !month.equals(task.getAccountingMonth()))
+          throw invalid("原补录任务或核算月份已变化，请刷新后重新选择");
+        requireSameContext(task, source.product());
+        if (!actor.canCoordinateTask(task)) throw forbidden("无权重新分派该产品");
+        oaWorkflowAccess.requireItemOpen(task.getOaFormId(), itemId);
+        // 交接原工作范围和草稿，不按本次查缺结果重建已填写的模块。
+        action = Objects.equals(task.getAssigneeUserId(), assignee.getUserId()) ? "REDISPATCHED" : "REASSIGNED";
+      } else if (task == null) {
         task = repository.upsertActiveTask(newTask(
-            command.requestId(), command.accountingMonth(), command.dueAt(), source.product(), assignee, actor));
+            command.requestId(), month, command.dueAt(), source.product(), assignee, actor));
         requireSameAssignment(task, command, source.product());
         var snapshot = snapshotFactory.create(source.product());
         QuoteTechProduct product = repository.upsertActiveProduct(newProduct(task, source.product(), snapshot));
@@ -378,6 +391,8 @@ public class TechnicalDataTaskApplicationServiceImpl
     Map<Long, TechnicalDataProductResponse> responses = assembleProducts(products, actor);
     Map<Long, List<QuoteTechModule>> modules = repository.findModules(products.stream().map(QuoteTechProduct::getId).toList())
         .stream().collect(Collectors.groupingBy(QuoteTechModule::getProductId));
+    var currentPeople = recipients.currentByTask(tasks.values().stream().filter(actor::canCoordinateTask)
+        .filter(task -> task.getAssigneeUserId() != null).map(QuoteTechTask::getId).toList());
     records.addAll(products.stream()
         .map(product -> {
           QuoteTechTask task = tasks.get(product.getTaskId());
@@ -394,7 +409,9 @@ public class TechnicalDataTaskApplicationServiceImpl
               actor.assignedModules(task, modules.getOrDefault(product.getId(), List.of())),
               modules.getOrDefault(product.getId(), List.of()).stream()
                   .filter(module -> actor.canEditModule(task, module)).map(QuoteTechModule::getModuleType).toList(),
-              responses.get(product.getId()), null, task.getSourceSystem());
+              responses.get(product.getId()), null, task.getSourceSystem(),
+              TechnicalDataRedispatch.openRecipient(task, product, modules.getOrDefault(product.getId(), List.of()),
+                  currentPeople.getOrDefault(task.getId(), List.of())));
         })
         .toList());
     // 统计遵循月份、关键字和权限范围，不受当前页或状态筛选影响。
@@ -529,8 +546,23 @@ public class TechnicalDataTaskApplicationServiceImpl
       throw invalid("每个产品须携带本次来源检查版本，请先检查资料缺口");
     }
     return new Command(text("requestId", request.getRequestId(), 128, true),
-        month(request.getAccountingMonth()), TechnicalDataDispatchPlan.from(request, itemIds),
-        request.getDueAt(), itemIds.stream().sorted().toList());
+        dispatchMonths(Set.copyOf(itemIds), request.getAccountingMonth(), request.getProductAccountingMonths()),
+        TechnicalDataDispatchPlan.from(request, itemIds), request.getDueAt());
+  }
+
+  // 单月和跨月统一按明细 ID 升序加锁，避免同一批产品因勾选顺序不同而互相等待。
+  private SortedMap<Long, String> dispatchMonths(Set<Long> itemIds, String batchMonth, Map<Long, String> perItem) {
+    SortedMap<Long, String> months = new TreeMap<>();
+    if (perItem == null) {
+      String value = month(batchMonth);
+      itemIds.forEach(id -> months.put(id, value));
+    } else {
+      if (batchMonth != null || !perItem.keySet().equals(itemIds)) {
+        throw invalid("请只为每个勾选的产品提供一个核算月份，不能同时指定整批月份");
+      }
+      perItem.forEach((id, value) -> months.put(id, month(value)));
+    }
+    return months;
   }
 
 
@@ -813,8 +845,7 @@ public class TechnicalDataTaskApplicationServiceImpl
   }
 
   private record Command(
-      String requestId, String accountingMonth, TechnicalDataDispatchPlan plan,
-      LocalDateTime dueAt, List<Long> itemIds) {}
+      String requestId, SortedMap<Long, String> productMonths, TechnicalDataDispatchPlan plan, LocalDateTime dueAt) {}
 
 
 }

@@ -6,7 +6,9 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingSave
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomException;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActorProvider;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataManufacturingApplicationService;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalScrapCatalog;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskException;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalMakePartDetails;
 import java.util.function.Supplier;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -15,11 +17,13 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v2/technical-data")
 public class TechnicalDataManufacturingController {
   private final TechnicalDataManufacturingApplicationService service;
+  private final TechnicalMakePartDetails details;
   private final TechnicalDataActorProvider actors;
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck prices;
 
   public TechnicalDataManufacturingController(TechnicalDataManufacturingApplicationService service, TechnicalDataActorProvider actors,
-      com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck prices) {
+      com.sanhua.marketingcost.service.technicaldata.TechnicalDataBomPriceCheck prices, TechnicalMakePartDetails details) {
+    this.details = details;
     this.service = service; this.actors = actors; this.prices = prices;
   }
 
@@ -33,6 +37,24 @@ public class TechnicalDataManufacturingController {
   @PreAuthorize("@ss.hasAnyPermi('technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<TechnicalDataManufacturingResponse> readQuote(@PathVariable Long itemId, @RequestParam String accountingMonth) {
     return execute(() -> service.readQuote(itemId, accountingMonth, actors.current()));
+  }
+
+  @GetMapping("/products/{productId}/manufacturing/make-parts")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
+  public CommonResult<TechnicalMakePartDetails.Sheet> makeParts(@PathVariable Long productId) {
+    return execute(() -> details.read(productId, actors.current()));
+  }
+
+  @PutMapping("/products/{productId}/manufacturing/make-parts")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:edit','technical:data:admin:operate')")
+  public CommonResult<TechnicalDataManufacturingResponse> saveUsage(@PathVariable Long productId,
+      @RequestBody TechnicalMakePartDetails.Change change) {
+    return execute(() -> {
+      var actor = actors.current();
+      details.save(productId, change, actor);
+      prices.afterSaved(productId, actor);
+      return service.read(productId, null, actor);
+    });
   }
 
   @PutMapping("/products/{productId}/manufacturing/scrap-gap")
@@ -52,6 +74,13 @@ public class TechnicalDataManufacturingController {
   @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
   public CommonResult<TechnicalDataManufacturingApplicationService.MaterialOption> material(@PathVariable Long productId, @RequestParam String materialNo) {
     return execute(() -> service.material(productId, materialNo, actors.current()));
+  }
+
+  @GetMapping("/products/{productId}/manufacturing/recovery-options")
+  @PreAuthorize("@ss.hasAnyPermi('technical:data:task:list','technical:data:task:edit','technical:data:admin:operate','ingest:quote:cost-run:execute')")
+  public CommonResult<java.util.List<TechnicalScrapCatalog.Option>> recoveryOptions(
+      @PathVariable Long productId, @RequestParam String keyword) {
+    return execute(() -> service.recoveryOptions(productId, keyword, actors.current()));
   }
 
   @GetMapping("/products/{productId}/manufacturing/material-options")

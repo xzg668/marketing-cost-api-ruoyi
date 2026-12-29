@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.integration.oa;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalScrapPublication;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPublication;
 import java.time.OffsetDateTime;
 import java.util.Map;
@@ -15,10 +16,13 @@ public class OaWorkflowNotificationService {
   private final OaWorkflowNotificationRepository repository;
   private final OaWorkflowNotificationHandler handler;
   private final OaMessageCodec codec;
+  private final TechnicalScrapPublication scrap;
   private final TechnicalVacuumPublication vacuum;
 
   public OaWorkflowNotificationService(OaMessageRepository messages, OaWorkflowNotificationRepository repository,
-      OaWorkflowNotificationHandler handler, OaMessageCodec codec, TechnicalVacuumPublication vacuum) {
+      OaWorkflowNotificationHandler handler, OaMessageCodec codec, TechnicalVacuumPublication vacuum,
+      TechnicalScrapPublication scrap) {
+    this.scrap = scrap;
     this.vacuum = vacuum;
     this.messages = messages; this.repository = repository; this.handler = handler; this.codec = codec;
   }
@@ -86,6 +90,7 @@ public class OaWorkflowNotificationService {
           repository.complete(message.id(), reply);
           if (applied && "COSTING".equals(event.eventType()) && !scope.submissionIds().isEmpty()) {
             vacuum.approved(document.id());
+            scrap.approved(document.id());
           }
         }
         call.result("HANDLED", null, "0");

@@ -146,6 +146,9 @@ final class TechnicalDataSavedModuleInput {
             && (row.getNetWeightG() == null || number(row.getNetWeightG(),old.netWeightKg().movePointRight(3)))
             && (row.getRawUnit() == null || text(row.getRawUnit(),old.unit()))
             && (row.getNoScrap() == null || !row.getNoScrap() || "NO_SCRAP_CONFIRMED".equals(old.evidence().scrapStatus()))
+            && (row.getScrapText() == null || row.getScrapText().isBlank()
+                || old.evidence().scrapMappings().stream().anyMatch(scrap -> "MANUAL".equals(scrap.entryMode())
+                    && text(row.getScrapText(), scrap.materialNo())))
             && (row.getScrapMaterialNo() == null || row.getScrapMaterialNo().isBlank()
                 || old.evidence().scrapMappings().stream().anyMatch(scrap -> text(row.getScrapMaterialNo(), scrap.materialNo()))));
   }

@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.integration.oa.*;
 import com.sanhua.marketingcost.integration.oa.directory.OaPersonDirectoryProperties;
 import com.sanhua.marketingcost.integration.oa.directory.OaPersonDirectoryRepository;
 import com.sanhua.marketingcost.integration.oa.workflow.OaTechnicalBatchRepository;
+import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository.Flow;
 import com.sanhua.marketingcost.service.SysUserService;
 import java.net.URI;
 import java.time.OffsetDateTime;
@@ -16,7 +17,13 @@ import org.springframework.stereotype.Component;
 @Component
 public class TechnicalDataOaContext {
 
-  public record Document(long formId, String requestId, String processCode, OaPeer peer, String rejectToNodeId) {}
+  public record Document(long formId, String requestId, String processCode, OaPeer peer, String rejectToNodeId) {
+    boolean matches(Flow flow) {
+      return flow != null && flow.oaFormId() == formId && requestId.equals(flow.externalFlowId())
+          && requestId.equals(flow.documentId()) && peer.sourceSystem().equals(flow.sourceSystem())
+          && peer.environment().equals(flow.environment());
+    }
+  }
 
   private final JdbcTemplate jdbc;
   private final SysUserService users;
@@ -139,6 +146,12 @@ public class TechnicalDataOaContext {
       throw invalid("请配置报价系统的访问地址 integration.oa.outbound.frontend-base-url");
     }
     return base.replaceAll("/+$", "") + "/collaboration/technical-data/forms/" + formId;
+  }
+
+  /** 原办理记录只存在本地分派消息中，OA 仍接收原格式的人员栏和补录链接。 */
+  Long previousRecipient(long messageId) {
+    var previous = codec.read(messages.findById(messageId).rawPayload()).path("payload").get("previousRecipientId");
+    return previous == null ? null : previous.longValue();
   }
 
   /** 子消息仅作产品/人员关联，原生报文只保存在批次中且只发送一次。 */

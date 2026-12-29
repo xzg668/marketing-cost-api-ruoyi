@@ -27,7 +27,6 @@ public class PricePrepareItemClassifierImpl implements PricePrepareItemClassifie
 
   public static final String ITEM_TYPE_NORMAL = "NORMAL";
   public static final String ITEM_TYPE_PACKAGE_COMPONENT = "PACKAGE_COMPONENT";
-  public static final String ITEM_TYPE_MAKE_PART = "MAKE_PART";
   public static final String STATUS_READY = "READY";
   public static final String STATUS_MISSING_MASTER = "MISSING_MASTER";
 

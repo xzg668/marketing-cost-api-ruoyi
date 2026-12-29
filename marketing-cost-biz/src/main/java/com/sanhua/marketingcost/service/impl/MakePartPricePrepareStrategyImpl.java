@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.service.MakePartPriceGenerationService;
 import com.sanhua.marketingcost.service.MakePartPricePrepareStrategy;
 import com.sanhua.marketingcost.service.PricePrepareScenarioContext;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -160,7 +161,7 @@ public class MakePartPricePrepareStrategyImpl implements MakePartPricePrepareStr
       result.setInputSnapshotJson(evidence.capture(parent, rows));
       return result;
     }
-    var gaps = buildGaps(parentMaterialNo, rows);
+    var gaps = buildGaps(parentMaterialNo, parent.getPath(), rows);
     return MakePartPricePrepareResult.notReady(hasOnlyStructureGaps(gaps) ? STATUS_MISSING_STRUCTURE : STATUS_MISSING_PRICE,
         "本报价制造节点尚有未解决输入", gaps);
   }
@@ -207,7 +208,7 @@ public class MakePartPricePrepareStrategyImpl implements MakePartPricePrepareStr
   }
 
   private List<MakePartPricePrepareResult.Gap> buildGaps(
-      String parentMaterialNo, List<MakePartPriceCalcRow> rows) {
+      String parentMaterialNo, String parentPath, List<MakePartPriceCalcRow> rows) {
     if (rows == null || rows.isEmpty()) {
       return List.of(new MakePartPricePrepareResult.Gap(
           GAP_TYPE_MISSING_STRUCTURE,
@@ -221,7 +222,7 @@ public class MakePartPricePrepareStrategyImpl implements MakePartPricePrepareStr
       if (row == null || STATUS_OK.equals(row.getStatus())) {
         continue;
       }
-      MakePartPricePrepareResult.Gap gap = gapFromRow(parentMaterialNo, row);
+      MakePartPricePrepareResult.Gap gap = gapFromRow(parentMaterialNo, parentPath, row);
       String key = gap.getGapType() + "|" + gap.getGapMaterialCode() + "|" + gap.getReasonCode() + "|" + gap.getSourceTable();
       if (dedupe.add(key)) {
         gaps.add(gap);
@@ -238,7 +239,7 @@ public class MakePartPricePrepareStrategyImpl implements MakePartPricePrepareStr
   }
 
   private MakePartPricePrepareResult.Gap gapFromRow(
-      String parentMaterialNo, MakePartPriceCalcRow row) {
+      String parentMaterialNo, String parentPath, MakePartPriceCalcRow row) {
     String status = trimToNull(row.getStatus());
     String message = com.sanhua.marketingcost.service.costing.FinanceCostingMessages.manufacturingGap(row);
     if ("RAW_PRICE_ERROR".equals(status) || "SCRAP_PRICE_ERROR".equals(status)) {
@@ -258,12 +259,13 @@ public class MakePartPricePrepareStrategyImpl implements MakePartPricePrepareStr
           message);
     }
     if (MakePartPriceCalculator.STATUS_MISSING_WEIGHT.equals(status)) {
+      String hierarchy = TechnicalBomPreparationSource.hierarchyFromPath(parentPath);
       return new MakePartPricePrepareResult.Gap(
           GAP_TYPE_MISSING_STRUCTURE,
           firstText(row.getChildMaterialNo(), parentMaterialNo),
           row.getChildMaterialName(),
           "MakePartWeightService",
-          message);
+          hierarchy == null ? message : "BOM " + hierarchy + " " + message);
     }
     if (MakePartPriceCalculator.STATUS_MISSING_SCRAP_MAPPING.equals(status)) {
       return new MakePartPricePrepareResult.Gap(

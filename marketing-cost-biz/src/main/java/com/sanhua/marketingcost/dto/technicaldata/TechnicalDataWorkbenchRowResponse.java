@@ -18,4 +18,6 @@ public record TechnicalDataWorkbenchRowResponse(
     List<String> editableModules,
     TechnicalDataProductResponse product,
     TechnicalDataSourceCheckResponse sourceCheck,
-    String sourceSystem) {}
+    String sourceSystem,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    Long redispatchRecipientId) {}

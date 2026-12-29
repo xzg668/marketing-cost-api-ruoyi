@@ -463,9 +463,9 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
     }
     var finished = product.master();
     String division = trimToNull(finished == null ? scope.sourceDivision() : finished.getProductionDivision());
-    String category = finished == null ? null : ManufactureRateMatchSupport.categoryPrefix(trimToNull(finished.getProductionCategory()));
-    if (division != null && category != null) requests.add(new CostRunFeeQuery.Manufacture(scope.year(),
-        MANUFACTURE_MATCH_LEVEL_DIVISION_CATEGORY_PREFIX, ManufactureRateMatchSupport.divisionCategoryKey(division, category), scope.unit()));
+    var series = product.series();
+    if (series != null) requests.add(new CostRunFeeQuery.Manufacture(scope.year(),
+        MANUFACTURE_MATCH_LEVEL_DIVISION_CATEGORY_PREFIX, series.matchKey(), scope.unit()));
     if (division != null) requests.add(new CostRunFeeQuery.Manufacture(scope.year(),
         MANUFACTURE_MATCH_LEVEL_DIVISION, division, scope.unit()));
     return List.copyOf(requests);
@@ -1691,32 +1691,17 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       MaterialMasterRaw finishedRaw = product.master();
       String finishedDivision =
           trimToNull(finishedRaw == null ? null : finishedRaw.getProductionDivision());
-      String finishedCategory =
-          trimToNull(finishedRaw == null ? null : finishedRaw.getProductionCategory());
-      String categoryPrefix =
-          ManufactureRateMatchSupport.categoryPrefix(finishedCategory);
-      if (finishedDivision != null && categoryPrefix != null) {
-        String categoryMatchKey =
-            ManufactureRateMatchSupport.divisionCategoryKey(
-                finishedDivision, categoryPrefix);
-        ManufactureRate categoryRate =
-            findManufactureRateByMatch(
-                MANUFACTURE_MATCH_LEVEL_DIVISION_CATEGORY_PREFIX,
-                categoryMatchKey,
-                rateYear,
-                businessUnitType, costSourceContext);
-        RateLookup categoryLookup = toManufactureLookup(categoryRate);
+      var series = product.series();
+      if (series != null) {
+        RateLookup categoryLookup = toManufactureLookup(findManufactureRateByMatch(
+            MANUFACTURE_MATCH_LEVEL_DIVISION_CATEGORY_PREFIX, series.matchKey(), rateYear,
+            businessUnitType, costSourceContext));
         if (categoryLookup != null) {
-          return categoryLookup;
+          return new RateLookup(categoryLookup.rate(), joinRemarks(series.modelSource(), categoryLookup.remark()));
         }
-        missReasons.add(
-            "成品料号 "
-                + finishedCode
-                + " 主档事业部/生产分类 "
-                + finishedDivision
-                + "/"
-                + finishedCategory
-                + " 无产品大类前缀配置");
+        String source = series.modelSource() != null ? series.modelSource()
+            : "主档事业部/生产分类 " + finishedDivision + "/" + finishedRaw.getProductionCategory().trim();
+        missReasons.add("成品料号 " + finishedCode + " " + source + " 无产品大类前缀配置");
       } else if (finishedDivision != null) {
         missReasons.add(
             "成品料号 " + finishedCode + " 主档 production_category 为空或没有字母前缀");

@@ -36,6 +36,7 @@ import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
 import java.math.BigDecimal;
 import java.time.Year;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.DisplayName;
@@ -100,6 +101,48 @@ class ManufactureRateCategoryCostMatchTest {
     CostRunCostItemDto manufacture = findManufacture(items);
     assertThat(manufacture.getRate()).isEqualByComparingTo("0.120000");
     assertThat(manufacture.getRemark()).isNull();
+  }
+
+  @Test
+  void plateWithoutCategoryPrefixUsesConfiguredSeriesFromTheFinishedU9Model() {
+    var rates = seriesRates();
+    for (var example : Map.of("J65AH-52HY-02", "0.12", "S338AL-110H-01", "0.16",
+        "  ab23C-01 ", "0.073", "H88", "0").entrySet()) {
+      var fee = findManufacture(calculate(rates, raw(example.getKey(), "锦欣板换其他")));
+      assertThat(fee.getRate()).as(example.getKey()).isEqualByComparingTo(example.getValue());
+      assertThat(fee.getRemark()).contains("U9", example.getKey().trim(), "系列");
+    }
+    assertThat(findManufacture(calculate(rates, raw("J65AH-52HY-02", null))).getRate())
+        .isEqualByComparingTo("0.12");
+  }
+
+  @Test
+  void seriesDoesNotOverrideNamedCategoryOrCrossDivisionsOrGuessMissingRates() {
+    var rates = seriesRates();
+    assertThat(findManufacture(calculate(rates, raw("S338AL-110H-01", "J60以上"))).getRate())
+        .isEqualByComparingTo("0.12");
+    for (var other : List.of(raw("J65AH-52HY-02", "其他", "电子产品事业部"),
+        raw("J65AH-52HY-02", "X11"), raw("65J", null), raw(null, "其他"))) {
+      assertThat(findManufacture(calculate(rates, other)).getRate()).isNull();
+    }
+    var missing = findManufacture(calculate(rates, raw("E33A", "锦欣板换其他")));
+    assertThat(missing.getRate()).isNull();
+    assertThat(missing.getRemark()).contains("E33A", "E系列");
+  }
+
+  private static ManufactureRateMapper seriesRates() {
+    var configured = Map.of("板换事业部::J", "0.12", "板换事业部::S", "0.16",
+        "板换事业部::AB", "0.073", "板换事业部::H", "0", "电子产品事业部::J", "0.24");
+    var rates = mock(ManufactureRateMapper.class);
+    when(rates.selectOne(any())).thenAnswer(invocation -> {
+      AbstractWrapper<ManufactureRate, ?, ?> query = invocation.getArgument(0);
+      query.getSqlSegment();
+      var values = query.getParamNameValuePairs().values();
+      if (!values.contains("DIVISION_CATEGORY_PREFIX")) return null;
+      return configured.entrySet().stream().filter(row -> values.contains(row.getKey()))
+          .map(row -> manufactureRate(row.getValue())).findFirst().orElse(null);
+    });
+    return rates;
   }
 
   @Test

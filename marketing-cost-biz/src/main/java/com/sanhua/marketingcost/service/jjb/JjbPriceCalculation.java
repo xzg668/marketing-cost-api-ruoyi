@@ -21,6 +21,7 @@ final class JjbPriceCalculation {
 
   Price describe(AdoptedPrice adopted, Pair pair) {
     var family = adopted.request().family();
+    String sourceNumber = family.materialCode().isBlank() ? family.specification() : family.materialCode();
     var root = tree(adopted.selection().fact().evidence().json());
     var source = root.path("source");
     var selected = source.has("selected") ? source.path("selected") : source;
@@ -30,10 +31,10 @@ final class JjbPriceCalculation {
     label.add(details.get("name"));
     for (String key : List.of("originalMonth", "file", "sheet", "row", "document"))
       if (details.containsKey(key)) label.add((key.equals("row") ? "第" : "") + details.get(key) + (key.equals("row") ? "行" : ""));
-    if (selected.hasNonNull("supplierName")) label.add(selected.path("supplierName").asText());
+    if (!selected.path("supplierName").asText("").isBlank()) label.add(selected.path("supplierName").asText());
     if (selected.hasNonNull("id")) label.add("来源编号 " + selected.path("id").asText());
     String sourceName = String.join(" · ", label);
-    if (pair == null) return new Price(family.materialCode(), sourceName, "历史未记录", "历史未记录", "历史未记录计算依据");
+    if (pair == null) return new Price(sourceNumber, sourceName, "历史未记录", "历史未记录", "历史未记录计算依据");
     var savedCalculation = source.hasNonNull("calculationJson") ? tree(source.path("calculationJson").asText())
         : source.has("calculation") ? source.path("calculation") : selected.path("calculation");
     var customer = tree(pair.customerEvidenceJson());
@@ -125,7 +126,7 @@ final class JjbPriceCalculation {
       formula = (kind.contains("RANGE") ? "按各自行情在保存区间规则中取价\n" : "保存的来源单价\n")
           + "基准：" + number(pair.financialPrice()) + "；客户：" + number(pair.customerPrice());
     }
-    return new Price(family.materialCode(), sourceName, bases.isEmpty() ? "不适用／原版本未记录因素" : String.join("\n", bases),
+    return new Price(sourceNumber, sourceName, bases.isEmpty() ? "不适用／原版本未记录因素" : String.join("\n", bases),
         customers.isEmpty() ? "不适用／原版本未记录因素" : String.join("\n", customers), formula + "（" + ("CNY".equals(family.currency()) ? "元" : family.currency()) + "/" + family.unit() + "，" + (family.taxBasis().name().equals("EXCLUDED") ? "不含税" : "含税") + "）");
   }
 

@@ -53,6 +53,7 @@ class ManufacturingBomWeightBrowserSession extends OriginalPricingIntegrationTes
           form,n+1,product,List.of("毛坯件数反算毛重","BOM重量优先副产品","副产品缺失净重兜底","毛坯人工确认无废料").get(n));
       items.add(jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=? AND material_no=?",Long.class,form,product));
       sources.ordinarySources(product,parent,form,date);
+      sources.existingAuxiliaryAndSolder(product, YearMonth.parse(month));
       jdbc.update("UPDATE lp_material_master_raw SET main_category_code='12',bare_code=? WHERE material_code=?",product+"-BARE",product);
       jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,organization_code,import_batch_id,active_flag,main_category_code,shape_attr,unit) VALUES(?,?,'COMMERCIAL',?,1,'11','制造件','件')",product+"-BARE",product+"-BARE",product);
       jdbc.update("UPDATE lp_quality_loss_rate SET bare_product_code=? WHERE bare_product_code=?",product+"-BARE",product);
@@ -121,8 +122,18 @@ class ManufacturingBomWeightBrowserSession extends OriginalPricingIntegrationTes
     if(scenario==3) {
       jdbc.update("INSERT INTO lp_make_part_no_scrap_confirmation(business_unit_type,material_no,effective_from_month,status,confirm_reason,confirmed_by,confirmed_at) VALUES('COMMERCIAL',?,?,'ACTIVE','原有人工确认无废料回归','TEST',NOW())",raw,month);
     } else {
-      jdbc.update("INSERT INTO lp_material_scrap_ref(material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,?,'KG',1,'COMMERCIAL')",raw,scrap);
-      jdbc.update("INSERT INTO lp_u9_bom_byproduct_master(price_org_code,parent_material_no,bom_purpose,version_no,output_type,byproduct_material_no,output_qty,unit,status,effective_from,effective_to) VALUES('210',?,'主制造','MPP12','副产品',?,0.3489,'kg','已核准',?,'2099-01-01')",parent,scenario==2?scrap+"-OTHER":scrap,date.toLocalDate().withDayOfMonth(1));
+      jdbc.update("""
+          INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type)
+          VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')
+          """, month, raw, scrap);
+      // 唯一有效副产品即使与回收料号不同也要取重量。缺副产品的用例不能插入该记录。
+      if (scenario != 2) {
+        jdbc.update("""
+            INSERT INTO lp_u9_bom_byproduct_master(price_org_code,parent_material_no,bom_purpose,version_no,
+                output_type,byproduct_material_no,output_qty,unit,status,effective_from,effective_to)
+            VALUES('210',?,'主制造','MPP12','副产品',?,0.3489,'kg','已核准',?,'2099-01-01')
+            """, parent, scrap, date.toLocalDate().withDayOfMonth(1));
+      }
     }
     var rule=new com.sanhua.marketingcost.entity.BomSettlementRule();
     rule.setRuleCode(product);rule.setRuleName(product);rule.setRuleCategory("SPECIAL_PURCHASE_ROLLUP");

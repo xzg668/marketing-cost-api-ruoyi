@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.dto.jjb.JjbReadModel;
 import com.sanhua.marketingcost.entity.PricePrepareItem;
+import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import com.sanhua.marketingcost.service.costing.MonthlyProductCost.AdoptedPrice;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
 import java.math.BigDecimal;
@@ -31,6 +32,31 @@ class JjbPricePresentationTest {
     assertThat(result.quantity()).isEqualTo("0.00001");
     assertThat(result.amount()).isEqualTo(row.amount());
     assertThat(result.sources()).isEqualTo(row.sources());
+  }
+
+  @Test void drawingPurchaseUsesOnlyItsOwnAdoptedInquiryAndUnit() {
+    var request = new MonthlyPriceRequest(new MonthlyPriceFamilyKey(YearMonth.parse("2026-12"),
+        "COMMERCIAL", "", "JOIN-01", "件", "CNY", TaxBasis.EXCLUDED, null, true),
+        "210", NonCuConditions.empty(), BigDecimal.ONE);
+    var evidence = new MonthlyAdoptionPlan.SourceEvidence("{\"sourceKind\":\"INQUIRY\"}");
+    var selection = new MonthlyAdoptionPlan.Selection(9L,
+        new MonthlyPriceCoverage(Set.of("210"), QuantityInterval.all(), ConditionDomain.any()),
+        MonthlyAdoptionPlan.PriceFact.normal(new BigDecimal("3.02"), evidence, Set.of()));
+    var saved = new MonthlyProductCost.Result("monthly", "fees", null, null,
+        List.of(new AdoptedPrice(request, selection)), List.of(), Set.of(), List.of(), List.of(),
+        null, null, null, null, null, null, null, null);
+    var row = JjbReadModel.Row.builder().kind("PART").code("DRAW-P:JOIN-01").monthlyPriceIds(List.of(9L))
+        .quantity("1").amount("3.02").priceSource("月度物料价").build();
+    var rows = new JjbPricePresentation(json).apply(List.of(row,
+        row.toBuilder().code("DRAW-P:JOIN-02").build(), row.toBuilder().code("DRAW-F:JOIN-01").build(),
+        row.toBuilder().monthlyPriceIds(List.of(10L)).build()), saved, List.of());
+    assertThat(rows.getFirst().priceSource()).isEqualTo("询价");
+    assertThat(rows.getFirst().unit()).isEqualTo("件");
+    assertThat(rows.getFirst().amount()).isEqualTo("3.02");
+    assertThat(rows.subList(1, rows.size())).allSatisfy(other -> {
+      assertThat(other.unit()).isNull();
+      assertThat(other.priceSource()).isNotEqualTo("询价");
+    });
   }
 
   @Test void anotherMaterialOrChildPriceConversionCannotSupplyAParentUnit() throws Exception {

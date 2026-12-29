@@ -5,7 +5,9 @@ import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingWorkflowRetryException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.sql.SQLException;
 import java.sql.SQLTransientException;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -13,6 +15,8 @@ import org.springframework.util.StringUtils;
 /** 将异常统一分类为业务资料缺口或系统失败；不执行数据库写入。 */
 @Component
 public class ProductCostingFailurePolicy {
+  public static final String PRICE_LINK_SCOPE = "MPP_PRICE_LINK_SCOPE";
+
   public Failure classify(String stage, RuntimeException exception) {
     if (exception instanceof com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing.MissingPrice missing) {
       return new Failure("WAIT_PRICE", "PRICE_PREPARE", "PRICE_MISSING", missing.getMessage(), 1, false);
@@ -25,6 +29,12 @@ public class ProductCostingFailurePolicy {
     if (exception instanceof EffectiveTechnicalDataException technical) {
       return new Failure("WAIT_TECH_DATA", "TECHNICAL_DATA", technical.errorCode(),
           message(technical), Math.max(1, technical.modules().size()), false);
+    }
+    if (NestedExceptionUtils.getMostSpecificCause(exception) instanceof SQLException sql
+        && "45000".equals(sql.getSQLState()) && sql.getErrorCode() == 1644
+        && PRICE_LINK_SCOPE.equals(sql.getMessage())) {
+      return new Failure("SYSTEM_FAILED", stage, PRICE_LINK_SCOPE,
+          "月价与当前物料的对应关系校验失败，本次核算未完成。请联系系统管理员核对价格来源。", 0, false);
     }
     // 网络、数据库等暂时故障不应因错误文案含“价格”等词而被当成业务缺口。
     boolean retryable = isRetryableSystemFailure(exception);

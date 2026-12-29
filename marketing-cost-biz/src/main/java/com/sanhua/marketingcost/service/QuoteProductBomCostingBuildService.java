@@ -4,6 +4,7 @@ import com.sanhua.marketingcost.dto.quotebom.QuoteBomCostingBuildResponse;
 import com.sanhua.marketingcost.entity.BomCostingRow;
 import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope;
+import com.sanhua.marketingcost.service.settlement.BomScrapMappingGap;
 import java.util.List;
 
 public interface QuoteProductBomCostingBuildService {
@@ -11,11 +12,17 @@ public interface QuoteProductBomCostingBuildService {
       com.sanhua.marketingcost.service.effectivebom.EffectiveBomPreview bom,
       java.util.Map<String,com.sanhua.marketingcost.service.technicaldata.TechnicalManufacturingInputs.Input> manufacturing);
   record Preview(List<BomCostingRow> rows, MonthlyBomPricingScope.Scope pricingScope,
-      List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues) {
+      List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues,
+      List<BomScrapMappingGap> missingScrapMappings) {
+    public Preview(List<BomCostingRow> rows, MonthlyBomPricingScope.Scope pricingScope,
+        List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues) {
+      this(rows, pricingScope, inputIssues, outsourceScrapIssues, List.of());
+    }
     public Preview(List<BomCostingRow> rows, MonthlyBomPricingScope.Scope pricingScope) {
       this(rows, pricingScope, List.of(), List.of());
     }
     public Preview {
+      missingScrapMappings = List.copyOf(missingScrapMappings);
       inputIssues=List.copyOf(inputIssues);
       outsourceScrapIssues = List.copyOf(outsourceScrapIssues);
       rows = List.copyOf(rows);

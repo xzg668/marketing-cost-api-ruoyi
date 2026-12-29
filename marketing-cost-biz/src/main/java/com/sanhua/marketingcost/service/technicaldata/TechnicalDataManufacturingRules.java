@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataManufacturingResponse.CalculationInput;
+import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.MakePartUsage;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.Manufacturing;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.NetWeightChange;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.RawMaterial;
@@ -37,7 +38,7 @@ public final class TechnicalDataManufacturingRules {
 
   static List<String> drawingRawIssues(Manufacturing content) {
     if (content == null || content.items() == null) return List.of();
-    return content.items().stream().map(TechnicalDataManufacturingRules::drawingRawIssue)
+    return content.pricingMaterials().stream().map(TechnicalDataManufacturingRules::drawingRawIssue)
         .filter(Objects::nonNull).distinct().toList();
   }
 
@@ -55,13 +56,22 @@ public final class TechnicalDataManufacturingRules {
     }
     var parents = new HashSet<String>();
     var keys = new HashSet<String>();
+    var positions = new HashSet<String>();
+    for (var use : content.makePartUsages()) {
+      var row = use.material();
+      if (row == null || blank(use.parentPath()) || blank(use.originalMaterialNo())
+          || !use.parentPath().equals(row.parentSourceNodeId())
+          || !MakePartUsage.key(use.parentPath(), use.originalMaterialNo()).equals(row.itemKey())
+          || !positions.add(MakePartUsage.key(use.parentPath(), row.rawMaterialNo())))
+        return List.of("自制件投料位置重复或与原始用料不一致");
+    }
     for (var row : content.items()) {
-      if (row == null || blank(row.itemKey()) || !keys.add(row.itemKey()) || blank(row.parentSourceNodeId())
-          || !parents.add(row.parentSourceNodeId())) {
-        issues.add("本期一个制造件只能补一种原材料，不能重复或缺少来源节点");
-        continue;
+      if (row == null || blank(row.parentSourceNodeId()) || !parents.add(row.parentSourceNodeId())) {
+        return List.of("本期一个制造件只能补一种原材料，不能重复或缺少来源节点");
       }
-      if (blank(row.parentMaterialNo()) || blank(row.rawMaterialNo())
+    }
+    for (var row : content.pricingMaterials()) {
+      if (blank(row.itemKey()) || !keys.add(row.itemKey()) || blank(row.parentMaterialNo()) || blank(row.rawMaterialNo())
           || !Objects.equals(scope.drawingSourceVersionId(), row.sourceVersionId())) {
         issues.add("制造件或原材料的料号、来源版本不完整");
       }

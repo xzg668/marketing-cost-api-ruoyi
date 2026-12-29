@@ -231,6 +231,43 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
         .containsExactlyInAnyOrder(code, key + "-SECOND");
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"TYPED","NONE","SELECTED"})
+  void technicianDecidesMissingRecoveryOnOriginalManufacturingForm(String mode) {
+    String raw = key + "-RAW", scrap = key + "-SCRAP";
+    jdbc.update("DELETE FROM lp_make_part_no_scrap_confirmation WHERE material_no=?", raw);
+    var state = service.read(productId, null, WANG);
+    var input = request(state, true);
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, input, WANG))).hasMessageContaining("回收废料");
+    if ("SELECTED".equals(mode)) {
+      jdbc.update("""
+          INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,material_spec,scrap_code,scrap_unit,ratio,business_unit_type)
+          VALUES('2026-09','CMS',?,'SUS316L',?,'kg',1,'COMMERCIAL')
+          """, key + "-OTHER", scrap);
+      assertThat(service.recoveryOptions(productId, "sus 316L", WANG))
+          .extracting(TechnicalScrapCatalog.Option::materialNo).contains(scrap);
+    }
+    for (var line : input.getItems()) {
+      line.setProcessType("原材料加工");
+      if ("NONE".equals(mode)) line.setNoScrap(true);
+      else if ("TYPED".equals(mode)) line.setScrapText(scrap);
+      else line.setScrapMaterialNo(scrap);
+    }
+    var result = saveAndCheck(productId, input, WANG);
+    assertThat(result.saved().items()).isNotEmpty().allSatisfy(row -> {
+      assertThat(row.evidence().manualScrap()).isTrue();
+      if ("NONE".equals(mode)) assertThat(row.evidence().scrapMappings()).isEmpty();
+      else assertThat(row.evidence().scrapMappings()).singleElement().satisfies(s -> assertThat(s.materialNo()).isEqualTo(scrap));
+    });
+    var needed = priceEntry.get(productId, null, WANG).requirements();
+    assertThat(needed.issues()).isEmpty();
+    assertThat(needed.items()).filteredOn(row -> row.requiresEntry()).extracting(row -> row.materialNo())
+        .containsExactlyInAnyOrderElementsOf("NONE".equals(mode) ? List.of(raw) : List.of(raw, scrap));
+    assertThat(jdbc.queryForList("SELECT id FROM lp_material_scrap_effective_ref WHERE material_code=?", raw)).isEmpty();
+    completePrice(WANG);
+    assertThat(priceEntry.get(productId, null, WANG).issues()).isEmpty();
+  }
+
   @Test void confirmedExactMissingMappingIsVisibleToQuotationUntilImportAndNeverSavesAnInvalidInput() {
     confirmC();
     String raw = key + "-RAW", scrap = key + "-SCRAP";
@@ -249,9 +286,9 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
       assertThat(row.materialNo()).isEqualTo(raw); assertThat(row.sourceNodeId()).isEqualTo(node);
     });
     request.getItems().getFirst().setScrapMaterialNo(scrap);
-    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("缺少回收废料映射");
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("重新选择");
     request.getItems().getFirst().setNoScrap(true);
-    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("缺少回收废料映射");
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId, request, WANG))).hasMessageContaining("不能同时填写回收废料");
     assertThat(service.read(productId, null, WANG).saved()).isNull();
     jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type,created_at,updated_at) VALUES('2026-09','FINANCE',?,?,'kg',1,'COMMERCIAL',NOW(),NOW())", raw,scrap);
     assertThat(httpBoundary(() -> service.quoteScrapGaps(itemId,"2026-09",ADMIN))).isEmpty();
@@ -345,7 +382,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     input.setItems(input.getItems().stream().filter(item -> item.getParentSourceNodeId().equals(second)).toList());
     // Failed saves must roll back any attempted retire, including matching notices.
     input.getItems().getFirst().setRawMaterialNo(raw); input.getItems().getFirst().setRawUnit("kg");
-    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("缺少回收废料映射");
+    assertThatThrownBy(() -> httpBoundary(() -> service.save(productId,input,WANG))).hasMessageContaining("请选择或手工填写");
     assertThat(service.quoteScrapGaps(itemId,"2026-09",ADMIN)).hasSize(2);
     input.getItems().getFirst().setRawMaterialNo(key+"-RAW");
     var saved=httpBoundary(() -> service.save(productId,input,WANG));

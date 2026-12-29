@@ -23,6 +23,7 @@ import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -82,7 +83,7 @@ public class TechnicalDataQuoteSourceReader {
     if (bareMaterials != null && bareMaterials.recover(context.form(), context.item(), workspace, context.product())) {
       workspace = workspaceMapper.selectByItemAndMonthForUpdate(itemId, month);
     }
-    return check(context.form(), context.item(), context.month(), workspace);
+    return saveCheck(workspace, inspect(context.form(), context.item(), context.month(), workspace, checks::checkForDispatch));
   }
 
   /** 待办列表只复核原缺项；混合价格异常保留完整检查和原指纹规则。 */
@@ -106,7 +107,7 @@ public class TechnicalDataQuoteSourceReader {
             product(context.form(), context.item()).materialOrganizationCode())) {
       selected.add(TechnicalDataModuleType.AUXILIARY);
     }
-    return inspect(context.form(), context.item(), month, workspace, mixedPrice ? null : selected, true).source().check();
+    return previewModules(context.form(), context.item(), month, workspace, mixedPrice ? null : selected).source().check();
   }
 
   private ReadContext previewContext(Long itemId, String month) {
@@ -145,8 +146,8 @@ public class TechnicalDataQuoteSourceReader {
   public void reconcilePendingVacuum(Long itemId, String month) {
     if (!taskRefresh.hasPendingVacuum(itemId, month)) return;
     var context = lockContext(itemId, month);
-    var source = inspect(context.form(), context.item(), month, context.workspace(),
-        java.util.Set.of(TechnicalDataModuleType.AUXILIARY), true).source();
+    var source = previewModules(context.form(), context.item(), month, context.workspace(),
+        java.util.Set.of(TechnicalDataModuleType.AUXILIARY)).source();
     var covered = source.check().modules().stream()
         .filter(row -> TechnicalVacuumPower.CMS_INCLUDED.equals(row.reasonCode())).toList();
     if (!covered.isEmpty()) taskRefresh.reconcile(itemId, month, source.product().applicableOrgCode(), covered);
@@ -155,7 +156,7 @@ public class TechnicalDataQuoteSourceReader {
   private List<TechnicalDataModuleRequirement> resolvedAdditions(ReadContext context, TechnicalDataGapStatusQuery.Status status) {
     var selected = status.pendingModules().stream().map(TechnicalDataModuleType::valueOf)
         .collect(java.util.stream.Collectors.toUnmodifiableSet());
-    var current = inspect(context.form(), context.item(), status.accountingMonth(), context.workspace(), selected, true)
+    var current = previewModules(context.form(), context.item(), status.accountingMonth(), context.workspace(), selected)
         .source().check().modules().stream()
         .filter(row -> status.pendingModules().contains(row.moduleType()) && !row.required()
             && row.availability() == TechnicalDataAvailability.AVAILABLE).toList();
@@ -192,7 +193,7 @@ public class TechnicalDataQuoteSourceReader {
       var selected = java.util.EnumSet.of(TechnicalDataModuleType.AUXILIARY);
       if (check.modules().stream().anyMatch(m -> "SOLDER".equals(m.moduleType())
           && TechnicalVacuumPower.requested(m.reasonCode()))) selected.add(TechnicalDataModuleType.SOLDER);
-      var current = inspect(context.form(), context.item(), month, context.workspace(), selected, true).source();
+      var current = previewModules(context.form(), context.item(), month, context.workspace(), selected).source();
       var refreshed = new java.util.LinkedHashMap<String, TechnicalDataModuleRequirement>();
       for (var row : current.check().modules()) {
         if (selected.contains(TechnicalDataModuleType.valueOf(row.moduleType()))) refreshed.put(row.moduleType(), row);
@@ -240,9 +241,8 @@ public class TechnicalDataQuoteSourceReader {
     var workspace = workspaceMapper.selectByItemAndMonth(context.itemId(), context.periodMonth());
     if (workspace == null) throw new IllegalStateException("核算结束后未找到产品工作区");
     var inspection = inspect(context.form(), context.item(), context.periodMonth(), workspace,
-        null, false, prepareNo, sourceRevision);
-    store.save(workspace.getId(), inspection.source().check(), inspection.evidence());
-    return refreshTask(inspection.source());
+        (source, current) -> checks.check(source, current, prepareNo, sourceRevision));
+    return refreshTask(saveCheck(workspace, inspection));
   }
 
   private TechnicalDataSourceCheckResponse refreshTask(Source source) {
@@ -254,32 +254,28 @@ public class TechnicalDataQuoteSourceReader {
   }
 
   Source check(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace) {
-    var inspection = inspect(form, item, month, workspace);
+    return saveCheck(workspace, inspect(form, item, month, workspace, checks::check));
+  }
+
+  private Source saveCheck(QuoteCostingWorkspace workspace, Inspection inspection) {
     store.save(workspace.getId(), inspection.source().check(), inspection.evidence());
     return inspection.source();
   }
 
-  private Inspection inspect(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace) {
-    return inspect(form, item, month, workspace, null, false);
+  private Inspection previewModules(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace,
+      java.util.Set<TechnicalDataModuleType> selected) {
+    return inspect(form, item, month, workspace, (source, current) -> checks.preview(source, current, selected));
   }
 
   private Inspection inspect(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace,
-      java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview) {
-    return inspect(form, item, month, workspace, selected, technicalPreview, null, null);
-  }
-
-  private Inspection inspect(OaForm form, OaFormItem item, String month, QuoteCostingWorkspace workspace,
-      java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview, String prepareNo,
-      String sourceRevision) {
+      BiFunction<QuoteBomReadContext, QuoteCostingWorkspace, TechnicalDataSourceCheckService.Check> check) {
     if (QuoteModelBomProducts.modelOnly(item) && modelProducts != null) item = modelProducts.resolve(form, item, month);
     TechnicalDataProductSource product = product(form, item);
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var context = new QuoteBomReadContext(form.getId(), item.getId(), form.getOaNo(), month,
         form.getBusinessUnitType(), QuoteProductIdentityUtils.resolveCostingCode(item), item.getProductName(), item.getSpec(),
         item.getSunlModel(), product.applicableOrgCode(), product.materialOrganizationCode(), now.toLocalDate(), now);
-    var checked = technicalPreview ? checks.preview(context, workspace, selected)
-        : prepareNo == null ? checks.check(context, workspace)
-            : checks.check(context, workspace, prepareNo, sourceRevision);
+    var checked = check.apply(context, workspace);
     var review = TechnicalVacuumPower.check(context, vacuumCatalog, evaluator.evaluate(checked.facts()),
         sharedSources.describe(product, month, checked.facts()),
         () -> sharedSources.submittedAuxiliary(context.oaFormItemId(), month));

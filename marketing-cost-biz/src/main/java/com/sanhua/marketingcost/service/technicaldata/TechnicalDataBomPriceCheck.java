@@ -202,7 +202,7 @@ public class TechnicalDataBomPriceCheck {
     String availability = required ? "MISSING" : failed ? "ERROR" : "AVAILABLE";
     String reason = failed ? "TECHNICAL_BOM_PRICE_FAILED" : shared && missing == 0 && !assigned
         ? "TECHNICAL_BOM_PRICE_SHARED" : "TECHNICAL_BOM_PRICE_CHECKED";
-    String message = failed ? String.join("；", checked.issues()) : missing > 0 ? "实际计价物料中有 " + missing + " 项需补价"
+    String message = failed ? failureSummary(checked.issues()) : missing > 0 ? "实际计价物料中有 " + missing + " 项需补价"
         : assigned ? "缺价已由原任务办理，请在原任务补齐，无需重复填写"
         : !entries.isEmpty() ? "本轮价格资料已填齐，待提交"
         : shared ? "已沿用其他产品填好的价格，无需重复补录" : "实际计价物料已有可用价格，无需补录";
@@ -212,6 +212,16 @@ public class TechnicalDataBomPriceCheck {
         availability, demandEvidence(checked), LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE), user, name) != 1)
       throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "价格检查期间资料已变化，请重试");
     return new Result(!failed, missing, sharedCount, checked.issues());
+  }
+
+  /** 模块原因列最多 500 字，完整明细保存在本次需求依据中并随检查结果返回。 */
+  static String failureSummary(List<String> issues) {
+    var distinct = new LinkedHashSet<>(issues);
+    String message = String.join("；", distinct);
+    if (message.codePointCount(0, message.length()) <= 500) return message;
+    String first = distinct.getFirst();
+    String summary = "共 " + distinct.size() + " 项待核实，请在「价格」查看明细";
+    return first.codePointCount(0, first.length()) + summary.length() < 500 ? first + "。" + summary : summary;
   }
 
   private String demandEvidence(TechnicalDataPriceRequirementsResponse checked) {

@@ -67,6 +67,12 @@ public class TechnicalDataBomPreviewService {
       QuoteEffectiveBomResponse effectiveBom,List<BomCostingRow> settlementRows,List<TechnicalBomContent.Node> confirmed,
       List<Issue> issues,@com.fasterxml.jackson.annotation.JsonIgnore TechnicalBomCalculationInput calculation) {
     public Result { settlementRows=List.copyOf(settlementRows);confirmed=List.copyOf(confirmed);issues=List.copyOf(issues); }
+
+    @com.fasterxml.jackson.annotation.JsonProperty("scrapGaps")
+    public List<com.sanhua.marketingcost.service.settlement.BomScrapMappingGap> scrapGaps() {
+      return calculation == null || calculation.completeBom() == null
+          ? List.of() : calculation.settlement().missingScrapMappings();
+    }
   }
 
   @Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)

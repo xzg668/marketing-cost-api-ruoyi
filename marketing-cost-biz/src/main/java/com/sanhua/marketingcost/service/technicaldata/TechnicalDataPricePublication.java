@@ -240,7 +240,11 @@ public class TechnicalDataPricePublication {
           if(previous==null || !"AVAILABLE".equals(previous.status()))published.put(row.getTechnicalItemKey(),new TechnicalDataPricePublicationStatus(row.getTechnicalItemKey(),row.getMaterialCode(),status,message));
         });
     return content.items().stream().map(item -> {
-      if(!TechnicalDataSubmissionState.submitted(version.getVersionStatus())) return new TechnicalDataPricePublicationStatus(item.itemKey(),item.materialNo(),version.getVersionStatus(),"尚未形成可用补录价格");
+      if (!TechnicalDataSubmissionState.submitted(version.getVersionStatus())) {
+        String message = "DRAFT".equals(version.getVersionStatus())
+            ? "价格已保存为草稿，提交生效后可用于核算" : "尚未形成可用补录价格";
+        return new TechnicalDataPricePublicationStatus(item.itemKey(), item.materialNo(), version.getVersionStatus(), message);
+      }
       if(Set.of("MANUAL","REFERENCE").contains(item.entryMode())) {
         if(published.containsKey(item.itemKey()))return published.get(item.itemKey());
         return new TechnicalDataPricePublicationStatus(item.itemKey(),item.materialNo(),"WAIT_FINANCE","技术资料已提交，待报价员整理并导入联动表后核算");

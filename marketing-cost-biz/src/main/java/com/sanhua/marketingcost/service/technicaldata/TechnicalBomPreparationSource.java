@@ -7,6 +7,7 @@ import com.sanhua.marketingcost.mapper.QuoteBomMonthlySnapshotMapper;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingBomScope;
 import com.sanhua.marketingcost.service.quotebom.MonthlyBomSnapshotDetailService;
+import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** Converts the scoped, saved full BOM to immutable monthly rows consumed by the existing builder. */
 @Service
 public class TechnicalBomPreparationSource {
+  private static final String PATH_MARKER = "@TB_";
   @org.springframework.beans.factory.annotation.Autowired
   private TechnicalModuleAcceptance acceptance;
   private final QuoteTechnicalDataRepository repository;
@@ -36,6 +38,16 @@ public class TechnicalBomPreparationSource {
     this.approvals=approvals; this.snapshots=snapshots; this.details=details; this.items=items;
   }
   public static boolean isTechnical(String source) { return "TECH_REFERENCE".equals(source)||"TECH_UPLOAD".equals(source); }
+
+  /** 上传、参考和手工行按同一份整件采购声明计价。兼容旧快照只记录了采购属性的情况。 */
+  public static String costingSourceCategory(BomRawHierarchy row) {
+    if (isTechnical(row.getSourceType()) && "采购件".equals(row.getSourceCategory())
+        && "采购件".equals(row.getShapeAttr()) && Integer.valueOf(1).equals(row.getIsLeaf())
+        && ElectronicDrawingSupplyMode.purchaseNumber(row.getMaterialCode(), row.getMaterialSpec()) != null) {
+      return ElectronicDrawingBomScope.DRAWING_NODE;
+    }
+    return row.getSourceCategory();
+  }
 
   /** Only an effective submitted BOM may back a formal costing preparation. */
   public boolean matchesSavedPreparation(QuoteBomPreparationRecord record, List<QuoteEffectiveBomNode> nodes) {
@@ -56,6 +68,12 @@ public class TechnicalBomPreparationSource {
         && nodes.stream().allMatch(node -> Objects.equals(node.getOriginMonthlySnapshotId(), snapshot.getId())
             && (isTechnical(node.getSourceBomType()) && Objects.equals(node.getSourceBomBatchId(), snapshot.getBomBatchId())
                 || Set.of("TECH_PACKAGE", "TECH_SOLDER").contains(Objects.toString(node.getSourceBomType(), ""))));
+  }
+
+  /** 首次核算可能还没有准备记录。只识别本行技术资料，是否允许计价仍由 snapshot 校验。 */
+  public boolean hasLocalBom(QuoteBomReadContext context) {
+    var current = saved.forInspection(context);
+    return current != null && Objects.equals(current.product().getOaFormItemId(), context.oaFormItemId());
   }
 
   public enum Pending { EDITING, APPROVAL }
@@ -154,10 +172,7 @@ public class TechnicalBomPreparationSource {
       row.setMaterialCode(node.resolvedMaterialCode()); row.setMaterialName(input.name()); row.setMaterialSpec(input.specification());
       row.setPath(path(input.hierarchy(),byHierarchy,paths,root.getPath())); row.setLevel(input.hierarchy().split("\\.").length); row.setSortSeq(result.size());
       row.setQtyPerParent(node.quantityPerParent()); row.setQtyPerTop(node.quantityPerTop()); row.setShapeAttr(input.attribute());
-      // 未建档的整件采购按既有计价声明匹配月价。采购属性和来源分类分别保留，供关联月价时核验。
-      boolean manualPurchase = bom.edits().containsKey(input.hierarchy())
-          && ElectronicDrawingSupplyMode.purchaseNumber(node.resolvedMaterialCode(), input.specification()) != null;
-      row.setSourceCategory(manualPurchase ? ElectronicDrawingBomScope.DRAWING_NODE : input.attribute());
+      row.setSourceCategory(input.attribute());
       row.setPriceOrgCode(node.reference() == null ? scope.priceOrgCode() : Objects.toString(node.reference().priceOrgCode(), scope.priceOrgCode()));
       row.setCostElementCode(node.costElementCode()); row.setMaterialCategory1(node.categoryCode()); row.setMaterialCategory2(node.categoryName());
       row.setIsLeaf(parents.contains(input.hierarchy())?0:1); row.setSourceLineKey("TB:"+versionId+":"+input.hierarchy()); result.add(row);
@@ -166,16 +181,27 @@ public class TechnicalBomPreparationSource {
       if (row.getPriceOrgCode() == null) row.setPriceOrgCode(scope.priceOrgCode());
       row.setBusinessUnitType(scope.businessUnit()); row.setBomPurpose("主制造"); row.setBomVersion("TB-"+versionId);
       row.setBomStatus("APPROVED"); row.setChildType("标准"); row.setSourceType("TECH_"+bom.entryMode());
+      row.setSourceCategory(costingSourceCategory(row));
       row.setSourceImportBatchId(batch); row.setBuildBatchId(batch); row.setBuiltAt(now); row.setEffectiveFrom(YearMonth.parse(scope.accountingMonth()).atDay(1));
     }
     return List.copyOf(result);
   }
+
+  /** 提示使用技术员在 BOM 表格中看到的层级。 */
+  public static String hierarchyFromPath(String path) {
+    if (path == null) return null;
+    int marker = path.lastIndexOf(PATH_MARKER);
+    if (marker < 0 || !path.endsWith("/")) return null;
+    String hierarchy = path.substring(marker + PATH_MARKER.length(), path.length() - 1);
+    return hierarchy.matches("[0-9]+(?:_[0-9]+)*") ? hierarchy.replace('_', '.') : null;
+  }
+
   private static String path(String hierarchy,Map<String,TechnicalBomContent.Node> nodes,Map<String,String> paths,String root) {
     if(paths.containsKey(hierarchy)) return paths.get(hierarchy);
     String parent=TechnicalBomRows.parent(hierarchy);
     // 型号可含斜杠。只转义路径段，查价、审批及成本仍用原料号。
     String segment = nodes.get(hierarchy).resolvedMaterialCode().replace("/", "%2F");
-    String value=(parent==null?root:path(parent,nodes,paths,root))+segment+"@TB_"+hierarchy.replace('.','_')+"/";
+    String value=(parent==null?root:path(parent,nodes,paths,root))+segment+PATH_MARKER+hierarchy.replace('.','_')+"/";
     paths.put(hierarchy,value); return value;
   }
 }

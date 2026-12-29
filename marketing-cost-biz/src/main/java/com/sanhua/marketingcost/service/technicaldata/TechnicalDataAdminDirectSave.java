@@ -35,6 +35,7 @@ public class TechnicalDataAdminDirectSave {
   private final OaWorkflowAccessPolicy access;
   private final TechnicalDataSharedModuleQuery shared;
   private final TechnicalDataRequirementRefreshService requirements;
+  private final TechnicalScrapPublication scrap;
   private final TechnicalNetWeights netWeights;
 
   public TechnicalDataAdminDirectSave(QuoteTechnicalDataRepository repository,
@@ -42,7 +43,8 @@ public class TechnicalDataAdminDirectSave {
       TechnicalDataSubmissionValidationService validation, TechnicalDataParticipantVersions versions,
       TechnicalDataPricePublication prices, TechnicalDataAuditLogService audit, OaWorkflowAccessPolicy access,
       TechnicalDataSharedModuleQuery shared, TechnicalDataRequirementRefreshService requirements,
-      TechnicalNetWeights netWeights) {
+      TechnicalNetWeights netWeights, TechnicalScrapPublication scrap) {
+    this.scrap = scrap;
     this.netWeights = netWeights;
     this.repository=repository; this.taskRepository=taskRepository; this.tasks=tasks; this.modules=modules;
     this.validation=validation; this.versions=versions; this.prices=prices; this.audit=audit; this.access=access;
@@ -134,6 +136,7 @@ public class TechnicalDataAdminDirectSave {
     var effective = versions.activate(product, actor.userId());
     if (effective == null) throw new IllegalStateException("资料依赖尚未全部通过，不能用于报价");
     netWeights.confirmDirect(product.getId());
+    if (actor.admin()) scrap.confirmDirect(task, submitted, required);
     if (actor.admin() && required.stream().anyMatch(module -> "PRICE".equals(module.getModuleType()))) prices.confirmProduct(product.getId());
     if (acceptedPackages != null && actor.admin() && required.stream().anyMatch(module -> "PACKAGE".equals(module.getModuleType()))) {
       acceptedPackages.confirmDirect(product.getId());

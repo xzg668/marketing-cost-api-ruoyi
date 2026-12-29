@@ -40,6 +40,7 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   @Autowired QuoteTechTaskMapper taskMapper;
   @Autowired TechnicalDataOaDispatchService dispatch;
   @Autowired TechnicalDataDocumentSubmissionService documents;
+  @Autowired com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaWorkflowRepository workflows;
   @Autowired TechnicalDataProfileApplicationService profiles;
   @Autowired TechnicalDataTaskApplicationService views;
   @Autowired TechnicalDataSubmissionValidationService validation;
@@ -581,6 +582,293 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   private List<String> dispatchEmployees(String batchId) {
     return batches.find(batchId, false).request().at("/formData/dataDetails/0/dataOptions")
         .findValuesAsText("optionId");
+  }
+
+  private Long redispatchRecipient(long taskId, TechnicalDataActor viewer) {
+    var task = taskMapper.selectById(taskId);
+    return views.workbench(1, 20, null, accountingMonth(), null, task.getOaNo(), viewer)
+        .records().stream().filter(row -> Objects.equals(row.taskId(), taskId)).findFirst().orElseThrow()
+        .redispatchRecipientId();
+  }
+
+  @Test void redispatchWorkbenchIdentifiesOnlyOpenSingleOwnerProductsForTheCoordinator() {
+    var form = byProduct(2, 1);
+    long task = form.taskIds().getFirst(), untouched = form.taskIds().get(1), submitted = form.taskIds().getLast();
+    save(task, DING, "1.55");
+    save(submitted, PAN, "2.65");
+    documents.submit(form.formId(), request(form.formId(), PAN), PAN);
+    materialActor();
+    assertThat(redispatchRecipient(task, ADMIN)).isEqualTo(people.current(task).getFirst().id());
+    assertThat(redispatchRecipient(untouched, ADMIN)).isEqualTo(people.current(untouched).getFirst().id());
+    assertThat(redispatchRecipient(submitted, ADMIN)).isNull();
+    assertThat(redispatchRecipient(task, DING)).isNull();
+  }
+
+  @Test void redispatchTransfersSavedDraftOnTheSameTaskAndPreservesOtherProducts() {
+    var form = dispatched(2, false);
+    long task = form.taskIds().getFirst(), other = form.taskIds().getLast();
+    save(task, DING, "2.56");
+    var original = views.detail(task, DING);
+    var product = original.products().getFirst();
+    var untouched = people.current(other);
+    var previous = people.current(task).getFirst();
+    materialActor();
+    stubReturnSource(form.formId(), product.oaFormItemId(), true);
+    var command = dispatchRequest(Map.of(product.oaFormItemId(), PAN.userId()));
+    command.setRedispatchRecipients(Map.of(product.oaFormItemId(), previous.id()));
+    clearInvocations(oa);
+    var result = views.publish(command, ADMIN);
+    assertThat(result.oaResult().status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(result.batchId());
+    verify(oa, times(1)).submit(any());
+    assertThat(dispatchEmployees(result.batchId())).containsExactlyInAnyOrder("12211470", "11101516");
+    var handedOver = views.detail(task, PAN);
+    assertThat(handedOver.taskNo()).isEqualTo(original.taskNo());
+    assertThat(handedOver.assigneeUserId()).isEqualTo(PAN.userId());
+    assertThat(handedOver.products().getFirst().currentEditVersionId()).isEqualTo(product.currentEditVersionId()).isNotNull();
+    assertThat(handedOver.products().getFirst().profile().unitToolingFee()).isEqualTo("2.56");
+    assertThat(people.current(task)).singleElement().satisfies(person -> {
+      assertThat(person.userId()).isEqualTo(PAN.userId());
+      assertThat(person.todoStatus()).isEqualTo("OPEN");
+    });
+    assertThat(people.current(other)).isEqualTo(untouched);
+    assertThatThrownBy(() -> views.detail(task, DING)).isInstanceOf(TechnicalDataTaskException.class);
+    assertThatThrownBy(() -> save(task, DING, "99")).isInstanceOf(TechnicalDataTaskException.class);
+    save(task, PAN, "3.75");
+    assertThat(documents.submit(form.formId(), request(form.formId(), PAN), PAN).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(other)).isEqualTo(untouched);
+  }
+
+  private TechnicalDataTaskPublishRequest redispatch(Fixture form, long task, long owner) {
+    materialActor();
+    long item = taskMapper.selectById(task).getOaFormItemId();
+    stubReturnSource(form.formId(), item, true);
+    var command = dispatchRequest(Map.of(item, owner));
+    command.setRedispatchRecipients(Map.of(item, people.current(task).getFirst().id()));
+    return command;
+  }
+
+  @Test void redispatchRejectsAChangedOriginalFlowBeforeSendingOrRebinding() {
+    var form = dispatched(1, false);
+    long task = form.taskIds().getFirst();
+    var command = redispatch(form, task, PAN.userId());
+    var original = people.current(task);
+    jdbc.update("UPDATE lp_oa_technical_flow SET external_flow_id=? WHERE oa_form_id=?",
+        "OTHER-" + form.formId(), form.formId());
+    clearInvocations(oa);
+    assertThatThrownBy(() -> views.publish(command, ADMIN)).hasMessageContaining("原单");
+    verify(oa, never()).submit(any());
+    assertThat(people.current(task)).isEqualTo(original);
+    assertThat(redispatchRecipient(task, ADMIN)).isEqualTo(original.getFirst().id());
+  }
+
+  @Test void redispatchCanKeepTheOwnerAndAddANewProductWithoutReopeningOtherWork() {
+    var form = byProduct(1, 1);
+    long task = form.taskIds().getFirst(), submitted = form.taskIds().getLast();
+    save(task, DING, "2.56");
+    save(submitted, PAN, "3.75");
+    documents.submit(form.formId(), request(form.formId(), PAN), PAN);
+    var frozen = people.current(submitted);
+    var original = redispatch(form, task, DING.userId());
+    long item = original.getOaFormItemIds().getFirst(), added = omittedProduct(form);
+    var command = dispatchRequest(Map.of(item, DING.userId(), added, PAN.userId()));
+    command.setRedispatchRecipients(original.getRedispatchRecipients());
+    var draft = views.detail(task, DING).products().getFirst().currentEditVersionId();
+    clearInvocations(oa);
+    doAnswer(call -> {
+      ObjectNode body = call.getArgument(0);
+      notifyWithoutEmployees(form, "TECHNICAL", "技术补录");
+      return new OaWorkflowResult("dispatch", OaWorkflowResult.Status.SUCCESS, 200, "0", "成功",
+          body.path("requestId").asText(), null, 1);
+    }).when(oa).submit(any());
+    var published = views.publish(command, ADMIN);
+    assertThat(published.oaResult().status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(published.batchId());
+    assertThat(dispatchEmployees(published.batchId())).containsExactlyInAnyOrder("12211470", "11101516");
+    assertThat(taskForProduct(item)).isEqualTo(task);
+    assertThat(views.detail(task, DING).products().getFirst().currentEditVersionId()).isEqualTo(draft).isNotNull();
+    assertThat(people.current(task)).singleElement().satisfies(person -> {
+      assertThat(person.id()).isNotEqualTo(original.getRedispatchRecipients().get(item));
+      assertThat(person.userId()).isEqualTo(DING.userId());
+    });
+    assertThat(people.current(taskForProduct(added)).getFirst().userId()).isEqualTo(PAN.userId());
+    assertThatThrownBy(() -> views.publish(original, ADMIN)).hasMessageContaining("原待办");
+    var closed = redispatch(form, submitted, DING.userId());
+    assertThatThrownBy(() -> views.publish(closed, ADMIN)).hasMessageContaining("原待办");
+    assertThat(people.current(submitted)).isEqualTo(frozen);
+    verify(oa, times(1)).submit(any());
+  }
+
+  @Test void oneDispatchKeepsEachSelectedMonthAndSkipsTheSubmittedProduct() {
+    var form = byProduct(4, 1);
+    long saved = form.taskIds().getFirst(), excluded = form.taskIds().getLast();
+    save(saved, DING, "2.56");
+    var draft = views.detail(saved, DING).products().getFirst().currentEditVersionId();
+    save(excluded, PAN, "4.12");
+    documents.submit(form.formId(), request(form.formId(), PAN), PAN);
+    var untouched = people.current(excluded);
+    materialActor();
+    var owners = new LinkedHashMap<Long, Long>();
+    var previous = new LinkedHashMap<Long, Long>();
+    var months = new LinkedHashMap<Long, String>();
+    for (long task : form.taskIds().subList(0, 4)) {
+      long item = taskMapper.selectById(task).getOaFormItemId();
+      stubReturnSource(form.formId(), item, true);
+      owners.put(item, DING.userId());
+      previous.put(item, people.current(task).getFirst().id());
+      months.put(item, accountingMonth());
+    }
+    long added = omittedProduct(form);
+    stubReturnSource(form.formId(), added, true, "2026-08");
+    owners.put(added, DING.userId());
+    months.put(added, "2026-08");
+    var command = dispatchRequest(owners);
+    command.setAccountingMonth(null);
+    command.setProductAccountingMonths(months);
+    command.setRedispatchRecipients(previous);
+    clearInvocations(oa);
+    doAnswer(call -> {
+      ObjectNode body = call.getArgument(0);
+      notifyWithoutEmployees(form, "TECHNICAL", "技术补录");
+      return new OaWorkflowResult("dispatch", OaWorkflowResult.Status.SUCCESS, 200, "0", "成功",
+          body.path("requestId").asText(), null, 1);
+    }).when(oa).submit(any());
+    var result = views.publish(command, ADMIN);
+    assertThat(result.oaResult().status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(result.items()).hasSize(5);
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(result.batchId());
+    verify(oa, times(1)).submit(any());
+    long addedTask = taskForProduct(added);
+    assertThat(taskMapper.selectById(addedTask).getAccountingMonth()).isEqualTo("2026-08");
+    assertThat(repository.findProducts(addedTask).getFirst().getAccountingMonth()).isEqualTo("2026-08");
+    assertThat(views.detail(saved, DING).products().getFirst().currentEditVersionId()).isEqualTo(draft).isNotNull();
+    assertThat(people.current(excluded)).isEqualTo(untouched);
+    assertThat(jdbc.queryForList("SELECT accounting_month FROM lp_oa_technical_flow WHERE oa_form_id=?",
+        String.class, form.formId())).containsExactlyInAnyOrder(accountingMonth(), "2026-08");
+    assertThat(jdbc.queryForObject("SELECT COUNT(external_flow_id) FROM lp_oa_technical_flow WHERE oa_form_id=?",
+        Long.class, form.formId())).isEqualTo(1);
+    assertThat(documents.workbench(form.formId(), DING).tasks()).hasSize(5);
+    // 同一 OA 流程的另一月份也能在原待办再次换人。
+    var retry = dispatchRequest(Map.of(added, PAN.userId()));
+    retry.setAccountingMonth("2026-08");
+    retry.setRedispatchRecipients(Map.of(added, people.current(addedTask).getFirst().id()));
+    success();
+    assertThat(views.publish(retry, ADMIN).oaResult().status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(people.current(addedTask).getFirst().userId()).isEqualTo(PAN.userId());
+    assertThat(people.current(excluded)).isEqualTo(untouched);
+  }
+
+  @Test void mixedMonthRetryBindsOnlyAfterConfirmationAndTheTechnicianCanSubmitTogether() {
+    var form = dispatched(1, false);
+    long task = form.taskIds().getFirst();
+    long originalItem = taskMapper.selectById(task).getOaFormItemId();
+    var original = people.current(task);
+    long added = omittedProduct(form);
+    materialActor();
+    stubReturnSource(form.formId(), originalItem, true);
+    stubReturnSource(form.formId(), added, true, "2026-08");
+    var command = dispatchRequest(Map.of(originalItem, DING.userId(), added, DING.userId()));
+    command.setAccountingMonth(null);
+    command.setProductAccountingMonths(Map.of(originalItem, accountingMonth(), added, "2026-08"));
+    command.setRedispatchRecipients(Map.of(originalItem, original.getFirst().id()));
+    clearInvocations(oa);
+    doReturn(new OaWorkflowResult("dispatch", OaWorkflowResult.Status.REJECTED, 200, "1200504",
+        "无流程提交权限", "FLOW-" + form.formId(), null, 1)).when(oa).submit(any());
+    var denied = views.publish(command, ADMIN);
+    assertThat(denied.oaResult().status()).isEqualTo(OaWorkflowResult.Status.REJECTED);
+    long addedTask = taskForProduct(added);
+    String rejectedKey = command.getRequestId();
+    var rejected = dispatch.receipt(rejectedKey, ADMIN);
+    assertThat(rejected).isEqualTo(new TechnicalDataOaDispatchService.Receipt("REJECTED", "1200504", "无流程提交权限"));
+    assertThat(dispatch.receipt(rejectedKey, ADMIN)).isEqualTo(rejected);
+    assertThat(dispatch.receipt(UUID.randomUUID().toString(), ADMIN).status()).isEqualTo("NOT_FOUND");
+    var otherActor = new TechnicalDataActor(99L, "另一人", ADMIN.authorities(), null, "admin");
+    assertThat(dispatch.receipt(rejectedKey, otherActor).status()).isEqualTo("NOT_FOUND");
+    assertThatThrownBy(() -> dispatch.receipt(rejectedKey, DING)).isInstanceOf(TechnicalDataTaskException.class);
+    var scoped = new TechnicalDataActor(ADMIN.userId(), "协作", ADMIN.authorities(), form.formId(), "admin");
+    assertThatThrownBy(() -> dispatch.receipt(rejectedKey, scoped)).isInstanceOf(TechnicalDataTaskException.class);
+    long otherFlow = taskMapper.selectById(addedTask).getOaFlowId();
+    assertThat(workflows.findFlow(otherFlow).externalFlowId()).isNull();
+    assertThat(people.current(task)).isEqualTo(original);
+    assertThat(people.current(addedTask)).isEmpty();
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(denied.batchId());
+    verify(oa).submit(any());
+    success();
+    command.setRequestId(UUID.randomUUID().toString());
+    assertThat(views.publish(command, ADMIN).oaResult().status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(dispatch.receipt(command.getRequestId(), ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(dispatch.receipt(rejectedKey, ADMIN)).isEqualTo(rejected);
+    verify(oa, times(2)).submit(any());
+    assertThat(workflows.findFlow(otherFlow).externalFlowId()).isEqualTo("FLOW-" + form.formId());
+    save(task, DING, "2.50");
+    save(addedTask, DING, "1.90");
+    assertThat(documents.submit(form.formId(), request(form.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(task).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+    assertThat(people.current(addedTask).getFirst().todoStatus()).isEqualTo("SUBMITTED");
+  }
+
+  @Test void productMonthsMustExactlyMatchTheChosenLinesBeforeAnyOaRequest() {
+    var form = dispatched(1, false);
+    var cmd = redispatch(form, form.taskIds().getFirst(), DING.userId());
+    long item = cmd.getOaFormItemIds().getFirst();
+    clearInvocations(oa);
+    cmd.setProductAccountingMonths(Map.of(item, "2026-08"));
+    assertThatThrownBy(() -> views.publish(cmd, ADMIN)).hasMessageContaining("月份");
+    cmd.setAccountingMonth(null);
+    cmd.setProductAccountingMonths(Map.of(item + 1, "2026-08"));
+    assertThatThrownBy(() -> views.publish(cmd, ADMIN)).hasMessageContaining("月份");
+    cmd.setProductAccountingMonths(Map.of(item, "2026-13"));
+    assertThatThrownBy(() -> views.publish(cmd, ADMIN)).hasMessageContaining("YYYY-MM");
+    verify(oa, never()).submit(any());
+  }
+
+  @Test void redispatchRejectionPreservesOriginalWorkAndAllowsAnExplicitRetry() {
+    var form = dispatched(1, false);
+    long task = form.taskIds().getFirst();
+    save(task, DING, "2.56");
+    var command = redispatch(form, task, PAN.userId());
+    var original = people.current(task);
+    clearInvocations(oa);
+    doReturn(new OaWorkflowResult("dispatch", OaWorkflowResult.Status.REJECTED, 200, "1200504",
+        "无流程提交权限", "FLOW-" + form.formId(), null, 1)).when(oa).submit(any());
+    var result = views.publish(command, ADMIN);
+    assertThat(result.oaResult().status()).isEqualTo(OaWorkflowResult.Status.REJECTED);
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(result.batchId());
+    assertThat(people.current(task)).isEqualTo(original);
+    assertThat(redispatchRecipient(task, ADMIN)).isEqualTo(original.getFirst().id());
+    assertThatThrownBy(() -> views.detail(task, PAN)).isInstanceOf(TechnicalDataTaskException.class);
+    save(task, DING, "3.01");
+    success();
+    var retry = redispatch(form, task, DING.userId());
+    var accepted = views.publish(retry, ADMIN);
+    assertThat(accepted.oaResult().status()).isEqualTo(OaWorkflowResult.Status.SUCCESS);
+    assertThat(dispatchEmployees(accepted.batchId())).containsExactly("12211470");
+    assertThat(views.detail(task, DING).products().getFirst().profile().unitToolingFee()).isEqualTo("3.01");
+    verify(oa, times(2)).submit(any());
+  }
+
+  @Test void redispatchUnknownKeepsTheOldOwnerUntilConfirmedAndDoesNotResend() {
+    var form = dispatched(1, false);
+    long task = form.taskIds().getFirst();
+    save(task, DING, "2.56");
+    var original = people.current(task);
+    var command = redispatch(form, task, PAN.userId());
+    clearInvocations(oa);
+    doReturn(new OaWorkflowResult("dispatch", OaWorkflowResult.Status.UNKNOWN, null, "TIMEOUT",
+        "结果未确认", "FLOW-" + form.formId(), null, 1)).when(oa).submit(any());
+    var result = views.publish(command, ADMIN);
+    assertThat(result.oaResult().status()).isEqualTo(OaWorkflowResult.Status.UNKNOWN);
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(result.batchId());
+    assertThat(people.current(task)).isEqualTo(original);
+    assertThat(redispatchRecipient(task, ADMIN)).isNull();
+    assertThatThrownBy(() -> views.detail(task, PAN)).isInstanceOf(TechnicalDataTaskException.class);
+    var stale = redispatch(form, task, DING.userId());
+    assertThatThrownBy(() -> views.publish(stale, ADMIN)).hasMessageContaining("原待办");
+    notifyWithoutEmployees(form, "TECHNICAL", "技术补录");
+    notifyWithoutEmployees(form, "TECHNICAL", "技术补录");
+    assertThat(people.current(task)).singleElement().satisfies(person -> assertThat(person.userId()).isEqualTo(PAN.userId()));
+    assertThat(views.detail(task, PAN).products().getFirst().profile().unitToolingFee()).isEqualTo("2.56");
+    verify(oa, times(1)).submit(any());
   }
 
   @Test void repeatedDispatchAccumulatesOnlySuccessfulTechniciansOnTheSameForm() {
@@ -1854,6 +2142,10 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
   }
 
   private void stubReturnSource(long form, long item, boolean gap) {
+    stubReturnSource(form, item, gap, accountingMonth());
+  }
+
+  private void stubReturnSource(long form, long item, boolean gap, String month) {
     var product = new TechnicalDataProductSource(form, "FI-SC-005-CHAIN-" + form, item, "line-" + item, 1,
         "P" + item, "追加产品", "PMM-NATIVE-" + item, null, null, false, java.math.BigDecimal.TEN,
         "只", "大包装", "COMMERCIAL", "210", "COMMERCIAL");
@@ -1863,10 +2155,10 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
             ? TechnicalDataAvailability.MISSING : TechnicalDataAvailability.AVAILABLE,
         "TEST", "测试来源", null, now)).toList();
     var check = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSourceCheckResponse(
-        item, accountingMonth(), "e".repeat(64), now, new TechnicalDataModuleRequirementEvaluator().evaluate(facts),
+        item, month, "e".repeat(64), now, new TechnicalDataModuleRequirementEvaluator().evaluate(facts),
         null, List.of());
     doReturn(new TechnicalDataQuoteSourceReader.Source(product, facts, check))
-        .when(returnSources).lockAndRead(item, accountingMonth());
+        .when(returnSources).lockAndRead(item, month);
   }
 
   private TechnicalDataReturnService.Request appendRequest(long task, boolean returnOriginal, long... items) {

@@ -31,12 +31,14 @@ import com.sanhua.marketingcost.entity.QuoteCostPriceScenario;
 import com.sanhua.marketingcost.entity.QuoteCostRunVersion;
 import com.sanhua.marketingcost.dto.financequote.QuoteCuMaterialDiffItemResult;
 import com.sanhua.marketingcost.enums.QuotePriceScenarioType;
+import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.mapper.PricePrepareBatchMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostPriceScenarioMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostRunVersionMapper;
 import com.sanhua.marketingcost.service.CostRunEngine;
 import com.sanhua.marketingcost.service.FinancePricePrepareService;
 import com.sanhua.marketingcost.service.QuoteCostRunVersionService;
+import com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -54,6 +56,7 @@ class QuoteCuAdjustmentCalcServiceImplTest {
   private static final String MONTH = "2026-07";
   private static final LocalDateTime AS_OF = LocalDateTime.of(2026, 7, 15, 9, 30);
 
+  private final MaterialMasterRawMapper materials = mock(MaterialMasterRawMapper.class);
   private PricePrepareBatchMapper batchMapper;
   private FinancePricePrepareService financePrepareService;
   private QuoteCostRunVersionService versionService;
@@ -87,7 +90,7 @@ class QuoteCuAdjustmentCalcServiceImplTest {
         versionService,
         versionMapper,
         costRunEngine,
-        scenarioMapper, null, reuse);
+        scenarioMapper, null, reuse, new QuoteBomContextResolver(materials, unit -> MONTH));
 
     form = form(new BigDecimal("102039"));
     item = item();
@@ -202,10 +205,69 @@ class QuoteCuAdjustmentCalcServiceImplTest {
         form, item, MONTH, "PPR-OA-1", "QUOTE:11", ignored -> {});
   }
 
+  @Test
+  void unnamedPlateOnCommercialQuoteUsesSameU9NameAsBom() {
+    form.setProcessCode("FI-SC-006");
+    item.setProductName(null);
+    item.setSunlModel("J65AH-52HY-02");
+    when(materials.selectActiveNamesForQuoteOrganization("PROD-1"))
+        .thenReturn(List.of("钎焊板式换热器", "钎焊板式换热器"));
+
+    var context = quotationContext();
+
+    assertThat(context.getPriceOrgCode()).isEqualTo("220");
+    assertThat(context.getMaterialOrganizationCode()).isEqualTo("PLATE");
+    assertThat(item.getBusinessUnitType()).isEqualTo("COMMERCIAL");
+    assertThat(item.getProductName()).isNull();
+  }
+
+  @Test
+  void ordinaryProductOnPlateHeaderKeepsItsOwnOrganization() {
+    form.setProcessCode("FI-SC-006");
+    form.setSourceBusinessDivision("板换事业部");
+    item.setProductName(null);
+    when(materials.selectActiveNamesForQuoteOrganization("PROD-1")).thenReturn(List.of("膨胀阀"));
+
+    var context = quotationContext();
+
+    assertThat(context.getPriceOrgCode()).isEqualTo("210");
+    assertThat(context.getMaterialOrganizationCode()).isEqualTo("COMMERCIAL");
+  }
+
+  @Test
+  void ambiguousProductNameCannotChooseEitherOrganization() {
+    item.setProductName(null);
+    when(materials.selectActiveNamesForQuoteOrganization("PROD-1"))
+        .thenReturn(List.of("换向阀", "板式换热器"));
+
+    assertThatThrownBy(() -> service.calculate(request())).hasMessageContaining("料品档案名称不一致");
+    verify(costRunEngine, never()).run(any());
+  }
+
+  @Test
+  void dedicatedPlateProcessDoesNotNeedAnAdditionalNameLookup() {
+    form.setProcessCode("FI-SC-020");
+    item.setProductName(null);
+
+    var context = quotationContext();
+
+    assertThat(context.getMaterialOrganizationCode()).isEqualTo("PLATE");
+    verify(materials, never()).selectActiveNamesForQuoteOrganization(anyString());
+  }
+
+  private CostRunContext quotationContext() {
+    when(costRunEngine.run(any())).thenThrow(new IllegalStateException("engine-boundary-verified"));
+    assertThatThrownBy(() -> service.calculate(request())).hasMessage("engine-boundary-verified");
+    var context = ArgumentCaptor.forClass(CostRunContext.class);
+    verify(costRunEngine).run(context.capture());
+    return context.getValue();
+  }
+
   @Test void monthlyCostingReceivesTheSelectedQuotationBeforeResolvingSharedInputs() {
     when(versionService.createRunning(anyString(), any(), anyString(), anyString(), anyString(), anyString(), anyString()))
         .thenReturn(version(101L));
     form.setSourceBusinessDivision("保存的事业部");
+    item.setProductName(null);
     var organization = new com.sanhua.marketingcost.dto.QuoteDataOrganization("210", "COMMERCIAL");
     var bomContext = new com.sanhua.marketingcost.service.ingest.QuoteBomContext(
         MONTH, "PROD-1", null, "BOX", organization);
@@ -227,6 +289,7 @@ class QuoteCuAdjustmentCalcServiceImplTest {
     assertThatThrownBy(() -> service.calculate(new QuoteCuAdjustmentCalcRequest(
         form, item, MONTH, "PPR-OA-1", "a".repeat(64), null, true, calculation)))
         .isInstanceOf(IllegalStateException.class).hasMessage("engine-boundary-verified");
+    verify(materials, never()).selectActiveNamesForQuoteOrganization(anyString());
   }
 
   private OaForm form(BigDecimal copperPrice) {

@@ -147,10 +147,9 @@ public class TechnicalDataPriceRequirements {
         "PRICE".equals(module.getModuleType()) && isComposedCheck(module));
     if (composed) return checkComposedBom(task, product);
     addModules(product, demands, manufacturingPrices ? Set.of("MANUFACTURING") : Set.of("MANUFACTURING", "SOLDER", "PACKAGE"));
-    if (!manufacturingPrices) addBom(task, product, demands, issues, composed);
-    var revisions = ownedRevisions(task, product);
-    revisions.values().forEach(row -> { if(row.materialNo()!=null && !row.materialNo().isBlank()) add(demands, row.materialNo(), "SOURCE_REVISION"); });
-    return withPackageSpecifications(task,product,resolve(task, product, demands, issues, revisions.keySet()));
+    if (!manufacturingPrices && !addSavedBomDemands(product, demands, issues))
+      addPreparedBom(task, product, demands, issues, false);
+    return resolveRevisions(task, product, demands, issues, false);
   }
 
   private TechnicalDataPriceRequirementsResponse waiting(QuoteTechProduct product, String message) {
@@ -167,9 +166,7 @@ public class TechnicalDataPriceRequirements {
     var savedIssues = new ArrayList<String>();
     addSavedBomDemands(product, demands, savedIssues);
     addModules(product, demands);
-    var revisions = ownedRevisions(task, product);
-    revisions.values().forEach(row -> { if(row.materialNo()!=null && !row.materialNo().isBlank()) add(demands, row.materialNo(), "SOURCE_REVISION"); });
-    var checked = withPackageSpecifications(task,product,resolve(task, product, demands, new ArrayList<>(), revisions.keySet()));
+    var checked = resolveRevisions(task, product, demands, new ArrayList<>(), false);
     var issues = new LinkedHashSet<>(Arrays.asList(
         Objects.toString(message, "BOM 价格检查失败，请重试").split("；")));
     issues.addAll(checked.issues());
@@ -185,16 +182,31 @@ public class TechnicalDataPriceRequirements {
   public TechnicalDataPriceRequirementsResponse checkComposedBom(QuoteTechTask task, QuoteTechProduct product) {
     var demands = new TreeMap<String, Set<String>>();
     var issues = new ArrayList<String>();
-    addBom(task, product, demands, issues, true);
-    var supplementalSolder = tasks.findModules(product.getId()).stream().anyMatch(module ->
+    boolean inspected = addSavedBomDemands(product, demands, issues);
+    if (!inspected) addPreparedBom(task, product, demands, issues, true);
+    var modules = tasks.findModules(product.getId());
+    var supplementalSolder = modules.stream().anyMatch(module ->
         "SOLDER".equals(module.getModuleType()) && Integer.valueOf(1).equals(module.getRequiredFlag())
         && (TechnicalDataGalleryReturnMaterials.MISSING.equals(module.getRequirementReasonCode())
             || TechnicalVacuumPower.BOTH.equals(module.getRequirementReasonCode())
             || TechnicalVacuumPower.RETAINED.equals(module.getRequirementReasonCode())));
     addModules(product, demands, supplementalSolder ? Set.of("PACKAGE", "SOLDER") : Set.of("PACKAGE"));
+    return resolveRevisions(task, product, demands, issues, inspected && followsEditedBom(modules));
+  }
+
+  static boolean followsEditedBom(List<QuoteTechModule> modules) {
+    return TechnicalBomPriceReadiness.active(modules) || modules.stream().anyMatch(module ->
+        "MANUFACTURING".equals(module.getModuleType()) && module.getCurrentVersionId() != null);
+  }
+
+  private TechnicalDataPriceRequirementsResponse resolveRevisions(QuoteTechTask task, QuoteTechProduct product,
+      Map<String, Set<String>> demands, List<String> issues, boolean currentBom) {
     var revisions = ownedRevisions(task, product);
-    revisions.values().forEach(row -> { if(row.materialNo()!=null && !row.materialNo().isBlank()) add(demands, row.materialNo(), "SOURCE_REVISION"); });
-    return withPackageSpecifications(task,product,resolve(task, product, demands, issues, revisions.keySet()));
+    // 退回后原价归属只决定当前材料能否更正。已经完整核对过用料时，旧材料不能凭归属重新进单。
+    if (!currentBom) for (var row : revisions.values()) {
+      if (row.materialNo() != null && !row.materialNo().isBlank()) add(demands, row.materialNo(), "SOURCE_REVISION");
+    }
+    return withPackageSpecifications(task, product, resolve(task, product, demands, issues, revisions.keySet()));
   }
 
   public TechnicalDataPriceRequirementsResponse previewPackage(QuoteTechTask task, QuoteTechProduct product, List<String> codes) {
@@ -309,7 +321,7 @@ public class TechnicalDataPriceRequirements {
             if (supply.catalogMatched() && !"MANUFACTURE".equals(supply.mode()))
               add(demands, supply.itemNo(), "OUTSOURCE".equals(supply.mode()) ? "OUTSOURCE_PROCESS_FEE" : "DRAWING_PURCHASE");
           }
-          if (value != null && value.items() != null) for (var row : value.items()) {
+          if (value != null && value.items() != null) for (var row : value.pricingMaterials()) {
             add(demands, row.rawMaterialNo(), "RAW");
             if (row.evidence() != null && "MATCHED".equals(row.evidence().scrapStatus())) {
                 for (var scrap : row.evidence().scrapMappings())
@@ -430,7 +442,7 @@ public class TechnicalDataPriceRequirements {
       var roles = demands.get(code);
       if (roles != null && roles.remove("DRAWING_PURCHASE") && roles.isEmpty()) demands.remove(code);
     }
-    return new Manufacturing(saved.items(), saved.evidence(), visible);
+    return new Manufacturing(saved.items(), saved.evidence(), visible, saved.makePartUsages());
   }
 
   private String priceKey(QuoteTechTask task, String code, String unit) {
@@ -670,9 +682,8 @@ public class TechnicalDataPriceRequirements {
     return false;
   }
 
-  private void addBom(QuoteTechTask task, QuoteTechProduct product, Map<String, Set<String>> demands,
+  private void addPreparedBom(QuoteTechTask task, QuoteTechProduct product, Map<String, Set<String>> demands,
       List<String> issues, boolean requireCompleteBasis) {
-    if (addSavedBomDemands(product, demands, issues)) return;
     var batches =
         jdbc.queryForList(
             "SELECT current_bom_build_batch_id,product_code FROM lp_quote_costing_workspace WHERE"

@@ -57,9 +57,30 @@ public final class TechnicalDataSupplementContent {
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       ManufacturingEvidence evidence,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
-      List<DrawingSupply> supplies) {
+      List<DrawingSupply> supplies,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+      List<MakePartUsage> makePartUsages) {
     public Manufacturing(List<RawMaterial> items, ManufacturingEvidence evidence) { this(items, evidence, List.of()); }
-    public Manufacturing { items = immutable(items); supplies = supplies == null ? List.of() : List.copyOf(supplies); }
+    public Manufacturing(List<RawMaterial> items, ManufacturingEvidence evidence, List<DrawingSupply> supplies) {
+      this(items, evidence, supplies, List.of());
+    }
+    /** 仅对本次取价合并两类投料，不参与图库组树和跨产品复用。 */
+    public List<RawMaterial> pricingMaterials() {
+      if (makePartUsages.isEmpty()) return items;
+      return java.util.stream.Stream.concat(items.stream(), makePartUsages.stream().map(MakePartUsage::material)).toList();
+    }
+    public Manufacturing {
+      items = immutable(items);
+      supplies = supplies == null ? List.of() : List.copyOf(supplies);
+      makePartUsages = makePartUsages == null ? List.of() : List.copyOf(makePartUsages);
+    }
+  }
+
+  /** 已有下级的自制件按结算位置和原投料分别更正。未修改的行继续取原来源。 */
+  public record MakePartUsage(String parentPath, String originalMaterialNo, RawMaterial material) {
+    public static String key(String parentPath, String originalMaterialNo) {
+      return parentPath + "#MATERIAL:" + originalMaterialNo;
+    }
   }
 
   public record DrawingSupply(Long sourceNodeId, String drawingNo, String name, String mode, String unit,
@@ -132,7 +153,18 @@ public final class TechnicalDataSupplementContent {
     }
   }
 
-  public record ManufacturingScrap(String materialNo, String name, String unit) {}
+  public record ManufacturingScrap(String materialNo, String name, String unit,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String entryMode) {
+    public ManufacturingScrap(String materialNo, String name, String unit) {
+      this(materialNo, name, unit, null);
+    }
+
+    public static ManufacturingScrap fromMapping(com.sanhua.marketingcost.entity.MaterialScrapRef row) {
+      return new ManufacturingScrap(row.getScrapCode(), row.getScrapName(), row.getScrapUnit(),
+          "TECHNICAL".equals(row.getSourceType()) ? "APPROVED" : null);
+    }
+  }
 
   public record RawMaterial(
       String itemKey, String parentSourceNodeId, Long sourceVersionId,

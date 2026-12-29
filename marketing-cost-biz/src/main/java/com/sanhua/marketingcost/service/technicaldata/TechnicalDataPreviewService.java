@@ -101,6 +101,16 @@ public class TechnicalDataPreviewService {
               bom.issues().stream().map(TechnicalDataBomPreviewService.Issue::message).distinct().collect(java.util.stream.Collectors.joining("；")),
           bom.sourceRevision(),scope.editable().contains(TechnicalDataModuleType.DRAWING_BOM)));
     }
+    // 结构与用量已核实，缺的仅是回收料。保留价格页对其余用料的检查结果。
+    if (bom != null && !bom.scrapGaps().isEmpty() && bom.state() == State.AVAILABLE) {
+      var gap = bom.scrapGaps().getFirst();
+      var message = "请在 BOM 明细下方确认 " + gap.hierarchy() + " " + gap.parentName()
+          + " 的原料 " + gap.materialCode() + " 是否有回收废料";
+      if (bom.scrapGaps().size() > 1) message += "，共 " + bom.scrapGaps().size() + " 处";
+      modules.put(TechnicalDataModuleType.DRAWING_BOM, new Module(TechnicalDataModuleType.DRAWING_BOM,
+          State.MISSING, "BOM_SCRAP_REQUIRED", message, bom.sourceRevision(),
+          scope.editable().contains(TechnicalDataModuleType.DRAWING_BOM)));
+    }
     if(priceFailure!=null) modules.put(TechnicalDataModuleType.PRICE,priceFailure);
     else if(price!=null) {
       State state=price.technicalReadiness()==Readiness.INCOMPLETE?State.MISSING:
@@ -112,7 +122,10 @@ public class TechnicalDataPreviewService {
       String message=state==State.MISSING?"实际用价物料仍有价格资料待填写":state==State.AVAILABLE?"实际用价物料已有适用价格":
           state==State.INPUT_COMPLETE?"技术价格资料已齐，财务取价条件单独确认":
           price.issues().isEmpty()?"价格来源尚未核实，请处理当前等待原因":String.join("；",price.issues());
-      modules.put(TechnicalDataModuleType.PRICE,new Module(TechnicalDataModuleType.PRICE,state,"PRICE_"+state,ratioOnly && price.financialReadiness()!=Readiness.READY?"已有报价，待财务确认供应商比率，无需技术补价":message,
+      if (ratioOnly && price.financialReadiness()!=Readiness.READY) message="已有报价，待财务确认供应商比率，无需技术补价";
+      if (state == State.INPUT_COMPLETE && bom != null && ("REFERENCE".equals(bom.source()) || "UPLOAD".equals(bom.source())))
+        message = "本轮价格已填写，提交生效后可用于核算";
+      modules.put(TechnicalDataModuleType.PRICE,new Module(TechnicalDataModuleType.PRICE,state,"PRICE_"+state,message,
           price.sourceRevision(),scope.editable().contains(TechnicalDataModuleType.PRICE)));
     }
     // Current input values never masquerade as public-source changes (e.g. editing a manual loss rate).

@@ -16,6 +16,7 @@ import com.sanhua.marketingcost.mapper.QuoteBomSupplementVersionMapper;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomService.DraftChange;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher;
 import com.sanhua.marketingcost.service.quotebom.ApprovedElectronicBomRawSnapshotPublisher.PublicationContext;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataCostingSources;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataDrawingSnapshot;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataVersionContentCodec;
@@ -294,7 +295,7 @@ public class ElectronicDrawingPreparationSource {
   }
 
   private static String declaredPurchase(BomRawHierarchy row) {
-    if (!ElectronicDrawingBomScope.DRAWING_NODE.equals(row.getSourceCategory())
+    if (!ElectronicDrawingBomScope.DRAWING_NODE.equals(TechnicalBomPreparationSource.costingSourceCategory(row))
         || !"采购件".equals(row.getShapeAttr()) || !Integer.valueOf(1).equals(row.getIsLeaf())) return null;
     return ElectronicDrawingSupplyMode.purchaseNumber(row.getMaterialCode(), row.getMaterialSpec());
   }

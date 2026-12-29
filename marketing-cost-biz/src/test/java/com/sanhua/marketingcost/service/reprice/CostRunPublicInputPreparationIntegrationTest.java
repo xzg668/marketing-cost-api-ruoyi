@@ -301,6 +301,30 @@ class CostRunPublicInputPreparationIntegrationTest {
     assertThat(batched.getRemark()).isEqualTo(single.getRemark()).contains("非标品");
   }
 
+  @Test void plateSeriesFromU9ModelUsesSameConfiguredRateInDirectAndPreparedPricing() {
+    var f = fixture();
+    var jdbc = CostRunFeeSourcesIntegrationTest.jdbc;
+    jdbc.update("""
+        UPDATE lp_material_master_raw SET production_division='板换事业部',
+            production_category='锦欣板换其他',material_model='J65AH-52HY-02'
+        WHERE material_code=?
+        """, f.product());
+    jdbc.update("UPDATE lp_department_fund_rate SET business_division='板换事业部' WHERE business_division=?", f.division());
+    insert("lp_manufacture_rate", Map.of("rate_year", year, "match_level", "DIVISION_CATEGORY_PREFIX",
+        "match_key", "板换事业部::J", "business_unit_type", "COMMERCIAL", "fee_rate", "0.12"));
+    var request = requests(f, 1).getFirst();
+    var context = request.context();
+    var direct = manufacture(context);
+    assertThat(direct.getRate()).isEqualByComparingTo("0.12");
+    assertThat(direct.getRemark()).contains("J65AH-52HY-02", "J系列");
+    context.setPreparedInputs(preparation.prepare(List.of(request)).getFirst());
+    int before = statements();
+    var prepared = manufacture(context);
+    assertThat(prepared.getRate()).isEqualByComparingTo(direct.getRate());
+    assertThat(prepared.getRemark()).isEqualTo(direct.getRemark());
+    assertThat(statements()).isEqualTo(before);
+  }
+
   @Test void manufactureUsesTheSameUniqueU9MasterInDirectAndPreparedPricing() {
     var f = fixture();
     String model = "S60BH-" + UUID.randomUUID();

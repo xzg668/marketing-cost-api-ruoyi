@@ -52,6 +52,25 @@ class ElectronicDrawingPreparationSourceTest {
   final QuoteTechTask sourceTask = new QuoteTechTask();
 
   @Test
+  void oldTechnicalPurchaseCanResolveARealMaterialWithoutMutatingTheSavedBom() {
+    var chip = new MaterialMasterRaw();
+    chip.setMaterialCode("332150012");
+    chip.setMaterialSpec("US9075-800-A");
+    when(materials.selectDrawingRecipeCandidates(java.util.Set.of("US9075-800-A"), "COMMERCIAL"))
+        .thenReturn(List.of(chip));
+    for (String source : List.of("TECH_UPLOAD", "TECH_REFERENCE")) {
+      var row = purchase("US9075-800-A");
+      row.setSourceType(source);
+      row.setSourceCategory("采购件");
+      var current = service.resolvePurchaseMaterials(List.of(row), "COMMERCIAL").getFirst();
+      assertThat(current.getMaterialCode()).isEqualTo("332150012");
+      assertThat(current.getFrozenPricingUnit()).isEqualTo("件");
+      assertThat(row.getSourceCategory()).isEqualTo("采购件");
+      assertThat(row.getMaterialCode()).isEqualTo("DRAW-P:US9075-800-A");
+    }
+  }
+
+  @Test
   void projectsTheRealU9CodeForAnApprovedPurchaseEnteredBySpecification() {
     var row = purchase("US9075-800-A");
     var unmatched = purchase("UNKNOWN");

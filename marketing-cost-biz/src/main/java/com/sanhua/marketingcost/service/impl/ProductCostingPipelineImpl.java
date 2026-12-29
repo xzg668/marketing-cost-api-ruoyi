@@ -190,7 +190,11 @@ public class ProductCostingPipelineImpl implements ProductCostingPipeline {
     if (result.getTechnicalDataCheck() != null || DrawingHierarchy.ERROR.equals(result.getErrorCode())
         || QuoteMaterialChoices.REQUIRED.equals(result.getErrorCode())) return result;
     try {
-      result.setTechnicalDataCheck(technicalSources.afterCosting(context));
+      var check = technicalSources.afterCosting(context);
+      // 保留原资料检查和任务刷新。月价关联失败时，不能把原始资料缺项当成用户还要补录的项目。
+      if (!ProductCostingFailurePolicy.PRICE_LINK_SCOPE.equals(result.getErrorCode())) {
+        result.setTechnicalDataCheck(check);
+      }
     } catch (RuntimeException exception) {
       // 来源检查未保存时不能让后续分派误用旧结论，核算原失败原因仍保留在工作区。
       log.warn(

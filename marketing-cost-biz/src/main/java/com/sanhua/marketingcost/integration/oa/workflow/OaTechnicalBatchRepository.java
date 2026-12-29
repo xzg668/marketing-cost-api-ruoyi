@@ -50,18 +50,32 @@ public class OaTechnicalBatchRepository {
           row.getString("input_fingerprint"),
           row.getString("status"),
           (ObjectNode) codec.read(row.getString("request_json")),
-          row.getString("result_json") == null
-            ? null
-            : json.convertValue(codec.read(row.getString("result_json")), OaWorkflowResult.class),
+          workflowResult(row.getString("result_json")),
           row.getString("return_step"),
           row.getInt("return_attempt"),
           row.getString("reject_request_json") == null ? null : (ObjectNode) codec.read(row.getString("reject_request_json")),
-          row.getString("people_result_json") == null ? null
-              : json.convertValue(codec.read(row.getString("people_result_json")), OaWorkflowResult.class)
+          workflowResult(row.getString("people_result_json"))
         ),
       id
     );
     return rows.isEmpty() ? null : rows.getFirst();
+  }
+
+  public record DispatchReceipt(long formId, String businessUnit, String status, OaWorkflowResult result) {}
+
+  /** 原发起人按请求号查已落库的 I02 回执。查结果不锁批次，也不触发发送。 */
+  public DispatchReceipt dispatchReceipt(long actorId, String requestKey) {
+    var rows = jdbc.query("""
+        SELECT b.oa_form_id, f.business_unit_type, b.status, b.result_json
+        FROM lp_oa_technical_batch b JOIN oa_form f ON f.id=b.oa_form_id AND f.deleted=0
+        WHERE b.operation='I02' AND b.actor_user_id=? AND b.request_key=?
+        """, (row, index) -> new DispatchReceipt(row.getLong("oa_form_id"), row.getString("business_unit_type"),
+            row.getString("status"), workflowResult(row.getString("result_json"))), actorId, requestKey);
+    return rows.isEmpty() ? null : rows.getFirst();
+  }
+
+  private OaWorkflowResult workflowResult(String value) {
+    return value == null ? null : json.convertValue(codec.read(value), OaWorkflowResult.class);
   }
 
   public Batch findRequest(String operation, long actorId, String key) {

@@ -40,7 +40,7 @@ final class JjbCalculationExplanation {
       String formula = "基准金额 " + n(financial) + "；客户金额 " + n(customer);
       var direct = calc.adoptedPrices().stream().filter(a -> line.monthlyPriceIds().size() == 1
           && line.monthlyPriceIds().contains(a.selection().monthlyPriceId())
-          && line.materialCode().equals(a.request().family().materialCode())).findFirst().orElse(null);
+          && a.request().matchesBomMaterialCode(line.materialCode())).findFirst().orElse(null);
       if (direct != null) {
         var pair = snapshot.priceScenarios().stream().filter(p -> p.monthlyPriceId() == direct.selection().monthlyPriceId()).findFirst().orElse(null);
         if (pair != null && roundedEqual(pair.financialPrice().multiply(line.quantity()), financial)

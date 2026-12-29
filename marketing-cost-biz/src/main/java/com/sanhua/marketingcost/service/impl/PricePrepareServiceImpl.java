@@ -18,6 +18,7 @@ import com.sanhua.marketingcost.mapper.PricePrepareGapMapper;
 import com.sanhua.marketingcost.mapper.PricePrepareItemMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.service.MakePartPricePrepareStrategy;
+import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingSupplyMode;
 import com.sanhua.marketingcost.service.NormalMaterialPricePrepareStrategy;
 import com.sanhua.marketingcost.service.PackageComponentPricePrepareStrategy;
 import com.sanhua.marketingcost.service.PricePrepareBomItemLoader;
@@ -28,7 +29,6 @@ import com.sanhua.marketingcost.service.PricePrepareService;
 import com.sanhua.marketingcost.service.PricePrepareSettlementKeyGenerator;
 import com.sanhua.marketingcost.service.concurrent.RetryOnConcurrency;
 import com.sanhua.marketingcost.service.costing.PricePrepareGapPresentation;
-import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.service.pricing.monthly.*;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
@@ -428,15 +428,17 @@ public class PricePrepareServiceImpl implements PricePrepareService {
     int successCount = 0;
     int warningCount = 0;
     // 回收金额未确定时保留其余物料的查价结果。与普通缺价共用 PARTIAL 和月价采用门禁。
-    for (var issue : preview.outsourceScrapIssues()) {
-      var gap = issue.toPriceGap();
+    var recoveryGaps = new ArrayList<PricePrepareGap>();
+    preview.outsourceScrapIssues().forEach(issue -> recoveryGaps.add(issue.toPriceGap()));
+    preview.missingScrapMappings().forEach(issue -> recoveryGaps.add(issue.toPriceGap()));
+    for (var gap : recoveryGaps) {
       applyBatchScope(gap, batch);
       gap.setTopProductCode(req.topProductCode());
       gap.setBusinessUnitType(batch.getBusinessUnitType());
       gap.setOaPushStatus(GAP_PUSH_PENDING);
       saveGap(gap, execution);
     }
-    int gapCount = preview.outsourceScrapIssues().size();
+    int gapCount = recoveryGaps.size();
     for (PricePreparePlanItem planItem : planItems) {
       PricePrepareItem item = buildPrepareItem(batch, planItem);
       if (ITEM_STATUS_MISSING_MASTER.equals(planItem.getStatus())) {
@@ -486,9 +488,9 @@ public class PricePrepareServiceImpl implements PricePrepareService {
     batch.setSupplierPriceReviews(req.scenarioContext().supplierReviews().reviews());
     String status = gapCount > 0 ? STATUS_PARTIAL : STATUS_SUCCESS;
     String message = gapCount > 0 ? "已读取BOM结算明细并完成价格准备，存在待补充缺口" : "已读取BOM结算明细并完成价格准备";
-    if (!preview.outsourceScrapIssues().isEmpty()) {
+    if (!recoveryGaps.isEmpty()) {
       message = PricePrepareGapPresentation.recoverySummary(
-          preview.outsourceScrapIssues().stream().map(OutsourceScrapIssue::message).toList());
+          recoveryGaps.stream().map(PricePrepareGap::getMessage).toList());
     }
     setBatchSummary(batch, planItems.size(), successCount, warningCount, gapCount, status, message);
     return finishExecution(batch, execution);
@@ -560,13 +562,16 @@ public class PricePrepareServiceImpl implements PricePrepareService {
   }
 
   private record SettlementShape(String path, String code, String organization, String unit,
-      String specification, BigDecimal quantity, String type, Integer subtreeRequired) {}
+      String specification, BigDecimal quantity, String type, Integer subtreeRequired, String purchaseSource) {}
 
   private static Set<SettlementShape> settlementShape(List<BomCostingRow> rows) {
     return rows.stream().map(row -> new SettlementShape(row.getPath(), row.getMaterialCode(),
         row.getPriceOrgCode(), row.getUnit(), row.getMaterialSpec(),
         row.getQtyPerTop() == null ? null : row.getQtyPerTop().stripTrailingZeros(),
-        row.getSettlementRowType(), row.getSubtreeCostRequired())).collect(java.util.stream.Collectors.toSet());
+        row.getSettlementRowType(), row.getSubtreeCostRequired(),
+        // 同编号、规格和用量也可能沿用旧的采购属性，关联图号月价前要重建这批计价行。
+        ElectronicDrawingSupplyMode.purchaseNumber(row.getMaterialCode(), row.getMaterialSpec()) == null
+            ? null : row.getSourceCategory())).collect(java.util.stream.Collectors.toSet());
   }
 
   private void bindBomScope(NormalizedGenerateRequest req, List<BomCostingRow> rows,

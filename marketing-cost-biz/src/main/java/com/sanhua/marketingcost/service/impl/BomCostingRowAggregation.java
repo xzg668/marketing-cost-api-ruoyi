@@ -151,6 +151,9 @@ final class BomCostingRowAggregation {
       String occurrence) {
 
     static Key of(BomCostingRow row) {
+      // 补录 BOM 允许逐处换件。同料号的上卷父件必须按各自路径读取用料和来源版本。
+      boolean technicalRollup = "SPECIAL_ROLLUP_PARENT".equals(row.getSettlementRowType())
+          && row.getBomVersion() != null && row.getBomVersion().startsWith("TB-");
       return new Key(
           normalize(row.getOaNo()),
           row.getOaFormItemId(),
@@ -158,8 +161,7 @@ final class BomCostingRowAggregation {
           normalize(row.getMaterialCode()),
           normalize(row.getPeriodMonth()),
           row.getAsOfDate(),
-          // 同料号在不同位置可以选用不同下级结构，保留包装和独立家用的路径。
-          (MonthlyQuotationBomPricing.HOUSEHOLD_ROW.equals(row.getSettlementRowType())
+          (technicalRollup || MonthlyQuotationBomPricing.HOUSEHOLD_ROW.equals(row.getSettlementRowType())
               || row.getPackageSelection() != null || !row.getHouseholdChildPaths().isEmpty())
               ? normalize(row.getPath()) : null);
     }

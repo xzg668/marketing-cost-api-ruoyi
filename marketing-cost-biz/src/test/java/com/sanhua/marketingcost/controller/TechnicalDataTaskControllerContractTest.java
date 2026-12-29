@@ -27,8 +27,12 @@ class TechnicalDataTaskControllerContractTest {
     RequestMapping root = TechnicalDataTaskController.class.getAnnotation(RequestMapping.class);
     assertThat(root.value()).containsExactly("/api/v2/technical-data");
 
+    Method receipt = TechnicalDataTaskController.class.getMethod("dispatchReceipt", String.class);
+    assertThat(receipt.getAnnotation(GetMapping.class).value()).containsExactly("/tasks/publish-from-quote/result");
     Method publish = TechnicalDataTaskController.class.getMethod(
         "publishFromQuote", TechnicalDataTaskPublishRequest.class);
+    assertThat(receipt.getAnnotation(PreAuthorize.class).value())
+        .isEqualTo(publish.getAnnotation(PreAuthorize.class).value());
     assertThat(publish.getAnnotation(PostMapping.class).value())
         .containsExactly("/tasks/publish-from-quote");
     assertThat(publish.getAnnotation(PreAuthorize.class).value())
@@ -82,7 +86,7 @@ class TechnicalDataTaskControllerContractTest {
     var service = Mockito.mock(
         TechnicalDataTaskApplicationService.class);
     var mvc = MockMvcBuilders.standaloneSetup(
-        new TechnicalDataTaskController(service, null, null, () -> actor, null)).build();
+        new TechnicalDataTaskController(service, null, null, () -> actor, null, null)).build();
     var link = "http://localhost/collaboration/tasks?oaNo=OA-7&oaFormItemId=981&accountingMonth=2026-12";
     var url = "/api/v2/technical-data/products?current=1&size=20&accountingMonth=2026-12&oaNo=OA-7&oaFormItemId=981";
     for (String ref : List.of("", "broken %url", link + "&focusModule=PRICE", link + "&sourceNodeId=8",

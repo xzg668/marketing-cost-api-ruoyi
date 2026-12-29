@@ -79,6 +79,8 @@ class CostRunWorkerApplicationTest {
     assertThat(QuotePreparationWorkerConfiguration.class.getAnnotation(Import.class).value())
         .contains(
             com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalScrapPublication.class,
+            com.sanhua.marketingcost.service.technicaldata.TechnicalScrapCatalog.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPublication.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomSubtree.class,
             com.sanhua.marketingcost.service.technicaldata.TechnicalBomUploadResolver.class,

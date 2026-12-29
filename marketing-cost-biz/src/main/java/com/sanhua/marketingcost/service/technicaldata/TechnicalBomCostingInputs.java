@@ -49,11 +49,19 @@ public class TechnicalBomCostingInputs {
       BigDecimal gross=TechnicalBomValidation.convert(raw.quantityPerParent(),unit,"g");
       if(gross.compareTo(net)<0) throw new IllegalArgumentException("完整BOM制造件原料用量小于单件净重："+parent.resolvedMaterialCode());
       var mappings=scraps.listMappings(raw.resolvedMaterialCode(),bom.scope().businessUnit(),bom.scope().accountingMonth()).stream()
-          .map(row->new ManufacturingScrap(row.getScrapCode(),row.getScrapName(),row.getScrapUnit())).toList();
+          .map(ManufacturingScrap::fromMapping).toList();
       var confirmation=mappings.isEmpty()?noScrap.findEffective(raw.resolvedMaterialCode(),bom.scope().accountingMonth(),bom.scope().businessUnit()):null;
       String state=mappings.size()==1?"MATCHED":mappings.size()>1?"AMBIGUOUS":confirmation!=null&&"ACTIVE".equals(confirmation.getStatus())?"NO_SCRAP_CONFIRMED":"MISSING";
+      var choice = parent.scrapChoice();
+      boolean selected = choice != null && raw.resolvedMaterialCode().equals(choice.rawMaterialNo())
+          && (choice.noScrap() || "MISSING".equals(state) || mappings.size() == 1
+              && choice.scrap().materialNo().equals(mappings.getFirst().materialNo()));
+      if (selected) {
+        mappings = choice.noScrap() ? List.of() : List.of(choice.scrap());
+        state = choice.noScrap() ? "NO_SCRAP_CONFIRMED" : "MATCHED";
+      }
       var evidence=new ManufacturingNodeEvidence(parent.input().name(),parent.input().model(),parent.input().quantity(),parent.input().netWeight(),parent.input().netWeightUnit(),
-          raw.input().name(),raw.input().specification(),state,mappings);
+          raw.input().name(),raw.input().specification(),state,mappings,false,false,selected);
       var input=new RawMaterial("TECH_BOM:"+parent.input().hierarchy(),parent.input().hierarchy(),null,parent.resolvedMaterialCode(),raw.resolvedMaterialCode(),null,
           net.movePointLeft(3),raw.quantityPerParent(),raw.purchasingUnit(),"TECH_"+bom.entryMode()+":"+versionId,gross.movePointLeft(3),null,evidence.withNetWeightChange(change));
       String path=paths.get(parent.input().hierarchy()); result.put(path,new TechnicalManufacturingInputs.Input(versionId,path,input));
@@ -69,11 +77,22 @@ public class TechnicalBomCostingInputs {
     var paths=paths(bom,versionId);
     var parent=bom.nodes().stream().filter(node->Objects.equals(paths.get(node.input().hierarchy()),parentPath)).findFirst().orElse(null);
     if(parent==null) return List.of();
-    return children(bom,parent.input().hierarchy()).stream().map(node->{
-      var row=new BomU9Source(); row.setParentMaterialNo(parent.resolvedMaterialCode()); row.setChildMaterialNo(node.resolvedMaterialCode());
-      row.setChildMaterialName(node.input().name()); row.setChildMaterialSpec(node.input().specification()); row.setStockUnit(node.purchasingUnit());
-      row.setQtyPerParent(node.quantityPerParent()); row.setParentBaseQty(BigDecimal.ONE); row.setPriceOrgCode(node.reference()==null?bom.scope().priceOrgCode():Objects.toString(node.reference().priceOrgCode(),bom.scope().priceOrgCode()));
-      row.setBomVersion("TB-"+versionId); return row;
+    return children(bom, parent.input().hierarchy()).stream().map(node -> {
+      var row = new BomU9Source();
+      row.setParentMaterialNo(parent.resolvedMaterialCode());
+      row.setChildMaterialNo(node.resolvedMaterialCode());
+      row.setChildMaterialName(node.input().name());
+      row.setChildMaterialSpec(node.input().specification());
+      row.setStockUnit(node.purchasingUnit());
+      row.setQtyPerParent(node.quantityPerParent());
+      row.setParentBaseQty(BigDecimal.ONE);
+      var source = node.reference();
+      row.setPriceOrgCode(source != null && source.priceOrgCode() != null
+          ? source.priceOrgCode() : bom.scope().priceOrgCode());
+      // 查副产品用本条直接用料关系的 U9 版本。手填件保留补录版本，不能借用其他版本的废料。
+      row.setBomVersion(source != null && !TechnicalBomRows.blank(source.bomVersion())
+          ? source.bomVersion() : "TB-" + versionId);
+      return row;
     }).toList();
   }
   private static List<TechnicalBomContent.Node> children(TechnicalBomContent bom,String hierarchy) {

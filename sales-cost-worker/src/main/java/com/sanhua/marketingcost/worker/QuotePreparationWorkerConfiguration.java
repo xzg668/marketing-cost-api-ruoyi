@@ -9,6 +9,8 @@ import org.springframework.context.annotation.Import;
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingState.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalDataPendingInputWrites.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalScrapPublication.class,
+    com.sanhua.marketingcost.service.technicaldata.TechnicalScrapCatalog.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalVacuumPublication.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class,
     com.sanhua.marketingcost.service.technicaldata.TechnicalBomSubtree.class,

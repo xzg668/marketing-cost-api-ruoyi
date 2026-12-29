@@ -139,6 +139,19 @@ public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage
           context.businessUnitType(), context.priceOrgCode(), context.accountingMonth()), type);
   }
 
+  /** 完整的图库可以免补下级，但本报价在过滤后更正过的投料仍须采用。绝不借用别单的更正。 */
+  private TechnicalDataSharedModuleRepository.Owner localMakePartOwner(QuoteBomReadContext context,
+      OaFormItem item, TechnicalDataSourceFact fact) {
+    if (fact.moduleType() != TechnicalDataModuleType.MANUFACTURING
+        || !"MANUFACTURING_SOURCE_AVAILABLE".equals(fact.reasonCode())) return null;
+    var owner = materialSource(item, context, "MANUFACTURING");
+    if (owner == null || owner.versionId() == null || !Objects.equals(owner.quoteItemId(), context.oaFormItemId())
+        || !Objects.equals(owner.accountingMonth(), context.accountingMonth())) return null;
+    var version = repository.findVersion(owner.versionId()).orElseThrow();
+    var saved = content.manufacturing(version);
+    return saved != null && !saved.makePartUsages().isEmpty() ? owner : null;
+  }
+
   @Transactional
   public Selection select(Long itemId, String month) {
     var context = context(itemId, month);
@@ -158,7 +171,17 @@ public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage
         }
         if (TechnicalDataSharedModules.REQUESTED_PRODUCT_FEES.equals(fact.reasonCode())) continue;
       }
-      if (fact.availability() == TechnicalDataAvailability.AVAILABLE) continue;
+      if (fact.availability() == TechnicalDataAvailability.AVAILABLE) {
+        var owner = localMakePartOwner(context, item, fact);
+        if (owner != null) {
+          try {
+            selected.put(type, requireSource(context, owner));
+          } catch (EffectiveTechnicalDataException exception) {
+            issues.add(new Issue(type, exception.errorCode(), exception.getMessage()));
+          }
+        }
+        continue;
+      }
       if (fact.availability() != TechnicalDataAvailability.MISSING) {
         issues.add(new Issue(type, "TECH_DATA_SOURCE_NOT_CONFIRMED", fact.reason()));
         continue;
@@ -234,17 +257,21 @@ public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage
     Map<String, Source> selected = new LinkedHashMap<>();
     for (var fact : facts) {
       String type = fact.moduleType().name();
-      if (!requiredTypes.contains(type)
-          || fact.availability() == TechnicalDataAvailability.AVAILABLE) continue;
-      if (fact.availability() != TechnicalDataAvailability.MISSING) {
+      if (!requiredTypes.contains(type)) continue;
+      boolean hasRelations = fact.availability() == TechnicalDataAvailability.AVAILABLE;
+      if (!hasRelations && fact.availability() != TechnicalDataAvailability.MISSING) {
         if (fact.availability() == TechnicalDataAvailability.UNCONFIRMED
             && TechnicalDataPublicSourceCheck.MANUFACTURING_WAIT_FINANCE.equals(fact.reasonCode())) {
           throw new PreparationWaitingForFinance(context, type, fact.reason());
         }
         throw error(context, type, "TECH_DATA_SOURCE_NOT_CONFIRMED", fact.reason());
       }
-      var owner = materialSource(item, context, type);
+      var owner = hasRelations ? localMakePartOwner(context, item, fact) : materialSource(item, context, type);
       if (owner == null) continue;
+      if (hasRelations && !preview) {
+        selected.put(type, requireSource(context, owner));
+        continue;
+      }
       if (!preview && "BARE_PACKAGE_MISSING".equals(fact.reasonCode())) {
         try {
           selected.put(type, requireSource(context, owner, null, SourceUse.CONFIRMED_PACKAGE));

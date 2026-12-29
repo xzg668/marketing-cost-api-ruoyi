@@ -93,11 +93,6 @@ public class TechnicalDataSubmissionValidationService {
       if (actor.canSubmitAssignedDirect(task) && modules.stream().filter(this::requiredModule).count() != own.size())
         add(issues, product, "TASK", "taskStatus", null, "ASSIGNED_DIRECT_SCOPE_NOT_OPEN", "补录含已冻结或不可办理的板块，请核对待办状态", "task-status");
       if (own.isEmpty()) add(issues, product, "TASK", "assigneeUserId", null, "PERSON_SCOPE_EMPTY", "此人没有负责的补录模块", "task-status");
-      var priceCheck = byType.get("PRICE");
-      if (pendingBomPriceCheck(priceCheck, own)) {
-        add(issues, product, "PRICE", "sourceAvailability", null, "BOM_PRICE_CHECK_REQUIRED",
-            "计价物料尚未检查完成：" + priceCheck.getRequirementReason(), anchor(product, "PRICE"));
-      }
       boolean frozen = !own.isEmpty() && own.stream().allMatch(module -> Set.of("FROZEN", "SUBMITTED", "APPROVED").contains(module.getModuleStatus()));
       Long versionId = frozen ? own.getFirst().getCurrentVersionId() : product.getCurrentEditVersionId();
       var version = versionId == null ? null : repository.findVersion(versionId).orElse(null);
@@ -107,6 +102,22 @@ public class TechnicalDataSubmissionValidationService {
           || frozen && !Set.of("FROZEN", "SUBMITTED", "APPROVED").contains(version.getVersionStatus())) {
         add(issues, product, "STRUCTURE", "versionStatus", null, "VERSION_STATUS_INVALID", "产品版本状态与任务不一致", anchor(product, "STRUCTURE"));
       }
+      var current = !frozen && Integer.valueOf(2).equals(product.getContentSchemaVersion())
+          ? currentChecks.preview(product.getOaFormItemId(),
+              new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest(product.getAccountingMonth(),
+                  task.getBusinessUnitType(), task.getApplicableOrgCode(), product.getId(), product.getRowVersion(), null, null), actor)
+          : null;
+      var priceCheck = byType.get("PRICE");
+      // 原草稿可能保存着上次计价失败的摘要。当前检查已经定位到本人要处理的 BOM 用料，
+      // 只报告本次检查结果，待补项仍按 DRAWING_BOM 阻断提交，选定后会重新检查价格。
+      boolean awaitingScrap = current != null && own.stream().anyMatch(m -> "DRAWING_BOM".equals(m.getModuleType()))
+          && priceCheck != null && "TECHNICAL_BOM_PRICE_FAILED".equals(priceCheck.getRequirementReasonCode())
+          && current.modules().stream().anyMatch(m -> "BOM_SCRAP_REQUIRED".equals(m.reasonCode())
+              && m.state() == com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.State.MISSING);
+      if (!awaitingScrap && pendingBomPriceCheck(priceCheck, own)) {
+        add(issues, product, "PRICE", "sourceAvailability", null, "BOM_PRICE_CHECK_REQUIRED",
+            "计价物料尚未检查完成：" + priceCheck.getRequirementReason(), anchor(product, "PRICE"));
+      }
       int ready = 0;
       var dependencyIssues = frozen && version != null ? dependencies.stale(version, modules)
           : dependencies.pending(modules, own.stream().map(QuoteTechModule::getModuleType).collect(java.util.stream.Collectors.toSet()));
@@ -115,7 +126,7 @@ public class TechnicalDataSubmissionValidationService {
       int required = own.size();
       for (String type : TechnicalDataModuleType.codesForVersion(product.getContentSchemaVersion())) {
         var module = byType.get(type);
-        if (!own.contains(module)) continue;
+        if (!own.contains(module) || awaitingScrap && module == priceCheck) continue;
         if (!Set.of("AVAILABLE", "MISSING").contains(module.getSourceAvailability() == null ? "UNCONFIRMED" : module.getSourceAvailability())) {
           add(issues, product, type, "sourceAvailability", null, "SOURCE_NOT_CONFIRMED", "本模块来源检查未确认或失败，请先复查", anchor(product, type));
         }
@@ -136,12 +147,9 @@ public class TechnicalDataSubmissionValidationService {
         };
         if (valid) ready++;
       }
-      if(!frozen && Integer.valueOf(2).equals(product.getContentSchemaVersion())) {
+      if (current != null) {
         boolean feesOnly = own.size() == 1 && TechnicalDataSharedModules.isRequestedFeeModule(own.getFirst())
             && modules.stream().filter(this::requiredModule).count() == 1;
-        var current=currentChecks.preview(product.getOaFormItemId(),
-            new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewRequest(product.getAccountingMonth(),
-                task.getBusinessUnitType(),task.getApplicableOrgCode(),product.getId(),product.getRowVersion(),null,null),actor);
         for(var checked:current.modules()) {
           var original=byType.get(checked.type().name());
           boolean responsible = own.contains(original) || !feesOnly && original != null

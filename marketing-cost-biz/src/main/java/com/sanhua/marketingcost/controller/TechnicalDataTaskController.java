@@ -8,6 +8,7 @@ import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataTaskValidationResponse;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataWorkbenchPageResponse;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActorProvider;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalDataOaDispatchService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskApplicationService;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataTaskException;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataWorkflowService;
@@ -43,6 +44,7 @@ public class TechnicalDataTaskController {
   private final com.sanhua.marketingcost.service.technicaldata.TechnicalDataDocumentSubmissionService documents;
   private final TechnicalDataActorProvider actorProvider;
   private final TechnicalDataWorkflowService workflowService;
+  private final TechnicalDataOaDispatchService dispatch;
   @Autowired private com.sanhua.marketingcost.service.technicaldata.TechnicalDataAdminDirectSave adminDirect;
 
   @PreAuthorize("@ss.hasRole('admin')")
@@ -63,7 +65,9 @@ public class TechnicalDataTaskController {
   public TechnicalDataTaskController(TechnicalDataTaskApplicationService applicationService,
       com.sanhua.marketingcost.service.technicaldata.TechnicalDataSubmissionValidationService validation,
       com.sanhua.marketingcost.service.technicaldata.TechnicalDataDocumentSubmissionService documents,
-      TechnicalDataActorProvider actorProvider, TechnicalDataWorkflowService workflowService) {
+      TechnicalDataActorProvider actorProvider, TechnicalDataWorkflowService workflowService,
+      TechnicalDataOaDispatchService dispatch) {
+    this.dispatch=dispatch;
     this.applicationService=applicationService; this.validation=validation; this.documents=documents;
     this.actorProvider=actorProvider; this.workflowService=workflowService;
   }
@@ -88,6 +92,12 @@ public class TechnicalDataTaskController {
       @PathVariable long formId,
       @RequestBody com.sanhua.marketingcost.service.technicaldata.TechnicalDataDocumentSubmissionService.Request request) {
     return execute(() -> documents.submit(formId, request, actorProvider.current()));
+  }
+
+  @PreAuthorize(PUBLISH_PERMISSION)
+  @GetMapping("/tasks/publish-from-quote/result")
+  public CommonResult<TechnicalDataOaDispatchService.Receipt> dispatchReceipt(@RequestParam String requestId) {
+    return execute(() -> dispatch.receipt(requestId, actorProvider.current()));
   }
 
   @PreAuthorize(PUBLISH_PERMISSION)

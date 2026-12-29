@@ -44,6 +44,7 @@ abstract class TechnicalCompleteBomFixture extends OriginalPricingIntegrationTes
   @Autowired TechnicalDataAuxiliaryApplicationService auxiliaryEntries;
   @Autowired TechnicalDataSolderApplicationService solderEntries;
   @Autowired TechnicalDataPackageApplicationService packages;
+  @Autowired TechnicalBomNodeOptions bomOptions;
   @Autowired TechnicalBomApplicationService boms;
   @Autowired TechnicalBomWorkbook workbook;
   @Autowired com.sanhua.marketingcost.service.pricing.inquiry.InquiryPriceRepository inquiries;
@@ -161,6 +162,28 @@ abstract class TechnicalCompleteBomFixture extends OriginalPricingIntegrationTes
         """,materialNo,materialNo+"成品",materialNo+"规格",model,org,code,category);
   }
 
+  TechnicalBomSaveRequest saveKnownRaw(String raw, TechnicalDataActor actor) throws Exception {
+    var date=YearMonth.parse(month).atDay(1);
+    jdbc.update("UPDATE lp_material_master_raw SET shape_attr='制造件',global_seg_3_theoretical_net_weight='999',global_seg_4_material='紫铜T2' WHERE material_code=?",material);
+    jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,active_flag,main_category_code,main_category_name,shape_attr,global_seg_4_material) VALUES(?,?,'KG','COMMERCIAL',?,1,'15','原材料','采购件','紫铜T2')",raw,raw,code);
+    var sources=new OrdinaryCostingTestSources(jdbc,hierarchy);sources.comparisonFixedPrice(raw,"50",date.atTime(12,0));
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='KG' WHERE material_code=?",raw);
+    byte[] bytes;
+    try(var book=new XSSFWorkbook(new ByteArrayInputStream(upload("2")));var out=new ByteArrayOutputStream()) {
+      var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);
+      sheet.getRow(1).getCell(7).setCellValue("100");
+      var row=sheet.createRow(2);var values=List.of("1.1",raw,raw,"1","紫铜T2","","","250","按图");
+      for(int col=0;col<values.size();col++)row.createCell(col).setCellValue(values.get(col));book.write(out);bytes=out.toByteArray();
+    }
+    var preview=boms.preview(product,"制造BOM.xlsx",bytes,actor);assertThat(preview.issues()).isEmpty();
+    var save = new TechnicalBomSaveRequest();
+    save.setEntryMode("UPLOAD");
+    save.setFileSha256(preview.upload().sha256());
+    save.setExpectedVersion(version());
+    boms.save(product, save, actor);
+    return save;
+  }
+
   byte[] upload(String quantity) throws Exception {
     var data=new TechnicalBomRows.Row(2,"1",material,material,"","",new BigDecimal(quantity),"件","采购件","",null,"");
     byte[] template=workbook.template(new TechnicalBomRows.Product(sample,sample,"",""),List.of(data));
@@ -169,6 +192,25 @@ abstract class TechnicalCompleteBomFixture extends OriginalPricingIntegrationTes
       var values=List.of("1",material,material,quantity,"铜","","","1","按图");
       for(int i=0;i<values.size();i++)row.createCell(i).setCellValue(values.get(i));book.write(out);return out.toByteArray();
     }
+  }
+
+  void modelInquiry(String model, String supplier) throws Exception {
+    var parser=new com.sanhua.marketingcost.service.pricing.inquiry.InquiryWorkbookParser();
+    byte[] quote;
+    try (var book=new XSSFWorkbook();var out=new ByteArrayOutputStream()) {
+      var sheet=book.createSheet("供应商询价");
+      var header=sheet.createRow(0);
+      var labels=List.of("料号","规格型号","供方名称","价格类型","批量价总价（元）","不含税价格");
+      for (int i=0;i<labels.size();i++) header.createCell(i).setCellValue(labels.get(i));
+      var line=sheet.createRow(1);
+      var values=List.of(model,model,supplier,"固定价","3.50","3.50");
+      for (int i=0;i<values.size();i++) line.createCell(i).setCellValue(values.get(i));
+      book.write(out);
+      quote=out.toByteArray();
+    }
+    inquiries.insertBatch("COMMERCIAL",month,"TEST",code,"型号报价.xlsx",quote,
+        com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(code),
+        parser.parse(quote,"型号报价.xlsx",List.of()).rows());
   }
 }
 
@@ -1101,25 +1143,6 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     modelInquiry(model,supplier);
   }
 
-  private void modelInquiry(String model, String supplier) throws Exception {
-    var parser=new com.sanhua.marketingcost.service.pricing.inquiry.InquiryWorkbookParser();
-    byte[] quote;
-    try (var book=new XSSFWorkbook();var out=new ByteArrayOutputStream()) {
-      var sheet=book.createSheet("供应商询价");
-      var header=sheet.createRow(0);
-      var labels=List.of("料号","规格型号","供方名称","价格类型","批量价总价（元）","不含税价格");
-      for (int i=0;i<labels.size();i++) header.createCell(i).setCellValue(labels.get(i));
-      var line=sheet.createRow(1);
-      var values=List.of(model,model,supplier,"固定价","3.50","3.50");
-      for (int i=0;i<values.size();i++) line.createCell(i).setCellValue(values.get(i));
-      book.write(out);
-      quote=out.toByteArray();
-    }
-    inquiries.insertBatch("COMMERCIAL",month,"TEST",code,"型号报价.xlsx",quote,
-        com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec.sha256(code),
-        parser.parse(quote,"型号报价.xlsx",List.of()).rows());
-  }
-
   @Test void unlistedReferencePartUsesModelInquiryWithoutAnotherPriceEntry() throws Exception {
     createFixture(true);
     String model=code+"-A/B";
@@ -1212,6 +1235,163 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     assertThat(boms.read(product,null,ADMIN).bom().replacements()).containsEntry(at,branch);
   }
 
+  @Test void referencedManufacturedPartCostsOnlyItsSelectedBlankAndBillsTheBallSeparately() {
+    String blank = code + "-BLANK", ball = code + "-BALL", scrap = code + "-SCRAP";
+    var date = YearMonth.parse(month).atDay(1);
+    jdbc.update("""
+        UPDATE lp_material_master_raw SET shape_attr='制造件', unit='只', global_seg_3_theoretical_net_weight='2'
+        WHERE material_code=?
+        """, material);
+    jdbc.update("""
+        UPDATE lp_bom_raw_hierarchy SET shape_attr='制造件',is_leaf=0,bom_version='F008',qty_per_parent=1,qty_per_top=1
+        WHERE top_product_code=? AND material_code=?
+        """, sample, material);
+    addReferenceChild(blank, "封盖毛坯", "0.13", date, 1);
+    addReferenceChild(ball, "钢球", "0.009", date, 2);
+    rollUpPurchase(blank);
+    jdbc.update("""
+        INSERT INTO lp_u9_bom_byproduct_master(price_org_code,parent_material_no,bom_purpose,version_no,
+            output_type,byproduct_material_no,output_qty,unit,status,effective_from,effective_to)
+        VALUES('210',?,'主制造','F003','副产品',?,0.00003,'千克','已核准',?,'2099-01-01')
+        """, material, scrap, date);
+    jdbc.update("""
+        INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type)
+        VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')
+        """, month, blank, scrap);
+    jdbc.update("""
+        INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,
+            factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at)
+        VALUES('COMMERCIAL',?,?,'废料','FIXED',7.21238938,'{}','IMPORT',?,?,'TEST',NOW(),'TEST',NOW())
+        """, month, scrap, month, "c".repeat(64));
+    saveFullReference();
+    saveRequiredMaterialFees(true);
+    assertThat(priceCheck.check(product, ADMIN).issues()).isEmpty();
+    var submitted = submit.save(task, new TechnicalDataAdminDirectSave.Request(version()), ADMIN);
+    assertThat(submitted.validation().issues()).isEmpty();
+    var result = pipeline.execute(new ProductCostingRequest(code, item, month, "reference-rollup", true));
+    assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
+    var rows = jdbc.queryForList("""
+        SELECT child_material_no,gross_weight_g,net_weight_g FROM lp_make_part_price_calc_row
+        WHERE parent_material_no=?
+        """, material);
+    assertThat(rows).isNotEmpty().allSatisfy(row -> {
+      assertThat(row.get("child_material_no")).isEqualTo(blank);
+      assertThat((BigDecimal) row.get("gross_weight_g")).isEqualByComparingTo("2.03");
+      assertThat((BigDecimal) row.get("net_weight_g")).isEqualByComparingTo("2");
+    });
+    // 毛坯和废料已计在封盖内。钢球另计一次，不能漏掉，也不能重复扣废料。
+    var parts = jdbc.queryForList("""
+        SELECT part_code,amount FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code IN (?,?,?,?)
+        """, result.getCostVersionId(), material, blank, ball, scrap);
+    assertThat(parts).extracting(row -> row.get("part_code")).containsExactlyInAnyOrder(material, ball);
+    assertThat(parts).allSatisfy(row -> assertThat((BigDecimal) row.get("amount"))
+        .isEqualByComparingTo(material.equals(row.get("part_code")) ? "0.129784" : "0.009"));
+    var repeated = pipeline.execute(new ProductCostingRequest(code, item, month, "reference-rollup-repeat", false));
+    assertThat(repeated.getCostVersionId()).isEqualTo(result.getCostVersionId());
+  }
+
+  private void addReferenceChild(String child, String name, String unitPrice, LocalDate date, int order) {
+    jdbc.update("""
+        INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,
+            active_flag,main_category_code,main_category_name,shape_attr)
+        VALUES(?,?,'只','COMMERCIAL',?,1,'15','普通物料','采购件')
+        """, child, name, code);
+    jdbc.update("""
+        INSERT INTO lp_bom_raw_hierarchy(top_product_code,parent_code,material_code,material_name,path,level,
+            sort_seq,qty_per_parent,qty_per_top,shape_attr,bom_purpose,bom_version,effective_from,effective_to,
+            bom_status,is_leaf,u9_is_cost_flag,source_type,source_import_batch_id,build_batch_id,built_at,
+            price_org_code,business_unit_type,child_type,source_line_key)
+        SELECT top_product_code,material_code,?,?,CONCAT(path,?,'/'),2,?,1,1,'采购件',bom_purpose,'F003',
+            effective_from,effective_to,bom_status,1,1,source_type,source_import_batch_id,build_batch_id,built_at,
+            price_org_code,business_unit_type,child_type,? FROM lp_bom_raw_hierarchy
+        WHERE top_product_code=? AND material_code=?
+        """, child, name, child, order, child, sample, material);
+    new OrdinaryCostingTestSources(jdbc, hierarchy).comparisonFixedPrice(child, unitPrice, date.atTime(12, 0));
+    jdbc.update("UPDATE lp_price_fixed_item SET unit='只' WHERE material_code=?", child);
+  }
+
+  private void rollUpPurchase(String raw) {
+    var rule=new BomSettlementRule();rule.setRuleCode(code);rule.setRuleName(code);rule.setRuleCategory("SPECIAL_PURCHASE_ROLLUP");
+    rule.setSettlementAction("ROLLUP_TO_PARENT");rule.setSettlementRowType("SPECIAL_ROLLUP_PARENT");rule.setSubRefType("SPECIAL_ROLLUP_CHILD");
+    rule.setMatchConditionJson("{\"nodeConditions\":[{\"field\":\"material_code\",\"op\":\"EQ\",\"value\":\""+raw+"\"}]}");
+    rule.setMarkSubtreeCostRequired(1);rule.setPriority(1);rule.setEnabled(1);rule.setDeleted(0);rule.setBusinessUnitType("COMMERCIAL");
+    settlementRules.insert(rule);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void missingRecoveryOnKnownRawRequiresOnlyScrapOnBom(boolean chooseByMaterial) throws Exception {
+    String raw = material + "-RAW", scrap = material + "-SCRAP";
+    var save = saveKnownRaw(raw, ADMIN);
+    saveRequiredMaterialFees(true);
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET requirement_reason_code='TECHNICAL_BOM_PRICE_FAILED',
+        requirement_reason='旧缺重提示；旧废料提示；旧废料提示', module_status='PENDING'
+        WHERE product_id=? AND module_type='PRICE'
+        """, product);
+    var initialIssues = currentSubmission.validate(task, ADMIN.userId(), ADMIN).issues();
+    assertThat(initialIssues).anySatisfy(issue -> {
+      assertThat(issue.moduleType()).isEqualTo("DRAWING_BOM");
+      assertThat(issue.message()).contains(raw, "是否有回收废料");
+    }).allSatisfy(issue -> assertThat(issue.message()).doesNotContain("旧缺重", "旧废料", "@TB_"));
+    for (int n = 0; n < 2; n++) {
+      var result = priceCheck.check(product, ADMIN);
+      assertThat(result.issues()).isEmpty();
+      assertThat(result.missing()).isZero();
+    }
+    var current = currentChecks.preview(item,
+        new TechnicalDataPreviewRequest(month, null, null, product, version(), null, null), ADMIN);
+    assertThat(current.bom().state()).isEqualTo(TechnicalDataPreviewResponse.State.AVAILABLE);
+    assertThat(current.technicalReadiness()).isEqualTo(TechnicalDataPreviewResponse.Readiness.INCOMPLETE);
+    assertThat(current.modules()).anySatisfy(module -> {
+      assertThat(module.type().name()).isEqualTo("DRAWING_BOM");
+      assertThat(module.message()).contains(raw, "回收废料").doesNotContain("@TB_", "旧缺重", "财务");
+    }).anySatisfy(module -> {
+      assertThat(module.type().name()).isEqualTo("PRICE");
+      assertThat(module.state().name()).isIn("AVAILABLE","INPUT_COMPLETE");
+      assertThat(module.message()).doesNotContain("废料", "旧缺重");
+    });
+    assertThat(currentSubmission.validate(task, ADMIN.userId(), ADMIN).issues()).isNotEmpty();
+    if (chooseByMaterial) {
+      jdbc.update("""
+          INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,material_spec,
+              scrap_code,scrap_unit,scrap_name,scrap_spec,ratio,business_unit_type)
+          VALUES(?,'CMS',?,'316L Φ1.4×0.7',?,'千克','废不锈钢316L','Test-Recovery',1,'COMMERCIAL')
+          """, month, raw + "-OTHER", scrap);
+      int v = version();
+      for (String keyword : List.of("SUS316L", "sus 316l", "不锈钢", "Test-Reco", scrap)) {
+        assertThat(bomOptions.recoveryOptions(product, "1", v, keyword, ADMIN))
+            .as("回收废料查询 %s", keyword).extracting(TechnicalScrapCatalog.Option::materialNo).containsOnlyOnce(scrap);
+      }
+      assertThatThrownBy(() -> bomOptions.selectRecovery(product,
+          new TechnicalBomNodeOptions.RecoveryRequest(v,"1",raw,"invented", null, false), ADMIN))
+          .hasMessageContaining("重新选择");
+      assertThatThrownBy(() -> bomOptions.selectRecovery(product,
+          new TechnicalBomNodeOptions.RecoveryRequest(v,"1",raw+"-OTHER",scrap, null, false), ADMIN))
+          .hasMessageContaining("当前用料");
+      var choice = new TechnicalBomNodeOptions.RecoveryRequest(v, "1", raw, scrap, null, false);
+      bomOptions.selectRecovery(product, choice, ADMIN);
+      assertThatThrownBy(() -> bomOptions.selectRecovery(product,choice,ADMIN)).hasMessageContaining("刷新");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_material_scrap_effective_ref WHERE material_code=?",
+          Integer.class,raw)).isZero();
+      save.setExpectedVersion(version());
+      var reopened = boms.save(product, save, ADMIN).bom();
+      assertThat(reopened.nodes().getFirst().scrapChoice().scrap().materialNo()).isEqualTo(scrap);
+      var missingPrice = currentChecks.preview(item,
+          new TechnicalDataPreviewRequest(month,null,null,product,version(),null,null), ADMIN);
+      assertThat(missingPrice.bom().scrapGaps()).isEmpty();
+      assertThat(missingPrice.priceDemands()).anySatisfy(d ->
+          assertThat(d.input().materialCode()).isEqualTo(scrap));
+    } else {
+      jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')",month,raw,scrap);
+    }
+    jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) VALUES('COMMERCIAL',?,?,'铜废料','FIXED',10,'{}','IMPORT',?,?,'TEST',NOW(),'TEST',NOW())",month,scrap,month,"b".repeat(64));
+    assertThat(currentSubmission.validate(task, ADMIN.userId(), ADMIN).issues()).isEmpty();
+    assertThat(submit.save(task, new TechnicalDataAdminDirectSave.Request(version()), ADMIN).validation().issues()).isEmpty();
+    var done = pipeline.execute(new ProductCostingRequest(code, item, month, "confirmed-recovery", true));
+    assertThat(done.getPipelineStatus()).as(done.getMessage()).isEqualTo("SUCCESS");
+  }
+
   @Test void manufacturingUsesUploadedNetWeightAndRawQuantityInsteadOfExistingU9ChildQuantity() throws Exception {
     String raw=material+"-RAW",scrap=material+"-SCRAP";var date=YearMonth.parse(month).atDay(1);
     jdbc.update("UPDATE lp_material_master_raw SET shape_attr='制造件',global_seg_3_theoretical_net_weight='999',global_seg_4_material='紫铜T2' WHERE material_code=?",material);
@@ -1221,11 +1401,7 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
     jdbc.update("INSERT INTO lp_material_scrap_effective_ref(effective_month,origin,material_code,scrap_code,scrap_unit,ratio,business_unit_type) VALUES(?,'FINANCE',?,?,'KG',1,'COMMERCIAL')",month,raw,scrap);
     jdbc.update("INSERT INTO lp_scrap_price(business_unit_type,price_month,material_code,material_name,price_type,fixed_price,factor_bindings_json,origin_type,rule_source_month,content_hash,created_by,created_at,updated_by,updated_at) VALUES('COMMERCIAL',?,?,'铜废料','FIXED',10,'{}','IMPORT',?,?,'TEST',NOW(),'TEST',NOW())",month,scrap,month,"b".repeat(64));
     jdbc.update("INSERT INTO lp_bom_u9_source(import_batch_id,source_type,imported_at,price_org_code,parent_material_no,child_material_no,child_material_name,stock_unit,bom_purpose,bom_version,child_seq,qty_per_parent,parent_base_qty,effective_from,effective_to,child_type) VALUES(?,'U9',NOW(),'210',?,?,?,'KG','主制造','F001',1,0.8,1,?,'2099-01-01','NORMAL')",code,material,raw,raw,date);
-    var rule=new BomSettlementRule();rule.setRuleCode(code);rule.setRuleName(code);rule.setRuleCategory("SPECIAL_PURCHASE_ROLLUP");
-    rule.setSettlementAction("ROLLUP_TO_PARENT");rule.setSettlementRowType("SPECIAL_ROLLUP_PARENT");rule.setSubRefType("SPECIAL_ROLLUP_CHILD");
-    rule.setMatchConditionJson("{\"nodeConditions\":[{\"field\":\"material_code\",\"op\":\"EQ\",\"value\":\""+raw+"\"}]}");
-    rule.setMarkSubtreeCostRequired(1);rule.setPriority(1);rule.setEnabled(1);rule.setDeleted(0);rule.setBusinessUnitType("COMMERCIAL");
-    settlementRules.insert(rule);
+    rollUpPurchase(raw);
     byte[] bytes;
     try(var book=new XSSFWorkbook(new ByteArrayInputStream(upload("2")));var out=new ByteArrayOutputStream()) {
       var sheet=book.getSheet(TechnicalBomWorkbook.ENTRY);

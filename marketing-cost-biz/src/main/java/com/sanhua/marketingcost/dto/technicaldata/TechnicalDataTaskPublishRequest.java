@@ -23,6 +23,12 @@ public final class TechnicalDataTaskPublishRequest {
   private List<Long> assigneeUserIds;
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private Map<Long, Long> productAssignees;
+  // 仅明确选中的在办产品携带「报价明细 ID → 原接收记录 ID」。旧请求不能隐式改派。
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private Map<Long, Long> redispatchRecipients;
+  // 同单跨月时按明细提供完整月份表。单月仍只用 accountingMonth，旧请求的指纹保持不变。
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private Map<Long, String> productAccountingMonths;
   private Map<Long, String> checkFingerprints;
   private LocalDateTime dueAt;
   @Setter(lombok.AccessLevel.NONE)

@@ -12,6 +12,26 @@ import org.junit.jupiter.api.Test;
 class BomCostingRowAggregationTest {
 
   @Test
+  void technicalRollupsKeepSeparateInputsForEachEditedOccurrence() {
+    var date = LocalDate.of(2026, 12, 1);
+    var first = row("/P/CAP@TB_1/", "CAP", "1", date);
+    var second = row("/P/CAP@TB_2/", "CAP", "2", date);
+    var u9First = row("/P/AS1/A/", "A", "2", date);
+    var u9Second = row("/P/AS2/A/", "A", "3", date);
+    for (var part : List.of(first, second, u9First, u9Second)) {
+      part.setSettlementRowType("SPECIAL_ROLLUP_PARENT");
+    }
+    first.setBomVersion("TB-403");
+    second.setBomVersion("TB-403");
+    var result = BomCostingRowAggregation.aggregate(List.of(first, second, u9First, u9Second));
+    assertThat(result.rows()).containsExactly(first, second, u9First);
+    assertThat(result.pathAliases()).containsEntry(second.getPath(), second.getPath());
+    assertThat(first.getQtyPerTop()).isEqualByComparingTo("1");
+    assertThat(second.getQtyPerTop()).isEqualByComparingTo("2");
+    assertThat(u9First.getQtyPerTop()).isEqualByComparingTo("5");
+  }
+
+  @Test
   void preservesSameMaterialOccurrencesForElectronicDrawingStructure() {
     BomCostingRow first = row(
         "/TOP/ED:1/U9:11/", "MAT-1", "1.5", LocalDate.of(2026, 8, 1));

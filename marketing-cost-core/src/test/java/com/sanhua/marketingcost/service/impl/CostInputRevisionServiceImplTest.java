@@ -254,6 +254,25 @@ class CostInputRevisionServiceImplTest {
     assertThat(CostInputRevisionServiceImpl.ALTERNATIVE_SELECTION_SQL).contains("current_slot=1", "selection_source<>'AUTO_STANDARD'");
   }
 
+  @Test void technicalRollupPolicyOnlyChangesTheAffectedItemAndMonthInSingleAndBatchRuns() {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));
+    var service = new CostInputRevisionServiceImpl(jdbc, (form, item, month) ->
+        new com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs.Scope("saved", java.util.Set.of(), java.util.Set.of(), true));
+    var affected = item(11L, "P-1");
+    var other = item(12L, "P-2");
+    String before = service.currentRevision(form(), affected, "2026-12");
+    String otherBefore = service.currentRevision(form(), other, "2026-12");
+    String lastMonth = service.currentRevision(form(), affected, "2026-11");
+    when(jdbc.queryForList(CostInputRevisionServiceImpl.TECHNICAL_ROLLUP_SCOPE_SQL, 11L, "2026-12"))
+        .thenReturn(List.of(Map.of("1", 1)));
+    String corrected = service.currentRevision(form(), affected, "2026-12");
+    assertThat(corrected).isNotEqualTo(before);
+    assertThat(service.currentRevision(form(), affected, "2026-11")).isEqualTo(lastMonth);
+    assertThat(service.currentRevisions(form(), List.of(affected, other), "2026-12"))
+        .containsEntry(11L, corrected).containsEntry(12L, otherBefore);
+  }
+
   @Test void purchasedLayerPolicyInvalidatesOldPurchaseResultsOnlyAndStaysStableAfterRebuild() {
     var jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForList(CostInputRevisionServiceImpl.SOURCE_CHECKSUM_SQL)).thenReturn(checksums(100L));

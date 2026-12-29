@@ -59,6 +59,14 @@ public class TechnicalDataOaRecipientRepository {
         this::recipient, taskId);
   }
 
+  /** 按工作台当前页一次读出有效分工，保留多人分工以便与整款办理区分。 */
+  public Map<Long, List<Recipient>> currentByTask(List<Long> taskIds) {
+    if (taskIds.isEmpty()) return Map.of();
+    var placeholders = String.join(",", java.util.Collections.nCopies(taskIds.size(), "?"));
+    return jdbc.query("SELECT * FROM lp_quote_tech_oa_recipient WHERE active_flag=1 AND task_id IN (" + placeholders + ")",
+        this::recipient, taskIds.toArray()).stream().collect(java.util.stream.Collectors.groupingBy(Recipient::taskId));
+  }
+
   public List<Long> assignedTaskIds(long formId, Long userId) {
     if (userId == null) return List.of();
     return jdbc.queryForList("""
@@ -164,11 +172,19 @@ public class TechnicalDataOaRecipientRepository {
   }
 
   public void activate(long taskId, int version) {
+    activate(taskId, version, null);
+  }
+
+  public void activate(long taskId, int version, Long previousRecipientId) {
     var batch = find(taskId, version);
     if (batch.isEmpty() || batch.stream().anyMatch(row -> !"CONFIRMED".equals(row.dispatchStatus()))) {
       throw conflict("各人待办尚未全部确认");
     }
     if (batch.stream().allMatch(row -> !"WAITING".equals(row.todoStatus()))) return;
+    if (previousRecipientId != null) {
+      if (batch.size() != 1) throw conflict("整款交接只能指定一位技术员");
+      handOver(batch.getFirst(), previousRecipientId);
+    }
     for (var next : batch) {
       jdbc.update("""
           UPDATE lp_quote_tech_oa_recipient SET active_flag=0,todo_status='SUPERSEDED',row_version=row_version+1,updated_at=NOW(3)
@@ -195,6 +211,18 @@ public class TechnicalDataOaRecipientRepository {
             external_last_sync_at=NOW(3),task_version=task_version+1,updated_at=NOW(3) WHERE id=?
           """, taskId);
     }
+  }
+
+  /** OA 确认后才在同一事务内关闭旧待办、交接负责人。原产品、草稿、附件和修改人不动。 */
+  private void handOver(Recipient next, long previousId) {
+    if (jdbc.update("""
+        UPDATE lp_quote_tech_oa_recipient
+        SET active_flag=0,todo_status='SUPERSEDED',row_version=row_version+1,updated_at=NOW(3)
+        WHERE id=? AND task_id=? AND active_flag=1 AND todo_status='OPEN' AND latest_submission_id IS NULL
+        """, previousId, next.taskId()) != 1) throw conflict("原技术员待办已变化，不能交接");
+    jdbc.update("""
+        UPDATE lp_quote_tech_task SET assignee_user_id=?,assignee_name=? WHERE id=?
+        """, next.userId(), next.name(), next.taskId());
   }
 
   public void prepared(long id, long submissionId, int round) {

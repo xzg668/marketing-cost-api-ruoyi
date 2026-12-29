@@ -35,6 +35,7 @@ import com.sanhua.marketingcost.service.settlement.BomByproductSettlementAdapter
 import com.sanhua.marketingcost.service.materialshape.OutsourceScrapIssue;
 import com.sanhua.marketingcost.service.materialshape.QuotationMaterialShapeGap;
 import com.sanhua.marketingcost.service.settlement.BomByproductSettlementReadResult;
+import com.sanhua.marketingcost.service.settlement.BomScrapMappingGap;
 import com.sanhua.marketingcost.service.settlement.BomSettlementBuildRequest;
 import com.sanhua.marketingcost.service.settlement.BomSettlementNode;
 import com.sanhua.marketingcost.service.settlement.BomSettlementRowBuildEngine;
@@ -42,6 +43,7 @@ import com.sanhua.marketingcost.service.settlement.BomSettlementRowBuildResult;
 import com.sanhua.marketingcost.service.settlement.BomSettlementSourceRef;
 import com.sanhua.marketingcost.service.settlement.BomSettlementSourceRefCandidate;
 import com.sanhua.marketingcost.service.settlement.BomSettlementSubRefCandidate;
+import com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource;
 import com.sanhua.marketingcost.util.CostPricingPeriodUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -221,6 +223,9 @@ public class QuoteProductBomCostingBuildServiceImpl
     if (!plan.outsourceScrapIssues().isEmpty()) {
       throw new QuotationMaterialShapeGap(plan.outsourceScrapIssues().getFirst());
     }
+    if (!plan.missingScrapMappings().isEmpty()) {
+      throw new QuoteIngestException(plan.missingScrapMappings().getFirst().message());
+    }
     plan.rows().rows().forEach(row -> row.setCalculationScope(input.repriceNo()));
     return plan;
   }
@@ -322,7 +327,7 @@ public class QuoteProductBomCostingBuildServiceImpl
     }
     for (var row : sourceRows) {
       if(row.getId()!=null) rawById.put(row.getId(),row);
-      if(com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(row.getSourceType())) {
+      if(TechnicalBomPreparationSource.isTechnical(row.getSourceType())) {
         if(rawByKey.putIfAbsent("SOURCE:"+row.getSourceLineKey(),row)!=null)
           throw new QuoteIngestException("完整技术BOM来源实例重复");
       }
@@ -346,7 +351,7 @@ public class QuoteProductBomCostingBuildServiceImpl
         .toList()) {
       com.sanhua.marketingcost.entity.BomRawHierarchy raw =
           rawById.get(node.getSourceHierarchyId());
-      if(raw==null && com.sanhua.marketingcost.service.technicaldata.TechnicalBomPreparationSource.isTechnical(node.getSourceBomType())) {
+      if(raw==null && TechnicalBomPreparationSource.isTechnical(node.getSourceBomType())) {
         raw=rawByKey.get(node.getNodeKey());
         if(raw==null || !java.util.Objects.equals(raw.getPath(),node.getSourceNodePath()))
           throw new QuoteIngestException("完整技术BOM缺少本实例的冻结来源");
@@ -380,7 +385,7 @@ public class QuoteProductBomCostingBuildServiceImpl
               settlementShapeLabel(node),
               raw == null ? null : raw.getMaterialCategory1(),
               raw == null ? null : raw.getMaterialCategory2(),
-              raw == null ? null : raw.getSourceCategory(),
+              raw == null ? null : TechnicalBomPreparationSource.costingSourceCategory(raw),
               raw == null ? technicalCostElement(node) : raw.getCostElementCode(),
               raw == null ? null : raw.getBomPurpose(),
               raw == null ? null : raw.getBomVersion(),
@@ -576,6 +581,10 @@ public class QuoteProductBomCostingBuildServiceImpl
     }
 
     List<BomCostingRow> costingRows = stampRowsForQuoteItem(record, built.costingRows());
+    // 先按位置核对实际留在结算里的原料。上卷件由制造件计价检查，不能再报一遍。
+    var missingMappings = byproductRead.missingScrapMappings().stream()
+        .filter(gap -> costingRows.stream().anyMatch(gap::appliesTo))
+        .sorted(java.util.Comparator.comparing(BomScrapMappingGap::parentPath)).toList();
     var refs = new ArrayList<>(built.subRefs());
     var packageRows = costingRows.stream().filter(row -> "PACKAGE_PARENT".equals(row.getSettlementRowType())).toList();
     for (var row : costingRows) {
@@ -620,7 +629,7 @@ public class QuoteProductBomCostingBuildServiceImpl
     warnings.addAll(built.warnings());
     return new BuildPlan(record, periodMonth, buildBatchId, aggregatedRows,
         List.copyOf(refs), built.sourceRefs(), List.copyOf(warnings), pricing.scope(),
-        byproductRead.inputIssues(), outsourceScrapIssues);
+        byproductRead.inputIssues(), outsourceScrapIssues, missingMappings);
   }
 
   private List<BomCostingRow> stampRowsForQuoteItem(
@@ -1007,9 +1016,10 @@ public class QuoteProductBomCostingBuildServiceImpl
       List<BomSettlementSourceRefCandidate> sourceRefs,
       List<String> warnings,
       com.sanhua.marketingcost.service.pricing.monthly.MonthlyBomPricingScope.Scope pricingScope,
-      List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues) {
+      List<String> inputIssues, List<OutsourceScrapIssue> outsourceScrapIssues,
+      List<BomScrapMappingGap> missingScrapMappings) {
     Preview preview() {
-      return new Preview(rows.rows(), pricingScope, inputIssues, outsourceScrapIssues);
+      return new Preview(rows.rows(), pricingScope, inputIssues, outsourceScrapIssues, missingScrapMappings);
     }
   }
 

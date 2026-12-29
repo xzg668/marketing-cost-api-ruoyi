@@ -207,7 +207,28 @@ public class TechnicalBomApplicationService {
       throw conflict("本次 BOM 已有增删或手工件，请刷新页面后修改");
     var bom = prepare(productId, target, missing, request, previous);
     bom = manufacturing.attach(scope.task(), scope.product(), draft.getId(), target.context(), bom, previous, request.getMaterials(), actor);
+    bom = bom.retainScrapChoices(previous);
     if (previous != null && content.sameSourceEvidence(previous.inputBasis(), bom.inputBasis())) bom = previous;
+    persist(scope, draft, previous, bom, actor, request.getExpectedVersion(), now);
+  }
+
+  /** 选废料只更新一个已核实的关系，不重新引用成品或重建上传明细。 */
+  void saveScrap(Long productId, int expectedVersion, String hierarchy, TechnicalBomContent.ScrapChoice choice,
+      TechnicalDataActor actor) {
+    var scope = scope(productId, actor, expectedVersion);
+    requireEditable(scope, actor);
+    shared.requireOwnership(productId, "DRAWING_BOM");
+    requireAbsent(contexts.read(scope.task(), scope.product()).context());
+    var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
+    var draft = draft(scope.product(), actor, now);
+    var previous = content.technicalBom(draft);
+    if (previous == null) throw conflict("BOM 已变化，请刷新后选择回收废料");
+    persist(scope, draft, previous, previous.withScrapChoice(hierarchy, choice), actor, expectedVersion, now);
+  }
+
+  private void persist(Scope scope, QuoteTechDataVersion draft, TechnicalBomContent previous, TechnicalBomContent bom,
+      TechnicalDataActor actor, int expectedVersion, LocalDateTime now) {
+    var productId = scope.product().getId();
     draft.setTechnicalBomJson(content.technicalBomJson(bom)); draft.setUpdatedBy(actor.userId());
     if(repository.updateDraftVersion(draft,draft.getRowVersion(),now)!=1) throw conflict("BOM草稿已变化，请刷新后保存");
     var module=scope.module(); module.setEntryMode(bom.entryMode()); module.setCurrentVersionId(draft.getId()); module.setModuleStatus(bom.ready() ? "READY" : "EDITING");
@@ -220,7 +241,7 @@ public class TechnicalBomApplicationService {
     coverage.saved(draft, bom, now);
     originals.saved(scope.task(), scope.product(), previous == null ? null : previous.upload(), bom.upload(), actor);
     scope.product().setCurrentEditVersionId(draft.getId()); scope.product().setProductStatus("EDITING");
-    if(repository.updateProductPointers(scope.product(),request.getExpectedVersion(),now)!=1) throw conflict("产品资料已变化，请刷新后保存");
+    if(repository.updateProductPointers(scope.product(),expectedVersion,now)!=1) throw conflict("产品资料已变化，请刷新后保存");
     repository.markTaskInProgress(scope.task().getId(),actor.userId(),now);
   }
   private TechnicalBomContent prepare(Long productId, TechnicalBomContextQuery.Target target,
@@ -319,6 +340,7 @@ public class TechnicalBomApplicationService {
       }
       var current=prepare(product.getId(),target,missing,request,bom);
       current = manufacturing.attach(task, product, version.getId(), target.context(), current, bom, null, null);
+      current = current.retainScrapChoices(bom);
       if (!current.ready()) return current.pendingMessages();
       if (!content.sameSourceEvidence(bom.scope(), current.scope())
           || !content.sameSourceEvidence(businessNodes(bom), businessNodes(current))
@@ -344,7 +366,7 @@ public class TechnicalBomApplicationService {
       }
       return new TechnicalBomContent.Node(row, node.resolvedMaterialCode(), node.categoryCode(), node.categoryName(),
           node.costElementCode(), node.purchasingUnit(), node.quantityPerParent(), node.quantityPerTop(),
-          reference, node.pending(), node.selection(), node.rawMaterial());
+          reference, node.pending(), node.selection(), node.rawMaterial(), node.scrapChoice());
     }).toList();
   }
   private TechnicalBomAbsenceQuery.Result requireAbsent(QuoteBomReadContext context) {

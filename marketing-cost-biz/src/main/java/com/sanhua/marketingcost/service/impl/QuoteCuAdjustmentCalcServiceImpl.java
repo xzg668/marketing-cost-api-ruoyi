@@ -18,7 +18,6 @@ import com.sanhua.marketingcost.entity.OaFormItem;
 import com.sanhua.marketingcost.entity.PricePrepareBatch;
 import com.sanhua.marketingcost.entity.QuoteCostPriceScenario;
 import com.sanhua.marketingcost.entity.QuoteCostRunVersion;
-import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.enums.QuotePriceScenarioType;
 import com.sanhua.marketingcost.mapper.PricePrepareBatchMapper;
 import com.sanhua.marketingcost.mapper.QuoteCostPriceScenarioMapper;
@@ -27,6 +26,7 @@ import com.sanhua.marketingcost.service.CostRunEngine;
 import com.sanhua.marketingcost.service.FinancePricePrepareService;
 import com.sanhua.marketingcost.service.QuoteCostRunVersionService;
 import com.sanhua.marketingcost.service.QuoteCuAdjustmentCalcService;
+import com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver;
 import com.sanhua.marketingcost.util.QuoteProductIdentityUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -56,6 +56,7 @@ public class QuoteCuAdjustmentCalcServiceImpl implements QuoteCuAdjustmentCalcSe
   private static final BigDecimal KG_PER_TON = new BigDecimal("1000");
   private static final int MONEY_SCALE = 8;
 
+  private final QuoteBomContextResolver bomContexts;
   private final PricePrepareBatchMapper batchMapper;
   private final FinancePricePrepareService financePricePrepareService;
   private final QuoteCostRunVersionService versionService;
@@ -70,7 +71,9 @@ public class QuoteCuAdjustmentCalcServiceImpl implements QuoteCuAdjustmentCalcSe
       QuoteCostRunVersionService versionService, QuoteCostRunVersionMapper versionMapper,
       CostRunEngine costRunEngine, QuoteCostPriceScenarioMapper scenarioMapper,
       com.sanhua.marketingcost.service.costing.MonthlyQuotationCosting monthlyCosting,
-      com.sanhua.marketingcost.service.reprice.MonthlyRepriceCostingReuse reuse) {
+      com.sanhua.marketingcost.service.reprice.MonthlyRepriceCostingReuse reuse,
+      QuoteBomContextResolver bomContexts) {
+    this.bomContexts = bomContexts;
     this.batchMapper = batchMapper; this.financePricePrepareService = financePricePrepareService;
     this.versionService = versionService; this.versionMapper = versionMapper;
     this.costRunEngine = costRunEngine; this.scenarioMapper = scenarioMapper;
@@ -308,28 +311,26 @@ public class QuoteCuAdjustmentCalcServiceImpl implements QuoteCuAdjustmentCalcSe
       PricePrepareBatch oaBatch,
       FinancePricePrepareGenerateResult financePrepare,
       QuoteCostRunVersion version) {
-    CostRunContext context = CostRunContext.quote(
-        scope.oaNo(),
-        scope.item().getId(),
-        scope.productCode(),
-        scope.item().getPackageMethod(),
-        scope.form().getCustomer(),
-        scope.businessUnitType(),
-        scope.pricingMonth(),
-        financePrepare.prepareResult().getPriceAsOfTime(),
-        firstText(scope.request().calcObjectKey(), "QUOTE:" + scope.item().getId()));
-    QuoteDataOrganization organization = MaterialOrganization.quoteDataForQuoteProduct(
-        scope.form().getProcessCode(),
-        scope.form().getOaNo(),
-        scope.item().getBusinessUnitType(),
-        scope.item().getProductName(),
-        scope.item().getSunlModel(),
-        scope.item().getMaterialNo());
-    if (scope.request().reprice() != null) {
-      var saved = scope.request().reprice();
-      context = saved.costContext();
+    CostRunContext context;
+    QuoteDataOrganization organization;
+    var reprice = scope.request().reprice();
+    if (reprice != null) {
+      context = reprice.costContext();
       context.getQuotationInput().requireFor(context, scope.oaNo(), scope.productCode());
-      organization = saved.input().context().organization();
+      organization = reprice.input().context().organization();
+    } else {
+      // OA 未传品名时与 BOM、技术资料检查按同一料号查 U9 名称。
+      organization = bomContexts.resolveOrganization(scope.form(), scope.item());
+      context = CostRunContext.quote(
+          scope.oaNo(),
+          scope.item().getId(),
+          scope.productCode(),
+          scope.item().getPackageMethod(),
+          scope.form().getCustomer(),
+          scope.businessUnitType(),
+          scope.pricingMonth(),
+          financePrepare.prepareResult().getPriceAsOfTime(),
+          firstText(scope.request().calcObjectKey(), "QUOTE:" + scope.item().getId()));
     }
     context.setPriceOrgCode(organization.priceOrgCode());
     context.setMaterialOrganizationCode(organization.materialOrganizationCode());

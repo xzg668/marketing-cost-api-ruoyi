@@ -9,10 +9,11 @@ import com.sanhua.marketingcost.entity.PricePrepareItem;
 import com.sanhua.marketingcost.service.costing.MonthlyProductCost;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyPriceDocumentCodec;
 import java.util.*;
+import java.util.function.Predicate;
 
 /** Displays the original adopted source and its unit, without selecting today's prices. */
 final class JjbPricePresentation {
-  private record Fact(Long id, String material, String unit, String source, String settlementCopperWeightG,
+  private record Fact(Long id, Predicate<String> matchesCode, String unit, String source, String settlementCopperWeightG,
       ProcessingFee processingFee) {}
   private final ObjectMapper json;
   private final MonthlyPriceDocumentCodec codec;
@@ -33,7 +34,7 @@ final class JjbPricePresentation {
     if (calculation != null) for (var adopted : calculation.adoptedPrices()) {
       var family = adopted.request().family();
       var evidence = tree(adopted.selection().fact().evidence().json());
-      facts.add(new Fact(adopted.selection().monthlyPriceId(), family.materialCode(), family.unit(),
+      facts.add(new Fact(adopted.selection().monthlyPriceId(), adopted.request()::matchesBomMaterialCode, family.unit(),
           source(evidence.path("sourceKind").asText()), settlementCopperWeight(evidence),
           processingFees.fromEvidence(evidence, family.materialCode())));
     }
@@ -43,9 +44,10 @@ final class JjbPricePresentation {
       if (!"MONTHLY_PRICE".equals(prepared.getResultRefType())) continue;
       var captured = tree(prepared.getInputSnapshotJson());
       var family = captured.path("request").path("family");
-      if (!Objects.equals(prepared.getMaterialCode(), family.path("materialCode").asText())) continue;
+      String material = prepared.getMaterialCode();
+      if (!Objects.equals(material, family.path("materialCode").asText())) continue;
       var evidence = tree(captured.path("selection").path("fact").path("evidence").path("json").asText(null));
-      var fact = new Fact(prepared.getMonthlyPriceId(), prepared.getMaterialCode(), text(family, "unit"),
+      var fact = new Fact(prepared.getMonthlyPriceId(), material::equals, text(family, "unit"),
           source(text(evidence, "sourceKind")), settlementCopperWeight(evidence),
           processingFees.fromEvidence(evidence, prepared.getMaterialCode()));
       directFees.put(prepared.getId(), fact);
@@ -60,11 +62,11 @@ final class JjbPricePresentation {
     for (var row : rows) {
       if (!Set.of("PART", "HOUSEHOLD", "EXPLANATION").contains(row.kind())) { result.add(row); continue; }
       var matching = facts.stream().filter(fact -> row.monthlyPriceIds().contains(fact.id())
-          && Objects.equals(row.code(), fact.material())).toList();
+          && fact.matchesCode().test(row.code())).toList();
       if (matching.isEmpty()) matching = row.sources().stream()
           .filter(ref -> "lp_price_prepare_item".equals(ref.table()))
           .map(ref -> byPreparation.get(ref.id())).filter(Objects::nonNull)
-          .filter(fact -> Objects.equals(row.code(), fact.material())).toList();
+          .filter(fact -> fact.matchesCode().test(row.code())).toList();
       var units = matching.stream().map(Fact::unit).filter(Objects::nonNull).distinct().toList();
       var sources = matching.stream().map(Fact::source).filter(Objects::nonNull).distinct().toList();
       var copperWeights = matching.stream().map(Fact::settlementCopperWeightG).distinct().toList();
@@ -81,7 +83,7 @@ final class JjbPricePresentation {
     if (row.processingFee() != null || !row.manufacturing().isEmpty()) return row.processingFee();
     var prepared = row.sources().stream().filter(ref -> "lp_price_prepare_item".equals(ref.table()))
         .map(ref -> directFees.get(ref.id())).filter(Objects::nonNull)
-        .filter(fact -> Objects.equals(row.code(), fact.material())).toList();
+        .filter(fact -> fact.matchesCode().test(row.code())).toList();
     var choices = prepared.isEmpty() ? matching : prepared;
     if (!choices.isEmpty()) {
       var fees = choices.stream().map(Fact::processingFee).distinct().toList();

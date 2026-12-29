@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.entity.MakePartPriceCalcRow;
+import com.sanhua.marketingcost.service.MakePartConsumption;
+import com.sanhua.marketingcost.service.MakePartProcessTypePolicy;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,12 +23,7 @@ public final class FinanceCostingMessages {
             + " 克（取报价产品净重）小于制造件" + parent + "的U9理论净重 " + net.stripTrailingZeros().toPlainString()
             + " 克，无法核算废料。请财务确认报价产品净重是否正确，并核对哪项重量需要更正";
       }
-      var missing = new ArrayList<String>();
-      if (gross == null) missing.add("毛重");
-      if (net == null) missing.add("净重");
-      return "制造件" + parent + "（材料" + child + "）"
-          + (missing.isEmpty() ? "重量资料需核对" : "缺少" + String.join("、", missing))
-          + "，请补齐重量资料";
+      return weightGap(row);
     }
     if (List.of("MISSING_RAW_PRICE", "RAW_PRICE_ERROR").contains(status))
       return "材料" + child + "未取得可用价格" + priceError(row.getRemark());
@@ -37,6 +34,32 @@ public final class FinanceCostingMessages {
     if ("MISSING_BOM".equals(status)) return "制造件" + parent + "缺少可用BOM材料明细";
     if ("INVALID_PROCESS_TYPE".equals(status)) return "制造件" + parent + "的加工类型未明确，请核实是原料加工还是毛坯加工";
     return "制造件" + parent + "的价格未生成，请核实材料资料";
+  }
+
+  private static String weightGap(MakePartPriceCalcRow row) {
+    String part = label(row.getParentMaterialName(), row.getParentMaterialNo());
+    String material = label(row.getChildMaterialName(), row.getChildMaterialNo());
+    String relation = part + "使用" + material + "，";
+    if (MakePartConsumption.nonWeightRaw(row)) {
+      if (row.getQtyPerParent() == null || row.getQtyPerParent().signum() < 0)
+        return relation + "用量无效。请核对每个直接母件的用量和单位。";
+      return relation + "无法确定废料重量。请核算员核对该版本的 U9 副产品记录。";
+    }
+    var missing = new ArrayList<String>();
+    if (row.getGrossWeightG() == null) missing.add("毛重");
+    if (row.getNetWeightG() == null) missing.add("净重");
+    if (missing.isEmpty()) return relation + "重量异常。请核算员核对投料毛重和成件净重。";
+    String reason = relation + "缺少" + String.join("、", missing) + "。";
+    if (row.getGrossWeightG() == null && MakePartProcessTypePolicy.PROCESS_TYPE_BLANK.equals(row.getItemProcessType())) {
+      String weights = row.getNetWeightG() == null ? "投料对应的净重和副产品重量" : "副产品重量";
+      return reason + "请核算员核对该件在对应 U9 版本中的" + weights + "。BOM 用量仍按只填写。";
+    }
+    if (row.getGrossWeightG() == null) return reason + "请核对 BOM 的投料用量和重量单位。";
+    return reason + "请核算员核对 U9 理论净重，多种原料分别核对净重。";
+  }
+
+  private static String label(String name, String code) {
+    return name == null || name.isBlank() ? text(code) : name + "（" + text(code) + "）";
   }
 
   public static String priceGap(com.sanhua.marketingcost.entity.MakePartPriceGapItem item) {

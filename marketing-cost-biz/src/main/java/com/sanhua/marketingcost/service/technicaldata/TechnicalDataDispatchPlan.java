@@ -7,8 +7,26 @@ import java.util.Map;
 import java.util.Set;
 
 /** 一次分派按产品逐行确定负责人。提交始终按本人办理范围处理。 */
-record TechnicalDataDispatchPlan(Long defaultUser, Map<String, Long> modules, Map<Long, Long> products) {
+record TechnicalDataDispatchPlan(Long defaultUser, Map<String, Long> modules, Map<Long, Long> products,
+    Map<Long, Long> redispatchRecipients) {
+  TechnicalDataDispatchPlan(Long defaultUser, Map<String, Long> modules, Map<Long, Long> products) {
+    this(defaultUser, modules, products, Map.of());
+  }
+
   static TechnicalDataDispatchPlan from(TechnicalDataTaskPublishRequest request, List<Long> itemIds) {
+    var plan = assignment(request, itemIds);
+    var previous = request.getRedispatchRecipients();
+    if (previous == null || previous.isEmpty()) return plan;
+    if (!plan.modules().isEmpty()) throw invalid("在办产品按整款交接，不能同时调整模块分工");
+    if (!Set.copyOf(itemIds).containsAll(previous.keySet())
+        || previous.values().stream().anyMatch(TechnicalDataDispatchPlan::invalidId)
+        || new HashSet<>(previous.values()).size() != previous.size()) {
+      throw invalid("请核对再次分派的产品和原待办");
+    }
+    return new TechnicalDataDispatchPlan(plan.defaultUser(), plan.modules(), plan.products(), Map.copyOf(previous));
+  }
+
+  private static TechnicalDataDispatchPlan assignment(TechnicalDataTaskPublishRequest request, List<Long> itemIds) {
     var users = request.getAssigneeUserIds();
     var owners = request.getProductAssignees();
     var modules = request.getModuleAssignees();

@@ -54,13 +54,14 @@ public class JjbFinanceTrial {
       throw new IllegalArgumentException("请选择已成功核算的成本版本");
     if (source.snapshot() == null)
       throw new IllegalArgumentException("该历史版本未保存完整核算依据，仍可查看和导出正式见机表");
-    var sheet = calculate(source, changes);
+    var calculated = calculate(source, changes);
+    var sheet = JjbManufacturingLines.display(calculated);
     var before = original.totals();
     var after = sheet.totals();
     return new Preview(sheet, before, new Totals(delta(before.totalCost(), after.totalCost()),
         delta(before.cuMaterialAdjustment(), after.cuMaterialAdjustment()),
         delta(before.finalQuoteAmount(), after.finalQuoteAmount())),
-        adjustments(original, sheet), codec.canonicalHash(sheet));
+        adjustments(original, calculated), codec.canonicalHash(sheet));
   }
 
   public Preview forExport(String oaNo, Long itemId, Long versionId, Changes changes, String previewKey) {

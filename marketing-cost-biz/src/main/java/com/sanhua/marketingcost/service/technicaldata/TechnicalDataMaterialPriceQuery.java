@@ -62,7 +62,7 @@ public class TechnicalDataMaterialPriceQuery {
   public List<PriceRequirement> check(ElectronicDrawingWorkContext context, Manufacturing content) {
     if (content == null || content.items() == null) return List.of();
     var demands = new LinkedHashMap<String, String>();
-    for (var row : content.items()) {
+    for (var row : content.pricingMaterials()) {
       demands.put(row.rawMaterialNo(), "RAW");
       if (row.evidence() != null && "MATCHED".equals(row.evidence().scrapStatus())) {
         for (var scrap : row.evidence().scrapMappings())

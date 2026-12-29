@@ -12,6 +12,7 @@ import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.service.MakePartProcessTypePolicy;
 import com.sanhua.marketingcost.service.MakePartNoScrapConfirmationService;
 import com.sanhua.marketingcost.service.MakePartScrapMappingService;
 import com.sanhua.marketingcost.service.electronicdrawing.ElectronicDrawingHybridBomAssembler.Nature;
@@ -58,6 +59,8 @@ public class TechnicalDataManufacturingApplicationService {
   private final TechnicalDataManufacturingSourceQuery sources;
   private final MaterialMasterRawMapper materials;
   private final MakePartScrapMappingService scraps;
+  private final MakePartProcessTypePolicy processTypes;
+  private final TechnicalScrapCatalog catalog;
   private final TechnicalDrawingScrapCandidates materialScraps;
   private final TechnicalDrawingScrapGapLog gapLog;
   private final MakePartNoScrapConfirmationService noScrap;
@@ -86,7 +89,9 @@ public class TechnicalDataManufacturingApplicationService {
       TechnicalDataPendingState pending,
       com.sanhua.marketingcost.mapper.QuoteTechModuleMapper moduleMapper,
       com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository recipients,
-      TechnicalNetWeights netWeights) {
+      TechnicalNetWeights netWeights, TechnicalScrapCatalog catalog, MakePartProcessTypePolicy processTypes) {
+    this.processTypes = processTypes;
+    this.catalog = catalog;
     this.netWeights = netWeights;
     this.materialScraps = materialScraps;
     this.gapLog = gapLog;
@@ -290,11 +295,13 @@ public class TechnicalDataManufacturingApplicationService {
             row.quantityPerParent(), row.unit(), row.sourceReference(), row.grossWeightKg(), row.netLengthMm(), row.evidence()));
       }
       content = new Manufacturing(revisedLines, new ManufacturingEvidence(scope.product().getOaFormItemId(),
-          scope.product().getAccountingMonth(), context.sourceVersionId(), revisedSource.fingerprint(), now), supplies(revisedSource, content, revision.sourceNodeIds(), null));
+          scope.product().getAccountingMonth(), context.sourceVersionId(), revisedSource.fingerprint(), now), supplies(revisedSource, content, revision.sourceNodeIds(), null),
+          TechnicalMakePartDetails.revisedUsages(content, assessment.sourceVersionId(), revisedSource.sourceVersionId(), revision.sourceNodeIds()));
       issues = validate(scope.product(), content, revisedSource);
       assessment = revisedSource;
     }
-    persist(scope, actor, context, content, assessment, issues, now);
+    hybridBom.invalidateDraftComposition(context);
+    persist(scope, actor, content, assessment, issues, now);
     return true;
   }
 
@@ -447,12 +454,14 @@ public class TechnicalDataManufacturingApplicationService {
     }
     var content = new Manufacturing(TechnicalDataManufacturingRules.samePartWeights(lines), new ManufacturingEvidence(scope.product().getOaFormItemId(),
         scope.product().getAccountingMonth(), context.sourceVersionId(), updated.fingerprint(), now), supplies(
-            updated, previous, revision.sourceNodeIds(), changedSupply));
+            updated, previous, revision.sourceNodeIds(), changedSupply),
+        TechnicalMakePartDetails.revisedUsages(previous, source.sourceVersionId(), updated.sourceVersionId(), revision.sourceNodeIds()));
     contexts.record(context, "TECH_DRAWING_SUPPLY", recipe
         ? actor.name() + "：" + row.getSourceName() + " 配方组分 " + changed.recipeComponents()
         : actor.name() + "：" + row.getDrawingCode() + " " + changed.itemNo() + " " + changed.supplyMode());
     if (request.raw() != null) gapLog.change(productId, scope.task().getId(), context, nodeId, null, actor);
-    persist(scope, actor, context, content, updated, validate(scope.product(), content, updated), now);
+    hybridBom.invalidateDraftComposition(context);
+    persist(scope, actor, content, updated, validate(scope.product(), content, updated), now);
   }
 
   private void saveSingleSupply(ElectronicDrawingWorkContext context, ElectronicDrawingSourceNode row,
@@ -611,9 +620,93 @@ public class TechnicalDataManufacturingApplicationService {
     }
   }
 
-  private void persist(Scope scope, TechnicalDataActor actor, ElectronicDrawingWorkContext context,
-      Manufacturing content, Assessment assessment, List<String> issues, LocalDateTime now) {
-    hybridBom.invalidateDraftComposition(context);
+  record UsageTarget(QuoteTechTask task, QuoteTechProduct product, Assessment source, Manufacturing saved) {}
+
+  UsageTarget usageTarget(Long productId, TechnicalDataActor actor) {
+    var scope = scope(productId, actor, null);
+    return usageTarget(scope, actor, context(scope));
+  }
+
+  private UsageTarget usageTarget(Scope scope, TechnicalDataActor actor, ElectronicDrawingWorkContext context) {
+    var product = scope.product();
+    if (!Objects.equals(product.getActiveFlag(), 1) || !Objects.equals(product.getContentSchemaVersion(), 2)
+        || !actor.canEditModule(scope.task(), scope.module()))
+      throw forbidden("当前制造件模块未分派给本人或已提交审批");
+    var id = product.getCurrentEditVersionId();
+    if (id == null || !Objects.equals(scope.module().getCurrentVersionId(), id)
+        || context.compositionFingerprint() == null) throw conflict("请先核实当前制造件关系");
+    var draft = repository.findVersion(id).orElseThrow();
+    if (!"DRAFT".equals(draft.getVersionStatus()) || !product.getId().equals(draft.getProductId()))
+      throw conflict("当前资料已提交，不能覆盖");
+    var edit = editSource(scope, actor, context, draft, codec.manufacturing(draft));
+    var saved = edit.saved();
+    if (saved == null || saved.evidence() == null || edit.source().unavailableReason() != null
+        || !Objects.equals(saved.evidence().drawingSourceVersionId(), edit.source().sourceVersionId()))
+      throw conflict("图库版本已变化，请先核实当前制造件关系");
+    return new UsageTarget(scope.task(), product, edit.source(), saved);
+  }
+
+  void saveUsage(Long productId, TechnicalDataActor actor, TechnicalMakePartDetails.Line line,
+      TechnicalMakePartDetails.Change request) {
+    transaction.executeWithoutResult(status -> {
+      var scope = scope(productId, actor, request.expectedVersion());
+      var context = context(scope);
+      var target = usageTarget(scope, actor, context);
+      sharedModules.requireOwnership(productId, "MANUFACTURING");
+      var source = target.source();
+      if (!Objects.equals(source.sourceVersionId(), request.sourceVersionId())
+          || !Objects.equals(source.fingerprint(), request.sourceFingerprint()))
+        throw conflict("制造件来源已变化，请刷新后核实");
+      var previous = target.saved();
+      var uses = new ArrayList<>(previous.makePartUsages());
+      uses.removeIf(row -> line.parentPath().equals(row.parentPath())
+          && line.originalMaterialNo().equals(row.originalMaterialNo()));
+      var material = usageMaterial(context, line, request);
+      uses.add(new MakePartUsage(line.parentPath(), line.originalMaterialNo(), material));
+      var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE).truncatedTo(ChronoUnit.MICROS);
+      var evidence = new ManufacturingEvidence(scope.product().getOaFormItemId(), scope.product().getAccountingMonth(),
+          source.sourceVersionId(), source.fingerprint(), now);
+      var content = new Manufacturing(previous.items(), evidence, previous.supplies(), uses);
+      // 只改本单自制件的计价输入。已确认的图库关系不作废、不复制。
+      persist(scope, actor, content, source, validate(scope.product(), content, source), now);
+    });
+  }
+
+  private RawMaterial usageMaterial(ElectronicDrawingWorkContext context, TechnicalMakePartDetails.Line line,
+      TechnicalMakePartDetails.Change request) {
+    var input = request.material();
+    var raw = material(context, input.getRawMaterialNo());
+    var code = raw.getMaterialCode();
+    var net = input.getNetWeightG();
+    var gross = input.getGrossWeightKg();
+    if (net == null || net.signum() <= 0 || TechnicalDataManufacturingUnits.grossWeightG(gross).compareTo(net) < 0)
+      throw invalid("单件净重必须大于 0，毛重不能小于净重");
+    var process = processTypes.resolve(raw.getUnit()).getItemProcessType();
+    var quantity = TechnicalDataManufacturingUnits.purchasingQuantity(gross, raw.getUnit(), process);
+    if (MakePartProcessTypePolicy.PROCESS_TYPE_BLANK.equals(process) && Objects.equals(line.unit(), raw.getUnit())
+        && line.quantityPerParent() != null && quantity.compareTo(line.quantityPerParent()) != 0)
+      throw invalid("毛坯用量不是每件一只，请在 BOM 中核实单件用量");
+    Recovery recovery;
+    if (request.explicitScrap()) {
+      var selected = catalog.resolve(context.businessUnitType(), context.accountingMonth(), context.materialOrgCode(),
+          input.getScrapMaterialNo(), input.getScrapText(), Boolean.TRUE.equals(input.getNoScrap()));
+      recovery = selected == null ? new Recovery("NO_SCRAP_CONFIRMED", List.of(), true)
+          : new Recovery("MATCHED", List.of(selected), true);
+    } else {
+      recovery = recovery(code, false, input, context);
+    }
+    var model = input.getRawMaterialModel() == null ? raw.getMaterialModel()
+        : materialIdentifier(null, input.getRawMaterialModel());
+    var evidence = new ManufacturingNodeEvidence(line.parentName(), line.parentModel(), BigDecimal.ONE,
+        net, "g", raw.getMaterialName(), raw.getMaterialSpec(), recovery.status(), recovery.mappings(), false,
+        true, recovery.selected(), process, model, false, !Objects.equals(raw.getMaterialModel(), model));
+    return new RawMaterial(MakePartUsage.key(line.parentPath(), line.originalMaterialNo()), line.parentPath(),
+        context.sourceVersionId(), line.parentMaterialNo(), code, raw.getDrawingNo(), net.movePointLeft(3),
+        quantity, raw.getUnit(), null, gross, null, evidence);
+  }
+
+  private void persist(Scope scope, TechnicalDataActor actor, Manufacturing content,
+      Assessment assessment, List<String> issues, LocalDateTime now) {
     var draft = draft(scope.product(), actor, now);
     draft.setManufacturingJson(codec.manufacturingJson(content)); draft.setUpdatedBy(actor.userId());
     if (repository.updateDraftVersion(draft, draft.getRowVersion(), now) != 1) throw conflict("制造件草稿已变化，请刷新后保存");
@@ -635,6 +728,11 @@ public class TechnicalDataManufacturingApplicationService {
         .map(QuoteTechProduct::getMaterialNo).filter(Objects::nonNull)
         .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
     content.items().stream().map(RawMaterial::rawMaterialNo).forEach(changedMaterials::add);
+    content.makePartUsages().forEach(use -> {
+      changedMaterials.add(use.originalMaterialNo());
+      changedMaterials.add(use.material().rawMaterialNo());
+      use.material().evidence().scrapMappings().forEach(row -> changedMaterials.add(row.materialNo()));
+    });
     pending.changed(new TechnicalDataPendingState.Change(Set.of("MANUFACTURING", "PRICE"),
         scope.task().getBusinessUnitType(), changedMaterials, Set.of()));
 
@@ -663,7 +761,7 @@ public class TechnicalDataManufacturingApplicationService {
     var issues = new ArrayList<>(validate(product, content, sources.inspect(context)));
     if (context.compositionFingerprint() == null) issues.add("制造件原材料尚未通过本产品 BOM 组树检查，请保存并重新检查后提交");
     if (issues.isEmpty()) {
-      for (var row : content.items()) {
+      for (var row : content.pricingMaterials()) {
         try {
           if (row.evidence().manualRaw() && rawCandidates(context, row.rawMaterialNo()).isEmpty()) continue;
           var raw = material(context, row.rawMaterialNo());
@@ -679,7 +777,7 @@ public class TechnicalDataManufacturingApplicationService {
 
   private List<String> missingScrap(Manufacturing content) {
     if (content == null || content.items() == null) return List.of();
-    return content.items().stream().filter(row -> row != null && row.evidence() != null
+    return content.pricingMaterials().stream().filter(row -> row != null && row.evidence() != null
         && row.evidence().processType() != null
         && !Set.of("MATCHED", "NO_SCRAP_CONFIRMED").contains(Objects.toString(row.evidence().scrapStatus(), "")))
         .map(row -> row.evidence().parentName() + "：请补充或确认废料").toList();
@@ -780,9 +878,56 @@ public class TechnicalDataManufacturingApplicationService {
     }).toList();
   }
 
+  public List<TechnicalScrapCatalog.Option> recoveryOptions(Long productId, String keyword, TechnicalDataActor actor) {
+    var context = context(scope(productId, actor, null));
+    return catalog.search(context.businessUnitType(), context.accountingMonth(), context.materialOrgCode(), keyword);
+  }
+
   private List<ManufacturingScrap> scrapMappings(String code, ElectronicDrawingWorkContext context) {
     return scraps.listMappings(code, context.businessUnitType(), context.accountingMonth()).stream()
-        .map(row -> new ManufacturingScrap(row.getScrapCode(), row.getScrapName(), row.getScrapUnit())).toList();
+        .map(ManufacturingScrap::fromMapping).toList();
+  }
+
+  private record Recovery(String status, List<ManufacturingScrap> mappings, boolean selected) {}
+
+  private Recovery recovery(String code, boolean bySpec, TechnicalDataManufacturingSaveRequest.Item input,
+      ElectronicDrawingWorkContext context) {
+    var mappings = scrapMappings(code, context);
+    String status = scrapStatus(code, context, mappings);
+    String choice = input.getScrapMaterialNo();
+    String text = input.getScrapText();
+    boolean typed = text != null && !text.isBlank();
+    boolean chosen = choice != null && !choice.isBlank();
+    if ("NO_SCRAP_CONFIRMED".equals(status)) {
+      if (typed || chosen) throw invalid("该原材料已确认无废料，请刷新用料信息");
+      return new Recovery(status, mappings, false);
+    }
+    if (Boolean.TRUE.equals(input.getNoScrap())) {
+      if (typed || chosen) throw invalid("已选无废料，不能同时填写回收废料");
+      return new Recovery("NO_SCRAP_CONFIRMED", List.of(), true);
+    }
+    if (typed && chosen) throw invalid("请选择或手填一种回收废料");
+    if ("MISSING".equals(status)) {
+      if (!chosen && !typed) throw invalid(code + " 缺少回收废料，请选择或手工填写");
+      if (bySpec && chosen) {
+        var candidate = materialScraps.find(context.businessUnitType(), context.accountingMonth(), code).stream()
+            .filter(row -> row.materialNo().equals(choice)).findFirst();
+        if (candidate.isPresent()) {
+          var row = candidate.get();
+          return new Recovery("MATCHED", List.of(new ManufacturingScrap(row.materialNo(), row.name(), row.unit())), true);
+        }
+      }
+      var selected = catalog.resolve(context.businessUnitType(), context.accountingMonth(), context.materialOrgCode(), choice, text, false);
+      return new Recovery("MATCHED", List.of(selected), true);
+    }
+    if ("AMBIGUOUS".equals(status)) {
+      var selected = mappings.stream().filter(m -> m.materialNo().equals(choice)).toList();
+      if (selected.size() != 1) throw invalid("请选择当前用料对应的一项废料");
+      return new Recovery("MATCHED", selected, true);
+    }
+    if ((typed || chosen) && !Objects.equals(typed ? text.strip() : choice, mappings.getFirst().materialNo()))
+      throw invalid("回收废料映射已变化，请重新选择");
+    return new Recovery(status, mappings, false);
   }
 
   private String scrapStatus(String code, ElectronicDrawingWorkContext context, List<ManufacturingScrap> mappings) {
@@ -1061,24 +1206,7 @@ public class TechnicalDataManufacturingApplicationService {
         throw invalid(parent.name() + "（" + parent.parentMaterialNo() + "）的原材料必须为采购件，请核实原材料料号 " + code);
       drawingNo = materialIdentifier(raw.getDrawingNo(), drawingNo);
       model = materialIdentifier(raw.getMaterialModel(), model);
-      var mappings = bySpec ? materialScraps.find(context.businessUnitType(), context.accountingMonth(), code).stream()
-          .map(candidate -> new ManufacturingScrap(candidate.materialNo(), candidate.name(), candidate.unit())).toList()
-          : scrapMappings(raw.getMaterialCode(), context);
-      String scrapStatus = bySpec ? "AMBIGUOUS" : scrapStatus(raw.getMaterialCode(), context, mappings);
-      if ("MISSING".equals(scrapStatus) || bySpec && mappings.isEmpty())
-        throw invalid(code + " 缺少回收废料映射，请在 CMS 回收废料映射导入后重新检查");
-      boolean manualScrap = false;
-      if ("AMBIGUOUS".equals(scrapStatus)) {
-        var selected = mappings.stream().filter(m -> m.materialNo().equals(input.getScrapMaterialNo())).toList();
-        if (selected.size() != 1 || Boolean.TRUE.equals(input.getNoScrap())) throw invalid("请选择当前用料对应的一项废料");
-        mappings = selected;
-        scrapStatus = "MATCHED";
-        manualScrap = true;
-      } else if (!mappings.isEmpty() && (Boolean.TRUE.equals(input.getNoScrap())
-          || input.getScrapMaterialNo() != null && !input.getScrapMaterialNo().isBlank()
-              && !Objects.equals(input.getScrapMaterialNo(), mappings.getFirst().materialNo()))) {
-        throw invalid("回收废料映射已变化，请重新选择");
-      }
+      var recovery = recovery(raw.getMaterialCode(), bySpec, input, context);
       boolean manualNet = parent.sourceNetWeight() == null;
       BigDecimal sourceG = manualNet ? null
           : TechnicalDataManufacturingUnits.sourceWeightG(parent.sourceNetWeight(), parent.sourceNetWeightUnit());
@@ -1093,7 +1221,8 @@ public class TechnicalDataManufacturingApplicationService {
       if (editedWeight) sourceReference = null;
       var evidence = new ManufacturingNodeEvidence(parent.name(), parent.drawingNo(), parent.quantityPerParent(),
           manualNet ? netG : parent.sourceNetWeight(), manualNet ? "g" : parent.sourceNetWeightUnit(),
-          raw.getMaterialName(), raw.getMaterialSpec(), scrapStatus, mappings, manualRaw, manualNet, manualScrap, processType, model,
+          raw.getMaterialName(), raw.getMaterialSpec(), recovery.status(), recovery.mappings(), manualRaw, manualNet,
+          recovery.selected(), processType, model,
           drawingNo != null && !Objects.equals(drawingNo, raw.getDrawingNo()),
           model != null && !Objects.equals(model, raw.getMaterialModel()), bySpec ? "SPEC" : null, change);
       lines.add(new RawMaterial("RAW:" + parent.sourceNodeId(), parent.sourceNodeId().toString(), assessment.sourceVersionId(),
@@ -1102,7 +1231,8 @@ public class TechnicalDataManufacturingApplicationService {
           input.getGrossWeightKg(), input.getNetLengthMm(), evidence));
     }
     var content = new Manufacturing(TechnicalDataManufacturingRules.samePartWeights(lines), new ManufacturingEvidence(scope.product().getOaFormItemId(),
-        scope.product().getAccountingMonth(), assessment.sourceVersionId(), assessment.fingerprint(), now), supplies(assessment, previous, Map.of(), null));
+        scope.product().getAccountingMonth(), assessment.sourceVersionId(), assessment.fingerprint(), now), supplies(assessment, previous, Map.of(), null),
+        TechnicalMakePartDetails.revisedUsages(previous, assessment.sourceVersionId(), assessment.sourceVersionId(), Map.of()));
     var invalid = TechnicalDataManufacturingRules.validate(content, scope.product());
     if (!invalid.isEmpty()) throw invalid(invalid.getFirst());
     var issues = validate(scope.product(), content, assessment);

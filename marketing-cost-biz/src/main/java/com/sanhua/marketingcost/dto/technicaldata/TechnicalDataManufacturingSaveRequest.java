@@ -33,6 +33,7 @@ public class TechnicalDataManufacturingSaveRequest {
     private BigDecimal netWeightG;
     private String rawUnit;
     private String processType;
+    private String scrapText;
     private String scrapMaterialNo;
     private Boolean noScrap;
     private String reuseReference;

@@ -83,6 +83,24 @@ class MakePartPricePrepareStrategyImplTest {
         .doesNotContain("副产品", "技术补录", "parent", "child_material_no", "缺少净重", "缺少毛重");
   }
 
+  @Test void weightGapTellsTechnicianWhichPartAndWhatTheQuoterShouldCheck() {
+    var plan = item();
+    plan.getBomRow().setPath("/TOP/UP@TB_1/MAKE@TB_1_2/");
+    var row = row("MISSING_WEIGHT", "BLANK", "SCRAP");
+    row.setParentMaterialName("封盖");
+    row.setChildMaterialName("封盖毛坯");
+    row.setItemProcessType("毛坯加工");
+    row.setStockUnit("只");
+    row.setNetWeightG(new BigDecimal("2"));
+    when(generation.calculateForBomRow(any(), any(), any(), anyBoolean())).thenReturn(List.of(row));
+
+    var gap = service.calculate("OA", "COMMERCIAL", "2026-09", null, null, plan).getGaps().getFirst();
+
+    assertThat(gap.getGapMaterialCode()).isEqualTo("BLANK");
+    assertThat(gap.getMessage()).contains("1.2", "封盖", "MAKE", "封盖毛坯", "BLANK", "毛重", "核算员", "副产品")
+        .doesNotContain("请补齐重量资料", "缺少净重", "@TB_", "TOP/");
+  }
+
   @Test void rejectsDifferentQuoteMonthBeforeCalculation() {
     var item = item(); item.getBomRow().setPeriodMonth("2026-10");
     assertThatThrownBy(() -> service.prepare("OA","COMMERCIAL","2026-09",item)).hasMessageContaining("不一致");

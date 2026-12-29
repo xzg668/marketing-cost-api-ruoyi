@@ -3,6 +3,7 @@ package com.sanhua.marketingcost.service.impl;
 import com.sanhua.marketingcost.dto.CostRunFeeQuery.ManufactureModel;
 import com.sanhua.marketingcost.entity.MaterialMasterRaw;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
+import com.sanhua.marketingcost.support.ManufactureRateMatchSupport;
 import java.util.List;
 import org.springframework.util.StringUtils;
 
@@ -40,6 +41,24 @@ record ManufactureRateProduct(String quotedCode, MaterialMasterRaw master, boole
 
   String code() {
     return byModel ? master.getMaterialCode().trim() : quotedCode;
+  }
+
+  record Series(String matchKey, String modelSource) {}
+
+  /** 预取与实际核算共用成品主档。板换生产分类没有系列前缀时，按完整型号提取系列。 */
+  Series series() {
+    if (master == null || !StringUtils.hasText(master.getProductionDivision())) return null;
+    String division = master.getProductionDivision().trim();
+    String prefix = ManufactureRateMatchSupport.categoryPrefix(master.getProductionCategory());
+    if (prefix != null) {
+      return new Series(ManufactureRateMatchSupport.divisionCategoryKey(division, prefix), null);
+    }
+    if (!"板换事业部".equals(division)) return null;
+    String model = master.getMaterialModel();
+    String series = ManufactureRateMatchSupport.categoryPrefix(model);
+    if (series == null) return null;
+    return new Series(ManufactureRateMatchSupport.divisionCategoryKey(division, series),
+        "U9 型号 " + model.trim() + " 对应" + division + " " + series + "系列");
   }
 
   String source() {

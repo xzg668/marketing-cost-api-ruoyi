@@ -316,11 +316,19 @@ public class JjbProjection {
               .section("ORDINARY_PARTS").kind("EXPLANATION").code(row.code()+"\n【"+code+"】")
               .name(parentChild(first(row.name(),row.code()),first(text(child,"childMaterialName"),code))).drawingNo(text(child,"childMaterialSpec"))
               .unitPrice(number(child,"costPrice")).partItemIds(row.partItemIds()).sources(row.sources())
+              .monthlyPriceIds(componentPriceIds(row.monthlyPriceIds(), child))
               .remark("母件 "+row.code()+" 的制造明细；金额已计入母件，不重复汇总").build());
         }
       }
     }
     return result;
+  }
+
+  /** 仅展示该原料及其回收料实际引用的本次月价，不混入同组件的其他原料。 */
+  static List<Long> componentPriceIds(List<Long> adopted, JsonNode child) {
+    long raw = child.path("rawSourcePriceRecordId").asLong(-1);
+    long scrap = child.path("scrapSourcePriceRecordId").asLong(-1);
+    return adopted.stream().filter(id -> id == raw || id == scrap).toList();
   }
 
   private Row.RowBuilder weights(Row.RowBuilder row,JsonNode saved) {

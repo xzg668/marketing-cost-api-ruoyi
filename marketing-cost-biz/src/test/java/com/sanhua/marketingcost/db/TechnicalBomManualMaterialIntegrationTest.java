@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanhua.marketingcost.dto.quotecosting.ProductCostingRequest;
+import com.sanhua.marketingcost.dto.quotecosting.QuotePricePrepareGenerateRequest;
 import com.sanhua.marketingcost.dto.technicaldata.*;
+import com.sanhua.marketingcost.service.jjb.JjbReadService;
 import com.sanhua.marketingcost.service.technicaldata.*;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -15,9 +17,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @Tag("integration")
 class TechnicalBomManualMaterialIntegrationTest extends TechnicalCompleteBomFixture {
+  @Autowired JjbReadService jjb;
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void purchaseWithAddedChildrenUsesComponentsAndRestoresOriginalWhenTheyAreRemoved(boolean reopenDraft) throws Exception {
@@ -117,6 +122,60 @@ class TechnicalBomManualMaterialIntegrationTest extends TechnicalCompleteBomFixt
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"原材料加工", "毛坯加工"})
+  void explicitNoScrapOnlyChargesPurchasedQuantityEvenWithDifferentWeights(String process) throws Exception {
+    String raw = code + "-NS", scrap = "废料-" + code;
+    boolean blank = "毛坯加工".equals(process);
+    var request = uploadUnmatched("MANUFACTURE");
+    var use = new TechnicalDataManufacturingSaveRequest.Item();
+    use.setRawMaterialNo(raw);
+    use.setRawUnit(blank ? "只" : "kg");
+    use.setGrossWeightKg(new BigDecimal("0.015"));
+    use.setProcessType(process);
+    use.setScrapText(scrap);
+    request.setMaterials(Map.of("1", use));
+    request.setExpectedVersion(version());
+    boms.save(product, request, ADMIN);
+    saveRequiredMaterialFees(true);
+    priceCheck.afterSaved(product, ADMIN);
+    assertThat(priceEditor.get(product, null, ADMIN).requirements().items()).extracting(TechnicalDataPriceRequirement::materialNo)
+        .contains(scrap);
+    use.setScrapText(null);
+    use.setNoScrap(true);
+    request.setExpectedVersion(version());
+    boms.save(product, request, ADMIN);
+    saveRequiredMaterialFees(true);
+    checkAndCost(Map.of(raw, "50"));
+    oneLine(raw, blank ? "2" : "0.03", blank ? "100" : "1.50");
+    assertThat(jdbc.queryForList("SELECT * FROM lp_cost_run_part_item WHERE oa_form_item_id=? AND part_code=?", item, scrap)).isEmpty();
+    assertThat(jdbc.queryForList("SELECT * FROM lp_material_scrap_effective_ref WHERE material_code=?", raw)).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"原材料加工", "毛坯加工"})
+  void typedScrapNeedsAPriceAndBecomesReusableOnlyOnceApproved(String process) throws Exception {
+    String raw = code + "-MT", scrap = "废不锈钢316L-" + code;
+    boolean blank = "毛坯加工".equals(process);
+    var request = uploadUnmatched("MANUFACTURE");
+    var use = new TechnicalDataManufacturingSaveRequest.Item();
+    use.setRawMaterialNo(raw);
+    use.setRawUnit(blank ? "只" : "kg");
+    use.setGrossWeightKg(new BigDecimal("0.015"));
+    use.setProcessType(process);
+    use.setScrapText(scrap);
+    request.setMaterials(Map.of("1", use));
+    request.setExpectedVersion(version());
+    boms.save(product, request, ADMIN);
+    saveRequiredMaterialFees(true);
+    String mapping = "SELECT scrap_code FROM lp_material_scrap_effective_ref WHERE material_code=? AND business_unit_type='COMMERCIAL'";
+    assertThat(jdbc.queryForList(mapping, String.class, raw)).isEmpty();
+    checkAndCost(Map.of(raw, "50", scrap, "10"));
+    oneLine(raw, blank ? "2" : "0.03", blank ? "100" : "1.50");
+    oneLine(scrap, "-0.01", "-0.10");
+    assertThat(jdbc.queryForList(mapping, String.class, raw)).containsExactly(scrap);
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void manualManufacturingResolvesRawAndScrapBeforeSubmission(boolean publicScrap) throws Exception {
     String raw = code + "-MR", scrap = code + "-MS";
@@ -152,6 +211,70 @@ class TechnicalBomManualMaterialIntegrationTest extends TechnicalCompleteBomFixt
     long versionId = stored.startsWith("TS:") ? Long.parseLong(stored.substring(3), 36)
         : Long.parseLong(stored.substring("TECH_SUPPLY:".length()));
     assertThat(repository.findVersion(versionId).orElseThrow().getProductId()).isEqualTo(product);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void uploadedWholePurchaseUsesDrawingPriceThroughBothPreparationAndCost(boolean existingBom) throws Exception {
+    String drawing = code + "-JOIN";
+    modelInquiry(drawing, "");
+    uploadUnmatched("PURCHASE", drawing, drawing);
+    saveRequiredMaterialFees(true);
+    var checked = priceCheck.check(product, ADMIN);
+    assertThat(checked.issues()).isEmpty();
+    assertThat(checked.missing()).isZero();
+    assertThat(submit.save(task, new TechnicalDataAdminDirectSave.Request(version()), ADMIN).validation().issues()).isEmpty();
+
+    String purchase = "DRAW-P:" + drawing.toUpperCase(java.util.Locale.ROOT);
+    if (existingBom) {
+      var built = formalBoms.prepareCurrent(code, item);
+      // 旧版提交内容正确，月度快照和已生成的计价行都曾把来源写成采购属性。
+      assertThat(jdbc.update("""
+          UPDATE lp_quote_bom_monthly_snapshot_detail d JOIN lp_quote_bom_monthly_snapshot s
+            ON s.id=d.monthly_snapshot_id
+          SET d.raw_node_json=JSON_SET(d.raw_node_json,'$.sourceCategory','采购件')
+          WHERE s.source_oa_form_item_id=? AND d.raw_node_json->>'$.materialCode'=?
+          """, item, purchase)).isOne();
+      jdbc.update("""
+          UPDATE lp_bom_costing_row SET source_category='采购件'
+          WHERE oa_form_item_id=? AND build_batch_id=? AND material_code=?
+          """, item, built.buildBatchId(), purchase);
+      var request = new QuotePricePrepareGenerateRequest();
+      request.setPeriodMonth(month);
+      request.setIncludeFinanceComparison(true);
+      assertThat(currentPrices.checkPriceSources(code, item, request).getReadiness().getStatus()).isEqualTo("READY");
+      currentPrices.generate(code, item, request);
+      assertThat(jdbc.queryForList("""
+          SELECT source_category FROM lp_bom_costing_row WHERE oa_form_item_id=? AND material_code=?
+          """, String.class, item, purchase)).containsExactly("E_DRAWING_NODE");
+    }
+    var result = pipeline.execute(new ProductCostingRequest(code, item, month, "uploaded-purchase", true));
+    assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
+    oneLine(purchase, "2", "7");
+    assertThat(jdbc.queryForList("""
+        SELECT d.raw_node_json->>'$.sourceCategory'
+        FROM lp_quote_bom_monthly_snapshot_detail d JOIN lp_quote_bom_monthly_snapshot s
+          ON s.id=d.monthly_snapshot_id
+        WHERE s.source_oa_form_item_id=? AND d.raw_node_json->>'$.materialCode'=?
+        """, String.class, item, purchase)).containsExactly(existingBom ? "采购件" : "E_DRAWING_NODE");
+    assertThat(jdbc.queryForList("""
+        SELECT DISTINCT p.specification FROM lp_price_prepare_item i
+        JOIN lp_material_monthly_price p ON p.id=i.monthly_price_id
+        WHERE i.oa_form_item_id=? AND i.material_code=? AND p.material_code=''
+        """, String.class, item, purchase)).containsExactly(drawing);
+
+    var saved = jjb.read(code, item, result.getCostVersionId()).sheet();
+    assertThat(saved.rows()).filteredOn(row -> purchase.equals(row.code())).singleElement().satisfies(row -> {
+      assertThat(row.displayCode()).isEqualTo(drawing);
+      assertThat(row.unit()).isEqualTo("件");
+      assertThat(row.priceSource()).isEqualTo("询价");
+    });
+    assertThat(saved.explanation().materials()).filteredOn(line -> drawing.equals(line.code()))
+        .singleElement().satisfies(line -> {
+          assertThat(line.unit()).isEqualTo("件");
+          assertThat(line.formula()).contains("3.5×2=7");
+          assertThat(line.prices()).singleElement().satisfies(price -> assertThat(price.materialCode()).isEqualTo(drawing));
+        });
   }
 
   @Test void manualPurchasedItemWithNoArchiveUsesItsEnteredUnit() throws Exception {

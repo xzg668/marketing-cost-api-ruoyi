@@ -51,14 +51,17 @@ public class JjbReadService {
   TrialSource trialSource(String oaNo, Long itemId, Long versionId) {
     var owned = access.read(oaNo, itemId, versionId);
     var saved = versions.read(owned.businessUnit(), versionId);
-    return new TrialSource(view(owned, saved).sheet(), saved.snapshot());
+    return new TrialSource(savedSheet(owned, saved), saved.snapshot());
   }
 
   private View view(JjbVersionAccess.Owned owned) {
-    return view(owned, versions.read(owned.businessUnit(), owned.version().getId()));
+    var saved = versions.read(owned.businessUnit(), owned.version().getId());
+    return new View(JjbManufacturingLines.display(savedSheet(owned, saved)),
+        saved.parts().stream().map(row->{var dto=new CostRunPartItemDto();BeanUtils.copyProperties(row,dto);dto.setPartQty(row.getQty());return dto;}).toList(),
+        saved.costs().stream().map(row->{var dto=new CostRunCostItemDto();BeanUtils.copyProperties(row,dto);return dto;}).toList());
   }
 
-  private View view(JjbVersionAccess.Owned owned, MonthlyCostVersionService.Stored saved) {
+  private JjbReadModel savedSheet(JjbVersionAccess.Owned owned, MonthlyCostVersionService.Stored saved) {
     for(var row:saved.parts()) if(!matches(saved.version(),row.getOaNo(),row.getOaFormItemId(),row.getCostRunNo(),row.getProductCode(),row.getBusinessUnitType()))
       throw new IllegalStateException("保存部品的版本归属不一致");
     for(var row:saved.costs()) if(!matches(saved.version(),row.getOaNo(),row.getOaFormItemId(),row.getCostRunNo(),row.getProductCode(),row.getBusinessUnitType()))
@@ -94,9 +97,7 @@ public class JjbReadService {
           .map(row -> codes.contains(row.code()) ? row.toBuilder().multiPriceSource(true).build() : row).toList(),
           sheet.monthlyPrices(),sheet.totals(),sheet.warnings(),sheet.explanation());
     }
-    return new View(sheet,
-        saved.parts().stream().map(row->{var dto=new CostRunPartItemDto();BeanUtils.copyProperties(row,dto);dto.setPartQty(row.getQty());return dto;}).toList(),
-        saved.costs().stream().map(row->{var dto=new CostRunCostItemDto();BeanUtils.copyProperties(row,dto);return dto;}).toList());
+    return sheet;
   }
 
   private String readBareCode(JjbVersionAccess.Owned owned, MonthlyCostVersionService.Stored saved) {

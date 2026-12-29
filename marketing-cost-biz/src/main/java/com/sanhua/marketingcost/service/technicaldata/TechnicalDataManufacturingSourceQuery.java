@@ -127,7 +127,7 @@ public class TechnicalDataManufacturingSourceQuery {
           row.unit(), row.sourceReference(), row.grossWeightKg(), row.netLengthMm(), row.evidence());
     }).toList();
     return new Edit(source, new Manufacturing(items, new ManufacturingEvidence(context.oaFormItemId(),
-        context.accountingMonth(), source.sourceVersionId(), source.fingerprint(), evidence.checkedAt()), saved.supplies()));
+        context.accountingMonth(), source.sourceVersionId(), source.fingerprint(), evidence.checkedAt()), saved.supplies(), saved.makePartUsages()));
   }
 
   public Assessment inspect(ElectronicDrawingWorkContext context) {

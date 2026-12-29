@@ -47,8 +47,11 @@ public class TechnicalDataPriceEditor {
     old.items().forEach(row->existing.put(row.itemKey(),row));
     var rows=new LinkedHashMap<String,TechnicalDataPriceRequirement>();
     boolean complete=checked.bom().state()==TechnicalDataPreviewResponse.State.AVAILABLE;
-    if(!complete && !technical)rows.putAll(existing);
-    else old.items().stream().filter(row->"REVISION".equals(row.status())).forEach(row->rows.put(row.itemKey(),row));
+    if (!complete && !technical) rows.putAll(existing);
+    else if (!TechnicalDataPriceRequirements.followsEditedBom(modules)) {
+      old.items().stream().filter(row -> "REVISION".equals(row.status())).forEach(row -> rows.put(row.itemKey(), row));
+    }
+    // 完整用料按当前需求重建。仍被本轮使用的原价在下面按相同 itemKey 恢复更正状态。
     var materialNames = new HashMap<MaterialKey, String>();
     for (var row : checked.bom().settlementRows()) {
       var key = MaterialKey.of(row.getMaterialCode(), row.getMaterialSpec());
@@ -75,7 +78,8 @@ public class TechnicalDataPriceEditor {
               ? input.specification() : previous == null ? null : previous.specification()));
     }
     var issues=new LinkedHashSet<String>();
-    if (!complete) {
+    // 已按当前完整树生成计价行时，旧失败摘要不是本次检查依据。即使别的分支仍有问题也不要累加。
+    if (!complete && !(technical && checked.bom().calculation() != null)) {
       issues.addAll(old.issues());
       // 图库缺部分下级时也能重新组出其余分支。只替换上次检查保存的失败原因，
       // 独立价格问题和已填内容仍沿用，当前仍存在的结构问题由本次预览重新加入。

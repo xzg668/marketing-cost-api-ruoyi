@@ -576,7 +576,7 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> nodeOptions.scrap(productId,"9",original.rowVersion(),ADMIN)).hasMessageContaining("零件");
     var request = upload(sha,original.rowVersion());
     material(request,"1","原材料加工",null);
-    assertThatThrownBy(() -> service.save(productId,request,ADMIN)).hasMessageContaining("废料映射");
+    assertThatThrownBy(() -> service.save(productId,request,ADMIN)).hasMessageContaining("缺少回收废料，请选择或手工填写");
     scrap(key + "-A"); scrap(key + "-B");
     assertThatThrownBy(() -> service.save(productId,request,ADMIN)).hasMessageContaining("请选择");
     material(request,"1","原材料加工",key+"-B");

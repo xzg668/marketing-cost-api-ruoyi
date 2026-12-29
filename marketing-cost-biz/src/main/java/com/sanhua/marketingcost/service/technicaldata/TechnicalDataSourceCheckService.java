@@ -54,29 +54,35 @@ public class TechnicalDataSourceCheckService {
 
   public Check check(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
       String prepareNo, String sourceRevision) {
-    return checkSources(context, workspace, null, false, prepareNo, sourceRevision);
+    return checkSources(context, workspace, null, PriceScope.CURRENT, prepareNo, sourceRevision);
   }
 
-  /** 历史待办仅按已保存月份只读复核，正式检查仍由check执行当前月份门禁。 */
+  /** 仅已存在的补录任务可沿用原月份。新任务和正式核算仍检查生效月份。 */
+  Check checkForDispatch(QuoteBomReadContext context, QuoteCostingWorkspace workspace) {
+    return checkSources(context, workspace, null, PriceScope.DISPATCH, null, null);
+  }
+
   public Check preview(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
       java.util.Set<TechnicalDataModuleType> selected) {
-    return checkSources(context, workspace, selected, true, null, null);
+    return checkSources(context, workspace, selected, PriceScope.PREVIEW, null, null);
   }
 
+  private enum PriceScope { CURRENT, DISPATCH, PREVIEW }
+
   private Check checkSources(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
-      java.util.Set<TechnicalDataModuleType> selected, boolean technicalPreview,
+      java.util.Set<TechnicalDataModuleType> selected, PriceScope scope,
       String prepareNo, String sourceRevision) {
     List<TechnicalDataSourceFact> facts = new ArrayList<>(selected == null
         ? publicSources.checkDataSources(context) : publicSources.checkDataSources(context, selected));
     Map<String, Object> evidence = new LinkedHashMap<>();
     if (selected == null || selected.contains(TechnicalDataModuleType.PRICE)) {
-      facts.add(checkPrice(context, workspace, evidence, technicalPreview, prepareNo, sourceRevision));
+      facts.add(checkPrice(context, workspace, evidence, scope, prepareNo, sourceRevision));
     }
     return new Check(List.copyOf(facts), Map.copyOf(evidence));
   }
 
   private TechnicalDataSourceFact checkPrice(QuoteBomReadContext context, QuoteCostingWorkspace workspace,
-      Map<String, Object> evidence, boolean technicalPreview, String prepareNo, String sourceRevision) {
+      Map<String, Object> evidence, PriceScope scope, String prepareNo, String sourceRevision) {
     try {
       var direct = priceRequirements == null ? null : priceRequirements.compressorPrice(context, null);
       if (direct != null) {
@@ -104,8 +110,10 @@ public class TechnicalDataSourceCheckService {
       request.setBusinessUnitType(context.businessUnitType());
       request.setScenarioType(QuotePriceScenarioType.OA_LOCKED);
       var result = preparedResult(context, workspace, prepareNo, sourceRevision);
+      var product = technicalData.findActiveProduct(context.oaFormItemId(), context.accountingMonth());
       if (result == null) {
-        result = technicalPreview ? prices.calculateForTechnical(request) : prices.calculate(request);
+        boolean useTaskMonth = scope == PriceScope.PREVIEW || (scope == PriceScope.DISPATCH && product.isPresent());
+        result = useTaskMonth ? prices.calculateForTechnical(request) : prices.calculate(request);
       }
       if (result == null || result.getSummary() == null || "FAILED".equals(result.getSummary().getStatus())
           || result.getItems().stream().anyMatch(row -> "FAILED".equals(row.getStatus()))) {
@@ -113,7 +121,6 @@ public class TechnicalDataSourceCheckService {
             "PRICE_CHECK_FAILED", "价格检查失败，不能据此分派缺价任务", null);
       }
       var gaps = TechnicalDataPriceRequirements.technicalGaps(result);
-      var product = technicalData.findActiveProduct(context.oaFormItemId(), context.accountingMonth());
       var additional = product.map(value -> priceRequirements.checkModuleReferences(
           technicalData.findTask(value.getTaskId()).orElseThrow(), value)).orElse(null);
       if (additional != null) evidence.put("PRICE_MODULE_REFERENCES", additional);

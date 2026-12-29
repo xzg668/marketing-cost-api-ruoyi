@@ -68,6 +68,8 @@ class MonthlyRepriceBomIntegrationTest {
     // This fixture supplies already-expanded quantities; the native bare-package suite exercises U9 bases.
     var quantityBasis = com.sanhua.marketingcost.service.effectivebom.U9BomQuantityBasis.class;
     spring.registerBean(quantityBasis, () -> mock(quantityBasis));
+    var compressors = com.sanhua.marketingcost.service.technicaldata.OemCompressorPricing.class;
+    spring.registerBean(compressors, () -> mock(compressors));
     spring.registerBean(MonthlyBomSnapshotDetailService.class,()->details);
     spring.registerBean(MonthlySnapshotU9BomGateway.class);
     spring.registerBean(QuoteBomStatusServiceImpl.class,()->new QuoteBomStatusServiceImpl(
@@ -252,7 +254,10 @@ class MonthlyRepriceBomIntegrationTest {
   @Test void corruptedSelectedCustomerCannotAcquireBomUnderAnotherIdentity() {
     var batch=launch();var task=task(batch);
     jdbc.update("UPDATE lp_cost_run_task SET request_snapshot_json=JSON_SET(request_snapshot_json,'$.selectedInput.form.customer','OTHER') WHERE id=?",task.getId());
-    assertThatThrownBy(()->repricing.prepare(batch.getRepriceNo(),task.getId())).hasMessageContaining("固定客户身份");
+    assertThatThrownBy(()->repricing.prepare(batch.getRepriceNo(),task.getId()))
+        .isInstanceOf(com.sanhua.marketingcost.service.ingest.QuoteIngestException.class)
+        .hasMessage("月度对象身份与原报价资料不一致");
+    verifyNoInteractions(FORMS, ITEMS);
     verifyNoInteractions(LIVE_U9);
   }
 

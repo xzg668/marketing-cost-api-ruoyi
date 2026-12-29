@@ -103,7 +103,7 @@ public final class TechnicalBomManufacturing {
     return bom.withNodes(result);
   }
 
-  private static boolean sameSource(TechnicalBomContent bom, TechnicalBomContent previous) {
+  static boolean sameSource(TechnicalBomContent bom, TechnicalBomContent previous) {
     if (previous == null || !Objects.equals(bom.scope(), previous.scope())) return false;
     if (bom.upload() != null) return previous.upload() != null && bom.upload().sha256().equals(previous.upload().sha256());
     return previous.reference() != null && bom.reference().productCode().equals(previous.reference().productCode());
@@ -131,7 +131,11 @@ public final class TechnicalBomManufacturing {
     item.setGrossWeightKg(raw.grossWeightKg());
     item.setNetLengthMm(raw.netLengthMm());
     if (evidence.manualNetWeight()) item.setNetWeightG(raw.netWeightKg().movePointRight(3));
-    if (evidence.scrapMappings().size() == 1) item.setScrapMaterialNo(evidence.scrapMappings().getFirst().materialNo());
+    if (evidence.scrapMappings().size() == 1) {
+      var scrap = evidence.scrapMappings().getFirst();
+      if ("MANUAL".equals(scrap.entryMode())) item.setScrapText(scrap.materialNo());
+      else item.setScrapMaterialNo(scrap.materialNo());
+    }
     item.setNoScrap("NO_SCRAP_CONFIRMED".equals(evidence.scrapStatus()));
     return item;
   }

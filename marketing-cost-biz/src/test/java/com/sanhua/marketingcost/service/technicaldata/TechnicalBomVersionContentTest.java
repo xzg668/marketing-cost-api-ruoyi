@@ -9,6 +9,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class TechnicalBomVersionContentTest {
   private final TechnicalDataVersionContentCodec codec = new TechnicalDataVersionContentCodec(new ObjectMapper().findAndRegisterModules());
@@ -49,6 +51,29 @@ class TechnicalBomVersionContentTest {
     assertThat(price.getTechnicalBomJson()).isEqualTo(bom.getTechnicalBomJson());
     assertThat(version.getTechnicalBomJson()).isNotNull();
   }
+  @ParameterizedTest
+  @CsvSource({
+      "DRAW-P:PART/7, 整件采购价 · PART/7, E_DRAWING_NODE",
+      "DRAW-P:PART/7, 整件采购价 · PART/8, 采购件",
+      "DRAW-F:PART/7, 委外加工费 · PART/7, 采购件",
+      "000001, 整件采购价 · PART/7, 采购件"
+  })
+  void uploadWithoutEditsUsesDrawingSourceOnlyForMatchingWholePurchase(
+      String code, String specification, String expectedSource) {
+    var input = new TechnicalBomRows.Row(2, "1", "", "接头", "PART/7", specification,
+        BigDecimal.ONE, "件", "采购件", "", null, "");
+    var node = new TechnicalBomContent.Node(input, code, "E_DRAWING_NODE", "接头", "主要材料",
+        "件", BigDecimal.ONE, BigDecimal.ONE, null);
+    var bom = content().withNodes(List.of(node));
+
+    var row = TechnicalBomPreparationSource.rows(bom, 1L, "BATCH", bom.checkedAt()).getLast();
+
+    assertThat(row.getSourceCategory()).isEqualTo(expectedSource);
+    assertThat(row.getShapeAttr()).isEqualTo("采购件");
+    assertThat(row.getMaterialCode()).isEqualTo(code);
+    assertThat(row.getMaterialSpec()).isEqualTo(specification);
+  }
+
   @Test void legacySchemaCannotContainTechnicalBom() {
     var version = version(); version.setContentSchemaVersion(1); version.setTechnicalBomJson(codec.technicalBomJson(content()));
     assertThatThrownBy(() -> codec.schemaVersion(version)).hasMessageContaining("旧版本结构");

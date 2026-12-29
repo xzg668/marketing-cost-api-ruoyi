@@ -22,6 +22,20 @@ public class TechnicalDataOaWorkflowRepository {
   private final JdbcTemplate jdbc;
   public TechnicalDataOaWorkflowRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
+  // OA 的 requestId 在同一来源和环境只登记一次。各月保留独立的资料确认状态，
+  // 本月已有分派确认时，才可沿用同一原单已绑定的 OA 流程号。
+  private static final String FLOW = """
+      SELECT f.*, COALESCE(f.external_flow_id, (
+        SELECT bound.external_flow_id FROM lp_oa_technical_flow bound
+        WHERE bound.source_system=f.source_system AND bound.environment=f.environment
+          AND bound.external_flow_id=f.external_document_id AND bound.oa_form_id=f.oa_form_id
+          AND bound.external_document_id=f.external_document_id
+          AND EXISTS (SELECT 1 FROM lp_quote_tech_task t
+            JOIN lp_quote_tech_oa_recipient r ON r.task_id=t.id AND r.dispatch_status='CONFIRMED'
+            WHERE t.oa_flow_id=f.id AND t.oa_form_id=f.oa_form_id)
+      )) AS bound_flow_id FROM lp_oa_technical_flow f
+      """;
+
   public Flow bindFlow(QuoteTechTask task, OaPeer peer) {
     var bindings = jdbc.queryForList("SELECT source_system,environment,external_document_id FROM lp_oa_quote_document WHERE oa_form_id=?", task.getOaFormId());
     // 手工/PDF 导入的需求也可在 MOCK 中办理，使用明确的本地业务身份，真实 OA 适配不得猜编号。
@@ -37,7 +51,7 @@ public class TechnicalDataOaWorkflowRepository {
         INSERT INTO lp_oa_technical_flow(source_system,environment,oa_form_id,accounting_month,external_document_id)
         VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id
         """, peer.sourceSystem(), peer.environment(), task.getOaFormId(), task.getAccountingMonth(), documentId);
-    var flow = jdbc.query("SELECT * FROM lp_oa_technical_flow WHERE oa_form_id=? AND accounting_month=? FOR UPDATE",
+    var flow = jdbc.query(FLOW + "WHERE f.oa_form_id=? AND f.accounting_month=? FOR UPDATE",
         this::flow, task.getOaFormId(), task.getAccountingMonth()).getFirst();
     if (!flow.sourceSystem().equals(peer.sourceSystem()) || !flow.environment().equals(peer.environment())
         || !flow.documentId().equals(documentId)) throw OaIntegrationException.conflict("OA_FLOW_SCOPE_CONFLICT", "该产品月份已关联其他 OA 来源");
@@ -45,12 +59,12 @@ public class TechnicalDataOaWorkflowRepository {
   }
 
   public Flow lockFlow(long id) {
-    var rows = jdbc.query("SELECT * FROM lp_oa_technical_flow WHERE id=? FOR UPDATE", this::flow, id);
+    var rows = jdbc.query(FLOW + "WHERE f.id=? FOR UPDATE", this::flow, id);
     return rows.isEmpty() ? null : rows.getFirst();
   }
 
   public Flow findFlow(long id) {
-    var rows = jdbc.query("SELECT * FROM lp_oa_technical_flow WHERE id=?", this::flow, id);
+    var rows = jdbc.query(FLOW + "WHERE f.id=?", this::flow, id);
     return rows.isEmpty() ? null : rows.getFirst();
   }
 
@@ -76,7 +90,9 @@ public class TechnicalDataOaWorkflowRepository {
     if (flow.externalFlowId() != null && !Objects.equals(flow.externalFlowId(), externalFlowId)) {
       throw OaIntegrationException.conflict("OA_FLOW_ID_CONFLICT", "同一单据月份收到不同 OA 流程身份");
     }
-    jdbc.update("UPDATE lp_oa_technical_flow SET external_flow_id=?,updated_at=NOW(3) WHERE id=?", externalFlowId, flow.id());
+    if (flow.externalFlowId() == null) {
+      jdbc.update("UPDATE lp_oa_technical_flow SET external_flow_id=?,updated_at=NOW(3) WHERE id=?", externalFlowId, flow.id());
+    }
 
   }
 
@@ -232,7 +248,7 @@ public class TechnicalDataOaWorkflowRepository {
   private Flow flow(ResultSet row, int index) throws SQLException {
     return new Flow(row.getLong("id"), row.getString("source_system"), row.getString("environment"),
         row.getLong("oa_form_id"), row.getString("accounting_month"), row.getString("external_document_id"),
-        row.getString("external_flow_id"), row.getLong("finance_sequence"), row.getBoolean("finance_ready"), row.getObject("finance_user_id", Long.class),
+        row.getString("bound_flow_id"), row.getLong("finance_sequence"), row.getBoolean("finance_ready"), row.getObject("finance_user_id", Long.class),
         row.getString("finance_confirmed_fingerprint"));
   }
 }

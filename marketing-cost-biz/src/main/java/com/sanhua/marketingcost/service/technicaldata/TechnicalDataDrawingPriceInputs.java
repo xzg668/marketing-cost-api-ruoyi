@@ -31,17 +31,16 @@ public record TechnicalDataDrawingPriceInputs(String code, String name, String s
           fee ? "OUTSOURCE_PROCESS_FEE" : "DRAWING_PURCHASE"));
     }
     if (manufacturing.items() == null) return List.copyOf(inputs);
-    for (var row : manufacturing.items()) {
+    for (var row : manufacturing.pricingMaterials()) {
       var evidence = row.evidence();
       if (evidence == null) continue;
       if (evidence.manualRaw()) {
         inputs.add(new TechnicalDataDrawingPriceInputs(row.rawMaterialNo(), evidence.rawMaterialName(),
             evidence.rawMaterialSpec(), row.unit(), Purpose.MATERIAL, "RAW"));
       }
-      if (evidence.manualScrap() && "MATCHED".equals(evidence.scrapStatus())) {
+      if ("MATCHED".equals(evidence.scrapStatus())) {
         for (var scrap : evidence.scrapMappings()) {
-          inputs.add(new TechnicalDataDrawingPriceInputs(scrap.materialNo(), scrap.name(),
-              ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo()), "KG", Purpose.SCRAP, "SCRAP"));
+          if (evidence.manualScrap() || "APPROVED".equals(scrap.entryMode())) inputs.add(scrapInput(scrap));
         }
       }
     }
@@ -59,6 +58,9 @@ public record TechnicalDataDrawingPriceInputs(String code, String name, String s
             node.input().specification(), node.purchasingUnit(),
             fee ? Purpose.OUTSOURCE_PROCESS_FEE : Purpose.MATERIAL, fee ? "OUTSOURCE_PROCESS_FEE" : "DRAWING_PURCHASE"));
       }
+      if (node.scrapChoice() != null && !node.scrapChoice().noScrap()) {
+        inputs.add(scrapInput(node.scrapChoice().scrap()));
+      }
       var raw = node.rawMaterial();
       if (raw == null) continue;
       var evidence = raw.evidence();
@@ -68,12 +70,17 @@ public record TechnicalDataDrawingPriceInputs(String code, String name, String s
       }
       if ("MATCHED".equals(evidence.scrapStatus())) {
         for (var scrap : evidence.scrapMappings()) {
-          String spec = ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo());
-          inputs.add(new TechnicalDataDrawingPriceInputs(scrap.materialNo(), scrap.name(), spec, "KG", Purpose.SCRAP, "SCRAP"));
+          inputs.add(scrapInput(scrap));
         }
       }
     }
     return List.copyOf(inputs);
+  }
+
+  private static TechnicalDataDrawingPriceInputs scrapInput(
+      com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.ManufacturingScrap scrap) {
+    return new TechnicalDataDrawingPriceInputs(scrap.materialNo(), scrap.name(),
+        ElectronicDrawingSupplyMode.scrapPriceSpecification(scrap.materialNo()), "KG", Purpose.SCRAP, "SCRAP");
   }
 
   public boolean matches(String materialCode, String priceUnit) {

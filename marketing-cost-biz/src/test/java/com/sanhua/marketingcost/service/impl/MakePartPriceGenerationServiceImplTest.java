@@ -230,9 +230,10 @@ class MakePartPriceGenerationServiceImplTest {
     org.mockito.Mockito.verifyNoInteractions(weightService);
   }
 
-  @Test
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
   @DisplayName("特殊上卷父件第四步只计算第三步冻结的原材料，不把普通兄弟件当作废料原料")
-  void specialRollupParentOnlyCalculatesFrozenRawMaterial() {
+  void specialRollupParentOnlyCalculatesFrozenRawMaterial(boolean completeBom) {
     BomCostingRow parent = parent("2018000671211");
     parent.setId(501L);
     parent.setSettlementRowType("SPECIAL_ROLLUP_PARENT");
@@ -244,10 +245,17 @@ class MakePartPriceGenerationServiceImplTest {
 
     when(sourceDataService.listManufacturedParents("OA-001", "COMMERCIAL", null))
         .thenReturn(List.of(parent));
-    when(sourceDataService.listDedupedChildren(eq("2018000671211"), any(), eq("210")))
-        .thenReturn(List.of(normalSibling, rollupRaw));
+    if (completeBom) {
+      when(manufacturingInputs.completeBomChildrenInPlan(eq(parent), any()))
+          .thenReturn(List.of(normalSibling, rollupRaw));
+    } else {
+      when(sourceDataService.listDedupedChildren(eq("2018000671211"), any(), eq("210")))
+          .thenReturn(List.of(normalSibling, rollupRaw));
+    }
     when(bomCostingRowSubRefMapper.selectSpecialRollupChildren(List.of(501L)))
         .thenReturn(List.of(ref));
+    when(weightService.resolveWeights(any(), any(), any(), any(), any(), any(), eq(true)))
+        .thenAnswer(call -> weight(call.<BomU9Source>getArgument(1).getChildMaterialNo()));
     when(scrapMappingService.listMappings(org.mockito.ArgumentMatchers.eq("301220046"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(scrap("301990752")));
     when(weightService.resolveWeights(
@@ -287,6 +295,39 @@ class MakePartPriceGenerationServiceImplTest {
     verify(scrapMappingService, never()).listMappings(org.mockito.ArgumentMatchers.eq("203240247"), org.mockito.ArgumentMatchers.eq("COMMERCIAL"), org.mockito.ArgumentMatchers.any());
     verify(priceResolveService, never())
         .calculateMaterialUnitPrice(eq("203240247"), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class));
+  }
+
+  @Test
+  void technicalPreviewOnlyPricesTheSelectedBlankAndLeavesTheBallIndependent() {
+    var parent = parent("CAP");
+    parent.setOaFormItemId(7L);
+    parent.setPath("/TOP/CAP@TB_1/");
+    parent.setSettlementRowType("SPECIAL_ROLLUP_PARENT");
+    parent.setQtyPerTop(new BigDecimal("3"));
+    parent.setCurrentSubRefs(List.of(rollupRef(null, "BLANK", "封盖毛坯", "1", "3")));
+    var blank = child("BLANK", "只");
+    blank.setQtyPerParent(BigDecimal.ONE);
+    var ball = child("BALL", "只");
+    var input = new com.sanhua.marketingcost.service.technicaldata.TechnicalBomCalculationInput(
+        null, null, null, Map.of(), null);
+    var scenario = PricePrepareScenarioContext.oaLocked(7L, "210").withTechnicalInput(input);
+    when(manufacturingInputs.completeBomChildren(parent, input)).thenReturn(List.of(ball, blank));
+    when(weightService.resolveWeights(any(), any(), any(), any(), any(), any(), anyBoolean()))
+        .thenAnswer(call -> com.sanhua.marketingcost.dto.MakePartWeightResult.of("CAP",
+            call.<BomU9Source>getArgument(1).getChildMaterialNo(), "毛坯加工",
+            new BigDecimal("2.03"), new BigDecimal("2.00"), "OK", ""));
+    when(scrapMappingService.listMappings(any(), any(), any())).thenReturn(List.of(scrap("SCRAP")));
+    when(priceResolveService.calculateMaterialUnitPrice(any(), any(), any(), any(), any(), any(), any(),
+        any(MakePartMaterialPriceResolveService.Purpose.class)))
+        .thenAnswer(call -> okPrice(call.getArgument(0), "SCRAP".equals(call.getArgument(0)) ? "7.21238938" : ".13"));
+
+    var rows = service.calculateForBomRow(parent, priceAsOf(), scenario, false);
+
+    assertThat(rows).extracting(MakePartPriceCalcRow::getChildMaterialNo).containsExactly("BLANK");
+    assertThat(rows.getFirst().getCostPrice()).isEqualByComparingTo("0.12978363");
+    verify(weightService).resolveWeights(eq("CAP"), eq(blank), eq("毛坯加工"), any(), any(), eq("COMMERCIAL"), eq(false));
+    verify(scrapMappingService, never()).listMappings(eq("BALL"), any(), any());
+    Mockito.verifyNoInteractions(sourceDataService, bomCostingRowSubRefMapper);
   }
 
   @Test

@@ -184,6 +184,7 @@ class QuoteEffectiveBomQueryServiceTest {
         .thenReturn(new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(List.of(), null));
     service =
         new QuoteEffectiveBomApplicationServiceImpl(
+            mock(com.sanhua.marketingcost.service.QuoteProductBomPreparationService.class),
             preparationMapper,
             itemMapper,
             formMapper,

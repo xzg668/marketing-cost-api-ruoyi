@@ -798,6 +798,23 @@ class ProductCostingPipelineImplTest {
   }
 
   @Test
+  void rejectedMonthlyPriceLinkIsASystemFailureWithoutUnrelatedSupplementInstructions() {
+    when(workbenchService.launchCostingBom("OA-1", 11L)).thenReturn(workbench("DONE", "DONE", 0));
+    var sql = new java.sql.SQLException("MPP_PRICE_LINK_SCOPE", "45000", 1644);
+    when(priceService.generateForCosting(anyString(), anyLong(), any()))
+        .thenThrow(new org.springframework.jdbc.UncategorizedSQLException("attachPreparation", "UPDATE private_table", sql));
+
+    var result = pipeline.execute(request(false));
+    assertThat(result.getPipelineStatus()).isEqualTo("FAILED");
+    assertThat(result.getBlockingStatus()).isEqualTo("SYSTEM_FAILED");
+    assertThat(result.getErrorCode()).isEqualTo("MPP_PRICE_LINK_SCOPE");
+    assertThat(result.getMessage()).contains("月价", "物料", "系统管理员").doesNotContain("UPDATE", "SQLException", "补录");
+    assertThat(result.getTechnicalDataCheck()).isNull();
+    assertThat(result.isRetryable()).isFalse();
+    verify(costService, never()).runToSuccess(anyString(), anyLong(), any(), anyString());
+  }
+
+  @Test
   void wrappedNetworkFailureIsNotMisreportedAsMissingPrice() {
     when(workbenchService.launchCostingBom("OA-1", 11L)).thenReturn(workbench("DONE", "DONE", 0));
     when(priceService.generateForCosting(anyString(), anyLong(), any()))

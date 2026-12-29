@@ -47,6 +47,23 @@ public class TechnicalBomController {
     return execute(() -> options.scrap(productId, hierarchy, expectedVersion, actors.current()));
   }
 
+  @GetMapping("/recovery-options") @PreAuthorize(EDIT)
+  public CommonResult<List<TechnicalScrapCatalog.Option>> recoveryOptions(@PathVariable Long productId,
+      @RequestParam String hierarchy, @RequestParam Integer expectedVersion, @RequestParam String keyword) {
+    return execute(() -> options.recoveryOptions(productId, hierarchy, expectedVersion, keyword, actors.current()));
+  }
+
+  @PutMapping("/recovery") @PreAuthorize(EDIT)
+  public CommonResult<TechnicalBomApplicationService.Response> selectRecovery(@PathVariable Long productId,
+      @RequestBody TechnicalBomNodeOptions.RecoveryRequest request) {
+    return execute(() -> {
+      var actor = actors.current();
+      options.selectRecovery(productId, request, actor);
+      prices.afterSaved(productId, actor);
+      return service.read(productId, null, actor);
+    });
+  }
+
   @GetMapping @PreAuthorize(READ)
   public CommonResult<TechnicalBomApplicationService.Response> read(@PathVariable Long productId,@RequestParam(required=false) Long versionId) {
     return execute(()->service.read(productId,versionId,actors.current()));

@@ -82,10 +82,7 @@ public class TechnicalDataReturnAdditions {
         || !context.technicianEmployeeNo(owner.userId()).equals(owner.externalUserId()))
       throw invalid("原技术员或提交版本已变化，请刷新后重试");
     var flow = workflow.lockFlow(anchor.getOaFlowId());
-    if (flow == null || flow.oaFormId() != document.formId() || !anchor.getAccountingMonth().equals(flow.accountingMonth())
-        || !document.requestId().equals(flow.externalFlowId()) || !document.requestId().equals(flow.documentId())
-        || !document.peer().sourceSystem().equals(flow.sourceSystem())
-        || !document.peer().environment().equals(flow.environment()))
+    if (!document.matches(flow) || !anchor.getAccountingMonth().equals(flow.accountingMonth()))
       throw invalid("原技术员办理的 OA 流程或核算月份已变化，请核实原单");
     var selected = taskService.prepareReturnProducts(document.formId(), anchor.getAccountingMonth(), owner.userId(),
         key, selection.checkFingerprints(), actor);

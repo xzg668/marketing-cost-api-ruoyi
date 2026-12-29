@@ -41,6 +41,8 @@ class PackagingMaterialCostChainIntegrationTest extends MonthlyRepriceCostingFix
     long item=jdbc.queryForObject("SELECT id FROM oa_form_item WHERE oa_form_id=?",Long.class,form);
     jdbc.update("INSERT IGNORE INTO lp_product_property_rule(business_unit_type,property_year,product_attr,uplift_rate) VALUES('COMMERCIAL',?,'标准品',0)",date.getYear());
     ordinarySources(product,label,form,date);
+    new OrdinaryCostingTestSources(jdbc,rawHierarchy).existingAuxiliaryAndSolder(product,YearMonth.parse(month));
+    jdbc.update("UPDATE lp_bom_raw_hierarchy SET child_type='NORMAL' WHERE top_product_code=? AND material_code=?",product,product+"-SOLDER");
     comparisonFixedPrice(label,"0.0020616",date); // 2.5 × 单价 = 0.005154 独立标签。
     jdbc.update("UPDATE lp_material_master_raw SET cost_element='主要材料-包装材料' WHERE material_code=?",label);
     comparisonAdditionalPart(product,label,normal,"1",date);
@@ -61,7 +63,7 @@ class PackagingMaterialCostChainIntegrationTest extends MonthlyRepriceCostingFix
     var auth=new UsernamePasswordAuthenticationToken("pack-chain",null,List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
     auth.setDetails(Map.of("businessUnitType",unit,"userId",1L)); SecurityContextHolder.getContext().setAuthentication(auth);
     try {
-      buildOriginalFixture(form,item,product,month,date,label,Map.of());
+      buildOriginalFixture(form,item,product,month,date,label,Map.of(product+"-SOLDER","kg"));
       var request=new ProductCostingRequest(product,item,month,"pack-chain",false);
       var result=pipeline.execute(request);
       assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
@@ -72,7 +74,7 @@ class PackagingMaterialCostChainIntegrationTest extends MonthlyRepriceCostingFix
       assertThat(view.parts()).extracting(row->row.getPartCode()).contains(parent,label,normal).doesNotContain(child);
       assertThat(view.parts().stream().filter(row->label.equals(row.getPartCode())).findFirst().orElseThrow().getAmount())
           .isEqualByComparingTo("0.005154");
-      var material=new BigDecimal("17.661194"); // 17.331695 + 标签 0.005154 + 包装 0.3089 × 1.05。
+      var material=new BigDecimal("17.661194").add(new BigDecimal("0.001")); // 17.331695 + 标签 0.005154 + 包装 0.3089 × 1.05，另计焊料 0.001 kg × 1。
       for(var row:view.costs()) if(row.getCostCode().startsWith("AUX_")
           || Set.of("OVERHAUL","TOOLING_REPAIR","WATER_POWER","DEPT_OTHER").contains(row.getCostCode()))
         if(row.getAmount()!=null) material=material.add(row.getAmount());
