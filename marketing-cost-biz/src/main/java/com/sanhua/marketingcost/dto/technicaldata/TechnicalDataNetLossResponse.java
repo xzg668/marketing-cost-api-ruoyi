@@ -6,4 +6,5 @@ public record TechnicalDataNetLossResponse(Long taskId, Long productId, Integer 
     Long draftVersionId, String versionStatus, String moduleStatus, boolean editable, boolean historical,
     TechnicalDataSupplementContent.NetLoss content, List<String> issues,
     com.sanhua.marketingcost.service.NetLossRateQuery.Source publicSource,
-    com.sanhua.marketingcost.service.NetLossRateQuery.ApplicableRate applicableRate) {}
+    com.sanhua.marketingcost.service.NetLossRateQuery.ApplicableRate applicableRate,
+    String publicFingerprint) {}

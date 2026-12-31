@@ -7,12 +7,19 @@ import java.util.Objects;
 import java.util.Set;
 
 public final class TechnicalDataNetLossRules {
+  static final String PUBLIC_SOURCE = "PUBLIC_QUALITY_LOSS_RATE";
   private TechnicalDataNetLossRules() {}
+
+  static boolean publicConfirmation(NetLoss content) {
+    return content != null && content.sourceReference() != null
+        && content.sourceReference().startsWith(PUBLIC_SOURCE + ":");
+  }
 
   public static BigDecimal costingInput(NetLoss content) {
     var issues = validate(content);
     if (!issues.isEmpty()) throw new IllegalArgumentException(String.join("；", issues));
-    return content.rate();
+    // 仅确认过本品公共来源。公共配置撤销后不能用确认记录充当技术补录费率。
+    return publicConfirmation(content) ? null : content.rate();
   }
 
   public static BigDecimal ratio(String percent) {
@@ -35,7 +42,8 @@ public final class TechnicalDataNetLossRules {
       if (!"AVAILABLE".equals(source.status()) || source.configurationId() == null
           || !com.sanhua.marketingcost.service.NetLossRateQuery.validPublicRate(source.rate())
           || !Objects.equals(content.bareMaterialNo(), source.bareMaterialNo())
-          || !Objects.equals(content.sourceReference(), "QUALITY_LOSS_RATE:" + source.configurationId())
+          || !Objects.equals(content.sourceReference(),
+              (publicConfirmation(content) ? PUBLIC_SOURCE : "QUALITY_LOSS_RATE") + ":" + source.configurationId())
           || content.rate().compareTo(source.rate()) != 0) return List.of("参考费率与来源不一致，请重新选择成品");
     }
     return List.of();

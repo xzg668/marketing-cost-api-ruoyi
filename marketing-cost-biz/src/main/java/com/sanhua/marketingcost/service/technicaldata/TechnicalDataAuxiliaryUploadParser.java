@@ -21,8 +21,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class TechnicalDataAuxiliaryUploadParser {
   public static final int MAX_BYTES = 5 * 1024 * 1024;
+  private static final String ALLOCATION = "分摊费用(元/只)";
   private static final List<String> HEADERS = List.of("部件名称", "序号", "工序名称", "辅料料号", "辅料名称",
-      "辅料价格元(不含税)", "体积/表面积", "可加工数量(只)", "分摊费用(元/只)", "归类", "备注");
+      "辅料价格元(不含税)", "体积/表面积", "可加工数量(只)", ALLOCATION, "归类", "备注");
 
   public TechnicalDataAuxiliaryUploadResponse parse(String fileName, byte[] bytes) {
     var issues = new ArrayList<Issue>(); var items = new ArrayList<Item>();
@@ -52,14 +53,14 @@ public class TechnicalDataAuxiliaryUploadParser {
             String materialNo = materialNo(row, columns, formatter, evaluator);
             String name = text(row, columns, "辅料名称", formatter, evaluator);
             // 模板预置空白行及合计公式不构成明细；只填了价格等内容的半行仍报错。
-            if (materialNo == null && name == null && !hasDetailInput(row, columns)) continue;
+            if (materialNo == null && name == null && !hasDetailInput(row, columns, formatter, evaluator)) continue;
             if (name == null || name.length() > 255) throw new IllegalArgumentException("辅料名称不能为空且不能超过 255 字");
             BigDecimal sequenceValue = number(row, columns, "序号", formatter, evaluator, true);
             int sequence;
             try { sequence = sequenceValue.intValueExact(); }
             catch (ArithmeticException error) { throw new IllegalArgumentException("序号必须为正整数"); }
             if (sequence <= 0 || !sequences.add(sequence)) throw new IllegalArgumentException("序号必须为不重复的正整数");
-            BigDecimal amount = number(row, columns, "分摊费用(元/只)", formatter, evaluator, true);
+            BigDecimal amount = number(row, columns, ALLOCATION, formatter, evaluator, true);
             BigDecimal price = number(row, columns, "辅料价格元(不含税)", formatter, evaluator, false);
             BigDecimal area = number(row, columns, "体积/表面积", formatter, evaluator, false);
             BigDecimal quantity = number(row, columns, "可加工数量(只)", formatter, evaluator, false);
@@ -166,12 +167,18 @@ public class TechnicalDataAuxiliaryUploadParser {
     };
   }
 
-  private boolean hasDetailInput(Row row, Map<String, Integer> columns) {
+  private boolean hasDetailInput(Row row, Map<String, Integer> columns, DataFormatter formatter, FormulaEvaluator evaluator) {
     for (String name : List.of("工序名称", "辅料价格元(不含税)", "体积/表面积", "可加工数量(只)")) {
-      Cell cell = row.getCell(columns.get(name));
-      if (cell != null && cell.getCellType() != CellType.FORMULA && cell.getCellType() != CellType.BLANK
-          && !(cell.getCellType() == CellType.STRING && cell.getStringCellValue().isBlank())) return true;
+      if (entered(row.getCell(columns.get(name)))) return true;
     }
-    return false;
+    // 合计可保留公式或粘贴为值。其余行的分摊费只要有值（含零），就必须核对辅料名称。
+    String part = formatter.formatCellValue(row.getCell(columns.get("部件名称"))).strip();
+    if (Set.of("合计", "总计", "小计").contains(part) && !entered(row.getCell(columns.get("序号")))) return false;
+    return text(row, columns, ALLOCATION, formatter, evaluator) != null;
+  }
+
+  private boolean entered(Cell cell) {
+    return cell != null && cell.getCellType() != CellType.FORMULA && cell.getCellType() != CellType.BLANK
+        && !(cell.getCellType() == CellType.STRING && cell.getStringCellValue().isBlank());
   }
 }

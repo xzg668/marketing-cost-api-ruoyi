@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sanhua.marketingcost.dto.technicaldata.*;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataPreviewResponse.*;
 import com.sanhua.marketingcost.dto.technicaldata.TechnicalDataSupplementContent.*;
+import com.sanhua.marketingcost.entity.QuoteTechModule;
 import com.sanhua.marketingcost.entity.QuoteTechPackageItem;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.service.PricePrepareService;
@@ -78,17 +79,20 @@ public class TechnicalDataPricePreviewService {
       TechnicalDataActor actor, TechnicalDataBomPreviewService.Result bom, boolean showFinanceGaps) {
     var issues=new ArrayList<String>();
     var demands=new ArrayList<Demand>();
+    String waiting = null;
     if (!showFinanceGaps && scope.identity().productId() != null
         && ("UPLOAD".equals(bom.source()) || "REFERENCE".equals(bom.source()))) {
       var modules = tasks.findModules(scope.identity().productId());
-      var waiting = TechnicalBomPriceReadiness.waiting(modules);
+      waiting = TechnicalBomPriceReadiness.waiting(modules);
       if (waiting == null && TechnicalBomPriceReadiness.active(modules) && request.inputs() != null
           && request.inputs().supplied().stream().anyMatch(type -> switch (type) {
             case DRAWING_BOM, MANUFACTURING, PACKAGE, SOLDER, AUXILIARY -> true;
             default -> false;
           })) waiting = "请先保存修改过的用料，系统会自动检查价格";
-      if (waiting != null) return result(scope,bom,List.of(),Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,
-          List.of(waiting),request,false);
+      // 上传包装须先核对每行单价，不能等到最后一个用料模块保存。整单价格仍保持等待。
+      if (waiting != null && (bom.calculation() == null || !previewUploadedPackage(scope, request, modules))) {
+        return result(scope,bom,List.of(),Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,List.of(waiting),request,false);
+      }
     }
     boolean compressor = QuoteItemOem.COMPRESSOR.equals(bom.source());
     if (!compressor && bom.calculation()==null) {
@@ -104,6 +108,7 @@ public class TechnicalDataPricePreviewService {
     }
     var all=new LinkedHashSet<>(inspected.values().keySet());all.addAll(inspected.problems().keySet());
     for(var input:all) {
+      if (waiting != null && input.purpose() != QuotationPriceSession.Purpose.PACKAGE) continue;
       var value=inspected.values().get(input);var problem=inspected.problems().get(input);
       boolean ratio=prepared.getSupplierPriceReviews().stream().anyMatch(review->
           Set.of("PENDING","WAIT_IMPORT").contains(review.status())
@@ -229,6 +234,9 @@ public class TechnicalDataPricePreviewService {
       filled.add(new Demand(d.demandKey(),d.entryKey(),d.input(),status,required,unitPrice,d.sourceType(),d.monthlyPriceId(),
           d.reason(),message,inputIssues,d.sourceFingerprint(),revised,uploaded));
     }
+    if (waiting != null) {
+      return result(scope,bom,filled,Readiness.UNCONFIRMED,Readiness.UNCONFIRMED,List.of(waiting),request,false);
+    }
     // Remaining structure/source failures must not erase independent confirmed price demands.
     for(var gap:TechnicalDataPriceRequirements.technicalGaps(prepared)) {
       if(!TechnicalDataPriceRequirements.missingPriceGap(gap)) issues.add(gap.getMessage());
@@ -260,6 +268,19 @@ public class TechnicalDataPricePreviewService {
     return new Result(result.identity(), bom, result.demands(), technical, financial, result.sourceRevision(),
         result.issues(), prepared);
   }
+
+  private static boolean previewUploadedPackage(TechnicalDataPreviewContext.Context scope,
+      TechnicalDataPreviewRequest request, List<QuoteTechModule> modules) {
+    if (!scope.editable().contains(TechnicalDataModuleType.PACKAGE)) return false;
+    var inputs = request.inputs();
+    if (inputs != null) {
+      return inputs.supplied().equals(Set.of(TechnicalDataModuleType.PACKAGE))
+          && "UPLOAD".equals(inputs.packaging().getEntryMode());
+    }
+    return modules.stream().anyMatch(m -> "PACKAGE".equals(m.getModuleType())
+        && "UPLOAD".equals(m.getEntryMode()) && m.getCurrentVersionId() != null);
+  }
+
   private record PackageKey(String code, String unit, String specification) {
     PackageKey {
       code = Objects.toString(code, "").trim();

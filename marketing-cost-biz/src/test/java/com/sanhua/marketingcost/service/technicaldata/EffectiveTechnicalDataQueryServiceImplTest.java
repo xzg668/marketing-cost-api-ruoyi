@@ -68,6 +68,8 @@ class EffectiveTechnicalDataQueryServiceImplTest {
     costingSources = mock(TechnicalDataCostingSources.class);
     priceSources = mock(TechnicalPriceCostingSources.class);
     when(costingSources.select(any(), any())).thenReturn(selection(List.of()));
+    var classification = mock(TechnicalDataAuxiliaryClassificationService.class);
+    when(classification.costingLine(any(), any(), any(), any())).thenCallRealMethod();
     service = new EffectiveTechnicalDataQueryServiceImpl(
         productMapper,
         taskMapper,
@@ -78,7 +80,7 @@ class EffectiveTechnicalDataQueryServiceImplTest {
         salaryMapper,
         contentCodec,
         new com.sanhua.marketingcost.integration.oa.OaMessageCodec(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()),
-        mock(TechnicalDataAuxiliaryClassificationService.class), costingSources, priceSources, furnaceCosts, furnaces);
+        classification, costingSources, priceSources, furnaceCosts, furnaces);
     product = product();
     v2 = version();
     modules = modules();

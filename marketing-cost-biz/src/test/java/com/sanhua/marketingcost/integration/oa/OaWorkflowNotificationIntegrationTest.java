@@ -290,6 +290,17 @@ class OaWorkflowNotificationIntegrationTest extends BomMapperTestBase {
    confirmItem(form,pending);
    costingSubmissions.requireAccepted(form);
  }
+ @Test void acceptingFirstProductSignalsTheSecondPreparationOnlyOnce() throws Exception {
+   var a=technical();var b=technical(a.flow(),1,"001001");
+   accepted(a);accepted(b);
+   receive(event(a.flow(),"COSTING"));
+   var first=taskMapper.selectById(a.taskId());
+   long form=first.getOaFormId(),item=first.getOaFormItemId();
+   assertThat(confirmItem(form,item)).isTrue();
+   assertThat(confirmItem(form,item)).isFalse();
+   assertThat(technicalFlows.findFlow(first.getOaFlowId()).confirmedFingerprint()).isNull();
+   assertThatThrownBy(()->costingSubmissions.requireAccepted(form,taskMapper.selectById(b.taskId()).getOaFormItemId())).hasMessageContaining("点击核算");
+ }
  @Test void itemCostingDoesNotAcceptOtherSubmittedProducts() throws Exception {
    var a=technical();var b=technical(a.flow(),1,"001001");
    accepted(a);accepted(b);

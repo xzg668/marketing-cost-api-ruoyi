@@ -782,9 +782,14 @@ public class TechnicalDataTaskApplicationServiceImpl
   }
 
   private TechnicalDataModuleResponse module(QuoteTechModule module) {
+    // 旧版解除引用后可能仍留着免填原因。只按在办模块的实际引用展示，不改历史快照。
+    boolean expired = TechnicalBomModuleCoverage.SOURCE.equals(module.getRequirementReasonCode())
+        && Set.of("PENDING", "EDITING", "READY", "RETURNED").contains(module.getModuleStatus())
+        && !TechnicalBomModuleCoverage.covered(module);
     return new TechnicalDataModuleResponse(
         module.getId(), module.getModuleType(), Objects.equals(module.getRequiredFlag(), 1),
-        module.getRequirementReasonCode(), module.getRequirementReason(),
+        expired ? "MATERIAL_INPUT_REQUIRED" : module.getRequirementReasonCode(),
+        expired ? "本模块按独立补录资料核实" : module.getRequirementReason(),
         module.getEntryMode(), module.getModuleStatus(), module.getCurrentVersionId(),
         switch (module.getModuleType()) {
           case "PACKAGE" -> repository.countPackageItems(module.getCurrentVersionId());

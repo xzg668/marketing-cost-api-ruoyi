@@ -15,6 +15,11 @@ public interface CostInputRevisionService {
     return currentRevision(form, item);
   }
 
+  /** 本批价格缺少本款有效包装明细时没有可用的核算修订。 */
+  default String pricedRevision(OaForm form, OaFormItem item, String pricingMonth, String prepareNo) {
+    return currentRevision(form, item, pricingMonth);
+  }
+
   /**
    * 批量预检仅返回资料完整产品的修订；缺少生效技术资料的产品省略，交由逐品任务记录缺口。
    * 调用方不得把省略项当作可复用成功；基础设施异常继续抛出。

@@ -168,12 +168,15 @@ public class EffectiveTechnicalDataQueryServiceImpl
     }
 
     List<EffectiveTechnicalDataInput.AuxiliaryLine> classifiedAuxiliary =
-        auxiliaryItems.stream().map(this::auxiliaryLine).toList();
+        auxiliaryItems.stream().map(item -> auxiliaryClassification.costingLine(item, item.getSubjectCode(),
+            item.getSubjectName(), task.getBusinessUnitType())).toList();
+    boolean adjusted = classifiedAuxiliary.stream().anyMatch(line -> line.excludedSurfaceAmount() != null);
     var wages = salaryLines(salaryItems, accountingMonth, task.getBusinessUnitType());
     boolean financial = wages.stream().anyMatch(line -> line.financePeriod() != null);
     String effectiveFingerprint = financial ? oaCodec.canonicalHash(List.of(version.getContentFingerprint(), wages))
         : version.getContentFingerprint();
 
+    if (adjusted) effectiveFingerprint = oaCodec.canonicalHash(List.of(effectiveFingerprint, classifiedAuxiliary));
     return new EffectiveTechnicalDataInput(
         product.getId(),
         version.getId(),
@@ -186,7 +189,8 @@ public class EffectiveTechnicalDataQueryServiceImpl
         required(modules, "AUXILIARY"),
         required(modules, "SALARY"),
         amount(version.getPackageTotalAmount()),
-        amount(version.getAuxiliaryTotalAmount()),
+        adjusted ? classifiedAuxiliary.stream().map(EffectiveTechnicalDataInput.AuxiliaryLine::amount)
+            .reduce(BigDecimal.ZERO, BigDecimal::add) : amount(version.getAuxiliaryTotalAmount()),
         financial ? wages.stream().map(EffectiveTechnicalDataInput.SalaryLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add)
             : amount(version.getSalaryTotalAmount()),
         packageItems.stream().map(this::packageLine).toList(),
@@ -495,13 +499,6 @@ public class EffectiveTechnicalDataQueryServiceImpl
         item.getId(), item.getLineNo(), item.getComponentMaterialNo(), item.getComponentName(),
         item.getStandardQuantity(), item.getStandardUnit(), item.getReferenceUnitPrice(),
         item.getAmount());
-  }
-
-  private EffectiveTechnicalDataInput.AuxiliaryLine auxiliaryLine(QuoteTechAuxItem item) {
-    return new EffectiveTechnicalDataInput.AuxiliaryLine(
-        item.getId(), item.getLineNo(), item.getSubjectCode(), item.getSubjectName(),
-        item.getAuxiliaryName(), item.getStandardQuantity(), item.getStandardUnit(),
-        item.getReferenceUnitPrice(), item.getLossRate(), item.getAmount());
   }
 
   private List<EffectiveTechnicalDataInput.SalaryLine> salaryLines(List<QuoteTechSalaryItem> items,

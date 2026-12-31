@@ -39,6 +39,9 @@ record QuoteSubmissionSelection(List<CostLine> sending, List<CostLine> snapshot,
         throw new IllegalArgumentException("上期已交的产品只能由原报价员按本月成本再次提交");
       }
       if (!"READY".equals(line.status())) {
+        if (line.message() != null && !line.message().isBlank()) {
+          throw new IllegalArgumentException("第 " + line.sourceRowIndex() + " 行" + line.message());
+        }
         throw new IllegalArgumentException("第 " + line.sourceRowIndex() + " 行尚未完成有效核算，请处理后重新确认");
       }
       Integer month = null;

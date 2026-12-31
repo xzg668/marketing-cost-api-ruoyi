@@ -1138,6 +1138,55 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     assertThat(jdbc.queryForMap("SELECT (SELECT COUNT(*) FROM lp_quote_tech_task) tasks, (SELECT COUNT(*) FROM lp_quote_tech_data_version) versions, (SELECT COUNT(*) FROM lp_quote_bom_preparation_record) preparations")).isEqualTo(before);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void currentPriceCheckDoesNotReadThePreviousSubmissionWhenPriceIsNoLongerAssigned(boolean returned) {
+    confirmC();
+    saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
+    completePrice(WANG);
+    var person = new Recipient(1L, taskId, 1, 101L, "王工", "wang", "FILL", List.of("DRAWING_BOM", "MANUFACTURING", "PRICE"), 1L,
+        "todo", "CONFIRMED", "OPEN", null, "工程部", "leader", "王总", null, 0, 0, null, true, null, null, "T-TEST", null);
+    var first = versions.freeze(repository.lockProduct(productId).orElseThrow(), person,
+        repository.findProduct(productId).orElseThrow().getRowVersion(), 101L);
+    recordSubmission(first, "[\"DRAWING_BOM\",\"MANUFACTURING\",\"PRICE\"]");
+    if (returned) {
+      jdbc.update("UPDATE lp_quote_tech_submission SET submission_status='RETURNED' WHERE technical_version_id=?", first.getId());
+      jdbc.update("UPDATE lp_quote_tech_data_version SET version_status='RETURNED' WHERE id=?", first.getId());
+    }
+    versions.restore(repository.lockProduct(productId).orElseThrow(), person, first.getId(), 101L);
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=0, module_status='NOT_REQUIRED', source_availability='AVAILABLE', current_version_id=NULL,
+          assignee_user_id=NULL, assignee_name=NULL WHERE product_id=? AND module_type='PRICE'
+        """, productId);
+    sqlSession.clearCache();
+    var previous = priceEntry.get(productId, null, WANG);
+    assertThat(previous.historical()).isTrue();
+    assertThat(previous.requirements()).isNull();
+    var result = checkCommitted(productId, WANG);
+    if (returned) {
+      assertThat(result.issues()).isEmpty();
+      assertThat(result.checked()).isTrue();
+    } else {
+      // 原提交仍在用且未发布的同一原料，必须给出这一行的真实问题。
+      assertThat(result.checked()).isFalse();
+      assertThat(result.issues()).singleElement().asString().contains(key + "-RAW", "尚未形成可用价格");
+    }
+    assertThat(priceEntry.get(productId, first.getId(), WANG).content()).isEqualTo(previous.content());
+  }
+
+  private void recordSubmission(QuoteTechDataVersion frozen, String modules) {
+    var snapshot = codec.versionContentJson(frozen, codec.readReferenceSnapshot(frozen.getReferenceSnapshotJson()), List.of(), List.of(), List.of());
+    jdbc.update("""
+        INSERT INTO lp_quote_tech_submission(task_id,product_id,technical_version_id,submission_round,request_id,
+          expected_task_version,expected_product_version,content_schema_version,content_fingerprint,content_snapshot_json,
+          summary_json,assignee_user_id,submitted_by,prepared_at,submission_status,module_types_json)
+        VALUES(?,?,?,1,?,0,0,2,?,?,'[]',101,101,NOW(),'PREPARED',?)
+        """,taskId,productId,frozen.getId(),key,frozen.getContentFingerprint(),snapshot,modules);
+    jdbc.update("UPDATE lp_quote_tech_submission SET submission_status='SENDING' WHERE technical_version_id=?",frozen.getId());
+    jdbc.update("UPDATE lp_quote_tech_submission SET submission_status='SENT',sent_at=NOW() WHERE technical_version_id=?",frozen.getId());
+    jdbc.update("UPDATE lp_quote_tech_data_version SET version_status='SUBMITTED' WHERE id=?",frozen.getId());
+  }
+
   @Test void adminCanInspectSavedManufacturingAndFrozenSubmissionsRemainHistorical() {
     confirmC();
     var saved = saveAndCheck(productId, request(service.read(productId, null, WANG), true), WANG);
@@ -1150,16 +1199,7 @@ class TechnicalDataManufacturingIntegrationTest extends com.sanhua.marketingcost
     var person = new Recipient(1L, taskId, 1, 101L, "王工", "wang", "FILL", List.of("DRAWING_BOM", "MANUFACTURING", "PRICE"), 1L,
         "todo", "CONFIRMED", "OPEN", null, "工程部", "leader", "王总", null, 0, 0, null, true, null, null, "T-TEST", null);
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), person, repository.findProduct(productId).orElseThrow().getRowVersion(), 101L);
-    var snapshot = codec.versionContentJson(frozen, codec.readReferenceSnapshot(frozen.getReferenceSnapshotJson()), List.of(), List.of(), List.of());
-    jdbc.update("""
-        INSERT INTO lp_quote_tech_submission(task_id,product_id,technical_version_id,submission_round,request_id,
-          expected_task_version,expected_product_version,content_schema_version,content_fingerprint,content_snapshot_json,
-          summary_json,assignee_user_id,submitted_by,prepared_at,submission_status,module_types_json)
-        VALUES(?,?,?,1,?,0,0,2,?,?,'[]',101,101,NOW(),'PREPARED','["DRAWING_BOM","MANUFACTURING"]')
-        """,taskId,productId,frozen.getId(),key,frozen.getContentFingerprint(),snapshot);
-    jdbc.update("UPDATE lp_quote_tech_submission SET submission_status='SENDING' WHERE technical_version_id=?",frozen.getId());
-    jdbc.update("UPDATE lp_quote_tech_submission SET submission_status='SENT',sent_at=NOW() WHERE technical_version_id=?",frozen.getId());
-    jdbc.update("UPDATE lp_quote_tech_data_version SET version_status='SUBMITTED' WHERE id=?",frozen.getId());
+    recordSubmission(frozen, "[\"DRAWING_BOM\",\"MANUFACTURING\"]");
     var viewed = service.readQuote(itemId, "2026-09", ADMIN);
     assertThat(viewed.versionId()).isEqualTo(frozen.getId());
     assertThat(viewed.editable()).isFalse(); assertThat(viewed.historical()).isTrue();

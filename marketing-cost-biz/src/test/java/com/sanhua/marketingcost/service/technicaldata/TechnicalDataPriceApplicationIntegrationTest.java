@@ -17,6 +17,8 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.transaction.annotation.Transactional;
 
 @Tag("integration") @Transactional
+@org.springframework.test.context.TestPropertySource(properties =
+    "quote.technical-data.attachments-root=${java.io.tmpdir}/technical-price-slips-${random.uuid}")
 class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegrationTestBase {
   @org.springframework.boot.test.mock.mockito.MockBean
   private TechnicalDataPreviewService externalCurrentInspection;
@@ -27,6 +29,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   private static final TechnicalDataActor WANG = new TechnicalDataActor(101L, "王工", Set.of("technical:data:task:edit"));
   private static final TechnicalDataActor LI = new TechnicalDataActor(102L, "李工", Set.of("technical:data:task:edit"));
   @Autowired TechnicalDataPriceApplicationService service;
+  @Autowired TechnicalPriceSlips slips;
   @Autowired QuoteTechnicalDataPersistenceService persistence;
   @Autowired QuoteTechnicalDataRepository repository;
   @Autowired TechnicalDataPriceOwnership ownership;
@@ -41,6 +44,7 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
   @Autowired com.sanhua.marketingcost.mapper.PriceVariableBindingMapper bindings;
   @Autowired com.sanhua.marketingcost.integration.oa.OaMessageCodec messages;
   @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @Autowired org.mybatis.spring.SqlSessionTemplate sqlSession;
   @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
   @Autowired com.sanhua.marketingcost.mapper.MaterialMasterRawMapper materials;
   @Autowired com.sanhua.marketingcost.service.MaterialPriceRouterService router;
@@ -83,6 +87,123 @@ class TechnicalDataPriceApplicationIntegrationTest extends OriginalPricingIntegr
     var rows=jdbc.queryForList("SELECT material_code,spec_model,unit,fixed_price FROM lp_price_fixed_item WHERE technical_version_id=? ORDER BY technical_item_key",result.effectiveVersionId());
     assertThat(rows).hasSize(2);assertThat(rows).extracting(row->row.get("material_code")).containsOnly("");
     assertThat(rows).extracting(row->row.get("spec_model")).containsExactly(material+"-A",material+"-B");
+  }
+
+  @Test void priceSlipsRemainIndependentOfPricesAndCannotBeUploadedAfterSubmission() throws Exception {
+    byte[] pdf = TechnicalDataSalaryPdfStoreTest.pdf(1);
+    var first = slips.upload(productId, 0, "本产品批单.pdf", pdf, WANG);
+    var second = slips.upload(productId, 0, "追加批单.pdf", TechnicalDataSalaryPdfStoreTest.pdf(2), WANG);
+    assertThat(slips.list(productId, null, WANG).files()).containsExactlyInAnyOrder(first, second);
+    assertThat(slips.download(productId, null, first.sha256(), WANG).bytes()).isEqualTo(pdf);
+    var product = repository.findProduct(productId).orElseThrow();
+    assertThat(product.getCurrentEditVersionId()).isNull();
+    assertThat(product.getRowVersion()).isZero();
+    assertThat(repository.maxVersionNo(productId)).isZero();
+    verifyNoInteractions(requirements, references);
+    var input = input("FIXED", 0);
+    input.getItems().getFirst().setUnitPrice(new BigDecimal("12.123456789"));
+    var saved = service.save(productId, input, WANG);
+    assertThat(slips.upload(productId, saved.expectedVersion(), "重试.pdf", pdf, WANG)).isEqualTo(first);
+    assertThat(service.get(productId, null, WANG).content()).isEqualTo(saved.content());
+    assertThatThrownBy(() -> slips.upload(productId, 0, "过期.pdf", pdf, WANG)).hasMessageContaining("其他会话修改");
+    var approved = approve(saved);
+    assertThat(slips.list(productId, approved.getId(), WANG).editable()).isFalse();
+    assertThat(slips.list(productId, approved.getId(), WANG).files()).containsExactlyInAnyOrder(first, second);
+    assertThat(slips.download(productId, approved.getId(), first.sha256(), WANG).bytes()).isEqualTo(pdf);
+    var locked = repository.findProduct(productId).orElseThrow();
+    assertThatThrownBy(() -> slips.upload(productId, locked.getRowVersion(), "锁定.pdf", pdf, WANG))
+        .isInstanceOf(TechnicalDataTaskException.class).hasMessageContaining("无权");
+    assertThat(codec.prices(repository.findVersion(approved.getId()).orElseThrow())).isEqualTo(saved.content());
+  }
+
+  @Test void slipsCheckOwnerProductAndOaScopeOnEveryOperation() throws Exception {
+    byte[] pdf = TechnicalDataSalaryPdfStoreTest.pdf(1);
+    var first = slips.upload(productId, 0, "批单.pdf", pdf, WANG);
+    var another = product(101L, "王工", "2026-09");
+    assertThat(slips.list(another, null, WANG).files()).isEmpty();
+    assertThatThrownBy(() -> slips.download(another, null, first.sha256(), WANG)).hasMessageContaining("无权");
+    var wrongForm = new TechnicalDataActor(101L, "王工", WANG.authorities(), 999L);
+    for (var actor : List.of(LI, wrongForm)) {
+      assertThatThrownBy(() -> slips.list(productId, null, actor)).hasMessageContaining("无权");
+      assertThatThrownBy(() -> slips.download(productId, null, first.sha256(), actor)).hasMessageContaining("无权");
+      assertThatThrownBy(() -> slips.upload(productId, 0, "其他人.pdf", pdf, actor)).hasMessageContaining("无权");
+    }
+    assertThatThrownBy(() -> slips.upload(productId, null, "无版本.pdf", pdf, WANG)).hasMessageContaining("刷新");
+    assertThat(jdbc.update("UPDATE lp_quote_tech_module SET oa_edit_allowed=0 WHERE product_id=? AND module_type='PRICE'", productId)).isOne();
+    // 模拟下一次 HTTP 请求，不能沿用本测试事务中 JDBC 更新前的 MyBatis 查询缓存。
+    sqlSession.clearCache();
+    assertThat(slips.list(productId, null, WANG).editable()).isFalse();
+    assertThatThrownBy(() -> slips.upload(productId, 0, "暂停.pdf", pdf, WANG)).hasMessageContaining("无权");
+  }
+
+  @Test void optionalSlipsDoNotCreateAPriceRequirementOrExposeADraftToOtherParticipants() throws Exception {
+    requireSalaryOnly();
+    var taskId = repository.findProduct(productId).orElseThrow().getTaskId();
+    var formId = repository.findTask(taskId).orElseThrow().getOaFormId();
+    var owner = new TechnicalDataActor(101L, "王工", WANG.authorities(), formId);
+    byte[] pdf = TechnicalDataSalaryPdfStoreTest.pdf(1);
+    var saved = slips.upload(productId, 0, "价格已齐.pdf", pdf, owner);
+    assertThat(slips.list(productId, null, owner).files()).containsExactly(saved);
+    assertThat(repository.maxVersionNo(productId)).isZero();
+    var price = repository.lockModules(productId).stream().filter(m -> "PRICE".equals(m.getModuleType())).findFirst().orElseThrow();
+    assertThat(price.getRequiredFlag()).isZero();
+    assertThat(price.getModuleStatus()).isEqualTo("NOT_REQUIRED");
+    assertThat(price.getCurrentVersionId()).isNull();
+    verifyNoInteractions(requirements, references);
+
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=1, module_status='PENDING',assignee_user_id=102,
+          entry_mode='MANUAL',source_availability='MISSING' WHERE product_id=? AND module_type='AUXILIARY'
+        """, productId);
+    sqlSession.clearCache();
+    assertThat(slips.list(productId, null, LI).files()).isEmpty();
+    assertThatThrownBy(() -> slips.upload(productId, 0, "其他办理人.pdf", pdf, LI)).hasMessageContaining("无权");
+    assertThatThrownBy(() -> slips.download(productId, null, saved.sha256(), LI)).hasMessageContaining("无权");
+  }
+
+  private void requireSalaryOnly() {
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=0, module_status='NOT_REQUIRED',
+          entry_mode='NONE',source_availability='AVAILABLE',assignee_user_id=NULL
+        WHERE product_id=? AND module_type='PRICE'
+        """, productId);
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=1, module_status='PENDING',
+          entry_mode='MANUAL',source_availability='MISSING' WHERE product_id=? AND module_type='SALARY'
+        """, productId);
+    sqlSession.clearCache();
+  }
+
+  @Test void returnedSubmissionWithoutPriceKeepsOnlyItsOriginalSlipsWhenPriceBecomesRequired() throws Exception {
+    requireSalaryOnly();
+    var pdf = TechnicalDataSalaryPdfStoreTest.pdf(1);
+    var first = slips.upload(productId, 0, "原批单.pdf", pdf, WANG);
+    var original = new QuoteTechDataVersion();
+    original.setProductId(productId);
+    original.setVersionNo(1);
+    original.setCreatedBy(WANG.userId());
+    var modules = repository.lockModules(productId).stream()
+        .filter(module -> "SALARY".equals(module.getModuleType())).toList();
+    var snapshot = codec.moduleSnapshots(modules);
+    original.setReferenceSnapshotJson(codec.referenceSnapshotJson(snapshot));
+    var product = repository.findProduct(productId).orElseThrow();
+    original.setSourceFactsJson(codec.sourceFactsJson(product.getSourceSnapshotJson(), modules));
+    persistence.createVersion(original);
+    var copy = repository.findVersion(original.getId()).orElseThrow();
+    copy.setContentFingerprint(codec.fingerprint(copy, snapshot, List.of(), List.of(), List.of()));
+    var frozen = versions.transition(copy, "FROZEN", WANG.userId());
+    var sent = versions.transition(frozen, "SUBMITTED", WANG.userId());
+    var returned = versions.transition(sent, "RETURNED", WANG.userId());
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=1, module_status='PENDING',assignee_user_id=101,
+          entry_mode='MANUAL',source_availability='MISSING' WHERE product_id=? AND module_type='PRICE'
+        """, productId);
+    sqlSession.clearCache();
+    var later = slips.upload(productId, 0, "退回后.pdf", TechnicalDataSalaryPdfStoreTest.pdf(2), WANG);
+    assertThat(slips.list(productId, null, WANG).files()).containsExactlyInAnyOrder(first, later);
+    assertThat(slips.list(productId, returned.getId(), WANG).files()).containsExactly(first);
+    assertThat(slips.download(productId, returned.getId(), first.sha256(), WANG).bytes()).isEqualTo(pdf);
+    assertThatThrownBy(() -> slips.download(productId, returned.getId(), later.sha256(), WANG)).hasMessageContaining("无权");
   }
 
   @Test void fixedDraftKeepsExactPriceAndDiscardsOtherModes() {

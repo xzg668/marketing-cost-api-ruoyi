@@ -264,6 +264,11 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
 
   @Override
   public String currentRevision(OaForm form, OaFormItem item, String pricingMonth) {
+    return pricedRevision(form, item, pricingMonth, null);
+  }
+
+  @Override
+  public String pricedRevision(OaForm form, OaFormItem item, String pricingMonth, String prepareNo) {
     if (form == null || item == null) {
       throw new IllegalArgumentException("报价表头和产品行不能为空");
     }
@@ -272,7 +277,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
         form,
         item,
         effectiveTechnicalData(item, pricingMonth),
-        pricingMonth);
+        pricingMonth, prepareNo);
   }
 
   @Override
@@ -296,7 +301,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
                     form,
                     item,
                     effectiveTechnicalData(item, pricingMonth),
-                    pricingMonth));
+                    pricingMonth, null));
           } catch (EffectiveTechnicalDataException missing) {
             // 不复用该产品的旧成功；worker 逐品执行时记录明确的技术资料缺口。
           }
@@ -304,6 +309,40 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       }
     }
     return revisions;
+  }
+
+  private List<Map<String,Object>> packageRevision(OaForm form, OaFormItem item, String productCode,
+      EffectiveTechnicalDataInput input) {
+    // 先核算的裸品已经按本款冻结版本计价。整批随后公开同一版本，不能让本款再生成一版成本。
+    if (input.materialItems().stream().anyMatch(line -> "PACKAGE".equals(line.moduleType()))) {
+      var ownPackage = jdbcTemplate.queryForList("""
+          SELECT v.id AS effective_version_id,v.content_fingerprint
+          FROM lp_quote_tech_data_version v JOIN lp_quote_tech_product p ON p.id=v.product_id
+          WHERE v.id=? AND p.oa_form_item_id=? AND EXISTS (
+            SELECT 1 FROM lp_quote_bom_preparation_record b
+            WHERE b.oa_form_item_id=p.oa_form_item_id AND b.active_flag=1 AND b.product_type='BARE')
+          """, input.sourceVersionId("PACKAGE"), item.getId());
+      if (!ownPackage.isEmpty()) return ownPackage;
+    }
+    return jdbcTemplate.queryForList(
+        "SELECT effective_version_id,content_fingerprint FROM lp_quote_bare_package_accepted WHERE material_code=? AND business_unit_type=? AND price_org_code=? ORDER BY product_id",
+        productCode, form.getBusinessUnitType(), MaterialOrganization.quoteDataForQuoteProduct(
+            form.getProcessCode(), form.getOaNo(), item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), productCode).priceOrgCode());
+  }
+
+  /** 同料号可合并结算，按每条实际来源核对版本与明细，不能只数部品或检查金额是否大于零。 */
+  private boolean packageRowsMatch(EffectiveTechnicalDataInput input, long itemId, String month, String prepareNo) {
+    var expected = input.materialItems().stream().filter(line -> "PACKAGE".equals(line.moduleType()))
+        .map(EffectiveTechnicalDataInput.MaterialLine::sourceSegment).sorted().toList();
+    if (expected.isEmpty()) return true;
+    var used = jdbcTemplate.queryForList("""
+        SELECT SUBSTRING_INDEX(TRIM(TRAILING '/' FROM s.source_path), '/', -1)
+        FROM lp_bom_costing_row r JOIN lp_bom_costing_row_source_ref s ON s.costing_row_id=r.id
+        WHERE r.oa_form_item_id=? AND r.period_month=? AND s.source_part_type='TECH_PACKAGE'
+          AND (? IS NULL OR EXISTS (
+            SELECT 1 FROM lp_price_prepare_item p WHERE p.prepare_no=? AND p.bom_row_id=r.id))
+        """, String.class, itemId, month, prepareNo, prepareNo);
+    return expected.equals(used.stream().sorted().toList());
   }
 
   private String sourceRevision() {
@@ -326,7 +365,7 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
       OaForm form,
       OaFormItem item,
       EffectiveTechnicalDataInput technical,
-      String pricingMonth) {
+      String pricingMonth, String prepareNo) {
     var oem = quoteItemOem == null ? null : quoteItemOem.forItem(item.getId());
     boolean direct = oem != null && quoteItemOem.directPurchase(form, item, oem);
     if (!direct) {
@@ -473,10 +512,12 @@ public class CostInputRevisionServiceImpl implements CostInputRevisionService {
     append(canonical, "pricePriority", priorityRevision(item, pricingMonth, monthly));
     append(canonical, "householdScope", householdRevision(item.getBusinessUnitType(), monthly.householdObservers()));
     if (technical != null) {
-      var acceptedPackaging = jdbcTemplate.queryForList(
-          "SELECT effective_version_id,content_fingerprint FROM lp_quote_bare_package_accepted WHERE material_code=? AND business_unit_type=? AND price_org_code=? ORDER BY product_id",
-          productCode, form.getBusinessUnitType(), MaterialOrganization.quoteDataForQuoteProduct(
-              form.getProcessCode(), form.getOaNo(), item.getBusinessUnitType(), item.getProductName(), item.getSunlModel(), productCode).priceOrgCode());
+      if (!direct && !packageRowsMatch(technical, item.getId(), pricingMonth, prepareNo)) {
+        // 预检可以先看裸品树，但不能复用漏行的旧成功，也不能据这批价格生成正式成本。
+        if (prepareNo != null) return null;
+        append(canonical, "incompleteTechnicalPackaging", true);
+      }
+      var acceptedPackaging = packageRevision(form, item, productCode, technical);
       if (!acceptedPackaging.isEmpty()) append(canonical, "acceptedBarePackaging", acceptedPackaging);
     }
     append(canonical, "effectiveTechnicalData", EffectiveTechnicalDataQueryService.nonPriceFingerprint(technical));

@@ -101,6 +101,51 @@ class TechnicalDataAuxiliarySourceQueryIntegrationTest extends BomMapperTestBase
     }
   }
 
+  @Test void referenceUsesOwnSurfaceBranchesAndKeepsGrossManualAndPriorPeriod() {
+    var base = new MaterialMasterRaw();
+    base.setMaterialCode(key + "-0304"); base.setMaterialName("烧结基座");
+    base.setOrganizationCode("COMMERCIAL"); base.setActiveFlag(1); base.setSourceType("EXCEL");
+    base.setImportBatchId(key); materials.insert(base);
+    var gross = new BigDecimal("1.426482");
+    String productNo = key + "-A";
+    var effective = source("A", "0202", "表面处理类", "1.426482", 2026, "2026-04", "COMMERCIAL", "AUX_SUBJECT");
+    effective.setSourceTable("cms_product_subject_cost_raw");
+    source("A", "0205", "气体类", "0.025101", 2026, "2026-04", "COMMERCIAL", "AUX_SUBJECT");
+    source("B", "0202", "表面处理类", "5", 2026, "2026-04", "COMMERCIAL", "AUX_SUBJECT");
+    // CMS 分行转元，1.338326 + 0.088156 和按合计转元相差 0.000001 元。
+    jdbc.update("""
+        INSERT INTO cms_product_subject_cost_raw(import_batch_id,row_no,period,parent_code,second_subject_code,
+          material_price,material_price_yuan,path,source_row_id,business_unit_type)
+        VALUES(1,1,'2026-04',?,'0202',133.832556,1.338326,?,UUID(),'COMMERCIAL'),
+              (1,2,'2026-04',?,'0202',8.815573,0.088156,?,UUID(),'COMMERCIAL')
+        """, productNo, productNo+"(×1)→"+key+"-0304(×2)→镀金(×1)→020201(自身)(133.832556)",
+             productNo, productNo+"(×1)→普通零件(×1)→020201(自身)(8.815573)");
+    effective.setSourceRowIds("[101,102]"); cms.updateById(effective);
+    var results = query.search(task, product, key + "-MODEL", false);
+    assertThat(results).hasSize(2);
+    var candidate = results.stream().filter(row -> productNo.equals(row.materialNo())).findFirst().orElseThrow();
+    assertThat(results.stream().filter(row -> !productNo.equals(row.materialNo())).findFirst().orElseThrow()
+        .items().getFirst().surface().issue()).contains("明细不全");
+    var selected = query.require(task, product, productNo, candidate.fingerprint());
+    var item = selected.items().getFirst();
+    assertThat(selected.items().getLast().surface()).isNull();
+    assertThat(item.sourceAmount()).isEqualByComparingTo(gross);
+    assertThat(item.surface().excludedAmount()).isEqualByComparingTo("1.338326");
+    assertThat(item.adopted(gross)).isEqualByComparingTo("0.088156");
+    assertThat(item.adopted(item.adopted(gross))).isEqualByComparingTo("0.088156");
+    assertThat(item.adopted(BigDecimal.ZERO)).isEqualByComparingTo("0");
+    assertThat(item.adopted(new BigDecimal("0.09"))).isEqualByComparingTo("0.09");
+    var legacy = new com.sanhua.marketingcost.dto.technicaldata.TechnicalDataAuxiliaryContent.CmsEvidence(
+        productNo, "原参考", "型号", "历史指纹", item.withSurface(null));
+    var reviewed = query.reviewed("COMMERCIAL", legacy, gross);
+    assertThat(reviewed.item().adopted(gross)).isEqualByComparingTo("0.088156");
+    jdbc.update("DELETE FROM cms_product_subject_cost_raw WHERE parent_code=?", productNo);
+    assertThat(query.reviewed("COMMERCIAL", reviewed, gross)).isSameAs(reviewed);
+    assertThat(query.reviewed("COMMERCIAL", legacy, BigDecimal.ZERO)).isSameAs(legacy);
+    assertThatThrownBy(() -> query.reviewed("COMMERCIAL", legacy, gross).item().adopted(gross))
+        .hasMessageContaining("明细不全");
+  }
+
   private long selects() {
     return Long.parseLong(jdbc.queryForMap("SHOW SESSION STATUS LIKE 'Com_select'").get("Value").toString());
   }

@@ -101,7 +101,7 @@ public class TechnicalBomContributions {
       row.setPriceOrgCode(root.getPriceOrgCode()); row.setBusinessUnitType(root.getBusinessUnitType());
       row.setLevel(1); row.setSortSeq(sequence++); row.setQtyPerParent(quantity); row.setQtyPerTop(quantity);
       row.setSourceLineKey("TECH:" + line.itemKey());
-      row.setPath(root.getPath() + line.materialNo() + "@TECH_" + line.itemKey().replace(':','_') + "/");
+      row.setPath(root.getPath() + line.sourceSegment() + "/");
       row.setShapeAttr("采购件"); row.setSourceCategory("采购件"); row.setIsLeaf(1); row.setChildType("标准");
       row.setSourceType("TECH_" + line.moduleType()); row.setBuildBatchId("TECH:" + line.versionId());
       row.setBomVersion(line.versionId().toString()); row.setBomPurpose(root.getBomPurpose());

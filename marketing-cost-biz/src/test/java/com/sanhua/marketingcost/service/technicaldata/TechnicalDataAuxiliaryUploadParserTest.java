@@ -56,6 +56,57 @@ class TechnicalDataAuxiliaryUploadParserTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void allocationWithoutNameCannotDisappearAmongValidRowsAndCanBeCorrected(boolean formula) throws Exception {
+    try (var workbook = WorkbookFactory.create(new java.io.ByteArrayInputStream(TechnicalWorkbookRequiredHeaders.auxiliaryTemplate()))) {
+      var sheet = workbook.getSheetAt(0);
+      var row = sheet.createRow(3);
+      row.createCell(2).setCellValue(1);
+      if (formula) row.createCell(9).setCellFormula("27/100");
+      else row.createCell(9).setCellValue(0.27);
+      var partial = parser.parse("辅料.xlsx", bytes(workbook));
+      assertThat(partial.items()).hasSize(2);
+      assertThat(partial.issues()).singleElement().satisfies(issue -> {
+        assertThat(issue.sheetName()).isEqualTo("辅料一览表");
+        assertThat(issue.row()).isEqualTo(4);
+        assertThat(issue.message()).contains("辅料名称");
+      });
+      row.createCell(5).setCellValue("防锈液");
+      var corrected = parser.parse("辅料.xlsx", bytes(workbook));
+      assertThat(corrected.issues()).isEmpty();
+      assertThat(corrected.items()).hasSize(3);
+      assertThat(corrected.items().getFirst().amountPerProduct()).isEqualByComparingTo("0.27");
+    }
+  }
+
+  @Test void zeroAllocationNeedsANameButEmptyFormulasAndPastedTotalsAreNotDetails() throws Exception {
+    try (var workbook = template()) {
+      var sheet = workbook.getSheetAt(0);
+      var row = sheet.createRow(3);
+      row.createCell(9).setCellValue(0);
+      // 只清空样例值，保留 J5 定义的共享公式及后续预留行。
+      for (int index : new int[]{4, 5}) {
+        for (var cell : sheet.getRow(index)) {
+          if (cell.getCellType() != org.apache.poi.ss.usermodel.CellType.FORMULA) cell.setBlank();
+        }
+      }
+      sheet.getRow(6).createCell(2).setCellValue(4);
+      sheet.getRow(18).createCell(9).setCellValue(0);
+      var parsed = parser.parse("辅料.xlsx", bytes(workbook));
+      assertThat(parsed.items()).isEmpty();
+      assertThat(parsed.issues()).singleElement().satisfies(issue -> {
+        assertThat(issue.row()).isEqualTo(4);
+        assertThat(issue.message()).contains("辅料名称");
+      });
+      row.createCell(2).setCellValue(1);
+      row.createCell(5).setCellValue("零金额辅料");
+      var corrected = parser.parse("辅料.xlsx", bytes(workbook));
+      assertThat(corrected.issues()).isEmpty();
+      assertThat(corrected.items()).singleElement().satisfies(item -> assertThat(item.amountPerProduct()).isZero());
+    }
+  }
+
   @Test void oldTemplateIsAcceptedButWrongHeadersAndWrongFileTypeAreRejected() throws Exception {
     try (var workbook = template()) {
       var sheet = workbook.getSheetAt(0); sheet.getRow(2).removeCell(sheet.getRow(2).getCell(12));

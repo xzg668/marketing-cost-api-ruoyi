@@ -45,6 +45,10 @@ public class MakePartMaterialPriceResolveServiceImpl implements MakePartMaterial
         || masters.getFirst().getUnit() == null || masters.getFirst().getUnit().isBlank())))
       return MakePartMaterialPriceResolveResult.miss(code, "INVALID_INPUT", "原料采购单位或料品组织尚未核实", null);
     var master = masters.isEmpty() ? null : masters.getFirst();
+    // 技术补录焊料在计价树中按料号和采购单位结算，没有另填规格。追加档案规格会查到另一组月价。
+    if (purpose == Purpose.SUPPLEMENTAL_SOLDER) {
+      return calculateDrawingUnitPrice(code, master.getUnit(), null, period, asOf, oaNo, businessUnit, scenario, Purpose.MATERIAL);
+    }
     return calculateDrawingUnitPrice(code, purpose == Purpose.SCRAP ? "KG" : master.getUnit(),
         master == null ? null : master.getMaterialSpec(), period, asOf, oaNo, businessUnit, scenario, purpose);
   }

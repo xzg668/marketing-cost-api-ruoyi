@@ -223,7 +223,7 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
     if (inputRevisionService != null) {
       if (!StringUtils.hasText(readiness.getSourceRevision()))
         throw new QuoteIngestException("最终价格缺少输入修订，请重新生成最终价格");
-      resolveAndVerifySourceRevision(scope, readiness.getSourceRevision(), scope.item());
+      resolveAndVerifySourceRevision(scope, readiness.getSourceRevision(), scope.item(), pricePrepareNo);
       if (request != null
           && StringUtils.hasText(request.getSourceRevision())
           && !readiness.getSourceRevision().equals(request.getSourceRevision()))
@@ -282,7 +282,7 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
       throw new QuoteIngestException("最终价格版本已更新，本次成本结果已回滚，请重新核算");
     }
     String sourceRevision =
-        resolveAndVerifySourceRevision(scope, expectedSourceRevision, lockedItem);
+        resolveAndVerifySourceRevision(scope, expectedSourceRevision, lockedItem, version.getOaPricePrepareNo());
     DataQuality dataQuality = requireCompleteVersionResult(version);
 
     LocalDateTime now = LocalDateTime.now();
@@ -452,7 +452,7 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
   }
 
   private String resolveAndVerifySourceRevision(
-      Scope scope, String expectedSourceRevision, OaFormItem currentItem) {
+      Scope scope, String expectedSourceRevision, OaFormItem currentItem, String prepareNo) {
     if (inputRevisionService == null) {
       return trimToNull(expectedSourceRevision);
     }
@@ -461,7 +461,10 @@ public class QuoteCostRunWorkbenchServiceImpl implements QuoteCostRunWorkbenchSe
             Wrappers.<OaForm>lambdaQuery().eq(OaForm::getId, scope.form().getId()));
     if (currentForm == null) throw new QuoteIngestException("报价表头已不存在，成本不能完成");
     String current =
-        inputRevisionService.currentRevision(currentForm, currentItem, scope.periodMonth());
+        inputRevisionService.pricedRevision(currentForm, currentItem, scope.periodMonth(), prepareNo);
+    if (current == null) {
+      throw new QuoteIngestException("本款补录包装明细与本次计价行不一致，请重新核算后再保存成本");
+    }
     if (StringUtils.hasText(expectedSourceRevision)
         && !Objects.equals(expectedSourceRevision.trim(), current)) {
       throw new org.springframework.dao.ConcurrencyFailureException(

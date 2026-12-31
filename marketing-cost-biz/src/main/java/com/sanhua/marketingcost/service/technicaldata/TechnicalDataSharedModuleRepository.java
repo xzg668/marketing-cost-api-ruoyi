@@ -126,6 +126,7 @@ public class TechnicalDataSharedModuleRepository {
         JOIN lp_quote_tech_data_version ev ON ev.id=p.effective_version_id AND ev.product_id=p.id
         LEFT JOIN lp_oa_technical_flow f ON f.id=t.oa_flow_id AND f.oa_form_id=t.oa_form_id
         """ + ACTIVE_MODULE + """
+        AND NOT (m.module_type='NET_LOSS' AND COALESCE(m.reference_source_type,'')=?)
         AND BINARY TRIM(p.material_no)=BINARY ? AND t.business_unit_type=? AND t.applicable_org_code=?
         AND t.task_status IN ('SUBMITTED','APPROVED') AND p.product_status IN ('SUBMITTED','APPROVED')
         AND m.module_status IN ('SUBMITTED','APPROVED') AND v.product_id=p.id
@@ -133,7 +134,7 @@ public class TechnicalDataSharedModuleRepository {
         AND NOT EXISTS (SELECT 1 FROM lp_quote_tech_module pending
           WHERE pending.product_id=p.id AND pending.required_flag=1 AND pending.module_status NOT IN ('SUBMITTED','APPROVED'))
         ORDER BY COALESCE(f.finance_confirmed_at, t.submitted_at, p.effective_at), m.id
-        """, this::owner, type, scope.material(), scope.businessUnit(), scope.organization());
+        """, this::owner, type, TechnicalDataNetLossRules.PUBLIC_SOURCE, scope.material(), scope.businessUnit(), scope.organization());
   }
 
   private Owner one(List<Owner> values) { return values.isEmpty() ? null : values.getFirst(); }

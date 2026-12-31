@@ -420,7 +420,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     QuotePricePrepareGenerateRequest request = new QuotePricePrepareGenerateRequest();
     request.setPeriodMonth(CURRENT_MONTH);
 
-    when(inputRevisions.isCurrent(any(), any(), any(), any())).thenReturn(true);
+    when(inputRevisions.isCurrent(any(), any(), any(), any(), any())).thenReturn(true);
     var response = service.checkPriceSources("OA-WORKBENCH", 101L, request);
 
     org.assertj.core.api.Assertions.assertThat(response.getOaScenario().getBatch().getPrepareNo())
@@ -446,7 +446,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     readiness.setSourceRevision("UNCHANGED");
     when(pricePrepareReadinessService.check(any(), any(), any(), any())).thenReturn(readiness);
     preparedFinanceCopper("90", 9L, null);
-    when(inputRevisions.isCurrent(any(), any(), any(), any())).thenReturn(true);
+    when(inputRevisions.isCurrent(any(), any(), any(), any(), any())).thenReturn(true);
     var result = service.currentForCosting("OA-WORKBENCH", 101L, CURRENT_MONTH);
     org.assertj.core.api.Assertions.assertThat(result).isNotNull();
     org.assertj.core.api.Assertions.assertThat(result.getSourceRevision()).isEqualTo("UNCHANGED");
@@ -455,9 +455,9 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     verify(pricePrepareService, org.mockito.Mockito.never()).calculate(any());
     org.mockito.Mockito.verify(pricePrepareService, org.mockito.Mockito.never()).generateForWorkbench(any(), any());
     verify(pricePrepareService, org.mockito.Mockito.never()).generate(any());
-    when(inputRevisions.isCurrent(any(), any(), any(), any())).thenReturn(false);
+    when(inputRevisions.isCurrent(any(), any(), any(), any(), any())).thenReturn(false);
     org.assertj.core.api.Assertions.assertThat(service.currentForCosting("OA-WORKBENCH", 101L, CURRENT_MONTH)).isNull();
-    when(inputRevisions.isCurrent(any(), any(), any(), any())).thenReturn(true);
+    when(inputRevisions.isCurrent(any(), any(), any(), any(), any())).thenReturn(true);
     oa.setPriceAsOfTime(oa.getPriceAsOfTime().minusDays(1));
     org.assertj.core.api.Assertions.assertThat(service.currentForCosting("OA-WORKBENCH", 101L, CURRENT_MONTH)).isNull();
     oa.setPriceAsOfTime(CostPricingPeriodUtils.currentPricingDate().atStartOfDay());
@@ -469,7 +469,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     when(pricePrepareQueryService.pageBatches(any()))
         .thenReturn(new PricePrepareBatchPageResponse(2, List.of(finance, oa)));
     org.assertj.core.api.Assertions.assertThat(service.currentForCosting("OA-WORKBENCH", 101L, CURRENT_MONTH)).isNull();
-    when(inputRevisions.isCurrent(any(), any(), any(), any())).thenThrow(
+    when(inputRevisions.isCurrent(any(), any(), any(), any(), any())).thenThrow(
         new com.sanhua.marketingcost.service.EffectiveTechnicalDataException(
             "PENDING", 101L, CURRENT_MONTH, List.of("PROFILE"), "补录尚未批准"));
     org.assertj.core.api.Assertions.assertThat(service.currentForCosting("OA-WORKBENCH", 101L, CURRENT_MONTH)).isNull();
@@ -523,7 +523,7 @@ class QuotePricePrepareWorkbenchServiceImplTest {
     when(pricePrepareService.calculate(any())).thenReturn(calculated);
     var request = new QuotePricePrepareGenerateRequest();
     request.setPeriodMonth(CURRENT_MONTH);
-    when(inputRevisions.isCurrent(any(), any(), any(), any())).thenReturn(false);
+    when(inputRevisions.isCurrent(any(), any(), any(), any(), any())).thenReturn(false);
     var response = service.checkPriceSources("OA-WORKBENCH", 101L, request);
     org.assertj.core.api.Assertions.assertThat(
             response.getItems().getRecords().getFirst().getUnitPrice())

@@ -162,6 +162,11 @@ public class TechnicalDataDocumentSubmissionService {
         if (person.latestSubmissionId() != null && person.returnReason() != null && !person.returnReason().isBlank()) {
           returnReasons.put(view.id(), person.returnReason());
         }
+        var dispatchNotice = dispatchNotice(view.externalTaskStatus());
+        if (dispatchNotice != null) {
+          pendingInputs.put(view.id(), List.of(new PendingInput(null, dispatchNotice)));
+          continue;
+        }
         var remaining = inputsToComplete(person, view);
         if (!remaining.isEmpty()) {
           pendingInputs.put(view.id(), remaining);
@@ -335,13 +340,11 @@ public class TechnicalDataDocumentSubmissionService {
     );
     for (var task : selected) {
       var person = own(task.getId(), actor.userId());
-      if (
-        person == null ||
-        !"OPEN".equals(person.todoStatus()) ||
-        !"PUBLISHED".equals(task.getExternalTaskStatus())
-      ) {
+      if (person == null || !"OPEN".equals(person.todoStatus())) {
         throw conflict("本人已有待确认或已提交资料，请查看原提交结果");
       }
+      var dispatchNotice = dispatchNotice(task.getExternalTaskStatus());
+      if (dispatchNotice != null) throw conflict(dispatchNotice);
       var view = taskViews.detail(task.getId(), actor);
       var product = view.products().getFirst();
       // 自动记录共享价格引用前，在任务锁内按工作台规则复核退回资料及依赖。
@@ -487,6 +490,11 @@ public class TechnicalDataDocumentSubmissionService {
         })
         .toList()
     );
+  }
+
+  // 改派回执到达前，原接收记录仍是 OPEN。工作台与锁内提交都要核对任务的分派状态。
+  private static String dispatchNotice(String externalTaskStatus) {
+    return "PUBLISHED".equals(externalTaskStatus) ? null : "分派结果待确认，已保存的资料会保留。请核实 OA 结果后刷新。";
   }
 
   private static boolean awaitingConfirmation(Recipient person) {

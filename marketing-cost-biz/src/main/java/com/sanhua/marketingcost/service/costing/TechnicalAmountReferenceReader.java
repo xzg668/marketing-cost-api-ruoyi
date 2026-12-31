@@ -79,6 +79,7 @@ public class TechnicalAmountReferenceReader {
       var evidence=tree(row.get("source_snapshot_json"));
       String adopted=decimal(row.get("amount"));
       EffectiveTechnicalDataInput.FinanceSalaryPeriod financePeriod = null;
+      BigDecimal surface = null;
       if (technical!=null) {
         long id=((Number)row.get("id")).longValue();
         var amounts=wage?technical.salaryItems().stream().filter(l->Objects.equals(l.id(),id)).map(l->l.amount()).toList()
@@ -87,9 +88,15 @@ public class TechnicalAmountReferenceReader {
         adopted=decimal(amounts.getFirst());
         if (wage) financePeriod = technical.salaryItems().stream().filter(line -> Objects.equals(line.id(), id))
             .map(EffectiveTechnicalDataInput.SalaryLine::financePeriod).filter(Objects::nonNull).findFirst().orElse(null);
+        else surface = technical.auxiliaryItems().stream().filter(line -> Objects.equals(line.id(), id))
+            .map(EffectiveTechnicalDataInput.AuxiliaryLine::excludedSurfaceAmount).filter(Objects::nonNull).findFirst().orElse(null);
       }
       var original = expenseReference(evidence,wage,code,financePeriod == null ? adopted : decimal(row.get("amount")),
           saved.version().getBusinessUnitType());
+      if (surface != null) original = new Reference(original.source(), original.model(), original.materialNo(),
+          original.name(), original.period(), original.referenceAmount(), adopted,
+          "已剔除参考成品烧结基座表面处理 " + decimal(surface) + " 元。"
+              + Objects.toString(original.note(), ""), original.rows());
       references.add(original);
       if (financePeriod != null) {
         var detail = financePeriod.composition();
@@ -173,7 +180,7 @@ public class TechnicalAmountReferenceReader {
     var segments=new HashMap<String,MaterialLine>();
     for (var line:snapshot.calculation().technicalInput().materialItems()) {
       if ((module==null?Set.of("PACKAGE","SOLDER").contains(line.moduleType()):module.equals(line.moduleType()))
-          && line.itemKey()!=null) segments.put(line.materialNo()+"@TECH_"+line.itemKey().replace(':','_'),line);
+          && line.itemKey()!=null) segments.put(line.sourceSegment(),line);
     }
     if (!segments.isEmpty()) snapshot.preparations().forEach((path,binding)->{
       var line=segments.get(path.substring(path.lastIndexOf('/')+1));

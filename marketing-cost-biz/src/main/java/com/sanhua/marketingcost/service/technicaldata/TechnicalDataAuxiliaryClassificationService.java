@@ -32,6 +32,7 @@ public class TechnicalDataAuxiliaryClassificationService {
   private final TechnicalDataOaWorkflowRepository workflow;
   private final TechnicalDataVersionContentCodec content;
   private final TechnicalDataAuxiliarySubjects subjects;
+  private final TechnicalDataAuxiliarySourceQuery sources;
   private final TechnicalDataAuxiliaryClassificationRepository classifications;
   private final OaMessageCodec json;
   private final ObjectProvider<OaWorkflowAccessPolicy> quoteAccess;
@@ -40,10 +41,12 @@ public class TechnicalDataAuxiliaryClassificationService {
       QuoteTechProductMapper products, QuoteTechModuleMapper modules, OaFormMapper forms, OaFormItemMapper items,
       TechnicalDataSharedModules shared, TechnicalDataOaWorkflowRepository workflow,
       TechnicalDataVersionContentCodec content, TechnicalDataAuxiliarySubjects subjects,
+      TechnicalDataAuxiliarySourceQuery sources,
       TechnicalDataAuxiliaryClassificationRepository classifications, OaMessageCodec json,
       ObjectProvider<OaWorkflowAccessPolicy> quoteAccess) {
     this.technical=technical; this.products=products; this.modules=modules; this.forms=forms; this.items=items;
     this.shared=shared; this.workflow=workflow; this.content=content; this.subjects=subjects;
+    this.sources=sources;
     this.classifications=classifications; this.json=json;
     this.quoteAccess=quoteAccess;
   }
@@ -103,10 +106,22 @@ public class TechnicalDataAuxiliaryClassificationService {
             List.of("AUXILIARY"), "辅料待财务归类："+row.getAuxiliaryName());
         code=mapping.subjectCode(); name=mapping.subjectName();
       }
-      result.add(new EffectiveTechnicalDataInput.AuxiliaryLine(row.getId(),row.getLineNo(),code,name,
-          row.getAuxiliaryName(),row.getStandardQuantity(),row.getStandardUnit(),row.getReferenceUnitPrice(),row.getLossRate(),row.getAmount()));
+      result.add(costingLine(row, code, name, businessUnit));
     }
     return List.copyOf(result);
+  }
+
+  EffectiveTechnicalDataInput.AuxiliaryLine costingLine(QuoteTechAuxItem row, String code, String name, String unit) {
+    var amount = row.getAmount();
+    BigDecimal excluded = null;
+    if ("CMS_AMOUNT".equals(row.getPricingMethod()) && "0202".equals(code)) {
+      var source = sources.reviewed(unit, content.auxiliaryEvidence(row).cms(), amount).item();
+      amount = source.adopted(amount);
+      excluded = source.excluded(amount);
+    }
+    return new EffectiveTechnicalDataInput.AuxiliaryLine(row.getId(), row.getLineNo(), code, name,
+        row.getAuxiliaryName(), row.getStandardQuantity(), row.getStandardUnit(), row.getReferenceUnitPrice(),
+        row.getLossRate(), amount, excluded);
   }
 
   private AuxiliaryClassificationResponse view(Scope scope, TechnicalDataActor actor) {

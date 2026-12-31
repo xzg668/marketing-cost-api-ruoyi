@@ -7,6 +7,9 @@ import com.sanhua.marketingcost.mapper.AuxCostItemMapper;
 import java.math.BigDecimal;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SinteredBaseSurfaceCostsTest {
   private final org.springframework.jdbc.core.JdbcTemplate jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
@@ -57,6 +60,41 @@ class SinteredBaseSurfaceCostsTest {
 
   private static final SinteredBaseSurfaceCosts.BomScope QUOTE =
       new SinteredBaseSurfaceCosts.BomScope(1893L, "2026-12", null);
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = "MONTHLY-PREPARE")
+  void topLevelSinteredBaseWithOnlyGoldHasZeroSurfaceCost(String prepareNo) {
+    var mapper = mock(AuxCostItemMapper.class);
+    var scope = new SinteredBaseSurfaceCosts.BomScope(1893L, "2026-12", prepareNo);
+    when(mapper.surfaceBom("COMMERCIAL", 1893L, "2026-12", prepareNo))
+        .thenReturn(List.of(new AuxCostItemMapper.BomMaterial("P", "定制烧结基座")));
+    var surface = row("0202", "1.338326");
+    surface.setSourceRowIds("1");
+    var source = CmsCostCompositions.auxiliary(surface).sources().getFirst();
+    when(jdbc.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(
+        path(1L, "P", "2026-02", "P(×1)→020201(自身)(133.832556)", surface.getUnitPrice())));
+
+    SinteredBaseSurfaceCosts.apply(List.of(surface), "COMMERCIAL", mapper, reader, scope);
+    assertThat(surface.getUnitPrice()).isZero();
+    assertThat(surface.getExcludedSurfaceAmount()).isEqualByComparingTo("1.338326");
+    assertThat(CmsCostCompositions.auxiliary(surface).sources()).containsExactly(source);
+  }
+
+  @Test void referenceUsesItsOwnBaseAndPreservesGoldOnUnrelatedBranches() {
+    var mapper = mock(AuxCostItemMapper.class);
+    var source = CmsCostCompositions.auxiliary(row("0202", "1.426482")).sources().getFirst();
+    when(mapper.sinteredBaseCodes(eq("COMMERCIAL"), any())).thenReturn(List.of("REFERENCE-BASE"));
+    when(jdbc.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(
+        path(1L, "P", "2026-02", "P(×1)→REFERENCE-BASE(×2)→020201(自身)(133.832556)", new BigDecimal("1.338326")),
+        path(2L, "P", "2026-02", "P(×1)→OTHER(×1)→020201(自身)(8.815573)", new BigDecimal("0.088156"))));
+
+    var result = SinteredBaseSurfaceCosts.references("COMMERCIAL", List.of(source), mapper, reader).get(source);
+    assertThat(result.issue()).isNull();
+    assertThat(result.excludedAmount()).isEqualByComparingTo("1.338326");
+    assertThat(result.remainingAmount()).isEqualByComparingTo("0.088156");
+    verify(mapper, never()).surfaceBom(any(), any(), any(), any());
+  }
 
   @Test void noBaseNeedsNoSurfaceBreakdownEvenIfOldSourceIsGone() {
     var mapper = mock(AuxCostItemMapper.class);

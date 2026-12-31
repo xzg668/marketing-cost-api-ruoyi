@@ -887,6 +887,47 @@ class TechnicalBomFlowIntegrationTest extends BomMapperTestBase {
         .satisfies(row->assertThat(row.getRequiredFlag()).isEqualTo(containsSolder ? 0 : 1));
   }
 
+  @Test void assignedMaterialsReopenWhenTheNewBomNoLongerProvidesThem() throws Exception {
+    finishedProduct();
+    aux(key, "0");
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='181811432' WHERE material_code=?", raw);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_name='包装组件' WHERE material_code=?", make);
+    jdbc.update("UPDATE lp_quote_tech_task SET task_status='IN_PROGRESS',assignee_user_id=11,assignee_name='BOM技术员' WHERE id=?", taskId);
+    jdbc.update("UPDATE lp_quote_tech_module SET assignee_user_id=11,assignee_name='BOM技术员',oa_edit_allowed=1 WHERE product_id=? AND module_type='DRAWING_BOM'", productId);
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET assignee_user_id=12,assignee_name='材料技术员',oa_edit_allowed=1,required_flag=1,
+          source_availability='MISSING',module_status='PENDING'
+        WHERE product_id=? AND module_type IN ('AUXILIARY','PACKAGE','SOLDER')
+        """, productId);
+    var actor = new TechnicalDataActor(11L,"BOM技术员",Set.of("technical:data:task:edit"));
+    var first = service.preview(productId, "BOM.xlsx", workbook("250"), actor);
+    var saved = service.save(productId, upload(first.upload().sha256(), 0), actor);
+    assertThat(taskRepository.findModules(productId)).filteredOn(TechnicalBomModuleCoverage::covered).hasSize(3);
+
+    jdbc.update("DELETE FROM cms_cost_source_effective WHERE parent_code=?", key);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='30101' WHERE material_code=?", raw);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_name='制造件' WHERE material_code=?", make);
+    var next = service.preview(productId, "BOM2.xlsx", workbook("500"), actor);
+    service.save(productId, upload(next.upload().sha256(), saved.rowVersion()), actor);
+    var reopened = taskRepository.findModules(productId);
+    assertThat(reopened).filteredOn(row -> Long.valueOf(12).equals(row.getAssigneeUserId()))
+        .hasSize(3).allSatisfy(row -> {
+          assertThat(row.getRequiredFlag()).isOne();
+          assertThat(row.getSourceAvailability()).isEqualTo("MISSING");
+          assertThat(row.getModuleStatus()).isEqualTo("EDITING");
+          assertThat(row.getCurrentVersionId()).isEqualTo(saved.versionId());
+          assertThat(row.getRequirementReasonCode()).isEqualTo("PACKAGE".equals(row.getModuleType())
+              ? "PACKAGE_SOURCE_MISSING" : TechnicalDataGalleryReturnMaterials.MISSING);
+          assertThat(row.getReferenceSourceType()).isNull();
+          assertThat(row.getReferenceSourceId()).isNull();
+          assertThat(row.getReferenceSourceVersion()).isNull();
+          assertThat(row.getReferenceFingerprint()).isNull();
+          assertThat(row.getReferenceSnapshotJson()).isNull();
+          assertThat(row.getReferencedAt()).isNull();
+        });
+    assertThat(TechnicalBomPriceReadiness.waiting(reopened)).contains("包装、辅料、焊料");
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
   void assignedMaterialsKeepTheirOwnerAndFreezeOnlyBomReference(boolean packagingInBom) throws Exception {

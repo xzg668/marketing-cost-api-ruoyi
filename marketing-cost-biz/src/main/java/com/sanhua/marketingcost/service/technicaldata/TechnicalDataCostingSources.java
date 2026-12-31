@@ -16,6 +16,7 @@ import com.sanhua.marketingcost.mapper.OaFormItemMapper;
 import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.service.EffectiveTechnicalDataException;
+import com.sanhua.marketingcost.service.costing.CostingItemConfirmations;
 import com.sanhua.marketingcost.service.costing.PlateVacuumPower;
 import com.sanhua.marketingcost.service.ingest.QuoteBomContextResolver;
 import com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext;
@@ -40,6 +41,8 @@ public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage
 
   @org.springframework.beans.factory.annotation.Autowired
   private AcceptedBarePackaging acceptedPackages;
+  @org.springframework.beans.factory.annotation.Autowired
+  private CostingItemConfirmations itemConfirmations;
 
   public record Source(String moduleType, QuoteTechTask task, QuoteTechProduct product,
       QuoteTechDataVersion version, Long moduleVersionId) {}
@@ -336,6 +339,16 @@ public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage
         organization.materialOrganizationCode(), now.toLocalDate(), now);
   }
 
+  // 只认可本单、本款、本月、本轮的采用记录。跨单复用仍须等待原流程确认。
+  private boolean ownPackageAccepted(QuoteBomReadContext context, QuoteTechProduct product,
+      TechnicalDataOaWorkflowRepository.Flow flow) {
+    if (flow == null || !Objects.equals(flow.oaFormId(), context.oaFormId())
+        || !Objects.equals(product.getOaFormItemId(), context.oaFormItemId())
+        || !Objects.equals(product.getAccountingMonth(), context.accountingMonth())) return false;
+    return itemConfirmations.confirmedItems(flow.id(), workflow.submissionReadiness(flow.id()),
+        workflow.submittedVersions(flow.id())).test(context.oaFormItemId());
+  }
+
   private enum SourceUse { STANDARD, OWN_PACKAGE_PRICE, CONFIRMED_PACKAGE }
 
   /** 本产品先用本轮审批通过的包装价检查缺项，报价员确认发生在检查之后。借用仍需原报价员确认。 */
@@ -400,7 +413,9 @@ public class TechnicalDataCostingSources implements PlateVacuumPower.CmsCoverage
     if (!TechnicalDataAdminDirectSave.isPublished(task)
         && (use == SourceUse.CONFIRMED_PACKAGE || !Objects.equals(task.getOaFormId(), context.oaFormId()))
         && (flow == null || !flow.financeReady() || flow.confirmedFingerprint() == null
-        || !flow.confirmedFingerprint().equals(json.canonicalHash(captured==null?workflow.submissionBasis(flow.id()):captured.submissionBasis())))) {
+        || !flow.confirmedFingerprint().equals(json.canonicalHash(captured==null?workflow.submissionBasis(flow.id()):captured.submissionBasis())))
+        && !(use == SourceUse.CONFIRMED_PACKAGE && Objects.equals(task.getOaFormId(), context.oaFormId())
+            && ownPackageAccepted(context, product, flow))) {
       throw error(context, type, "TECH_DATA_FINANCE_CONFIRMATION_REQUIRED", "原补录尚未到财务节点并完成资料确认：" + label);
     }
     var version = captured==null?repository.findVersion(product.getEffectiveVersionId()).orElseThrow():captured.version(product.getEffectiveVersionId());

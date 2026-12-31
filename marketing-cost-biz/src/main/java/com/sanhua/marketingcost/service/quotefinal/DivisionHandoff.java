@@ -25,11 +25,18 @@ public record DivisionHandoff(List<String> mine, List<DivisionQuoters.Account> n
     return division.startsWith("板换事业部");
   }
 
-  static DivisionHandoff personal(Map<String,DivisionQuoters.Account> people, long userId) {
+  static DivisionHandoff personal(String process, List<String> divisions,
+      Map<String,DivisionQuoters.Account> people, long userId) {
+    if (divisions.isEmpty()) throw new IllegalArgumentException("本单缺少事业部，无法确定提交报价员");
     var mine = people.entrySet().stream().filter(entry -> entry.getValue().userId() == userId)
         .map(Map.Entry::getKey).sorted().toList();
     if (mine.isEmpty() || mine.stream().anyMatch(DivisionHandoff::isPlate)) {
       throw new IllegalArgumentException("本单仅限已配置的非板换事业部报价员提交");
+    }
+    // 家用的所属事业部是完整办理范围。商用 006 单选只代表型号最多的主事业部。
+    if ("FI-SR-005".equals(process)) {
+      mine = mine.stream().filter(divisions::contains).toList();
+      if (mine.isEmpty()) throw new IllegalArgumentException("仅本单所属事业部的报价员可提交成本到 OA");
     }
     return new DivisionHandoff(mine, List.of(), true);
   }

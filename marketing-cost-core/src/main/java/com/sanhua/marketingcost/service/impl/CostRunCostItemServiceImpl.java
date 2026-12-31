@@ -2243,7 +2243,10 @@ public class CostRunCostItemServiceImpl implements CostRunCostItemService {
       var first = lines.getFirst();
       BigDecimal amount = lines.stream().map(EffectiveTechnicalDataInput.AuxiliaryLine::amount)
           .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
-      String evidence = lines.stream().map(line -> line.id() + "=" + line.amount()).collect(java.util.stream.Collectors.joining(","));
+      String evidence = lines.stream().map(line -> line.id() + "=" + line.amount()
+          + (line.excludedSurfaceAmount() == null ? "" : "（CMS 原额 " + line.amount().add(line.excludedSurfaceAmount())
+              + "，已剔除烧结基座表面处理 " + line.excludedSurfaceAmount() + " 元）"))
+          .collect(java.util.stream.Collectors.joining(","));
       items.add(buildItem("AUX_TECH_" + entry.getKey(),
           firstText(first.subjectName(), first.name(), "技术辅料"), amount, null, amount,
           technicalSourceRemark(technicalData, "AUXILIARY") + "；按科目编码汇总=" + entry.getKey() + "；审批明细金额=" + evidence,

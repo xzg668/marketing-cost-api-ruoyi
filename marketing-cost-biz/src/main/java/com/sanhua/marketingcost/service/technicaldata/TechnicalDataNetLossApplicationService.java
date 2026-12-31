@@ -50,9 +50,7 @@ public class TechnicalDataNetLossApplicationService {
     var content = codec.netLoss(version);
     var issues = !historical && Integer.valueOf(1).equals(scope.module().getRequiredFlag())
         ? TechnicalDataNetLossRules.validate(content) : List.<String>of();
-    var publicSource = versionId == null
-        ? sources.lookup(scope.product().getMaterialNo(), snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel(),
-            materialOrg(scope.task()), year(scope.product()), scope.task().getBusinessUnitType()) : null;
+    var publicSource = versionId == null ? publicSource(scope.task(), scope.product()) : null;
     // 当前页展示公共优先的选择；查看明确历史版本时只展示原快照，不重算历史取值。
     var applicableRate = publicSource == null ? null : NetLossRateQuery.select(publicSource,
         "MISSING".equals(publicSource.status()) && TechnicalDataSubmissionState.submitted(scope.module().getModuleStatus()) && version != null
@@ -60,7 +58,8 @@ public class TechnicalDataNetLossApplicationService {
             ? TechnicalDataNetLossRules.costingInput(content) : null);
     return new TechnicalDataNetLossResponse(scope.task().getId(), productId, scope.product().getRowVersion(),
         selected, version == null ? null : version.getVersionStatus(), scope.module().getModuleStatus(),
-        !historical && actor.canEditModule(scope.task(), scope.module()), historical, content, issues, publicSource, applicableRate);
+        !historical && actor.canEditModule(scope.task(), scope.module()), historical, content, issues, publicSource, applicableRate,
+        !historical && publicSource != null && "AVAILABLE".equals(publicSource.status()) ? json.canonicalHash(publicSource) : null);
   }
 
   @Transactional(readOnly = true)
@@ -73,26 +72,26 @@ public class TechnicalDataNetLossApplicationService {
   @Transactional
   @com.sanhua.marketingcost.service.technicaldata.RefreshPendingInputs(modules={"NET_LOSS"},productArgument=0)
   public TechnicalDataNetLossResponse save(Long productId, TechnicalDataNetLossSaveRequest request, TechnicalDataActor actor) {
-    if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
-        || !request.getUnknownFields().isEmpty()
-        || !Set.of("REFERENCE", "MANUAL").contains(Objects.toString(request.getEntryMode(), ""))) throw invalid("净损失率输入不完整或包含不支持的字段");
+    validateRequest(request);
+    if (request.getExpectedVersion() == null || request.getExpectedVersion() < 0) throw invalid("缺少有效的净损失率版本");
     var scope = scope(productId, actor, request.getExpectedVersion());
     if (!Integer.valueOf(2).equals(scope.product().getContentSchemaVersion()) || !Integer.valueOf(1).equals(scope.product().getActiveFlag())
         || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前净损失率模块未分派给本人或已送审");
     sharedModules.requireOwnership(productId, "NET_LOSS");
     if (reuse.save(scope.product(), scope.module(), request, actor.userId())) return get(productId, null, actor);
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的净损失率缺口");
-    requireMissing(scope.task(), scope.product());
-    var prepared=previewInput(scope.task(),scope.product(),request);
+    if (!"PUBLIC".equals(request.getEntryMode())) requireMissing(scope.task(), scope.product());
+    var prepared = prepare(scope.task(), scope.product(), request);
     var content=prepared.content();var issues=prepared.issues();
-    boolean reference="REFERENCE".equals(request.getEntryMode());
+    boolean reference = "REFERENCE".equals(content.entryMode());
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(scope.product(), actor, now);
     draft.setNetLossJson(codec.netLossJson(content)); draft.setUpdatedBy(actor.userId());
     if (repository.updateDraftVersion(draft, draft.getRowVersion(), now) != 1) throw conflict("净损失率草稿已变化，请刷新后保存");
-    var module = scope.module(); module.setCurrentVersionId(draft.getId()); module.setEntryMode(request.getEntryMode());
+    var module = scope.module(); module.setCurrentVersionId(draft.getId()); module.setEntryMode(content.entryMode());
     module.setModuleStatus(issues.isEmpty() ? "READY" : "EDITING");
-    module.setReferenceSourceType(reference ? "QUALITY_LOSS_RATE" : null);
+    module.setReferenceSourceType(TechnicalDataNetLossRules.publicConfirmation(content)
+        ? TechnicalDataNetLossRules.PUBLIC_SOURCE : reference ? "QUALITY_LOSS_RATE" : null);
     module.setReferenceSourceId(reference ? content.reference().source().configurationId().toString() : null);
     module.setReferenceSourceVersion(reference ? content.reference().fingerprint() : null);
     module.setReferenceFingerprint(reference ? content.reference().fingerprint() : null);
@@ -110,9 +109,14 @@ public class TechnicalDataNetLossApplicationService {
     var content = codec.netLoss(version);
     var issues = new ArrayList<>(TechnicalDataNetLossRules.validate(content));
     if (!issues.isEmpty()) return List.copyOf(issues);
-    if (reuse.unchanged(product, version, "NET_LOSS")) return List.copyOf(issues);
+    boolean confirmed = TechnicalDataNetLossRules.publicConfirmation(content);
+    if (!confirmed && reuse.unchanged(product, version, "NET_LOSS")) return List.copyOf(issues);
     try {
       var task = repository.findTask(product.getTaskId()).orElseThrow();
+      if (confirmed) {
+        requirePublic(task, product, content.reference().fingerprint());
+        return List.of();
+      }
       requireMissing(task, product);
       if ("REFERENCE".equals(content.entryMode())) {
         var saved = content.reference().source();
@@ -129,10 +133,23 @@ public class TechnicalDataNetLossApplicationService {
     return List.copyOf(issues);
   }
 
-  private void requireMissing(QuoteTechTask task, QuoteTechProduct product) {
-    var source = sources.lookup(product.getMaterialNo(), snapshots.readProfile(product.getSourceSnapshotJson()).productModel(),
+  private NetLossRateQuery.Source publicSource(QuoteTechTask task, QuoteTechProduct product) {
+    return sources.lookup(product.getMaterialNo(), snapshots.readProfile(product.getSourceSnapshotJson()).productModel(),
         materialOrg(task), year(product), task.getBusinessUnitType());
-    if ("AVAILABLE".equals(source.status())) throw conflict("本产品已取得公共净损失率，请先复查资料，无需继续补录");
+  }
+
+  private TechnicalDataNetLossReference requirePublic(QuoteTechTask task, QuoteTechProduct product, String fingerprint) {
+    var source = publicSource(task, product);
+    if ("ERROR".equals(source.status())) throw invalid(source.message());
+    if (!"AVAILABLE".equals(source.status()) || !json.canonicalHash(source).equals(fingerprint)) {
+      throw conflict("本产品公共净损失率已变化，请刷新资料后重新核对");
+    }
+    return new TechnicalDataNetLossReference(source, fingerprint);
+  }
+
+  private void requireMissing(QuoteTechTask task, QuoteTechProduct product) {
+    var source = publicSource(task, product);
+    if ("AVAILABLE".equals(source.status())) throw conflict("本产品已取得公共净损失率，请刷新资料后核对并保存公共费率");
     if (!"MISSING".equals(source.status())) throw invalid(source.message());
   }
 
@@ -188,17 +205,27 @@ public class TechnicalDataNetLossApplicationService {
 
   /** Read and validate the authorized current input without allocating or writing a draft. */
   Prepared previewInput(QuoteTechTask task, QuoteTechProduct product, TechnicalDataNetLossSaveRequest request) {
-    if(request==null || !request.getUnknownFields().isEmpty()
-        || !Set.of("REFERENCE","MANUAL").contains(Objects.toString(request.getEntryMode(),""))) throw invalid("净损失率输入不完整或包含不支持的字段");
-    var scope=new Scope(task,product,null);
-    Long productId=product.getId();
-    boolean reference = "REFERENCE".equals(request.getEntryMode());
+    validateRequest(request);
+    return prepare(task, product, request);
+  }
+
+  private static void validateRequest(TechnicalDataNetLossSaveRequest request) {
+    if (request == null || !request.getUnknownFields().isEmpty()
+        || !Set.of("REFERENCE", "MANUAL", "PUBLIC").contains(Objects.toString(request.getEntryMode(), ""))) {
+      throw invalid("净损失率输入不完整或包含不支持的字段");
+    }
+  }
+
+  private Prepared prepare(QuoteTechTask task, QuoteTechProduct product, TechnicalDataNetLossSaveRequest request) {
+    boolean own = "PUBLIC".equals(request.getEntryMode());
     NetLoss content;
-    if (reference) {
+    if (own || "REFERENCE".equals(request.getEntryMode())) {
       if (request.getPercent() != null) throw invalid("参考费率不能手工修改，请切换直接填写");
-      var selected = requireReference(scope.task(), scope.product(), request.getReferenceMaterialNo(), request.getReferenceFingerprint());
+      if (own && request.getReferenceMaterialNo() != null) throw invalid("公共费率只能使用本产品当前来源");
+      var selected = own ? requirePublic(task, product, request.getReferenceFingerprint())
+          : requireReference(task, product, request.getReferenceMaterialNo(), request.getReferenceFingerprint());
       content = new NetLoss(selected.source().bareMaterialNo(), selected.source().rate(), "REFERENCE",
-          "QUALITY_LOSS_RATE:" + selected.source().configurationId(), selected);
+          (own ? TechnicalDataNetLossRules.PUBLIC_SOURCE : "QUALITY_LOSS_RATE") + ":" + selected.source().configurationId(), selected);
     } else {
       if (request.getReferenceMaterialNo() != null || request.getReferenceFingerprint() != null) throw invalid("直接填写不能混入参考来源");
       content = new NetLoss(null, TechnicalDataNetLossRules.ratio(request.getPercent()), "MANUAL", null, null);

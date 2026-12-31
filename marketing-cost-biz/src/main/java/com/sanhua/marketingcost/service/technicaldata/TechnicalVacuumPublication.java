@@ -38,15 +38,22 @@ public class TechnicalVacuumPublication {
     var row = repository.lockModules(product.getId()).stream()
         .filter(m -> "AUXILIARY".equals(m.getModuleType()) && "RETURNED".equals(m.getModuleStatus()))
         .findFirst().orElseThrow();
+    // 公共用电依据由办理人打开原待办时复核，包括更换来源后同时缺少辅料的情况。
+    if (TechnicalVacuumPower.cmsReference(row)) return;
     addToOpenModule(row, product);
   }
 
   /** 调用人已锁定板换任务并确认该辅料板块仍由本人办理。 */
   boolean addToOpenModule(QuoteTechModule row, QuoteTechProduct product) {
+    return addToOpenModule(row, product, null);
+  }
+
+  boolean addToOpenModule(QuoteTechModule row, QuoteTechProduct product, TechnicalDataSourceFact selected) {
     if (!"AUXILIARY".equals(row.getModuleType()) || TechnicalVacuumPower.requested(row.getRequirementReasonCode())) return false;
     String model = product.getSourceModel();
     if (model == null || model.isBlank() || catalog.find(model) != null
-        || cmsCoverage.usesCmsElectricity(product.getOaFormItemId(), product.getAccountingMonth())) return false;
+        || (selected == null ? cmsCoverage.usesCmsElectricity(product.getOaFormItemId(), product.getAccountingMonth())
+            : TechnicalVacuumPower.CMS_INCLUDED.equals(selected.reasonCode()))) return false;
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var returned = "RETURNED".equals(row.getModuleStatus());
     boolean retain = returned && !TechnicalBomModuleCoverage.covered(row)
@@ -83,6 +90,7 @@ public class TechnicalVacuumPublication {
       var power = "AUXILIARY".equals(row.type()) ? codec.frozenVacuum(version) : codec.solder(version).vacuum();
       if (power == null || !power.model().equals(row.model()))
         throw new IllegalStateException("真空炉用电补录与本轮报价型号不一致，请核对技术提交版本");
+      if (power.id() != null) continue; // 已引用一览表的原始行，不能用旧快照重新发布。
       catalog.approve(power.model(), power.required(), power.quantity(), row.version());
     }
   }

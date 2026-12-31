@@ -73,6 +73,25 @@ class TechnicalDataPreviewServiceTest {
     assertThat(result.financialReadiness()).isEqualTo(Readiness.UNCONFIRMED);
     assertThat(result.technicalReadiness()).isEqualTo(Readiness.INCOMPLETE);
   }
+  @Test void assignedNetLossStillChecksSavedEvidenceWhenPublicRateAppears() {
+    var type = TechnicalDataModuleType.NET_LOSS;
+    when(sources.previewDataSources(any())).thenReturn(List.of(fact(type, TechnicalDataAvailability.AVAILABLE, "RATE2")));
+    var outdated = new Module(type, State.MISSING, "SAVED_INPUT_INVALID", "请核对新的公共费率", "RATE1", true);
+    when(saved.inspect(any(), any(), any())).thenAnswer(call -> {
+      Set<TechnicalDataModuleType> selected = call.getArgument(2);
+      return selected.contains(type) ? List.of(outdated) : List.of();
+    });
+    var result = service.preview(10L, request(null, null), actor);
+    assertThat(result.modules()).filteredOn(m -> m.type() == type).singleElement().satisfies(module -> {
+      assertThat(module.state()).isEqualTo(State.MISSING);
+      assertThat(module.reasonCode()).isEqualTo("SAVED_INPUT_INVALID");
+      assertThat(module.message()).isEqualTo(outdated.message());
+      assertThat(module.editable()).isTrue();
+      assertThat(module.inputRevision()).isNotBlank();
+    });
+    assertThat(result.technicalReadiness()).isEqualTo(Readiness.INCOMPLETE);
+  }
+
   @Test void currentManualRateUsesOriginalPrecisionAndDoesNotApproveFinancialPricing() {
     when(sources.previewDataSources(any())).thenReturn(List.of(fact(TechnicalDataModuleType.NET_LOSS,TechnicalDataAvailability.MISSING,"N")));
     var result=service.preview(10L,request(null,"0.475"),actor);
@@ -114,6 +133,66 @@ class TechnicalDataPreviewServiceTest {
         new TechnicalDataPreviewRequest.Inputs(null,List.of(row),null,null,null,null,null,null,null));
     assertThatThrownBy(()->service.preview(10L,request,actor)).isInstanceOf(IllegalArgumentException.class);
     verifyNoInteractions(sources);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"UPLOAD", "REFERENCE"})
+  void packageUploadChecksItsOwnPricesWhileOtherBomMaterialsArePending(String source) {
+    var prepare = mock(PricePrepareService.class);
+    var tasks = mock(TechnicalDataTaskRepository.class);
+    var reads = mock(TechnicalDataReadPolicy.class);
+    when(reads.version(any(), any(), any(), isNull())).thenReturn(null);
+    var inspection = new TechnicalDataPricePreviewService(contexts, boms, prepare, codec, repository,
+        tasks, reads, mock(TechnicalDataVersionContentCodec.class), null,
+        mock(TechnicalDataPricePublication.class), inputs, mock(TechnicalDataPriceRequirements.class));
+    var original = contexts.read(10L, request(null, null), actor);
+    var scope = new TechnicalDataPreviewContext.Context(original.target(), original.identity(),
+        Set.of(TechnicalDataModuleType.PACKAGE), List.of());
+    var drawing = new com.sanhua.marketingcost.entity.QuoteTechModule();
+    drawing.setModuleType("DRAWING_BOM");
+    drawing.setReferenceSourceType("TECH_" + source);
+    drawing.setModuleStatus("READY");
+    drawing.setCurrentVersionId(11L);
+    var price = new com.sanhua.marketingcost.entity.QuoteTechModule();
+    price.setModuleType("PRICE");
+    when(tasks.findModules(20L)).thenReturn(List.of(drawing, price));
+    var bom = new TechnicalDataBomPreviewService.Result(scope.identity(), State.AVAILABLE, source, "BOM-A",
+        null, List.of(), List.of(), List.of(), new TechnicalBomCalculationInput(null, null, null, Map.of(), null));
+    var waiting = inspection.preview(scope, request(null, null), actor, bom);
+    assertThat(waiting.demands()).isEmpty();
+    verifyNoInteractions(prepare);
+
+    var material = new QuotationPriceSession.Input("MAT", "210", "克", null, null, null, null,
+        BigDecimal.ONE, QuotationPriceSession.Purpose.MATERIAL);
+    var box = new QuotationPriceSession.Input("BOX", "210", "件", null, null, null, null,
+        BigDecimal.ONE, QuotationPriceSession.Purpose.PACKAGE);
+    var missing = new Problem(Failure.MISSING, "缺价");
+    var prepared = new PricePrepareCalculationResult();
+    prepared.setInspectedInputs(new QuotationPriceSession.Read(Map.of(), Map.of(material, missing, box, missing)));
+    when(prepare.calculateInput(bom.calculation())).thenReturn(prepared);
+    var packaging = new TechnicalDataPackageSaveRequest();
+    packaging.setEntryMode("UPLOAD");
+    var request = new TechnicalDataPreviewRequest("2026-11", "COMMERCIAL", "210", 20L, 3, null,
+        new TechnicalDataPreviewRequest.Inputs(null, null, null, packaging, null, null, null, null, null));
+    var result = inspection.preview(scope, request, actor, bom);
+    assertThat(result.demands()).singleElement().satisfies(d -> {
+      assertThat(d.input()).isEqualTo(box);
+      assertThat(d.requiresEntry()).isTrue();
+    });
+    assertThat(result.technicalReadiness()).isEqualTo(Readiness.UNCONFIRMED);
+    assertThat(result.financialReadiness()).isEqualTo(Readiness.UNCONFIRMED);
+    assertThat(result.issues()).isEqualTo(waiting.issues());
+
+    var saved = new com.sanhua.marketingcost.entity.QuoteTechModule();
+    saved.setModuleType("PACKAGE");
+    saved.setEntryMode("UPLOAD");
+    saved.setCurrentVersionId(12L);
+    when(tasks.findModules(20L)).thenReturn(List.of(drawing, price, saved));
+    var reopened = inspection.preview(scope, request(null, null), actor, bom);
+    assertThat(reopened.demands()).isEqualTo(result.demands());
+    assertThat(inspection.preview(original, request(null, null), actor, bom).demands()).isEmpty();
+    packaging.setEntryMode("MANUAL");
+    assertThat(inspection.preview(scope, request, actor, bom).demands()).isEmpty();
   }
 
   @Test void materialPriceErrorReachesTheCheckResultEvenWhenPreparationHasNoGapRow() {

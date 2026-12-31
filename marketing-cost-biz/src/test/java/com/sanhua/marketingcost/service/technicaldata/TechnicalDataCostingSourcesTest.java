@@ -232,6 +232,39 @@ class TechnicalDataCostingSourcesTest {
     assertThat(service.preparationSources(10L, "2026-09")).doesNotContainKey("PACKAGE");
   }
 
+  @Test void partiallyAcceptedPackageIsLimitedToThisProductMonthAndSubmission() {
+    var product = repository.findProduct(20L).orElseThrow();
+    product.setOaFormItemId(10L);
+    product.setAccountingMonth("2026-09");
+    task.setOaFormId(1L);
+    when(publicSources.checkDataSources(any(), anySet())).thenReturn(List.of(new TechnicalDataSourceFact(
+        TechnicalDataModuleType.PACKAGE, TechnicalDataAvailability.MISSING, "BARE_PACKAGE_MISSING",
+        "裸品需要包装", "U9", LocalDateTime.now())));
+    var flow = new TechnicalDataOaWorkflowRepository.Flow(50L,"MOCK","TEST",1L,"2026-09","DOC","FLOW",1L,false,1L,null);
+    when(workflow.findFlow(50L)).thenReturn(flow);
+    var jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+    var accepted = new com.sanhua.marketingcost.service.costing.CostingItemConfirmations(jdbc, json);
+    when(workflow.submissionReadiness(50L)).thenReturn(
+        new TechnicalDataOaWorkflowRepository.SubmissionReadiness(java.util.Map.of(10L,true,11L,false)));
+    when(workflow.submittedVersions(50L)).thenReturn(List.of(
+        new TechnicalDataOaWorkflowRepository.SubmittedVersion(10L,30L,1,40L,"basis")));
+    when(json.canonicalHash(any(java.util.Map.class))).thenReturn("accepted-key");
+    when(jdbc.queryForList(anyString(),eq(String.class),eq(50L))).thenReturn(List.of("TD-ITEM-COST:accepted-key"));
+    org.springframework.test.util.ReflectionTestUtils.setField(service, "itemConfirmations", accepted);
+    assertThat(service.preparationSources(10L,"2026-09").get("PACKAGE").version().getId()).isEqualTo(40L);
+    product.setAccountingMonth("2026-08");
+    assertThat(service.preparationSources(10L,"2026-09")).doesNotContainKey("PACKAGE");
+    product.setAccountingMonth("2026-09");
+    product.setOaFormItemId(11L);
+    assertThat(service.preparationSources(10L,"2026-09")).doesNotContainKey("PACKAGE");
+    product.setOaFormItemId(10L);
+    task.setOaFormId(2L);
+    assertThat(service.preparationSources(10L,"2026-09")).doesNotContainKey("PACKAGE");
+    task.setOaFormId(1L);
+    when(json.canonicalHash(any(java.util.Map.class))).thenReturn("changed-assignment");
+    assertThat(service.preparationSources(10L,"2026-09")).doesNotContainKey("PACKAGE");
+  }
+
   @Test void anotherQuoteCannotUseAnUnapprovedOriginalDraftEvenForPreparation() {
     task.setTaskStatus("EDITING");
     assertThatThrownBy(() -> service.preparationSources(10L,"2026-09"))

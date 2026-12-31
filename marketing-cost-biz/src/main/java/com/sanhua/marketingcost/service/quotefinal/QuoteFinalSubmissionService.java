@@ -17,10 +17,11 @@ import com.sanhua.marketingcost.mapper.OaFormMapper;
 import com.sanhua.marketingcost.security.BusinessUnitContext;
 import com.sanhua.marketingcost.service.costing.ProductCostingContextResolver;
 import com.sanhua.marketingcost.service.costing.ProductCostingSuccessLookup;
+import com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService;
+import com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService.PublicationIssue;
 import com.sanhua.marketingcost.service.ingest.QuoteIngestException;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataActor;
 import com.sanhua.marketingcost.service.technicaldata.TechnicalDataOaContext;
-import com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.stereotype.Service;
@@ -84,7 +85,7 @@ public class QuoteFinalSubmissionService {
   private final OaMessageCodec codec;
   private final ObjectMapper json;
   private final TechnicalDataOaContext oaContext;
-  private final TechnicalModuleAcceptance technicalApproval;
+  private final QuoteCostingSubmissionService technicalSubmissions;
   private final OaFinalCostSubmissionClient oa;
   private final OaWorkflowAccessPolicy access;
   private final TransactionTemplate transaction;
@@ -94,8 +95,8 @@ public class QuoteFinalSubmissionService {
       OaMessageRepository messages, OaMessageCodec codec, ObjectMapper json, TechnicalDataOaContext oaContext,
       OaFinalCostSubmissionClient oa, OaWorkflowAccessPolicy access, PlatformTransactionManager manager,
       QuotePricingPeriod pricingPeriods, DivisionQuoters quoters, IncompleteQuoteRepricing repricing,
-      TechnicalModuleAcceptance technicalApproval) {
-    this.technicalApproval = technicalApproval;
+      QuoteCostingSubmissionService technicalSubmissions) {
+    this.technicalSubmissions = technicalSubmissions;
     this.repricing = repricing;
     this.quoters = quoters;
     this.pricingPeriods = pricingPeriods;
@@ -202,7 +203,8 @@ public class QuoteFinalSubmissionService {
     if (mine.isEmpty()) throw invalid("本轮没有您已提交的产品");
     access.requireResubmission(form.getId());
     var accounts = quoters.active(form.getBusinessUnitType());
-    var route = round.personalSelection() ? DivisionHandoff.personal(accounts, actor.userId())
+    var route = round.personalSelection()
+        ? DivisionHandoff.personal(form.getProcessCode(), round.divisions(), accounts, actor.userId())
         : DivisionHandoff.resolve(round.divisions(), accounts, others, actor.userId(), round.multi());
     if (round.multi()) verifyRecipients(round, route, period, employeeNo);
     return new Resubmission(route, mine);
@@ -232,8 +234,8 @@ public class QuoteFinalSubmissionService {
     if (round.personalSelection()) {
       // 并行待办由 OA 按实际工号核实，不能把技术分派人当成唯一报价员。
       access.requireCosting(form.getId());
-      if (round.divisions().isEmpty()) throw invalid("本单缺少事业部，无法确定提交报价员");
-      var route = DivisionHandoff.personal(quoters.active(form.getBusinessUnitType()), actor.userId());
+      var route = DivisionHandoff.personal(form.getProcessCode(), round.divisions(),
+          quoters.active(form.getBusinessUnitType()), actor.userId());
       if (partial != null && repository.alreadySubmitted(partial, actor.userId())) {
         throw invalid("您本轮已提交，请刷新后使用“再次提交 OA”");
       }
@@ -361,7 +363,9 @@ public class QuoteFinalSubmissionService {
     var products = items.selectList(Wrappers.<OaFormItem>lambdaQuery().eq(OaFormItem::getOaFormId, form.getId())
         .orderByAsc(OaFormItem::getSeq).orderByAsc(OaFormItem::getId));
     var rowIds = repository.sourceRows(form.getId());
-    var awaiting = technicalApproval.awaitingApproval(form.getId(), null);
+    var openItems = new HashSet<Long>();
+    for (var item : products) if (!saved.containsKey(item.getId())) openItems.add(item.getId());
+    var issues = technicalSubmissions.publicationIssues(form.getId(), openItems);
     List<CostLine> result = new ArrayList<>();
     for (var item : products) {
       if (saved.containsKey(item.getId())) {
@@ -370,11 +374,13 @@ public class QuoteFinalSubmissionService {
       }
       String product = item.getMaterialNo() == null ? item.getSunlModel() : item.getMaterialNo();
       String shipping = item.getShippingFee() == null ? null : item.getShippingFee().toPlainString();
-      // 原提交快照已在上方保留。待批款的历史成功版本不作为本轮可提交成本。
-      if (awaiting.contains(item.getId())) {
+      // 已交快照优先。退回、待批或尚未采用本轮资料时，旧成功版本仅供查看历史。
+      var issue = issues.get(item.getId());
+      if (issue != null) {
+        boolean recost = issue == PublicationIssue.CHANGED && item.getConfirmedCostVersionId() != null;
         result.add(new CostLine(item.getId(), product, null, null, null, shipping, null, null,
-            item.getBusinessType(), rowIds.get(item.getId()), item.getSeq(), "NOT_READY",
-            "技术资料待领导审批，审批通过后可核算", null, null));
+            item.getBusinessType(), rowIds.get(item.getId()), item.getSeq(), recost ? "STALE" : "NOT_READY",
+            issue.message(), null, null));
         continue;
       }
       try {

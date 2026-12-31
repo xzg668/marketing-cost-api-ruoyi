@@ -1,6 +1,8 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.dto.technicaldata.*;
+import com.sanhua.marketingcost.entity.QuoteTechProduct;
+import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import java.util.*;
 import org.springframework.stereotype.Service;
@@ -25,18 +27,20 @@ public class TechnicalDataPriceEditor {
   @Transactional(readOnly=true)
   public TechnicalDataPriceResponse get(Long productId,Long versionId,TechnicalDataActor actor) {
     return application.read(productId, versionId, actor, false,
-        (task, product) -> current(product, actor, requirements.check(task, product)));
+        (task, product) -> currentRequirements(task, product, actor));
   }
 
   @Transactional
   public void save(Long productId,TechnicalDataPriceSaveRequest request,TechnicalDataActor actor) {
     var saved = application.read(productId, null, actor, true,
-        (task, product) -> current(product, actor, requirements.check(task, product)));
+        (task, product) -> currentRequirements(task, product, actor));
     application.saveCurrent(productId,request,actor,saved.requirements());
   }
 
-  private TechnicalDataPriceRequirementsResponse current(com.sanhua.marketingcost.entity.QuoteTechProduct product,
-      TechnicalDataActor actor, TechnicalDataPriceRequirementsResponse old) {
+  // 调用方已核实本次任务权限。当前需求按本次用料计算，历史价格页仍只展示送审快照。
+  TechnicalDataPriceRequirementsResponse currentRequirements(QuoteTechTask task, QuoteTechProduct product,
+      TechnicalDataActor actor) {
+    var old = requirements.check(task, product);
     if (old.items().stream().anyMatch(TechnicalDataPriceRequirement::fixedOnly)) return old;
     var modules = tasks.findModules(product.getId());
     boolean technical = TechnicalBomPriceReadiness.active(modules);

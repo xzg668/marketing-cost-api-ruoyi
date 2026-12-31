@@ -128,7 +128,7 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
   }
 
   @Test void recoveredBareWorkspaceBuildsRealRowsAndReplacesOldModuleChecklist() {
-    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='110001' WHERE material_code=?",product);
+    jdbc.update("UPDATE lp_material_master_raw SET main_category_code='110001',product_attr=NULL WHERE material_code=?",product);
     jdbc.update("""
         INSERT INTO lp_quote_costing_workspace(oa_no,oa_form_item_id,product_code,period_month,business_unit_type,
             workspace_status,current_step,last_checked_at)
@@ -151,7 +151,8 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     var match = workbench.getWorkbench(product,item).getModelBomMatch();
     assertThat(match.candidates()).hasSize(1);
     assertThat(match.selected()).isEqualTo(product);
-    // 选中成品后按其实际料号检查辅料，包装补录不能替代缺失的辅料来源。
+    // 当前成品有公开焊料和辅料。包装审批不能替代二者。
+    seedBarePublicMaterials(product);
     addCmsAuxiliary(product, 0);
     approvePackaging();
     workbench.prepareModelProduct(product,item,month,model,product);
@@ -291,6 +292,69 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
   }
 
+  @ParameterizedTest
+  @ValueSource(ints={5,3})
+  void packageFeeUsesAllFrozenQuantitiesAndRoundsAfterSumming(int count) {
+    seedBarePublicMaterials(product);
+    addCmsAuxiliary(product, 0);
+    String[] quantities = count==5 ? new String[]{"0.1","0.2","0.2","1","0.1"}
+        : new String[]{"0.00833333","0.03333333","0.025"};
+    String[] prices = count==5 ? new String[]{"2.763","0.7897","0.2318","0.5931","0.2898"}
+        : new String[]{"5.894","0.746","2.7748"};
+    approvePackaging(quantities, prices);
+    var request = new ProductCostingRequest(product,item,month,"bare-package-test",false);
+    var check = pipeline.prepare(request);
+    assertThat(check.getPipelineStatus()).as(check.getMessage()).isEqualTo("READY");
+    var result = pipeline.execute(request.afterPreparation(check.getSourceRevision()));
+    assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
+    assertThat(savedAmount(result.getCostVersionId(),"OTHER_EXP_PACKAGE"))
+        .isEqualByComparingTo(count==5 ? "1.157814" : "0.150521");
+    assertThat(jdbc.queryForObject("""
+        SELECT COUNT(*) FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code LIKE ?
+        """, Integer.class, result.getCostVersionId(), product+"-BOX%")).isEqualTo(count);
+  }
+
+  @Test void publishingSamePackageForOtherQuotesDoesNotChangeAlreadyCostedProduct() {
+    seedBarePublicMaterials(product);
+    addCmsAuxiliary(product, 0);
+    approvePackaging();
+    var request=new ProductCostingRequest(product,item,month,"bare-package-test",false);
+    var early=pipeline.execute(request);
+    assertThat(early.getPipelineStatus()).as(early.getMessage()).isEqualTo("SUCCESS");
+    var input=technicalInput.resolve(item,month);
+    var source=input.moduleSources().getFirst();
+    jdbc.update("""
+        INSERT INTO lp_quote_bare_package_accepted(product_id,material_code,business_unit_type,price_org_code,
+          module_version_id,effective_version_id,content_fingerprint) VALUES(?,?,'COMMERCIAL','210',?,?,?)
+        """,source.productId(),product,source.approvedModuleVersionId(),source.versionId(),source.contentFingerprint());
+    assertThat(pipeline.execute(request).getCostVersionId()).isEqualTo(early.getCostVersionId());
+  }
+
+  @Test void submittedPackagingCannotBeOmittedWhenSavingAPreparedTree() {
+    seedBarePublicMaterials(product);
+    addCmsAuxiliary(product, 0);
+    String box=approvePackaging();
+    var accepted=technicalInput.preparationInputs(item,month);
+    // 先按旧的裸品树预检。补录内容已在成本输入中，但尚未进入计价行。
+    when(technicalInput.preparationInputs(item,month)).thenReturn(
+        new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(List.of(),null));
+    var request=new ProductCostingRequest(product,item,month,"bare-package-test",false);
+    var checked=pipeline.prepare(request);
+    assertThat(checked.getPipelineStatus()).as(checked.getMessage()).isEqualTo("READY");
+    var stale=pipeline.execute(request.afterPreparation(checked.getSourceRevision()));
+    assertThat(stale.getPipelineStatus()).as(stale.getMessage()).isNotEqualTo("SUCCESS");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_quote_cost_run_version WHERE oa_form_item_id=? AND status='SUCCESS'",Integer.class,item)).isZero();
+
+    when(technicalInput.preparationInputs(item,month)).thenReturn(accepted);
+    var fresh=pipeline.prepare(request);
+    assertThat(fresh.getPipelineStatus()).as(fresh.getMessage()).isEqualTo("READY");
+    var result=pipeline.execute(request.afterPreparation(fresh.getSourceRevision()));
+    assertThat(result.getPipelineStatus()).as(result.getMessage()).isEqualTo("SUCCESS");
+    assertThat(savedAmount(result.getCostVersionId(),"OTHER_EXP_PACKAGE")).isEqualByComparingTo("6.3");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lp_cost_run_part_item WHERE cost_run_version_id=? AND part_code=?",Integer.class,result.getCostVersionId(),box)).isOne();
+    assertThat(pipeline.execute(request).getCostVersionId()).isEqualTo(result.getCostVersionId());
+  }
+
   @Test void bodyTreeAndPriceChecksExistBeforePackagingAndApprovedPackagingIsCostedExactlyOnce() {
     seedBarePublicMaterials(product);
     addCmsAuxiliary(product, 0);
@@ -424,9 +488,11 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
   }
 
   private String approvePackaging() {
-    String box=product+"-BOX";
-    jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,active_flag,main_category_code,main_category_name,shape_attr) VALUES(?,'包装纸箱','件','COMMERCIAL',?,1,'25','包装材料','采购件')",box,product);
-    new OrdinaryCostingTestSources(jdbc,hierarchy).comparisonFixedPrice(box,"3",date);
+    approvePackaging(new String[]{"2"},new String[]{"3"});
+    return product+"-BOX";
+  }
+
+  private void approvePackaging(String[] quantities, String[] prices) {
     var taskRecord=new com.sanhua.marketingcost.entity.QuoteTechTask();
     taskRecord.setTaskNo(product);taskRecord.setOaFormId(form);taskRecord.setOaFormItemId(item);
     taskRecord.setOaNo(product);taskRecord.setAccountingMonth(month);taskRecord.setBusinessUnitType("COMMERCIAL");
@@ -441,17 +507,25 @@ class BarePackageCostingIntegrationTest extends OriginalPricingIntegrationTestBa
     jdbc.update("INSERT INTO lp_quote_tech_data_version(product_id,version_no,version_status,content_fingerprint) VALUES(?,1,'SUBMITTED',?)",technicalProduct,"a".repeat(64));
     long version=jdbc.queryForObject("SELECT id FROM lp_quote_tech_data_version WHERE product_id=?",Long.class,technicalProduct);
     jdbc.update("UPDATE lp_quote_tech_product SET product_status='SUBMITTED',effective_version_id=?,latest_submitted_version_id=? WHERE id=?",version,version,technicalProduct);
-    var line=new EffectiveTechnicalDataInput.MaterialLine("PACKAGE","PACKAGE:"+version+":71",box,"包装纸箱",new BigDecimal("2"),"件",version);
+    var lines=new ArrayList<EffectiveTechnicalDataInput.MaterialLine>();
+    var sources=new OrdinaryCostingTestSources(jdbc,hierarchy);
+    for(int index=0;index<quantities.length;index++) {
+      String box=product+"-BOX"+(index==0 ? "" : index);
+      jdbc.update("INSERT INTO lp_material_master_raw(material_code,material_name,unit,organization_code,import_batch_id,active_flag,main_category_code,main_category_name,shape_attr) VALUES(?,'包装纸箱','件','COMMERCIAL',?,1,'25','包装材料','采购件')",box,product);
+      sources.comparisonFixedPrice(box,prices[index],date);
+      lines.add(new EffectiveTechnicalDataInput.MaterialLine("PACKAGE","PACKAGE:"+version+":"+(71+index),
+          box,"包装纸箱",new BigDecimal(quantities[index]),"件",version));
+    }
     var approved=new EffectiveTechnicalDataInput(technicalProduct,version,1,month,
         EffectiveTechnicalDataInput.SOURCE_EFFECTIVE_VERSION,"a".repeat(64),LocalDateTime.now(),
         false,false,false,null,null,null,List.of(),List.of(),List.of(),null,null,null,
-        List.of(new EffectiveTechnicalDataInput.ModuleSource("PACKAGE",technicalProduct,version,version,"a".repeat(64))),List.of(line));
-    when(technicalInput.preparationInputs(item,month)).thenReturn(new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(List.of(line),null));
+        List.of(new EffectiveTechnicalDataInput.ModuleSource("PACKAGE",technicalProduct,version,version,"a".repeat(64))),lines);
+    when(technicalInput.preparationInputs(item,month)).thenReturn(new com.sanhua.marketingcost.service.technicaldata.TechnicalBomContributions.Inputs(lines,null));
     when(technicalInput.resolve(item,month)).thenReturn(approved);
-    return box;
   }
 
   @Test void oneSourceCheckReportsPackagingSalaryNetLossAndMissingMaterialPriceTogether() {
+    jdbc.update("UPDATE lp_material_master_raw SET product_attr=NULL WHERE material_code=?",product);
     jdbc.update("DELETE FROM cms_cost_source_effective WHERE parent_code=?",product);
     jdbc.update("DELETE FROM lp_quality_loss_rate WHERE bare_product_code=?",product);
     jdbc.update("DELETE FROM lp_price_fixed_item WHERE material_code=?",material);

@@ -66,7 +66,8 @@ class ElectronicDrawingSupplyAcceptanceIntegrationTest {
     gaps = new TechnicalDataGapStatusQuery(jdbc,json,modules);
     ReflectionTestUtils.setField(gaps,"supplyAcceptance",approval);
     costing = new QuoteCostingSubmissionService(jdbc,mock(TechnicalDataOaWorkflowRepository.class),codec,approval,modules,
-        mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class));
+        mock(com.sanhua.marketingcost.service.technicaldata.TechnicalNetWeights.class),
+        new com.sanhua.marketingcost.service.costing.CostingItemConfirmations(jdbc,codec));
   }
   @AfterAll static void stop() { db.stop(); }
   @BeforeEach void fixture() {

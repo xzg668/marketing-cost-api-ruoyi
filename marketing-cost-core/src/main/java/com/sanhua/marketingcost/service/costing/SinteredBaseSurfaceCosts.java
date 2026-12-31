@@ -2,12 +2,13 @@ package com.sanhua.marketingcost.service.costing;
 
 import com.sanhua.marketingcost.dto.AuxCostItemDto;
 import com.sanhua.marketingcost.dto.CostRunContext;
+import com.sanhua.marketingcost.dto.CostAmountComposition.Source;
 import com.sanhua.marketingcost.mapper.AuxCostItemMapper;
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** 只扣本次 BOM 中烧结基座及其下级已计入的表面处理费，在辅料上浮前扣除。 */
+/** 直接取价按本次 BOM 限定范围。技术参考按参考成品自身的 CMS 路径核对，两者共用逐行扣除规则。 */
 public final class SinteredBaseSurfaceCosts {
   private static final Pattern NODE = Pattern.compile("(?:^|→)([^()→;]+)\\(×[^()]+\\)");
   private static final Pattern AMOUNT = Pattern.compile("\\((-?\\d+(?:\\.\\d+)?)\\)$");
@@ -61,6 +62,38 @@ public final class SinteredBaseSurfaceCosts {
     }
   }
 
+  /** 参考成品和报价产品可以使用不同的烧结基座。原额留作凭据，不套用公共辅料上浮。 */
+  public record Reference(BigDecimal excludedAmount, BigDecimal remainingAmount, String issue) {}
+
+  public static Map<Source, Reference> references(String unit, Collection<Source> sources,
+      AuxCostItemMapper mapper, CmsCompositionReader reader) {
+    if (sources.isEmpty()) return Map.of();
+    var current = reader.current(unit, sources);
+    var codes = new TreeSet<String>();
+    var matches = new LinkedHashMap<Source, CmsCostDetails.Match>();
+    for (var source : sources) {
+      var match = current.match(source);
+      matches.put(source, match);
+      for (var row : match.rows()) segments((String) row.get("path")).forEach(s -> codes.addAll(nodes(s)));
+    }
+    var bases = masterBases(codes, unit, mapper);
+    var results = new HashMap<Source, Reference>();
+    for (var entry : matches.entrySet()) {
+      var source = entry.getKey();
+      var match = entry.getValue();
+      try {
+        if (match.issue() != null) throw CmsCostIssue.surface(source.parentCode(), match.issue());
+        var gross = new BigDecimal(source.amountYuan());
+        var deduction = calculate(source.parentCode(), gross, match.rows(), bases);
+        results.put(source, new Reference(deduction.amount(), gross.subtract(deduction.amount()), null));
+      } catch (IllegalStateException error) {
+        // 搜索可以返回多款成品，只阻断无法核实的那一款。
+        results.put(source, new Reference(null, null, error.getMessage()));
+      }
+    }
+    return results;
+  }
+
   private static Set<String> masterBases(Set<String> codes, String unit, AuxCostItemMapper mapper) {
     var result = new HashSet<String>();
     var list = new ArrayList<>(codes);
@@ -71,10 +104,21 @@ public final class SinteredBaseSurfaceCosts {
   }
 
   private static void deduct(AuxCostItemDto row, List<Map<String, Object>> paths, Set<String> bases) {
+    var deduction = calculate(row.getMaterialCode(), row.getUnitPrice(), paths, bases);
+    if (!deduction.paths().isEmpty()) row.setExcludedSurfacePaths(deduction.paths());
+    if (deduction.amount().signum() == 0) return;
+    row.setUnitPrice(row.getUnitPrice().subtract(deduction.amount()));
+    row.setExcludedSurfaceAmount(deduction.amount());
+    row.setExclusionEvidence("已剔除烧结基座子树表面处理 " + deduction.amount().toPlainString()
+        + " 元（上浮前）；" + String.join("；", deduction.evidence()));
+  }
+
+  private record Deduction(BigDecimal amount, Set<String> paths, List<String> evidence) {}
+
+  private static Deduction calculate(String product, BigDecimal gross, List<Map<String, Object>> paths, Set<String> bases) {
     var excluded = BigDecimal.ZERO;
     var evidence = new ArrayList<String>();
     var surfacePaths = new HashSet<String>();
-    String product = row.getMaterialCode();
     for (var source : paths) {
       var segments = segments((String) source.get("path"));
       if (segments.isEmpty()) throw CmsCostIssue.surface(product, "明细未列出对应零件");
@@ -90,14 +134,9 @@ public final class SinteredBaseSurfaceCosts {
       // 原始金额为分，已含路径用量，分行转元，不能再次乘 BOM 数量。
       excluded = excluded.add(CmsCostAmounts.toYuan(cents));
     }
-    if (excluded.signum() != 0 && (row.getUnitPrice() == null || excluded.compareTo(row.getUnitPrice()) > 0))
+    if (excluded.signum() != 0 && (gross == null || excluded.compareTo(gross) > 0))
       throw CmsCostIssue.surface(product, "应扣金额超过该项费用总额");
-    if (!surfacePaths.isEmpty()) row.setExcludedSurfacePaths(Set.copyOf(surfacePaths));
-    if (excluded.signum() == 0) return;
-    row.setUnitPrice(row.getUnitPrice().subtract(excluded));
-    row.setExcludedSurfaceAmount(excluded);
-    row.setExclusionEvidence("已剔除烧结基座子树表面处理 " + excluded.toPlainString()
-        + " 元（上浮前）；" + String.join("；", evidence));
+    return new Deduction(excluded, Set.copyOf(surfacePaths), evidence);
   }
 
   private static List<String> segments(String path) {

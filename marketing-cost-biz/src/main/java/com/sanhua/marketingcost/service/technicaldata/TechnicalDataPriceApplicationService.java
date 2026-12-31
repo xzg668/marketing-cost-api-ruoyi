@@ -95,8 +95,7 @@ public class TechnicalDataPriceApplicationService {
     if (request == null || request.getExpectedVersion() == null || request.getExpectedVersion() < 0
         || request.getItems() == null || request.getItems().size() > 500 || !request.getUnknownFields().isEmpty()) throw invalid("价格请求缺少版本或包含不支持的字段");
     var scope = scope(productId, actor, request.getExpectedVersion());
-    if (!Integer.valueOf(2).equals(scope.product().getContentSchemaVersion()) || !Integer.valueOf(1).equals(scope.product().getActiveFlag())
-        || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前价格模块未分派给本人或已送审");
+    if (!scope.activeProduct() || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前价格模块未分派给本人或已送审");
     if (current!=null && !Objects.equals(request.getRequirementsFingerprint(),current.fingerprint()))
       throw conflict("价格需求或来源已变化，请重新检查；本次输入仍保留");
     var check = current==null?requirements.check(scope.task(), scope.product()):current;
@@ -328,7 +327,7 @@ public class TechnicalDataPriceApplicationService {
     return List.copyOf(result);
   }
 
-  private Scope scope(Long productId, TechnicalDataActor actor, Integer expected) {
+  Scope scope(Long productId, TechnicalDataActor actor, Integer expected) {
     var found = repository.findProduct(productId).orElseThrow(() -> invalid("补录产品不存在"));
     var task = (expected == null ? repository.findTask(found.getTaskId()) : repository.lockTask(found.getTaskId())).orElseThrow();
     var product = expected == null ? found : repository.lockProduct(productId).orElseThrow();
@@ -337,7 +336,7 @@ public class TechnicalDataPriceApplicationService {
     if (actor == null || !actor.canReadTask(task, modules)) throw forbidden("无权读取此补录产品");
     var module = modules.stream().filter(row -> "PRICE".equals(row.getModuleType())).findFirst().orElseThrow(() -> invalid("产品没有价格模块"));
     if (expected != null && !Objects.equals(product.getRowVersion(), expected)) throw conflict("资料已被其他会话修改，请刷新后重试");
-    return new Scope(task, product, module);
+    return new Scope(task, product, module, modules);
   }
 
   private QuoteTechDataVersion draft(QuoteTechProduct product, TechnicalDataActor actor, LocalDateTime now) {
@@ -358,7 +357,11 @@ public class TechnicalDataPriceApplicationService {
     if (value != null && value.length() > limit) throw invalid(field + "过长");
     return value == null || value.isBlank() ? null : value.trim();
   }
-  private record Scope(QuoteTechTask task, QuoteTechProduct product, QuoteTechModule module) {}
+  record Scope(QuoteTechTask task, QuoteTechProduct product, QuoteTechModule module, List<QuoteTechModule> modules) {
+    boolean activeProduct() {
+      return Integer.valueOf(2).equals(product.getContentSchemaVersion()) && Integer.valueOf(1).equals(product.getActiveFlag());
+    }
+  }
   private static TechnicalDataTaskException invalid(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.INVALID_REQUEST, message); }
   private static TechnicalDataTaskException forbidden(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.FORBIDDEN, message); }
   private static TechnicalDataTaskException conflict(String message) { return new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, message); }

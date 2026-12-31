@@ -40,6 +40,36 @@ class PlateVacuumTest {
     assertThatIllegalArgumentException().isThrownBy(() -> new PlateVacuumEntry(1L, MODEL, true, null));
   }
 
+  @Test void templateExplainsBothRequiredColumnsWithoutChangingTheImportOrExportLayout() throws Exception {
+    try (var book = fresh()) {
+      var sheet = book.getSheetAt(0);
+      assertThat(sheet.getLastRowNum()).isEqualTo(2);
+      assertThat(sheet.getRow(0).getCell(1).getStringCellValue()).isEqualTo("型号");
+      assertThat(sheet.getRow(0).getCell(13).getStringCellValue()).isEqualTo("满炉摆放总数量N");
+      assertThat(sheet.getRow(0).getCell(1).getCellComment().getString().getString()).contains("完整产品型号");
+      assertThat(sheet.getRow(0).getCell(13).getCellComment().getString().getString()).contains("正整数", "无需用电");
+      assertThat(sheet.getDataValidations()).hasSize(2).allSatisfy(prompt -> {
+        assertThat(prompt.getPromptBoxTitle()).contains("必填");
+        assertThat(prompt.getShowPromptBox()).isTrue();
+        assertThat(prompt.getShowErrorBox()).isFalse();
+        assertThat(prompt.getValidationConstraint().getValidationType())
+            .isEqualTo(org.apache.poi.ss.usermodel.DataValidationConstraint.ValidationType.ANY);
+      });
+      assertThat(sheet.getDataValidations()).extracting(p -> p.getRegions().getCellRangeAddress(0).formatAsString())
+          .containsExactly("B4:B1048576", "N4:N1048576");
+      var row = sheet.createRow(3);
+      row.createCell(1).setCellValue(MODEL);
+      row.createCell(13).setCellValue("无需用电");
+      var upload = parseBook(book);
+      assertThat(upload.errors()).isEmpty();
+      assertThat(upload.lines().getFirst().entry().required()).isFalse();
+    }
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(export(List.of(), 2026, CONFIG)))) {
+      assertThat(book.getSheetAt(0).getCellComments()).isEmpty();
+      assertThat(book.getSheetAt(0).getDataValidations()).isEmpty();
+    }
+  }
+
   @Test void fullInputRecalculatesNWithoutTrustingStaleCacheOrPricesAndExportsExactly37Columns() throws Exception {
     Upload upload;
     try (var book = fresh()) {

@@ -122,7 +122,7 @@ public class TechnicalDataBomPriceCheck {
         // 财务只改包装。按已保存的价格需求和包装行重新核对，不打开其他办理人的私有编辑页。
         var checked = scope.financialAdjustment()
             ? requirements.check(scope.task(), scope.product())
-            : editor.get(productId, null, actor).requirements();
+            : editor.currentRequirements(scope.task(), scope.product(), actor);
         var result = update(scope, checked, actor);
         // 已由同单其他产品填写的价格只保存引用，技术员无需再填一次。
         if (!scope.financialAdjustment()) prices.prepareSharedReference(scope.task().getId(), actor);

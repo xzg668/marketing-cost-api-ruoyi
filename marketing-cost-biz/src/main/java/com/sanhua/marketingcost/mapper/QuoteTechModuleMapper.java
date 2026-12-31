@@ -41,6 +41,20 @@ public interface QuoteTechModuleMapper extends BaseMapper<QuoteTechModule> {
       """)
   int coverByMaterialSource(@Param("module") QuoteTechModule module, @Param("now") LocalDateTime now);
 
+  /** BOM 不再提供原材料依据。保留原办理人、草稿和明细，撤销引用与免填原因。 */
+  @Update("""
+      UPDATE lp_quote_tech_module SET module_status='EDITING',entry_mode='NONE',
+        requirement_reason_code=#{requirement.reasonCode},requirement_reason=#{requirement.reason},
+        source_availability=#{requirement.availability},source_reference=#{requirement.sourceReference},
+        source_checked_at=#{requirement.checkedAt},reference_source_type=NULL,reference_source_id=NULL,
+        reference_source_version=NULL,reference_fingerprint=NULL,reference_snapshot_json=NULL,referenced_at=NULL,
+        last_validation_code=NULL,last_validation_message=#{requirement.reason},
+        row_version=row_version+1,updated_at=#{requirement.checkedAt}
+      WHERE id=#{module.id} AND row_version=#{module.rowVersion}
+      """)
+  int reopenMaterialInput(@Param("module") QuoteTechModule module,
+      @Param("requirement") com.sanhua.marketingcost.service.technicaldata.TechnicalDataModuleRequirement requirement);
+
   @Update("""
       UPDATE lp_quote_tech_module SET required_flag=#{required},module_status=#{status},
         requirement_reason_code=#{reasonCode},requirement_reason=#{reason},

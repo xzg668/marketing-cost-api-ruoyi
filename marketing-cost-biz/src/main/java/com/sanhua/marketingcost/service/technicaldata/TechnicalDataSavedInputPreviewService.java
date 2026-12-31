@@ -65,6 +65,13 @@ public class TechnicalDataSavedInputPreviewService {
             issues=netLoss.validateCurrent(product,version);evidence=codec.netLoss(version); }
           default -> throw new IllegalStateException("未定义的已保存模块");
         }
+        // 旧明细可以通过来源核对，但重新开放的板块必须保存后才能查价、冻结。
+        if (issues.isEmpty() && Integer.valueOf(1).equals(module.getRequiredFlag())
+            && "DRAFT".equals(version.getVersionStatus()) && Set.of("PENDING", "EDITING").contains(module.getModuleStatus())) {
+          result.add(new Module(type, State.MISSING, "SAVED_INPUT_NEEDS_SAVE",
+              "已保留原" + type.displayName() + "资料，请核对后保存", json.dataFingerprint(evidence), scope.editable().contains(type)));
+          continue;
+        }
         result.add(new Module(type,issues.isEmpty()?State.INPUT_COMPLETE:State.MISSING,
             issues.isEmpty()?"SAVED_INPUT_COMPLETE":"SAVED_INPUT_INVALID",
             issues.isEmpty()?"已有完整资料，按当前来源核对通过":String.join("；",issues),

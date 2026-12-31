@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.quotefinal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -12,6 +13,7 @@ import com.sanhua.marketingcost.mapper.*;
 import com.sanhua.marketingcost.service.QuotePricingPeriod;
 import com.sanhua.marketingcost.service.QuotationMonthlyPriceInputs;
 import com.sanhua.marketingcost.service.costing.*;
+import com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService.PublicationIssue;
 import com.sanhua.marketingcost.service.impl.CostInputRevisionServiceImpl;
 import com.sanhua.marketingcost.service.technicaldata.*;
 import java.math.BigDecimal;
@@ -34,6 +36,7 @@ class QuoteFinalSubmissionPerformanceTest {
   private final OaFormItemMapper items = mock(OaFormItemMapper.class);
   private final QuoteFinalSubmissionRepository repository = mock(QuoteFinalSubmissionRepository.class);
   private final ProductCostingSuccessLookup successes = mock(ProductCostingSuccessLookup.class);
+  private final QuoteCostingSubmissionService submissions = mock(QuoteCostingSubmissionService.class);
   private final QuotationMonthlyPriceInputs monthly = mock(QuotationMonthlyPriceInputs.class);
   private final TechnicalDataOaContext oaContext = mock(TechnicalDataOaContext.class);
   private final TechnicalDataActor actor = new TechnicalDataActor(1L, "报价员", Set.of("*:*:*"));
@@ -65,8 +68,7 @@ class QuoteFinalSubmissionPerformanceTest {
         mock(OaMessageRepository.class), new OaMessageCodec(json), json, oaContext,
         mock(OaFinalCostSubmissionClient.class), mock(OaWorkflowAccessPolicy.class),
         mock(PlatformTransactionManager.class), periods, quoters,
-        mock(com.sanhua.marketingcost.service.IncompleteQuoteRepricing.class),
-        mock(com.sanhua.marketingcost.service.technicaldata.TechnicalModuleAcceptance.class));
+        mock(com.sanhua.marketingcost.service.IncompleteQuoteRepricing.class), submissions);
   }
 
   @AfterEach void clearIdentity() { SecurityContextHolder.clearContext(); }
@@ -161,6 +163,38 @@ class QuoteFinalSubmissionPerformanceTest {
     assertThat(status.costs().getFirst().totalCost()).isEqualTo("196.800000");
     assertThat(status.costs().getLast().totalCost()).isEqualTo("196.800000");
     assertThat(status.canConfirm()).isFalse();
+  }
+
+  @Test void selectingBlockedProductReportsItsReasonAndRow() {
+    String reason = "技术资料已更新，请检查补录内容后点击核算";
+    var blocked = new QuoteFinalSubmissionService.CostLine(2L, "P-2", null, null, null, null, null,
+        null, null, null, 2, "NOT_READY", reason, null, null);
+    var pick = new QuoteFinalSubmissionService.Selection(2L, null);
+    assertThatThrownBy(() -> QuoteSubmissionSelection.choose(List.of(blocked), List.of(pick),
+        DivisionHandoff.WHOLE, false, Set.of(), List.of())).hasMessageContaining("第 2 行").hasMessageContaining(reason);
+  }
+
+  @Test void returnedAndReapprovedProductsDoNotOfferPreviousCostsAlongsideTheOtherProducts() {
+    products(500, Set.of());
+    var open = new HashSet<>(LongStream.rangeClosed(1, 500).boxed().toList());
+    for (long id : List.of(2L, 3L, 4L)) items.selectById(id).setConfirmedCostVersionId(id * 100);
+    when(submissions.publicationIssues(9L, open)).thenReturn(
+        Map.of(2L, PublicationIssue.NOT_SUBMITTED, 3L, PublicationIssue.AWAITING_APPROVAL, 4L, PublicationIssue.CHANGED));
+    var status = service.status(form.getOaNo(), "2026-11", actor);
+    assertThat(status.readyProducts()).isEqualTo(497);
+    assertThat(status.costs().subList(1, 4)).allSatisfy(row -> {
+      assertThat(row.status()).isEqualTo(row.itemId() == 4L ? "STALE" : "NOT_READY");
+      assertThat(row.totalCost()).isNull();
+      assertThat(row.costVersionId()).isNull();
+    }).extracting(QuoteFinalSubmissionService.CostLine::message)
+        .containsExactly(PublicationIssue.NOT_SUBMITTED.message(), PublicationIssue.AWAITING_APPROVAL.message(),
+            PublicationIssue.CHANGED.message());
+    assertThat(status.costs().getFirst().totalCost()).isEqualTo("196.800000");
+    assertThat(status.costs().getLast().totalCost()).isEqualTo("196.800000");
+    verify(submissions).publicationIssues(9L, open);
+    verifyNoMoreInteractions(submissions);
+    verify(successes, times(497)).findSaved(any());
+    verifyNoInteractions(monthly);
   }
 
   @Test void blockedRecalculationDoesNotExposeHistoricalAmountAsCurrentCost() {

@@ -116,7 +116,8 @@ public class TechnicalCmsProductSelection {
   private void refresh(QuoteBomReadContext context, Long productId, TechnicalDataActor actor) {
     var product=repository.lockProduct(productId).orElseThrow();
     var rows=repository.lockModules(productId);
-    for (var fact : checks.previewDataSources(context,FEES)) {
+    var facts = checks.previewInCurrentTransaction(context, FEES);
+    for (var fact : facts) {
       var module=rows.stream().filter(row -> fact.moduleType().name().equals(row.getModuleType())).findFirst().orElseThrow();
       if (module.getAssigneeUserId()!=null || module.getCurrentVersionId()!=null
           || !Set.of("NOT_REQUIRED","PENDING").contains(module.getModuleStatus())) continue;
@@ -125,7 +126,7 @@ public class TechnicalCmsProductSelection {
       String status=fact.availability()==TechnicalDataAvailability.AVAILABLE?"NOT_REQUIRED":"PENDING";
       if (modules.refreshRequirement(module.getId(),module.getRowVersion(),requirement,status)!=1) throw changed();
     }
-    if (actor.canEdit()) gaps.reconcileOpenDraft(product.getTaskId(),actor);
+    if (actor.canEdit()) gaps.reconcileOpenDraft(product.getTaskId(), actor, facts);
   }
 
   private static TechnicalDataTaskException changed() {

@@ -84,21 +84,16 @@ public class TechnicalBomModuleCoverage {
       }
       if (missing) {
         String message = fact == null ? "当前BOM不再包含完整包装，请核对保留的包装输入" : fact.reason();
+        var requirement = new TechnicalDataModuleRequirement(module.getModuleType(), true,
+            fact == null ? "PACKAGE_SOURCE_MISSING" : fact.reasonCode(), message,
+            TechnicalDataAvailability.MISSING, fact == null ? fingerprint : fact.sourceReference(), now);
         if (module.getAssigneeUserId() == null) {
           if (module.getCurrentVersionId() != null && !covered(module) && "READY".equals(module.getModuleStatus())
               && Integer.valueOf(1).equals(module.getRequiredFlag())) continue;
-          var requirement=new TechnicalDataModuleRequirement(module.getModuleType(),true,fact == null ? "PACKAGE_SOURCE_MISSING" : fact.reasonCode(),
-              message,TechnicalDataAvailability.MISSING,fact == null ? fingerprint : fact.sourceReference(),now);
           if(modules.refreshRequirement(module.getId(),module.getRowVersion(),requirement,
               module.getCurrentVersionId()==null?"PENDING":"EDITING")!=1) throw conflict("材料资料已变化，请刷新后保存");
-          continue;
-        }
-        if (covered(module)) {
-          module.setModuleStatus("EDITING");
-          module.setReferenceSourceType(null);
-          module.setLastValidationCode(null);
-          module.setLastValidationMessage(message);
-          if (repository.updateModule(module,module.getRowVersion(),now)!=1) throw conflict("材料资料已变化，请刷新后保存");
+        } else if (covered(module) && modules.reopenMaterialInput(module, requirement) != 1) {
+          throw conflict("材料资料已变化，请刷新后保存");
         }
         continue;
       }

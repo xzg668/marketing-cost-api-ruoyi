@@ -30,12 +30,12 @@ public class PricePrepareInputRevisionService {
     this.revisions = revisions;
   }
 
-  public boolean isCurrent(String oaNo, Long itemId, String month, String sourceRevision) {
+  public boolean isCurrent(String oaNo, Long itemId, String month, String prepareNo, String sourceRevision) {
     if (sourceRevision == null) return false;
     var form = forms.selectOne(Wrappers.<OaForm>lambdaQuery().eq(OaForm::getOaNo, oaNo));
     var item = items.selectById(itemId);
     return form != null && item != null && form.getId().equals(item.getOaFormId())
-        && sourceRevision.equals(revisions.currentRevision(form, item, month));
+        && sourceRevision.equals(revisions.pricedRevision(form, item, month, prepareNo));
   }
 
   @Transactional(propagation = Propagation.MANDATORY)

@@ -11,9 +11,12 @@ import java.math.BigDecimal;
 import java.util.*;
 import org.apache.poi.UnsupportedFileFormatException;
 import org.apache.poi.ooxml.POIXMLException;
+import org.apache.poi.ss.SpreadsheetVersion;
 import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.util.CellRangeAddressList;
 import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.ss.util.NumberToTextConverter;
+import org.apache.poi.xssf.usermodel.XSSFDataValidationConstraint;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 /** B 为完整型号，N 为满炉数或“无需用电”。AG 至 AK 取年度配置重算，不能接受上传的价格或公式缓存。 */
@@ -128,7 +131,35 @@ public final class PlateVacuumWorkbook {
   }
 
   public static byte[] template() throws IOException {
-    return export(List.of(), 0, null);
+    try (var book = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+      var sheet = create(book);
+      hint(sheet, 1, "B 列必填 · 完整型号", "从第 4 行开始，每行填一个完整产品型号，同一型号只填一次。");
+      hint(sheet, 13, "N 列必填 · 满炉数", "请填正整数，例如 240。免收时填“" + EXEMPT + "”。");
+      book.write(output);
+      return output.toByteArray();
+    }
+  }
+
+  /** 表头批注和选中单元格时的提示只用于空模板，不改变原表头、公式或导入校验。 */
+  private static void hint(Sheet sheet, int column, String title, String message) {
+    var helper = sheet.getWorkbook().getCreationHelper();
+    var anchor = helper.createClientAnchor();
+    anchor.setCol1(column + 1);
+    anchor.setCol2(column + 5);
+    anchor.setRow1(0);
+    anchor.setRow2(2);
+    var note = sheet.createDrawingPatriarch().createCellComment(anchor);
+    note.setAuthor(title);
+    note.setString(helper.createRichTextString(message));
+    sheet.getRow(0).getCell(column).setCellComment(note);
+
+    var cells = new CellRangeAddressList(3, SpreadsheetVersion.EXCEL2007.getLastRowIndex(), column, column);
+    var any = new XSSFDataValidationConstraint(DataValidationConstraint.ValidationType.ANY, null);
+    var prompt = sheet.getDataValidationHelper().createValidation(any, cells);
+    prompt.createPromptBox(title, message);
+    prompt.setShowPromptBox(true);
+    prompt.setShowErrorBox(false);
+    sheet.addValidationData(prompt);
   }
 
   static byte[] export(List<Stored> records, int year, Config config) throws IOException {

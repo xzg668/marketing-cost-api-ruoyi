@@ -24,6 +24,11 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   // 本测试只建立技术任务，报价及其 CMS 来源由边界替身提供。
   @org.springframework.boot.test.mock.mockito.MockBean
   private TechnicalDataCostingSources costingSources;
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private TechnicalDataPublicSourceCheck publicSources;
+  @org.springframework.boot.test.mock.mockito.MockBean
+  private com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository recipients;
+  @Autowired private TechnicalDataGalleryReturnMaterials gaps;
   @org.junit.jupiter.api.BeforeEach void currentSourceBoundary() {
     TechnicalDataModuleInspectionFixture.sourcesAvailable(externalCurrentInspection);
   }
@@ -34,6 +39,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   @Autowired private TechnicalFurnaceCatalog furnaceCatalog;
   @Autowired private TechnicalDataSharedModuleRepository furnaceRepository;
   @Autowired private TechnicalDataAuxiliaryApplicationService service;
+  @Autowired private TechnicalDataSavedInputPreviewService preview;
   @Autowired private QuoteTechnicalDataPersistenceService persistence;
   @Autowired private QuoteTechnicalDataRepository repository;
   @Autowired private TechnicalDataSubmissionValidationService validation;
@@ -47,10 +53,13 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
   private Long taskId, productId;
   private String key;
 
-  @BeforeEach void fixture() {
+  @BeforeEach void fixture(TestInfo test) {
+    boolean plate = test.getTags().contains("plate");
     key = "TW11-" + UUID.randomUUID().toString().substring(0, 8);
     var task = new QuoteTechTask(); task.setTaskNo(key); task.setOaFormId(10L); task.setOaFormItemId(System.nanoTime());
-    task.setOaNo(key); task.setAccountingMonth("2026-09"); task.setBusinessUnitType("COMMERCIAL"); task.setApplicableOrgCode("210");
+    task.setOaNo(key); task.setAccountingMonth("2026-09"); task.setBusinessUnitType("COMMERCIAL");
+    task.setApplicableOrgCode(plate ? "220" : "210");
+    if (plate) task.setExternalTaskStatus("PUBLISHED");
     task.setAssigneeUserId(101L); task.setAssigneeName("王工"); taskId = persistence.createTask(task).getId();
     var product = new QuoteTechProduct(); product.setTaskId(taskId); product.setOaFormItemId(task.getOaFormItemId()); product.setQuoteNo(key);
     product.setAccountingMonth("2026-09"); product.setContentSchemaVersion(2); product.setMaterialNo(key);
@@ -106,7 +115,7 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
         TechnicalVacuumPower.CMS_INCLUDED, "已有 CMS 辅料电费", "CMS_AUX:" + key + ":2026-09", LocalDateTime.now());
     var id = product.getOaFormItemId();
     org.mockito.Mockito.when(costingSources.cmsElectricity(id, "2026-09")).thenReturn(java.util.Optional.of(fact));
-    assertThat(service.coverOpenVacuum(product, module, WANG)).isTrue();
+    assertThat(service.coverOpenVacuum(product, module, WANG, fact, null)).isTrue();
     var view = service.get(productId, null, WANG);
     assertThat(view.editable()).isFalse();
     assertThat(view.vacuumModel()).isNull();
@@ -118,6 +127,204 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), view.expectedVersion(), 101L);
     assertThat(codec.frozenVacuum(frozen)).isNull();
     assertThat(repository.findAuxItems(frozen.getId())).isEmpty();
+  }
+
+  @Test @Tag("plate") void assignedPowerFollowsTheNewCmsProductWithoutRewritingEarlierSubmissions() {
+    var first = openCmsPower();
+    var view = service.get(productId, null, WANG);
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG)).isEmpty();
+    assertThat(service.get(productId, null, WANG).expectedVersion()).isEqualTo(view.expectedVersion());
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), view.expectedVersion(), 101L);
+    var next = powerSource("-B");
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG)).isEmpty();
+    versions.restore(repository.lockProduct(productId).orElseThrow(), recipient(), frozen.getId(), 101L);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isNotEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, LI)).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG)).containsExactly("AUXILIARY");
+    var changed = service.get(productId, null, WANG);
+    assertThat(changed.editable()).isFalse();
+    assertThat(changed.issues()).isEmpty();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    var resubmitted = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), changed.expectedVersion(), 101L);
+    assertThat(resubmitted.getReferenceSnapshotJson()).contains(next.sourceReference());
+    assertThat(versions.verified(frozen.getId(), productId).getReferenceSnapshotJson()).contains(first.sourceReference());
+    assertThat(repository.findAuxItems(resubmitted.getId())).isEmpty();
+    assertThat(codec.frozenVacuum(resubmitted)).isNull();
+  }
+
+  @Test @Tag("plate") void losingCmsPowerReopensOnlyPowerWhenTheNewProductHasAuxiliary() {
+    openCmsPower();
+    var ordinary = ordinaryAuxiliary();
+    // 模拟成品选择尚未提交。独立预览事务仍读到旧料号，应采用本次选择事务核实的新依据。
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, List.of(ordinary))).containsExactly("AUXILIARY");
+    var view = service.get(productId, null, WANG);
+    assertThat(view.editable()).isTrue();
+    assertThat(view.vacuumOnly()).isTrue();
+    assertThat(view.issues()).anyMatch(i -> i.contains("真空炉用电"));
+    var input = new TechnicalDataAuxiliarySaveRequest();
+    input.setEntryMode(TechnicalVacuumPower.ONLY);
+    input.setExpectedVersion(view.expectedVersion());
+    input.setItems(List.of());
+    input.setVacuumChoice("YES");
+    input.setVacuumQuantity(BigDecimal.valueOf(240));
+    assertThat(service.save(productId, input, WANG).issues()).isEmpty();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+  }
+
+  @Test @Tag("plate") void losingAllCmsItemsReopensBothAuxiliaryAndPower() {
+    openCmsPower();
+    var missing = missingAuxiliary();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, List.of(missing))).containsExactly("AUXILIARY");
+    var view = service.get(productId, null, WANG);
+    assertThat(view.editable()).isTrue();
+    assertThat(view.vacuumOnly()).isFalse();
+    assertThat(view.vacuumModel()).isEqualTo("OA-MODEL");
+    var input = reference(service.references(productId, key + "-REF", true, WANG).getFirst(), "12", view.expectedVersion());
+    input.setVacuumChoice("NO");
+    assertThat(service.save(productId, input, WANG).issues()).isEmpty();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+  }
+
+  @Test @Tag("plate") void existingModelSuppliesPowerWhenCmsStopsProvidingElectricity() {
+    openCmsPower();
+    jdbc.update("""
+        INSERT INTO lp_plate_vacuum_model (model,requires_power,quantity,updated_by_name,updated_at)
+        VALUES ('OA-MODEL',1,240,'测试',NOW())
+        """);
+    var ordinary = ordinaryAuxiliary();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, List.of(ordinary))).containsExactly("AUXILIARY");
+    var view = service.get(productId, null, WANG);
+    assertThat(view.editable()).isFalse();
+    assertThat(view.vacuum().quantity()).isEqualTo(240);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, List.of(ordinary))).isEmpty();
+    jdbc.update("UPDATE lp_plate_vacuum_model SET quantity=450 WHERE model='OA-MODEL'");
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isNotEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, List.of(ordinary))).containsExactly("AUXILIARY");
+    var latest = service.get(productId, null, WANG);
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), latest.expectedVersion(), 101L);
+    assertThat(codec.frozenVacuum(frozen).quantity()).isEqualTo(450);
+    assertThat(repository.findAuxItems(frozen.getId())).isEmpty();
+  }
+
+  @Test @Tag("plate") void restoringTheSameCmsCodeRepairsTheLegacyReopenedPowerTask() {
+    openCmsPower();
+    var product = repository.lockProduct(productId).orElseThrow();
+    var row = repository.lockModules(productId).stream()
+        .filter(m -> "AUXILIARY".equals(m.getModuleType())).findFirst().orElseThrow();
+    // 旧版撤销电费时仅刷新缺口，保留了旧 CMS 引用。之后同一个成品重新提供 0216。
+    assertThat(vacuum.addToOpenModule(row, product)).isTrue();
+    assertThat(service.get(productId, null, WANG).issues()).isNotEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG)).containsExactly("AUXILIARY");
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG)).isEmpty();
+  }
+
+  private TechnicalDataSourceFact ordinaryAuxiliary() {
+    return new TechnicalDataSourceFact(TechnicalDataModuleType.AUXILIARY, TechnicalDataAvailability.AVAILABLE,
+        "CMS_AUXILIARY_AVAILABLE", "已有辅料", "CMS_AUX:" + key + "-B:2026-09", LocalDateTime.now());
+  }
+
+  private TechnicalDataSourceFact missingAuxiliary() {
+    return new TechnicalDataSourceFact(TechnicalDataModuleType.AUXILIARY, TechnicalDataAvailability.MISSING,
+        TechnicalDataGalleryReturnMaterials.MISSING, "没有辅料", key + "-C", LocalDateTime.now());
+  }
+
+  @Test @Tag("plate") void losingOrdinaryAuxiliaryAfterPowerWasAlreadyReopenedMustShowBothFields() {
+    openCmsPower();
+    var ordinary = List.of(ordinaryAuxiliary());
+    var missing = List.of(missingAuxiliary());
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).containsExactly("AUXILIARY");
+    assertThat(service.get(productId, null, WANG).vacuumOnly()).isTrue();
+    assertThat(gaps.reconcileOpenDraft(taskId, LI, missing)).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, missing)).containsExactly("AUXILIARY");
+    var both = service.get(productId, null, WANG);
+    assertThat(both.vacuumOnly()).isFalse();
+    assertThat(both.editable()).isTrue();
+    assertThat(both.vacuumModel()).isEqualTo("OA-MODEL");
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, missing)).isEmpty();
+    var input = reference(service.references(productId, key + "-REF", true, WANG).getFirst(), "12", both.expectedVersion());
+    input.setVacuumChoice("NO");
+    var saved = service.save(productId, input, WANG);
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.items()).hasSize(2);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).isEmpty();
+    assertThat(service.get(productId, null, WANG).items()).isEqualTo(saved.items());
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).isEmpty();
+    assertThat(repository.findAuxItems(frozen.getId())).hasSize(2);
+    assertThat(codec.frozenVacuum(frozen).required()).isFalse();
+  }
+
+  @Test @Tag("plate") void ordinaryAuxiliaryReturnsAfterAllCmsDisappearedMustOnlyAskForPower() {
+    openCmsPower();
+    var ordinary = List.of(ordinaryAuxiliary());
+    var missing = List.of(missingAuxiliary());
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, missing)).containsExactly("AUXILIARY");
+    assertThat(service.get(productId, null, WANG).vacuumOnly()).isFalse();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).containsExactly("AUXILIARY");
+    var view = service.get(productId, null, WANG);
+    assertThat(view.vacuumOnly()).isTrue();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).isEmpty();
+    var input = new TechnicalDataAuxiliarySaveRequest();
+    input.setExpectedVersion(view.expectedVersion());
+    input.setEntryMode(TechnicalVacuumPower.ONLY);
+    input.setItems(List.of());
+    input.setVacuumChoice("YES");
+    input.setVacuumQuantity(BigDecimal.valueOf(240));
+    assertThat(service.save(productId, input, WANG).issues()).isEmpty();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, missing)).containsExactly("AUXILIARY");
+    var both = service.get(productId, null, WANG);
+    assertThat(both.vacuumOnly()).isFalse();
+    assertThat(both.vacuum().quantity()).isEqualTo(240);
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isNotEmpty();
+  }
+
+  @Test @Tag("plate") void existingModelStillCoversPowerWhenTheOrdinaryAuxiliaryChangesAgain() {
+    openCmsPower();
+    jdbc.update("""
+        INSERT INTO lp_plate_vacuum_model (model,requires_power,quantity,updated_by_name,updated_at)
+        VALUES ('OA-MODEL',1,450,'测试',NOW())
+        """);
+    var missing = List.of(missingAuxiliary());
+    var ordinary = List.of(ordinaryAuxiliary());
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, missing)).containsExactly("AUXILIARY");
+    var view = service.get(productId, null, WANG);
+    assertThat(view.editable()).isTrue();
+    assertThat(view.vacuumModel()).isNull();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, missing)).isEmpty();
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).containsExactly("AUXILIARY");
+    var restored = service.get(productId, null, WANG);
+    assertThat(restored.editable()).isFalse();
+    assertThat(restored.vacuum().quantity()).isEqualTo(450);
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG, ordinary)).isEmpty();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+  }
+
+  private TechnicalDataSourceFact openCmsPower() {
+    requirePower(TechnicalVacuumPower.ONLY);
+    org.mockito.Mockito.when(recipients.current(taskId)).thenReturn(List.of(recipient()));
+    var fact = powerSource("-A");
+    assertThat(gaps.reconcileOpenDraft(taskId, WANG)).containsExactly("AUXILIARY");
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+    return fact;
+  }
+
+  private TechnicalDataSourceFact powerSource(String suffix) {
+    var product = repository.lockProduct(productId).orElseThrow();
+    var id = product.getOaFormItemId();
+    var context = new com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext(
+        10L, id, key, "2026-09", "COMMERCIAL", key, null, null, "OA-MODEL", "220", "PLATE",
+        java.time.LocalDate.now(), LocalDateTime.now());
+    var fact = new TechnicalDataSourceFact(TechnicalDataModuleType.AUXILIARY, TechnicalDataAvailability.AVAILABLE,
+        TechnicalVacuumPower.CMS_INCLUDED, "已有 CMS 辅料电费", "CMS_AUX:" + key + suffix + ":2026-09", LocalDateTime.now());
+    org.mockito.Mockito.when(costingSources.context(id, "2026-09")).thenReturn(context);
+    org.mockito.Mockito.when(costingSources.cmsElectricity(id, "2026-09")).thenReturn(java.util.Optional.of(fact));
+    org.mockito.Mockito.when(publicSources.previewDataSources(context, Set.of(TechnicalDataModuleType.AUXILIARY)))
+        .thenReturn(List.of(fact));
+    return fact;
   }
 
   private void requirePower(String reason) {
@@ -391,6 +598,24 @@ class TechnicalDataAuxiliaryApplicationIntegrationTest extends BomMapperTestBase
     assertThat(repository.findAuxItems(first.getId()).getFirst().getAmount()).isEqualByComparingTo("12");
     assertThat(repository.lockModules(productId).stream().filter(m -> "PROFILE".equals(m.getModuleType())).findFirst().orElseThrow().getModuleStatus()).isEqualTo("PENDING");
     assertThat(cms.selectById(source.items().getFirst().sourceId()).getAmountYuan()).isEqualByComparingTo("10");
+  }
+
+  @Test void retainedRowsOnlyCountAsCompleteAfterTheReopenedModuleIsSaved() {
+    var source = service.references(productId, key + "-REF", true, WANG).getFirst();
+    var saved = service.save(productId, reference(source, "12", 0), WANG);
+    var identity = new TechnicalDataPreviewResponse.Identity(null, 10L, "2026-09", "COMMERCIAL",
+        "210", null, key, productId, saved.expectedVersion(), WANG.userId());
+    var needed = Set.of(TechnicalDataModuleType.AUXILIARY);
+    var context = new TechnicalDataPreviewContext.Context(null, identity, needed, List.of());
+    jdbc.update("UPDATE lp_quote_tech_module SET module_status='EDITING' WHERE product_id=? AND module_type='AUXILIARY'", productId);
+    sqlSession.clearCache();
+    var reopened = preview.inspect(context, WANG, needed).getFirst();
+    assertThat(reopened.state()).isEqualTo(TechnicalDataPreviewResponse.State.MISSING);
+    assertThat(reopened.reasonCode()).isEqualTo("SAVED_INPUT_NEEDS_SAVE");
+    assertThat(reopened.editable()).isTrue();
+    var confirmed = service.save(productId, reference(source, "12", saved.expectedVersion()), WANG);
+    assertThat(confirmed.totalAmount()).isEqualByComparingTo(saved.totalAmount());
+    assertThat(preview.inspect(context, WANG, needed).getFirst().state()).isEqualTo(TechnicalDataPreviewResponse.State.INPUT_COMPLETE);
   }
 
   @Test void missingAmountSavesOnlyDraftAndZeroCanBeExplicitlyConfirmed() {

@@ -14,7 +14,9 @@ import com.sanhua.marketingcost.mapper.ElectronicDrawingSourceNodeMapper;
 import com.sanhua.marketingcost.mapper.BomCostingRowMapper;
 import com.sanhua.marketingcost.mapper.MaterialMasterRawMapper;
 import com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService;
+import com.sanhua.marketingcost.service.PricePrepareScenarioContext;
 import com.sanhua.marketingcost.service.PricePrepareService;
+import com.sanhua.marketingcost.service.impl.MakePartMaterialPriceResolveServiceImpl;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceReview;
 import com.sanhua.marketingcost.service.pricing.SupplierPriceScope;
 import com.sanhua.marketingcost.service.pricing.monthly.MonthlyAdoptionRetryPolicy.Failure;
@@ -54,6 +56,40 @@ class TechnicalDataPriceRequirementsTest {
     });
     when(prices.calculateMaterialUnitPrice(anyString(),eq("2026-09"),any(),any(),eq("OA"),eq("COMMERCIAL"),any(), org.mockito.ArgumentMatchers.any(com.sanhua.marketingcost.service.MakePartMaterialPriceResolveService.Purpose.class)))
         .thenAnswer(call -> MakePartMaterialPriceResolveResult.miss(call.getArgument(0),"MISSING_PRICE","缺价",null));
+  }
+
+  @Test void supplementalSolderUsesTheSettlementSpecificationAtSaveAndBeforeCosting() {
+    String code = "301020037";
+    var material = new MaterialMasterRaw();
+    material.setMaterialCode(code);
+    material.setMaterialSpec("CD521 Φ6.25×0.6-B");
+    material.setUnit("千克");
+    when(materials.selectByLatestBatchAndCodes(List.of(code), null, "COMMERCIAL")).thenReturn(List.of(material));
+    var solder = new Solder(List.of(new SolderItem(code, code, null, new BigDecimal("0.0023"),
+        "kg", null, null, null)), "MANUAL", null);
+    product.setOaFormItemId(1102L);
+    when(tasks.findModules(2L)).thenReturn(List.of(module("SOLDER")));
+    when(content.solder(draft)).thenReturn(solder);
+    var resolver = spy(new MakePartMaterialPriceResolveServiceImpl(null, materials, null));
+    var observed = new ArrayList<String>();
+    doAnswer(call -> {
+      observed.add(call.getArgument(2));
+      return MakePartMaterialPriceResolveResult.missingPrice(code, "缺价");
+    }).when(resolver).calculateDrawingUnitPrice(eq(code), eq("千克"), any(), eq("2026-09"), any(),
+        eq("OA"), eq("COMMERCIAL"), argThat(s -> "210".equals(s.supplierReviews().priceOrgCode())
+            && Long.valueOf(1102L).equals(s.supplierReviews().oaFormItemId())),
+        eq(MakePartMaterialPriceResolveService.Purpose.MATERIAL));
+    var requirements = new TechnicalDataPriceRequirements(preparation, resolver, materials, repository, tasks,
+        content, new OaMessageCodec(new ObjectMapper()), jdbc, ownership, drawingNodes, costingRows);
+
+    assertThat(new TechnicalDataMaterialPriceQuery(resolver).check(task, product, solder))
+        .extracting(TechnicalDataMaterialPriceQuery.PriceRequirement::status).containsExactly("MISSING_PRICE");
+    assertThat(requirements.checkModuleReferences(task, product).items())
+        .extracting(TechnicalDataPriceRequirement::status).containsExactly("MISSING");
+    resolver.calculateMaterialUnitPrice(code, "2026-09", null, null, "OA", "COMMERCIAL",
+        PricePrepareScenarioContext.oaLocked(1102L, "210"), MakePartMaterialPriceResolveService.Purpose.MATERIAL);
+
+    assertThat(observed).containsExactly(null, null, material.getMaterialSpec());
   }
 
   @Test void deletedPurchaseDoesNotReturnFromManufacturingOrAnOlderPriceCheck() {

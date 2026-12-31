@@ -79,8 +79,11 @@ public class TechnicalDataPreviewService {
     var supplied=request.inputs()==null?Set.<TechnicalDataModuleType>of():request.inputs().supplied();
     var needed=new HashSet<TechnicalDataModuleType>();
     modules.forEach((type,module)-> {
-      if(module.state()!=State.AVAILABLE && module.state()!=State.ERROR && !module.reasonCode().startsWith("SHARED_MODULE_")
-          && !supplied.contains(type)) needed.add(type);
+      if (supplied.contains(type) || module.state() == State.ERROR || module.reasonCode().startsWith("SHARED_MODULE_")) return;
+      // 公共净损失率可用时，本轮本人草稿仍需与最新费率一致，复用提交时的来源校验。
+      if (module.state() != State.AVAILABLE || type == TechnicalDataModuleType.NET_LOSS && module.editable()) {
+        needed.add(type);
+      }
     });
     var savedModules=saved.inspect(scope,actor,needed);
     for(var module:savedModules) modules.put(module.type(),module);

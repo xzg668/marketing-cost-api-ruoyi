@@ -15,6 +15,7 @@ import com.sanhua.marketingcost.integration.oa.workflow.*;
 import com.sanhua.marketingcost.mapper.QuoteTechTaskMapper;
 import com.sanhua.marketingcost.db.OriginalPricingIntegrationTestBase;
 import com.sanhua.marketingcost.service.SysUserService;
+import com.sanhua.marketingcost.service.costing.QuoteCostingSubmissionService.PublicationIssue;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.CountDownLatch;
@@ -869,6 +870,133 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     assertThat(people.current(task)).singleElement().satisfies(person -> assertThat(person.userId()).isEqualTo(PAN.userId()));
     assertThat(views.detail(task, PAN).products().getFirst().profile().unitToolingFee()).isEqualTo("2.56");
     verify(oa, times(1)).submit(any());
+  }
+
+  @Test void redispatchInFlightLocksOnlyTheAffectedOwnerUntilAConfirmedHandover() throws Exception {
+    var form = byProduct(2, 1);
+    long task = form.taskIds().getFirst(), other = form.taskIds().get(1), separate = form.taskIds().getLast();
+    save(task, DING, "2.56");
+    save(other, DING, "4.50");
+    save(separate, PAN, "6.52");
+    var oldSubmit = request(form.formId(), DING);
+    var command = redispatch(form, task, PAN.userId());
+    var another = redispatch(form, task, DING.userId());
+    var original = people.current(task);
+    var untouched = people.current(other);
+    clearInvocations(oa);
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    doAnswer(call -> {
+      entered.countDown();
+      if (!finish.await(15, TimeUnit.SECONDS)) throw new AssertionError("改派重复点击未返回");
+      return new OaWorkflowResult("dispatch", OaWorkflowResult.Status.UNKNOWN, null, "TIMEOUT",
+          "结果未确认", "FLOW-" + form.formId(), null, 1);
+    }).when(oa).submit(any());
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      var first = executor.submit(() -> {
+        materialActor();
+        try { return views.publish(command, ADMIN); } finally { clearActor(); }
+      });
+      try {
+        assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+        var repeated = views.publish(command, ADMIN);
+        assertThat(dispatch.receipt(command.getRequestId(), ADMIN).status()).isEqualTo("PENDING");
+        assertThatThrownBy(() -> views.publish(another, ADMIN)).hasMessageContaining("原待办");
+        assertThat(people.current(task)).isEqualTo(original);
+        assertThatThrownBy(() -> save(task, DING, "99")).isInstanceOf(TechnicalDataTaskException.class);
+        assertThatThrownBy(() -> save(task, PAN, "98")).isInstanceOf(TechnicalDataTaskException.class);
+        assertThatThrownBy(() -> documents.submit(form.formId(), oldSubmit, DING)).hasMessageContaining("待确认");
+        assertThat(documents.workbench(form.formId(), PAN).tasks()).extracting(row -> row.id()).containsExactly(separate);
+        assertThat(documents.workbench(form.formId(), PAN).canSubmit()).isTrue();
+        var waiting = documents.workbench(form.formId(), DING);
+        assertThat(waiting.canSubmit()).as("等待改派回执时不可提交").isFalse();
+        assertThat(waiting.progress().readyTaskIds()).containsExactly(other);
+        assertThat(waiting.progress().pendingInputs()).containsOnlyKeys(task);
+        finish.countDown();
+        assertThat(first.get(10, TimeUnit.SECONDS).batchId()).isEqualTo(repeated.batchId());
+      } finally { finish.countDown(); }
+    }
+    assertThat(dispatch.receipt(command.getRequestId(), ADMIN).status()).isEqualTo("UNKNOWN");
+    var unconfirmed = documents.workbench(form.formId(), DING);
+    assertThat(unconfirmed.canSubmit()).as("改派结果未知时不可提交").isFalse();
+    assertThat(unconfirmed.progress().readyTaskIds()).containsExactly(other);
+    var notice = unconfirmed.progress().pendingInputs().get(task).getFirst().message();
+    assertThatThrownBy(() -> documents.submit(form.formId(), oldSubmit, DING)).hasMessage(notice);
+    assertThat(views.publish(command, ADMIN).oaResult().status()).isEqualTo(OaWorkflowResult.Status.UNKNOWN);
+    notifyWithoutEmployees(form, "TECHNICAL", "技术补录");
+    notifyWithoutEmployees(form, "TECHNICAL", "技术补录");
+    assertThat(dispatch.receipt(command.getRequestId(), ADMIN).status()).isEqualTo("SUCCESS");
+    assertThat(people.current(other)).isEqualTo(untouched);
+    assertThat(views.detail(task, PAN).products().getFirst().profile().unitToolingFee()).isEqualTo("2.56");
+    assertThatThrownBy(() -> documents.submit(form.formId(), oldSubmit, DING)).hasMessageContaining("待办范围");
+    verify(oa, times(1)).submit(any());
+    success();
+    var remaining = documents.submit(form.formId(), request(form.formId(), DING), DING);
+    var received = documents.submit(form.formId(), request(form.formId(), PAN), PAN);
+    assertThat(batches.messageIds(remaining.batchId())).hasSize(1);
+    assertThat(batches.messageIds(received.batchId())).hasSize(2);
+  }
+
+  @Test void redispatchBackToTheFirstOwnerUsesTheLastDraftAndRejectsBothStaleScreens() {
+    var form = dispatched(1, false);
+    long task = form.taskIds().getFirst();
+    save(task, DING, "2.56");
+    var initial = request(form.formId(), DING);
+    var first = redispatch(form, task, PAN.userId());
+    var stale = redispatch(form, task, PAN.userId());
+    clearInvocations(oa);
+    var handover = views.publish(first, ADMIN);
+    save(task, PAN, "3.88");
+    var second = request(form.formId(), PAN);
+    var returned = views.publish(redispatch(form, task, DING.userId()), ADMIN);
+    assertThat(dispatchEmployees(returned.batchId())).containsExactlyInAnyOrder("12211470", "11101516");
+    assertThat(views.publish(first, ADMIN).batchId()).isEqualTo(handover.batchId());
+    assertThatThrownBy(() -> views.publish(stale, ADMIN)).hasMessageContaining("原待办");
+    assertThatThrownBy(() -> documents.submit(form.formId(), initial, DING)).hasMessageContaining("待办范围");
+    assertThatThrownBy(() -> documents.submit(form.formId(), second, PAN)).isInstanceOf(TechnicalDataTaskException.class);
+    assertThatThrownBy(() -> save(task, PAN, "100")).isInstanceOf(TechnicalDataTaskException.class);
+    assertThat(views.detail(task, DING).products().getFirst().profile().unitToolingFee()).isEqualTo("3.88");
+    assertThat(documents.submit(form.formId(), request(form.formId(), DING), DING).status()).isEqualTo("SUCCESS");
+    verify(oa, times(3)).submit(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"REJECTED", "NOT_SENT"})
+  void redispatchFailureRestoresTheOriginalOwnersReadinessAndDoesNotStealTheDraft(String outcome) {
+    var form = byProduct(1, 1);
+    long task = form.taskIds().getFirst(), separate = form.taskIds().getLast();
+    save(task, DING, "2.56");
+    save(separate, PAN, "5.12");
+    var original = people.current(task);
+    var oldSubmit = request(form.formId(), DING);
+    var command = redispatch(form, task, PAN.userId());
+    clearInvocations(oa);
+    doAnswer(call -> {
+      var pending = documents.workbench(form.formId(), DING);
+      assertThat(pending.canSubmit()).isFalse();
+      assertThat(pending.progress().pendingInputs().get(task)).singleElement().satisfies(notice -> {
+        assertThat(notice.moduleType()).isNull();
+        assertThat(notice.message()).contains("分派", "待确认");
+      });
+      assertThat(documents.workbench(form.formId(), PAN).canSubmit()).isTrue();
+      return new OaWorkflowResult("dispatch", OaWorkflowResult.Status.valueOf(outcome), 200,
+          "1200504", "改派未受理", "FLOW-" + form.formId(), null, 1);
+    }).when(oa).submit(any());
+    var rejected = views.publish(command, ADMIN);
+    assertThat(rejected.oaResult().status().name()).isEqualTo(outcome);
+    assertThat(views.publish(command, ADMIN).batchId()).isEqualTo(rejected.batchId());
+    assertThat(people.current(task)).isEqualTo(original);
+    var restored = documents.workbench(form.formId(), DING);
+    assertThat(restored.canSubmit()).isTrue();
+    assertThat(restored.progress().readyTaskIds()).containsExactly(task);
+    assertThat(restored.progress().pendingInputs()).isEmpty();
+    assertThat(views.detail(task, DING).products().getFirst().profile().unitToolingFee()).isEqualTo("2.56");
+    assertThatThrownBy(() -> save(task, PAN, "100")).isInstanceOf(TechnicalDataTaskException.class);
+    verify(oa, times(1)).submit(any());
+    success();
+    assertThat(documents.submit(form.formId(), oldSubmit, DING).status()).isEqualTo("SUCCESS");
+    assertThat(documents.submit(form.formId(), request(form.formId(), PAN), PAN).status()).isEqualTo("SUCCESS");
+    verify(oa, times(3)).submit(any());
   }
 
   @Test void repeatedDispatchAccumulatesOnlySuccessfulTechniciansOnTheSameForm() {
@@ -1882,19 +2010,25 @@ class TechnicalDataNativeChainIntegrationTest extends OriginalPricingIntegration
     tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,first));
     tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,other));
     costingSubmissions.requireAccepted(f.formId());
+    var open = Set.of(first, other);
+    assertThat(costingSubmissions.publicationIssues(f.formId(),open)).isEmpty();
     assertThat(returns.submit(returnRequest(task,"PROFILE","NET_LOSS"),ADMIN).status()).isEqualTo("SUCCESS");
     costingSubmissions.requireAccepted(f.formId(),other);
+    assertThat(costingSubmissions.publicationIssues(f.formId(),open)).isEqualTo(Map.of(first, PublicationIssue.NOT_SUBMITTED));
     assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("尚未全部成功提交");
     assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId())).hasMessageContaining("尚未全部成功提交");
     saveRate(task,"0.9");
     save(task,DING,"9.99");
     assertThat(documents.submit(f.formId(),request(f.formId(),DING),DING).status()).isEqualTo("SUCCESS");
     costingSubmissions.requireAccepted(f.formId(),other);
+    assertThat(costingSubmissions.publicationIssues(f.formId(),open)).isEqualTo(Map.of(first, PublicationIssue.AWAITING_APPROVAL));
     assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("待领导审批");
     notifyWithoutEmployees(f, "COSTING", "退回款再次通过");
+    assertThat(costingSubmissions.publicationIssues(f.formId(),open)).isEqualTo(Map.of(first, PublicationIssue.CHANGED));
     assertThatThrownBy(() -> costingSubmissions.requireAccepted(f.formId(),first)).hasMessageContaining("点击核算");
     tx.executeWithoutResult(status -> costingSubmissions.accept(f.formId(),1L,first));
     costingSubmissions.requireAccepted(f.formId());
+    assertThat(costingSubmissions.publicationIssues(f.formId(),open)).isEmpty();
   }
 
   @Test void returnEntireProductThenResubmitAndPreserveOtherProductAndHistory() {

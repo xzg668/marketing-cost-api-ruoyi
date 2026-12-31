@@ -149,7 +149,8 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
     if (readiness == null || !"READY".equals(readiness.getStatus())
         || readiness.getSourceRevision() == null) return null;
     try {
-      if (!inputRevisions.isCurrent(scope.oaNo(), scope.oaFormItemId(), scope.periodMonth(), readiness.getSourceRevision()))
+      if (!inputRevisions.isCurrent(scope.oaNo(), scope.oaFormItemId(), scope.periodMonth(),
+          readiness.getPrepareNo(), readiness.getSourceRevision()))
         return null;
     } catch (com.sanhua.marketingcost.service.EffectiveTechnicalDataException pendingApproval) {
       return null;
@@ -195,7 +196,7 @@ public class QuotePricePrepareWorkbenchServiceImpl implements QuotePricePrepareW
             scope.oaNo(),
             scope.oaFormItemId(),
             scope.periodMonth(),
-            persisted.getReadiness().getSourceRevision())) {
+            persisted.getReadiness().getPrepareNo(), persisted.getReadiness().getSourceRevision())) {
       return persisted;
     }
     PricePrepareCalculationResult calculation =

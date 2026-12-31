@@ -444,6 +444,61 @@ class TechnicalCompleteBomCostingIntegrationTest extends TechnicalCompleteBomFix
 
   @Autowired TechnicalCmsProductSelection choices;
 
+  @ParameterizedTest @ValueSource(booleans = {false, true})
+  void changingCmsProductImmediatelyUsesTheNewFeesAndOnlyAssignsRealGaps(boolean assignedBom) {
+    createFixture(true);
+    saveFullReference();
+    cmsCandidate(code + "-OTHER", "9", "20");
+    chooseCms("-SOURCE");
+    var firstSalary = feeModule("SALARY").getSourceReference();
+    assertThat(feeModule("AUXILIARY").getSourceAvailability()).isEqualTo("MISSING");
+    if (assignedBom) assignBomToOneTechnician();
+    chooseCms("-OTHER");
+    var covered = feeModule("AUXILIARY");
+    assertThat(covered.getAssigneeUserId()).isNull();
+    assertThat(covered.getModuleStatus()).isEqualTo("NOT_REQUIRED");
+    assertThat(covered.getSourceReference()).isEqualTo("CMS_AUX:" + code + "-OTHER:" + month);
+    assertThat(feeModule("SALARY").getSourceReference()).isNotEqualTo(firstSalary);
+    chooseCms("-SOURCE");
+    var missing = feeModule("AUXILIARY");
+    assertThat(missing.getRequiredFlag()).isEqualTo(1);
+    assertThat(missing.getSourceAvailability()).isEqualTo("MISSING");
+    assertThat(missing.getAssigneeUserId()).isEqualTo(assignedBom ? 101L : null);
+    assertThat(feeModule("SALARY").getSourceReference()).isEqualTo(firstSalary);
+  }
+
+  private void chooseCms(String suffix) {
+    var options = choices.read(item, month, ADMIN);
+    choices.select(item, new TechnicalCmsProductSelection.Request(month, options.revision(), code + suffix), ADMIN);
+  }
+
+  private QuoteTechModule feeModule(String type) {
+    return taskRepository.findModules(product).stream().filter(m -> type.equals(m.getModuleType())).findFirst().orElseThrow();
+  }
+
+  private void assignBomToOneTechnician() {
+    jdbc.update("""
+        INSERT INTO lp_oa_integration_message(source_system,environment,direction,request_id,interface_type,
+            schema_version,occurred_at,raw_payload,payload_hash,allowed_business_units)
+        VALUES('TEST','UNIT','OUTBOUND',?,'TASK_DISPATCH',1,NOW(3),'{}',REPEAT('b',64),'COMMERCIAL')
+        """, code);
+    var messageId = jdbc.queryForObject("SELECT id FROM lp_oa_integration_message WHERE request_id=?", Long.class, code);
+    jdbc.update("""
+        INSERT INTO lp_quote_tech_oa_recipient(task_id,assignment_version,assignee_user_id,assignee_name,
+            external_user_id,module_types_json,outbound_message_id,external_task_id,dispatch_status,todo_status,
+            active_flag,leader_external_id)
+        VALUES(?,1,101,'王工','oa-tech-1','["DRAWING_BOM"]',?,?,'CONFIRMED','OPEN',1,'oa-leader-1')
+        """, task, messageId, "TEST-TODO-" + code);
+    jdbc.update("""
+        UPDATE lp_quote_tech_task SET assignee_user_id=101,assignee_name='王工',task_status='IN_PROGRESS',
+            oa_assignment_version=1,external_task_status='PUBLISHED' WHERE id=?
+        """, task);
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET assignee_user_id=101,assignee_name='王工',oa_edit_allowed=1
+        WHERE product_id=? AND module_type='DRAWING_BOM'
+        """, product);
+  }
+
   @Test void drawingAndCmsSelectionsAreIndependentAndRecheckedBeforeUse() {
     createFixture(true);
     cmsCandidate(code+"-OTHER","9","20");

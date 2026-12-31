@@ -12,7 +12,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Objects;
-import org.apache.pdfbox.Loader;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -20,7 +19,7 @@ import org.springframework.stereotype.Component;
 /** 工资模块独立的工时文档，不解析工资金额，也不改变补录或成本版本。 */
 @Component
 public class TechnicalDataSalaryPdfStore {
-  public static final int MAX_BYTES = 10 * 1024 * 1024;
+  public static final int MAX_BYTES = TechnicalPdf.MAX_BYTES;
   private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
       .withZone(CostPricingPeriodUtils.BUSINESS_ZONE);
   private final Path root;
@@ -48,12 +47,7 @@ public class TechnicalDataSalaryPdfStore {
   }
 
   public synchronized Document save(Long productId, String identity, byte[] bytes, String expectedSha256, Long actorId) {
-    if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) throw new IllegalArgumentException("工时PDF不能为空，且不能超过10MB");
-    if (bytes.length < 5 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-')
-      throw new IllegalArgumentException("请选择有效的PDF文件");
-    try (var pdf = Loader.loadPDF(bytes)) {
-      if (pdf.isEncrypted() || pdf.getNumberOfPages() == 0) throw new IllegalArgumentException("请上传未加密且包含页面的工时PDF");
-    } catch (IOException error) { throw new IllegalArgumentException("PDF无法读取，请检查文件是否完整或已加密", error); }
+    TechnicalPdf.validate(bytes, "工时PDF");
     String identityName = identityName(identity);
     Document previous = current(productId);
     String expected = expectedSha256 == null || expectedSha256.isBlank() ? null : expectedSha256;

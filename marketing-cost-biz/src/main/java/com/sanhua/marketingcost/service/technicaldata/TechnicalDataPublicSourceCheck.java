@@ -109,6 +109,12 @@ public class TechnicalDataPublicSourceCheck {
   @org.springframework.transaction.annotation.Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public List<TechnicalDataSourceFact> previewDataSources(QuoteBomReadContext context,
       java.util.Set<TechnicalDataModuleType> selected) {
+    return previewInCurrentTransaction(context, selected);
+  }
+
+  /** 成品切换尚未提交，必须在写入选择的同一事务内核实。仍只预览，不创建 U9 月度快照。 */
+  List<TechnicalDataSourceFact> previewInCurrentTransaction(QuoteBomReadContext context,
+      java.util.Set<TechnicalDataModuleType> selected) {
     return checkSelectedSources(context,java.util.Set.copyOf(selected),u9::preview);
   }
 

@@ -490,13 +490,7 @@ public class TechnicalDataPriceRequirements {
                 task.getOaNo(),
                 task.getBusinessUnitType(),
                 scenario,
-                demand.getValue().contains("OUTSOURCE_PROCESS_FEE")
-                    ? MakePartMaterialPriceResolveService.Purpose.OUTSOURCE_PROCESS_FEE
-                    : demand.getValue().contains("SCRAP")
-                    ? MakePartMaterialPriceResolveService.Purpose.SCRAP
-                    : demand.getValue().contains("PACKAGE")
-                        ? MakePartMaterialPriceResolveService.Purpose.PACKAGE
-                        : MakePartMaterialPriceResolveService.Purpose.MATERIAL);
+                materialPurpose(demand.getValue()));
         if (resolved == null) throw new IllegalStateException("取价未返回结果");
         price = resolved.getUnitPrice();
         waiting = "WAITING".equals(resolved.getFailureReason());
@@ -558,6 +552,14 @@ public class TechnicalDataPriceRequirements {
       if ("ERROR".equals(status)) issues.add(code + "：" + message);
     }
     return new TechnicalDataPriceRequirementsResponse(List.copyOf(result), List.copyOf(issues), json.canonicalHash(List.of(result, issues, sharedEvidence)));
+  }
+
+  private static MakePartMaterialPriceResolveService.Purpose materialPurpose(Set<String> roles) {
+    if (roles.contains("OUTSOURCE_PROCESS_FEE")) return MakePartMaterialPriceResolveService.Purpose.OUTSOURCE_PROCESS_FEE;
+    if (roles.contains("SCRAP")) return MakePartMaterialPriceResolveService.Purpose.SCRAP;
+    if (roles.contains("PACKAGE")) return MakePartMaterialPriceResolveService.Purpose.PACKAGE;
+    if (roles.equals(Set.of("SOLDER"))) return MakePartMaterialPriceResolveService.Purpose.SUPPLEMENTAL_SOLDER;
+    return MakePartMaterialPriceResolveService.Purpose.MATERIAL;
   }
 
   private static boolean pendingSupplierChoice(PricePrepareScenarioContext scenario, QuoteTechTask task,

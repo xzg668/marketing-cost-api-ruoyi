@@ -104,7 +104,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     versions.clear();
     var missing = read();
     var picks = List.of(pick(items.getFirst(),1), pick(items.getLast(),6));
-    assertThatThrownBy(() -> resubmit(missing,key(),picks)).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> resubmit(missing,key(),picks)).hasMessageContaining("第 7 行尚无已完成的核算结果");
     var extra = new QuoteCostRunVersion();
     extra.setId(921L);extra.setVersionNo("V3");extra.setFinalQuoteAmount(BigDecimal.TEN);
     versions.put(items.getLast(),extra);
@@ -135,6 +135,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
 
   @Test void resubmissionUsesActualSenderAcrossSuccessiveSubmissionsAndResetsOnReturn() {
     household("衍生品");
+    divisions("电子产品事业部、商用部品事业部");
     addLine();
     var first = sendOne(0,1);
     actor = new TechnicalDataActor(2L,"第二人",Set.of("*:*:*"));
@@ -297,7 +298,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     assertThat(submittedProducts.handedOff(formId)).isEmpty();
     assertThat(read().readyProducts()).isEqualTo(1);
     assertThat(read().costs().getFirst().totalCost()).isNull();
-    assertThatThrownBy(() -> resubmit(read(),key(),List.of(pick(first,1)))).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> resubmit(read(),key(),List.of(pick(first,1)))).hasMessageContaining("第 1 行尚无已完成的核算结果");
     newVersion.setId(9001L);
     newVersion.setFinalQuoteAmount(new BigDecimal("193.250000"));
     versions.put(first,newVersion);
@@ -328,7 +329,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     assertThat(initial.repricing().previousItemIds()).isEmpty();
     assertThat(initial.readyProducts()).isOne();
     assertThat(initial.resubmittableItemIds()).isEmpty();
-    assertThatThrownBy(() -> sendOne(0, 3)).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> sendOne(0, 3)).hasMessageContaining("第 1 行尚无已完成的核算结果");
     var result = sendOne(1, 3);
     assertThat(result.status()).isEqualTo("PARTIAL");
     assertThat(submittedProducts.handedOff(formId)).containsExactly(items.getLast());
@@ -398,7 +399,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     assertThat(state.currentDivisions()).containsExactly("电子产品事业部");
     assertThat(state.nextQuoters()).containsExactly("郑舒淇","胡颖岚");
     assertThat(state.canConfirm()).isTrue();
-    assertThatThrownBy(() -> sendOne(1,3)).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> sendOne(1,3)).hasMessageContaining("第 2 行尚无已完成的核算结果");
     assertThatThrownBy(() -> service.confirm(oaNo,month,state.fingerprint(),key(),null,REVIEW, null, actor)).hasMessageContaining("勾选");
     assertThatThrownBy(() -> send(state.fingerprint(),key())).hasMessageContaining("剩余产品");
     assertThatThrownBy(() -> service.confirm(oaNo,month,state.fingerprint(),key(),List.of(pick(-5,1)),REVIEW, null, actor)).hasMessageContaining("不属于");
@@ -554,10 +555,12 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     assertThat(read().canHandle()).isTrue();
     assertThat(read().personalSelection()).isFalse();
     assertThatThrownBy(() -> sendOne(0, 3)).hasMessageContaining("剩余产品");
-    divisions("商用部品事业部 板换事业部 电子产品事业部 成本核算员 俞俊毅 郑舒琪 罗思雅");
+    divisions("商用部品事业部 板换事业部 电子产品事业部 成本核算员 俞俊毅 郑舒琪 胡颖岚");
     jdbc.update("UPDATE oa_form SET process_code='FI-SR-005' WHERE id=?",formId);
     assertThat(read().canHandle()).isFalse();
     actor = new TechnicalDataActor(3L,"胡颖岚",Set.of("*:*:*"));
+    assertThat(read().canHandle()).isFalse();
+    actor = new TechnicalDataActor(2L,"郑舒琪",Set.of("*:*:*"));
     assertThat(read().canHandle()).isTrue();
     divisions(null);
     assertThatThrownBy(() -> send(read().fingerprint(),key())).hasMessageContaining("缺少事业部");
@@ -588,8 +591,73 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
   }
 
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"衍生品","新品","批量品"})
+  void householdSingleDivisionOnlyAllowsItsOwnQuoterToSubmit(String kind) {
+    household(kind);
+    var owner = actor;
+    var preview = read();
+    assertThat(preview.canConfirm()).isTrue();
+    assertThat(preview.currentDivisions()).containsExactly("电子产品事业部");
+    for (long userId : List.of(2L, 3L)) {
+      actor = new TechnicalDataActor(userId, "其他事业部报价员", Set.of("ingest:quote:cost-run:execute"));
+      var view = read();
+      assertThat(view.canHandle()).isFalse();
+      assertThat(view.canConfirm()).isFalse();
+      assertThat(view.currentDivisions()).isEmpty();
+      assertThat(view.costs()).isEqualTo(preview.costs());
+      assertThatThrownBy(() -> send(preview.fingerprint(), key())).hasMessageContaining("本单所属事业部");
+    }
+    assertThat(repository.latest(formId)).isNull();
+    verifyNoInteractions(oa);
+    actor = owner;
+    assertThat(send(preview.fingerprint(), key()).status()).isEqualTo("SUBMITTED");
+  }
+
+  @Test void householdUsesOnlyListedDivisionsForSelectionAndSubmissionSnapshot() {
+    household("新品");
+    divisions("商用部品事业部、电子产品事业部、商用部品事业部");
+    var owner = actor;
+    when(quoters.active("COMMERCIAL")).thenReturn(Map.of(
+        "电子产品事业部", new DivisionQuoters.Account(1,"电子","001001"),
+        "其他事业部", new DivisionQuoters.Account(1,"电子","001001"),
+        "商用部品事业部", new DivisionQuoters.Account(2,"部品","001002"),
+        "商用四通阀事业部", new DivisionQuoters.Account(3,"四通阀","001003")));
+    var first = sendOne(0, 1);
+    assertThat(first.costs().getFirst().submittedDivisions()).containsExactly("电子产品事业部");
+    actor = new TechnicalDataActor(3L,"四通阀",Set.of("*:*:*"));
+    assertThat(read().canHandle()).isFalse();
+    assertThatThrownBy(() -> sendOne(1,3)).hasMessageContaining("本单所属事业部");
+    actor = new TechnicalDataActor(2L,"部品",Set.of("*:*:*"));
+    assertThat(sendOne(1,3).status()).isEqualTo("SUBMITTED");
+    actor = owner;
+    assertThat(read().resubmittableItemIds()).containsOnly(items.getFirst());
+    verify(oa,times(2)).submit(any());
+  }
+
+  @Test void householdRechecksDivisionAfterPreviewAndBeforeResubmission() {
+    household("衍生品");
+    var before = read();
+    divisions("商用部品事业部");
+    assertThatThrownBy(() -> send(before.fingerprint(), key())).hasMessageContaining("本单所属事业部");
+    assertThat(repository.latest(formId)).isNull();
+    divisions("电子产品事业部");
+    var sent = sendOne(0, 1);
+    divisions("商用部品事业部");
+    var view = read();
+    assertThat(view.canHandle()).isFalse();
+    assertThat(view.resubmittableItemIds()).isEmpty();
+    assertThat(view.costs()).isEqualTo(sent.costs());
+    assertThatThrownBy(() -> resubmit(sent,key(),List.of(pick(items.getFirst(),3))))
+        .hasMessageContaining("本单所属事业部");
+    assertThat(repository.latest(formId).id()).isEqualTo(sent.submissionId());
+    assertThat(submittedProducts.handedOff(formId)).containsOnly(items.getFirst());
+    verify(oa).submit(any());
+  }
+
   @Test void householdFourOfTenSubmitOnceWithoutWaitingForTheOtherSix() {
     household("批量品");
+    divisions("电子产品事业部、商用部品事业部");
     for (int row=3; row<=10; row++) {
       jdbc.update("INSERT INTO oa_form_item(oa_form_id,seq,material_no,business_type,business_unit_type) VALUES(?,?,?,'批量品','COMMERCIAL')",
           formId,row,"H"+row);
@@ -604,7 +672,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     assertThat(first.canHandle()).isTrue();
     assertThat(first.canConfirm()).isTrue();
     assertThat(first.nextQuoters()).isEmpty();
-    assertThatThrownBy(() -> sendOne(4,3)).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> sendOne(4,3)).hasMessageContaining("第 5 行尚无已完成的核算结果");
     assertThatThrownBy(() -> service.confirm(oaNo,month,first.fingerprint(),key(),List.of(),REVIEW, null, actor))
         .hasMessageContaining("勾选");
     var four = items.subList(0,4).stream().map(id -> pick(id,3)).toList();
@@ -641,7 +709,10 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"FI-SR-005","FI-SC-006"})
   void personalSubmissionChecksOnlySelectedTasksAndExcludesAdminPlateAndUnmappedStaff(String process) {
-    if ("FI-SR-005".equals(process)) household("新品");
+    if ("FI-SR-005".equals(process)) {
+      household("新品");
+      divisions("电子产品事业部、商用部品事业部、商用四通阀事业部");
+    }
     doThrow(new IllegalArgumentException("其他人分派的技术任务")).when(access).requireOaHandling(formId);
     doThrow(new IllegalArgumentException("已退回待修改")).when(access).requireCostPublication(formId,items.getLast());
     var before = read();
@@ -663,6 +734,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
 
   @Test void householdRejectionAndReassignmentDoNotUnfreezeOrRepeatAnotherPersonsRows() {
     household("衍生品");
+    divisions("电子产品事业部、商用部品事业部");
     addLine();
     jdbc.update("UPDATE oa_form_item SET business_type='衍生品' WHERE oa_form_id=?",formId);
     assertThat(sendOne(0,1).status()).isEqualTo("PARTIAL");
@@ -674,7 +746,8 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     actor = new TechnicalDataActor(1L,"第一人",Set.of("*:*:*"));
     when(quoters.active("COMMERCIAL")).thenReturn(Map.of("另一个事业部",new DivisionQuoters.Account(1,"第一人","001001")));
     assertThat(read().canHandle()).isFalse();
-    assertThatThrownBy(() -> sendOne(2,1)).hasMessageContaining("已提交");
+    assertThat(read().resubmittableItemIds()).isEmpty();
+    assertThatThrownBy(() -> sendOne(2,1)).hasMessageContaining("本单所属事业部");
     assertThat(submittedProducts.handedOff(formId)).containsExactlyInAnyOrder(items.get(0),items.get(1));
     verify(oa,times(3)).submit(any());
   }
@@ -709,7 +782,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
   @Test void incompleteWholeQuoteStillShowsSuccessfulProductButCannotSubmit() {
     process("FI-SC-020");
     versions.remove(items.get(1));var state=read();assertThat(state.readyProducts()).isEqualTo(1);assertThat(state.costs()).hasSize(2);assertThat(state.canConfirm()).isFalse();
-    assertThatThrownBy(()->send(state.fingerprint(),key())).hasMessageContaining("尚未完成");verifyNoInteractions(oa);
+    assertThatThrownBy(()->send(state.fingerprint(),key())).hasMessageContaining("第 2 行尚无已完成的核算结果");verifyNoInteractions(oa);
   }
   @Test void sendsFrozenFinalCostsIncludingPositiveAndNegativeMaterialDifferences() {
     var first = versions.get(items.getFirst());
@@ -734,14 +807,14 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     var state = read();
     assertThat(state.canConfirm()).isTrue();
     assertThat(state.costs().getFirst().message()).contains("最终成本缺失");
-    assertThatThrownBy(() -> send(state.fingerprint(), key())).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> send(state.fingerprint(), key())).hasMessageContaining("第 1 行最终成本缺失或为负数");
     verifyNoInteractions(oa);
     assertThat(sendOne(1, 3).status()).isEqualTo("PARTIAL");
   }
   @Test void negativeFinalCostCannotBeSubmitted() {
     versions.get(items.getFirst()).setFinalQuoteAmount(new BigDecimal("-0.01"));
     assertThat(read().costs().getFirst().message()).contains("为负数");
-    assertThatThrownBy(() -> sendOne(0, 3)).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> sendOne(0, 3)).hasMessageContaining("第 1 行最终成本缺失或为负数");
     verifyNoInteractions(oa);
     assertThat(sendOne(1, 3).status()).isEqualTo("PARTIAL");
   }
@@ -870,7 +943,7 @@ class QuoteFinalSubmissionServiceTest extends OriginalPricingIntegrationTestBase
     var state = read();
     assertThat(state.canConfirm()).isTrue();
     assertThat(state.costs().getFirst().message()).contains("运费不能为负数");
-    assertThatThrownBy(() -> send(state.fingerprint(), key())).hasMessageContaining("尚未完成");
+    assertThatThrownBy(() -> send(state.fingerprint(), key())).hasMessageContaining("第 1 行产品运费不能为负数");
     assertThat(repository.latest(formId)).isNull(); verifyNoInteractions(oa);
     assertThat(sendOne(1, 3).status()).isEqualTo("PARTIAL");
   }

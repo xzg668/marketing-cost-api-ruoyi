@@ -10,7 +10,8 @@ public interface MakePartMaterialPriceResolveService {
     MATERIAL,
     SCRAP,
     PACKAGE,
-    OUTSOURCE_PROCESS_FEE
+    OUTSOURCE_PROCESS_FEE,
+    SUPPLEMENTAL_SOLDER
   }
 
   /** 预览不写价格及优先级配置。 */

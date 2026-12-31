@@ -5,6 +5,7 @@ import com.sanhua.marketingcost.enums.MaterialOrganization;
 import com.sanhua.marketingcost.integration.oa.OaMessageCodec;
 import com.sanhua.marketingcost.mapper.QuoteTechModuleMapper;
 import com.sanhua.marketingcost.service.vacuum.PlateVacuumEntry;
+import com.sanhua.marketingcost.service.vacuum.PlateVacuumCatalog;
 import com.sanhua.marketingcost.service.furnace.FurnaceCosts;
 import com.sanhua.marketingcost.service.furnace.FurnaceDivision;
 import com.sanhua.marketingcost.service.furnace.FurnaceMaterialMaster;
@@ -32,6 +33,8 @@ import org.springframework.transaction.annotation.Transactional;
 /** 辅料补录事务边界，原始依据由服务端生成或核实。 */
 @Service
 public class TechnicalDataAuxiliaryApplicationService {
+  static final String CATALOG_POWER = "PLATE_VACUUM_CATALOG";
+  private final PlateVacuumCatalog vacuumCatalog;
   private final FurnaceCosts furnaceCosts;
   private final FurnaceMaterialMaster furnaceMaterials;
   private final TechnicalFurnaceSuggestions furnaceSuggestions;
@@ -65,7 +68,8 @@ public class TechnicalDataAuxiliaryApplicationService {
       TechnicalDataVersionContentCodec codec, TechnicalDataAuxiliarySourceQuery sources,
       TechnicalDataAuxiliaryUploadParser parser, TechnicalDataAttachmentLifecycle files, TechnicalDataSharedModules sharedModules, TechnicalDataReadPolicy readPolicy, TechnicalDataUnchangedModuleReuse reuse,
       FurnaceCosts furnaceCosts, FurnaceMaterialMaster furnaceMaterials, TechnicalFurnaceSuggestions furnaceSuggestions,
-      TechnicalDataCostingSources costing, QuoteTechModuleMapper modules, OaMessageCodec json) {
+      TechnicalDataCostingSources costing, QuoteTechModuleMapper modules, OaMessageCodec json, PlateVacuumCatalog vacuumCatalog) {
+    this.vacuumCatalog = vacuumCatalog;
     this.costing = costing;
     this.modules = modules;
     this.json = json;
@@ -96,19 +100,26 @@ public class TechnicalDataAuxiliaryApplicationService {
         ? issues(scope.product(), reason, rows, vacuum) : List.<String>of();
     var items = rows.stream().map(row -> {
       var evidence = codec.auxiliaryEvidence(row);
+      var adopted = row.getAmount();
+      if (!historical && evidence != null && evidence.cms() != null) {
+        var cms = sources.reviewed(scope.task().getBusinessUnitType(), evidence.cms(), adopted);
+        evidence = new ItemEvidence(evidence.itemKey(), cms, null);
+        if (cms.item().surface() != null && cms.item().surface().issue() == null) adopted = cms.item().adopted(adopted);
+      }
       BigDecimal original = evidence == null ? null : evidence.cms() != null ? evidence.cms().item().sourceAmount()
           : evidence.upload() != null ? evidence.upload().item().amountPerProduct() : null;
       return new TechnicalDataAuxiliaryResponse.Item(row.getId(), row.getLineNo(), row.getSourceReferenceId(),
-          row.getAuxiliaryName(), original, row.getAmount(), evidence == null ? null : evidence.withoutFurnace());
+          row.getAuxiliaryName(), original, adopted, evidence == null ? null : evidence.withoutFurnace());
     }).toList();
     String mode = rows.isEmpty() ? scope.module().getEntryMode() : switch (rows.getFirst().getPricingMethod()) {
       case MANUAL_AMOUNT -> "MANUAL";
       case "UPLOAD_AMOUNT" -> "UPLOAD";
       default -> "REFERENCE";
     };
-    boolean editable = !historical && !TechnicalVacuumPower.cmsReference(scope.module()) && actor.canEditModule(scope.task(), scope.module());
-    BigDecimal total = rows.stream().anyMatch(row -> row.getAmount() == null) ? null
-        : rows.stream().map(QuoteTechAuxItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    boolean editable = !historical && !TechnicalVacuumPower.cmsReference(scope.module())
+        && !CATALOG_POWER.equals(scope.module().getReferenceSourceType()) && actor.canEditModule(scope.task(), scope.module());
+    BigDecimal total = items.stream().anyMatch(row -> row.amount() == null) ? null
+        : items.stream().map(TechnicalDataAuxiliaryResponse.Item::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
     var furnace = codec.furnaceEvidence(rows);
     return new TechnicalDataAuxiliaryResponse(scope.task().getId(), productId, scope.product().getMaterialNo(),
         scope.product().getProductName(), version == null ? snapshots.readProfile(scope.product().getSourceSnapshotJson()).productModel() : version.getProductModel(),
@@ -235,21 +246,29 @@ public class TechnicalDataAuxiliaryApplicationService {
     return get(productId, null, actor);
   }
 
-  /** 旧的空用电待办已有 CMS 依据。保留办理人和 OA 提交范围，不代填“免收”、不写满炉数。 */
-  boolean coverOpenVacuum(QuoteTechProduct product, QuoteTechModule module, TechnicalDataActor actor) {
-    var power = costing.cmsElectricity(product.getOaFormItemId(), product.getAccountingMonth()).orElse(null);
-    if (power == null) return false;
+  /** 空用电待办按现有依据确认。保留办理人和 OA 提交范围，不代填“免收”、不写回型号表。 */
+  boolean coverOpenVacuum(QuoteTechProduct product, QuoteTechModule module, TechnicalDataActor actor,
+      TechnicalDataSourceFact source, PlateVacuumEntry catalog) {
+    String type = catalog == null ? TechnicalVacuumPower.CMS_INCLUDED : CATALOG_POWER;
+    String reason = catalog == null ? TechnicalVacuumPower.CMS_INCLUDED : TechnicalVacuumPower.ONLY;
+    String reference = catalog == null ? source.sourceReference() : "VACUUM:" + catalog.id();
+    String fingerprint = json.canonicalHash(catalog == null ? reference : catalog);
+    // 旧版撤销用电覆盖时只重开了缺项，引用和指纹可能还在。只有当前确实就绪才可以跳过。
+    if (Set.of("READY", "RETURNED").contains(module.getModuleStatus()) && reason.equals(module.getRequirementReasonCode())
+        && type.equals(module.getReferenceSourceType()) && Objects.equals(reference, module.getReferenceSourceId())
+        && fingerprint.equals(module.getReferenceFingerprint()))
+      return false;
     var now = LocalDateTime.now(CostPricingPeriodUtils.BUSINESS_ZONE);
     var draft = draft(product, actor, now);
     if (!repository.findAuxItems(draft.getId()).isEmpty()) return false;
     module.setCurrentVersionId(draft.getId());
-    module.setReferenceSourceType(TechnicalVacuumPower.CMS_INCLUDED);
-    module.setReferenceSourceId(power.sourceReference());
+    module.setReferenceSourceType(type);
+    module.setReferenceSourceId(reference);
     module.setReferenceSourceVersion(product.getAccountingMonth());
-    module.setReferenceFingerprint(json.canonicalHash(power.sourceReference()));
-    module.setReferenceSnapshotJson(json.write(power));
-    module.setLastValidationCode(TechnicalVacuumPower.CMS_INCLUDED);
-    module.setLastValidationMessage(power.reason());
+    module.setReferenceFingerprint(fingerprint);
+    module.setReferenceSnapshotJson(catalog == null ? json.write(source) : codec.auxiliarySnapshot(null, catalog));
+    module.setLastValidationCode(reason);
+    module.setLastValidationMessage(catalog == null ? source.reason() : "按真空炉用电一览表核实型号 " + catalog.model());
     if (modules.coverByMaterialSource(module, now) != 1) throw conflict("辅料来源已变化，请刷新后核实");
     product.setCurrentEditVersionId(draft.getId());
     product.setProductStatus("EDITING");
@@ -305,6 +324,11 @@ public class TechnicalDataAuxiliaryApplicationService {
       return current.filter(fact -> fact.sourceReference().equals(module.getReferenceSourceId())).isPresent()
           ? List.of() : List.of("CMS 辅料电费来源已变化，请刷新后核实真空炉用电");
     }
+    if (CATALOG_POWER.equals(module.getReferenceSourceType())) {
+      var saved = codec.auxiliaryVacuum(version, module);
+      return saved != null && saved.equals(vacuumCatalog.find(product.getSourceModel()))
+          ? List.of() : List.of("真空炉用电一览表已变化，请刷新后核实");
+    }
     var issues = new ArrayList<>(issues(product, module.getRequirementReasonCode(), rows, codec.auxiliaryVacuum(version, module)));
     if (!issues.isEmpty() || TechnicalVacuumPower.onlyPower(module.getRequirementReasonCode())
         || MANUAL_AMOUNT.equals(rows.getFirst().getPricingMethod())) return List.copyOf(issues);
@@ -315,6 +339,9 @@ public class TechnicalDataAuxiliaryApplicationService {
         var current = sources.current(repository.findTask(product.getTaskId()).orElseThrow(), product, first.cms().materialNo());
         var saved = rows.stream().map(codec::auxiliaryEvidence).map(item -> item.cms().item()).toList();
         if (!subjects(saved).equals(subjects(current.items()))) issues.add("CMS 辅料科目、期间或原金额已变化，请重新选取");
+        else if (saved.stream().anyMatch(item -> item.surface() != null &&
+            current.items().stream().noneMatch(now -> Objects.equals(now.surface(), item.surface()))))
+          issues.add("CMS 烧结基座表面处理剔除金额已变化，请重新选取");
         return List.copyOf(issues);
       }
       var expected = uploadEvidence(product.getId(), first.upload().fileSha256());
@@ -353,6 +380,7 @@ public class TechnicalDataAuxiliaryApplicationService {
     item.setSourceReferenceId(evidence.itemKey()); item.setSourceSnapshotJson(codec.auxiliaryEvidenceJson(evidence));
     if (evidence.cms() != null) {
       var source = evidence.cms().item(); item.setPricingMethod("CMS_AMOUNT");
+      item.setAmount(source.adopted(amount));
       item.setSubjectCode(source.subjectCode()); item.setSubjectName(source.subjectName()); item.setAuxiliaryName(source.subjectName());
       item.setSourceReferenceVersion(source.sourcePeriod());
     } else if (evidence.upload() != null) {
@@ -371,6 +399,7 @@ public class TechnicalDataAuxiliaryApplicationService {
     if (!Objects.equals(scope.product().getContentSchemaVersion(), 2) || !Objects.equals(scope.product().getActiveFlag(), 1)
         || !Objects.equals(scope.module().getRequiredFlag(), 1) || !actor.canEditModule(scope.task(), scope.module())) throw forbidden("当前辅料模块未分派给本人或已送审");
     if (TechnicalVacuumPower.cmsReference(scope.module())) throw invalid("CMS 辅料已含电费，无需补录真空炉用电");
+    if (CATALOG_POWER.equals(scope.module().getReferenceSourceType())) throw invalid("真空炉用电一览表已有该型号，无需重复填写");
     if (!"MISSING".equals(scope.module().getSourceAvailability())) throw invalid("请先核实本产品的辅料缺口");
   }
 

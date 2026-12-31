@@ -92,9 +92,11 @@ public class TechnicalDataMaterialPriceQuery {
         .map(
             entry -> {
               try {
-                var purpose = "SCRAP".equals(entry.getValue())
-                    ? MakePartMaterialPriceResolveService.Purpose.SCRAP
-                    : MakePartMaterialPriceResolveService.Purpose.MATERIAL;
+                var purpose = switch (entry.getValue()) {
+                  case "SCRAP" -> MakePartMaterialPriceResolveService.Purpose.SCRAP;
+                  case "SOLDER" -> MakePartMaterialPriceResolveService.Purpose.SUPPLEMENTAL_SOLDER;
+                  default -> MakePartMaterialPriceResolveService.Purpose.MATERIAL;
+                };
                 var declared = drawingInputs.get(entry.getKey());
                 var result = declared != null && declared.role().equals(entry.getValue())
                     ? prices.calculateDrawingUnitPrice(declared.code(), declared.unit(), declared.specification(),

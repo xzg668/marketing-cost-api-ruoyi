@@ -1,6 +1,7 @@
 package com.sanhua.marketingcost.service.technicaldata;
 
 import com.sanhua.marketingcost.entity.QuoteTechModule;
+import com.sanhua.marketingcost.entity.QuoteTechProduct;
 import com.sanhua.marketingcost.entity.QuoteTechTask;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository;
 import com.sanhua.marketingcost.integration.technicaldata.TechnicalDataOaRecipientRepository.Recipient;
@@ -46,6 +47,10 @@ public class TechnicalDataGalleryReturnMaterials {
 
   @org.springframework.transaction.annotation.Transactional
   public List<String> reconcileOpenDraft(long taskId, TechnicalDataActor actor) {
+    return reconcileOpenDraft(taskId, actor, List.of());
+  }
+
+  List<String> reconcileOpenDraft(long taskId, TechnicalDataActor actor, List<TechnicalDataSourceFact> selectedFees) {
     var task = tasks.selectByIdForUpdate(taskId);
     var rows = modules.selectByTaskId(taskId);
     if (actor == null || !actor.canReadTask(task, rows) || !actor.canEdit())
@@ -57,6 +62,8 @@ public class TechnicalDataGalleryReturnMaterials {
     // 旧版已派发辅料时，只在本人的原辅料中补齐用电问题。
     if (com.sanhua.marketingcost.service.costing.PlateVacuumPower.applies(task.getApplicableOrgCode())
         && !legacySolderPower(rows)) {
+      var selectedAuxiliary = selectedFees.stream()
+          .filter(fact -> fact.moduleType() == TechnicalDataModuleType.AUXILIARY).findFirst().orElse(null);
       for (var row : rows) {
         if (!"AUXILIARY".equals(row.getModuleType()) || row.getAssigneeUserId() == null
             || !actor.canEditModule(task, row) || !Set.of("PENDING","EDITING","READY","RETURNED").contains(row.getModuleStatus())) continue;
@@ -64,9 +71,7 @@ public class TechnicalDataGalleryReturnMaterials {
             && "CONFIRMED".equals(p.dispatchStatus()) && "OPEN".equals(p.todoStatus()) && p.processingModules().contains("AUXILIARY"));
         if (!open) continue;
         var product = products.lockProduct(row.getProductId()).orElseThrow();
-        boolean changed = TechnicalVacuumPower.requested(row.getRequirementReasonCode())
-            ? auxiliary.coverOpenVacuum(product, row, actor) : vacuum.addToOpenModule(row, product);
-        if (changed) updated.add("AUXILIARY");
+        if (reconcilePower(product, row, actor, selectedAuxiliary)) updated.add("AUXILIARY");
       }
     }
     if (people.size() != 1) return updated;
@@ -75,7 +80,7 @@ public class TechnicalDataGalleryReturnMaterials {
         || person.latestSubmissionId() == null && person.revisionModules() != null
         || !"CONFIRMED".equals(person.dispatchStatus()) || !actor.admin() && !Objects.equals(actor.userId(), person.userId()))
       return updated;
-    var confirmed = missing(task, rows, people);
+    var confirmed = missing(task, rows, people, selectedFees);
     var additions = assignMissing(task, person, rows, confirmed, confirmed.keySet());
     if (!additions.isEmpty()) {
       if (person.latestSubmissionId() == null) recipients.extendOpenScope(taskId, person.userId(), additions);
@@ -83,6 +88,46 @@ public class TechnicalDataGalleryReturnMaterials {
     }
     updated.addAll(additions);
     return updated;
+  }
+
+  /** 已由 CMS 补齐的空待办仍属原办理人。更换成品后更新依据，失去电费时重新开放实际缺项。 */
+  private boolean reconcilePower(QuoteTechProduct product, QuoteTechModule row, TechnicalDataActor actor,
+      TechnicalDataSourceFact selected) {
+    var reason = row.getRequirementReasonCode();
+    boolean publicPower = TechnicalVacuumPower.cmsReference(row)
+        || TechnicalDataAuxiliaryApplicationService.CATALOG_POWER.equals(row.getReferenceSourceType());
+    // 撤销公共引用后，空待办仍须跟随下一次成品切换，包括已有满炉数、只缺辅料的情形。
+    boolean reopenedAuxiliary = MISSING.equals(reason) && row.getCurrentVersionId() != null && "NONE".equals(row.getEntryMode());
+    if (!publicPower && !TechnicalVacuumPower.requested(reason) && !reopenedAuxiliary)
+      return vacuum.addToOpenModule(row, product, selected);
+    if (TechnicalVacuumPower.AUX_RETAINED.equals(reason)
+        || row.getCurrentVersionId() != null && !products.findAuxItems(row.getCurrentVersionId()).isEmpty()) return false;
+    var context = costing.context(product.getOaFormItemId(), product.getAccountingMonth());
+    var fact = selected != null ? selected
+        : sources.previewDataSources(context, Set.of(TechnicalDataModuleType.AUXILIARY)).getFirst();
+    if (TechnicalVacuumPower.CMS_INCLUDED.equals(fact.reasonCode()))
+      return auxiliary.coverOpenVacuum(product, row, actor, fact, null);
+    if (!Set.of(TechnicalDataAvailability.AVAILABLE, TechnicalDataAvailability.MISSING).contains(fact.availability())) return false;
+    boolean missingAuxiliary = fact.availability() == TechnicalDataAvailability.MISSING;
+    if (missingAuxiliary) {
+      var owner = shared.find(TechnicalDataSharedModules.Scope.of(context), "AUXILIARY");
+      missingAuxiliary = owner == null || owner.productId() == product.getId();
+    }
+    var model = product.getSourceModel();
+    if (model == null || model.isBlank()) return false;
+    var catalog = vacuumCatalog.find(model);
+    if (catalog != null && !missingAuxiliary) return auxiliary.coverOpenVacuum(product, row, actor, fact, catalog);
+    var requirement = catalog == null ? TechnicalVacuumPower.missing(missingAuxiliary, model, fact.checkedAt())
+        : new TechnicalDataModuleRequirement("AUXILIARY", true, fact.reasonCode(), fact.reason(),
+            fact.availability(), fact.sourceReference(), fact.checkedAt());
+    if (!publicPower && requirement.reasonCode().equals(reason)) return false;
+    // 普通辅料有无发生变化时，保留本人已填写的用电决定。只有公共依据切换时才撤销旧引用。
+    int changed = publicPower || catalog != null ? modules.reopenMaterialInput(row, requirement)
+        : modules.refreshRequirement(row.getId(), row.getRowVersion(), requirement,
+            row.getCurrentVersionId() == null ? "PENDING" : "EDITING");
+    if (changed != 1)
+      throw new TechnicalDataTaskException(TechnicalDataTaskErrorCode.VERSION_CONFLICT, "辅料来源已变化，请刷新后核实");
+    return true;
   }
 
   /** 旧待办保留原办理人和其它模块。只移除已由 BOM 带出的焊料或尚未填过的旧配方要求。 */
@@ -141,6 +186,11 @@ public class TechnicalDataGalleryReturnMaterials {
   }
 
   Map<String,TechnicalDataModuleRequirement> missing(QuoteTechTask task, List<QuoteTechModule> rows, List<Recipient> people) {
+    return missing(task, rows, people, List.of());
+  }
+
+  private Map<String,TechnicalDataModuleRequirement> missing(QuoteTechTask task, List<QuoteTechModule> rows,
+      List<Recipient> people, List<TechnicalDataSourceFact> selectedFees) {
     if (people.size() != 1 || !"CONFIRMED".equals(people.getFirst().dispatchStatus())) return Map.of();
     var eligible = EnumSet.noneOf(TechnicalDataModuleType.class);
     var recheck = EnumSet.noneOf(TechnicalDataModuleType.class);
@@ -175,7 +225,11 @@ public class TechnicalDataGalleryReturnMaterials {
       }
     }
     if (eligible.isEmpty()) return result;
-    var facts = sources.previewDataSources(context, eligible);
+    // 同一次成品切换已核实工资、辅料。另开事务会按切换前的料号给办理人误加缺项。
+    var remaining = eligible.clone();
+    var facts = new ArrayList<TechnicalDataSourceFact>();
+    for (var fact : selectedFees) if (remaining.remove(fact.moduleType())) facts.add(fact);
+    if (!remaining.isEmpty()) facts.addAll(sources.previewDataSources(context, remaining));
     for (var fact : facts) {
       String type = fact.moduleType().name();
       if (fact.availability() != TechnicalDataAvailability.MISSING

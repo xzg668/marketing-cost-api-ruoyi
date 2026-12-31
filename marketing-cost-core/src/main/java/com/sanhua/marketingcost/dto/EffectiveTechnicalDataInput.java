@@ -141,6 +141,10 @@ public record EffectiveTechnicalDataInput(
       String specification,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
       boolean manualIdentity) {
+    public String sourceSegment() {
+      return materialNo + "@TECH_" + itemKey.replace(':', '_');
+    }
+
     public MaterialLine(String moduleType, String itemKey, String materialNo, String name,
         BigDecimal quantityPerProduct, String unit, Long versionId) {
       this(moduleType, itemKey, materialNo, name, quantityPerProduct, unit, versionId, null, false);
@@ -179,7 +183,14 @@ public record EffectiveTechnicalDataInput(
       String standardUnit,
       BigDecimal unitPrice,
       BigDecimal lossRate,
-      BigDecimal amount) {}
+      BigDecimal amount,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      BigDecimal excludedSurfaceAmount) {
+    public AuxiliaryLine(Long id, Integer lineNo, String subjectCode, String subjectName, String name,
+        BigDecimal standardQuantity, String standardUnit, BigDecimal unitPrice, BigDecimal lossRate, BigDecimal amount) {
+      this(id, lineNo, subjectCode, subjectName, name, standardQuantity, standardUnit, unitPrice, lossRate, amount, null);
+    }
+  }
 
   public record SalaryLine(
       Long id,

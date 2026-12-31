@@ -371,8 +371,8 @@ class QuoteCostRunWorkbenchServiceImplTest {
             inputRevisionService, mockSheetReader(), sheetExporter, unit -> com.sanhua.marketingcost.util.CostPricingPeriodUtils.currentPricingMonth(), event -> {});
     QuoteCostRunVersion version = version(90L, "RUNNING-3", "RUNNING", "TOP-A");
     stubCalculation(version, "123.450000");
-    when(inputRevisionService.currentRevision(
-            any(OaForm.class), any(OaFormItem.class), anyString()))
+    when(inputRevisionService.pricedRevision(
+            any(OaForm.class), any(OaFormItem.class), anyString(), anyString()))
         .thenReturn("changed-revision");
     QuoteCostRunTrialRequest request = new QuoteCostRunTrialRequest();
     request.setSourceRevision("submitted-revision");
@@ -410,7 +410,7 @@ class QuoteCostRunWorkbenchServiceImplTest {
     prepared.setSourceRevision("prepared-input");
     when(readinessService.check(anyString(), anyLong(), anyString(), anyString()))
         .thenReturn(prepared);
-    when(revisions.currentRevision(any(), any(), anyString()))
+    when(revisions.pricedRevision(any(), any(), anyString(), anyString()))
         .thenReturn("prepared-input", "changed-input");
     assertThatThrownBy(() -> guarded.runToSuccess("OA-001", 101L, null, "pipeline-user"))
         .isInstanceOf(org.springframework.dao.ConcurrencyFailureException.class)

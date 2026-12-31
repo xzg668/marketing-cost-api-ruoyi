@@ -261,22 +261,107 @@ class TechnicalDataNetLossApplicationIntegrationTest extends BomMapperTestBase {
     assertThatThrownBy(() -> service.save(productId, reference(source("A"), 0), WANG)).hasMessageContaining("小于 100%");
   }
 
-  @Test void publicRateArrivingBeforeSubmissionRequiresRecheckAndRetainsPriorDraft() {
-    var saved = service.save(productId, manual("0", 0), WANG);
+  @Autowired TechnicalDataPublicSourceCheck publicChecks;
+  @Autowired TechnicalDataRequirementRefreshService requirementRefresh;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"true,0.003", "false,0", "false,0.00475001"})
+  void assignedProductWithNewPublicRateMustHaveAWayToFinish(boolean savedBeforeImport, String publicRate) {
+    if (savedBeforeImport) service.save(productId, manual("0.475", 0), WANG);
     material("OWN", "11", null, "OWN", "COMMERCIAL");
     var master = materials.selectByLatestBatchAndCodes(List.of(key + "-OWN"), null, "COMMERCIAL").getFirst();
     master.setMaterialCode(key); materials.updateById(master);
-    var row = new QualityLossRate(); row.setBareProductCode(key); row.setBusinessUnitType("COMMERCIAL");
-    row.setRateYear(2026); row.setLossRate(new BigDecimal("0.003")); rates.insert(row);
-    assertThat(validation.validate(taskId, 101L, WANG).valid()).isFalse();
-    assertThatThrownBy(() -> service.save(productId, manual("1", saved.expectedVersion()), WANG)).hasMessageContaining("公共净损失率");
-    var module = repository.lockModules(productId).stream().filter(value -> value.getModuleType().equals("NET_LOSS")).findFirst().orElseThrow();
-    module.setRequiredFlag(0); module.setModuleStatus("NOT_REQUIRED"); module.setSourceAvailability("AVAILABLE");
-    repository.updateModule(module, module.getRowVersion(), LocalDateTime.now());
+    var rate = new QualityLossRate(); rate.setBareProductCode(key); rate.setRateYear(2026);
+    rate.setBusinessUnitType("COMMERCIAL"); rate.setLossRate(new BigDecimal(publicRate)); rates.insert(rate);
+
+    var task = repository.findTask(taskId).orElseThrow();
+    var context = new com.sanhua.marketingcost.service.quotebom.QuoteBomReadContext(
+        task.getOaFormId(), task.getOaFormItemId(), key, task.getAccountingMonth(), "COMMERCIAL", key, null, null,
+        "OA-MODEL", "210", "COMMERCIAL", LocalDate.now(), LocalDateTime.now());
+    var fact = publicChecks.checkDataSources(context, Set.of(TechnicalDataModuleType.NET_LOSS)).stream()
+        .filter(f -> f.moduleType() == TechnicalDataModuleType.NET_LOSS).findFirst().orElseThrow();
+    assertThat(fact.availability()).isEqualTo(TechnicalDataAvailability.AVAILABLE);
+    var checked = List.of(new TechnicalDataModuleRequirement("NET_LOSS", false, fact.reasonCode(), fact.reason(),
+        fact.availability(), fact.sourceReference(), fact.checkedAt()));
+    requirementRefresh.reconcile(task.getOaFormItemId(), task.getAccountingMonth(), "210", checked);
     var current = service.get(productId, null, WANG);
-    assertThat(current.editable()).isFalse(); assertThat(current.content().rate()).isZero();
-    assertThat(current.publicSource().rate()).isEqualByComparingTo("0.003");
-    assertThat(current.draftVersionId()).isEqualTo(saved.draftVersionId());
+    assertThat(current.publicSource().rate()).isEqualByComparingTo(publicRate);
+
+    assertThat(current.editable()).isTrue();
+    assertThat(current.publicFingerprint()).isNotBlank();
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isFalse();
+    assertThatThrownBy(() -> service.save(productId, manual("1", current.expectedVersion()), WANG))
+        .hasMessageContaining("公共净损失率");
+    if (savedBeforeImport) assertThat(current.content().rate()).isEqualByComparingTo("0.00475");
+
+    var confirmation = new TechnicalDataNetLossSaveRequest();
+    confirmation.setEntryMode("PUBLIC");
+    confirmation.setExpectedVersion(current.expectedVersion());
+    confirmation.setReferenceFingerprint("old");
+    assertThatThrownBy(() -> service.save(productId, confirmation, WANG)).hasMessageContaining("已变化");
+    confirmation.setReferenceFingerprint(current.publicFingerprint());
+    confirmation.setPercent("5");
+    assertThatThrownBy(() -> service.save(productId, confirmation, WANG)).hasMessageContaining("不能手工修改");
+    confirmation.setPercent(null);
+    var saved = service.save(productId, confirmation, WANG);
+    assertThat(saved.moduleStatus()).isEqualTo("READY");
+    assertThat(saved.issues()).isEmpty();
+    assertThat(saved.content().rate()).isEqualByComparingTo(publicRate);
+    assertThat(saved.content().reference().fingerprint()).isEqualTo(current.publicFingerprint());
+    assertThat(TechnicalDataNetLossRules.costingInput(saved.content())).isNull();
+    assertThat(validation.validate(taskId, 101L, WANG).issues()).isEmpty();
+
+    rate.setLossRate(new BigDecimal("0.01")); rates.updateById(rate);
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isFalse();
+    rates.deleteById(rate.getId());
+    assertThat(validation.validate(taskId, 101L, WANG).valid()).isFalse();
+    var reopened = service.save(productId, manual("0.6", saved.expectedVersion()), WANG);
+    assertThat(TechnicalDataNetLossRules.costingInput(reopened.content())).isEqualByComparingTo("0.006");
+  }
+
+  @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @Autowired TechnicalDataSharedModuleRepository shareCandidates;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void approvedConfirmationIsEvidenceOnlyWhenPublicRateIsWithdrawn(boolean confirmPublic) {
+    var rate = new QualityLossRate();
+    TechnicalDataNetLossResponse saved;
+    if (confirmPublic) {
+      material("OWN", "11", null, "OWN", "COMMERCIAL");
+      var master = materials.selectByLatestBatchAndCodes(List.of(key + "-OWN"), null, "COMMERCIAL").getFirst();
+      master.setMaterialCode(key); materials.updateById(master);
+      rate.setBareProductCode(key); rate.setRateYear(2026);
+      rate.setBusinessUnitType("COMMERCIAL"); rate.setLossRate(BigDecimal.ZERO); rates.insert(rate);
+      var request = new TechnicalDataNetLossSaveRequest();
+      request.setExpectedVersion(0); request.setEntryMode("PUBLIC");
+      request.setReferenceFingerprint(service.get(productId, null, WANG).publicFingerprint());
+      saved = service.save(productId, request, WANG);
+    } else {
+      saved = service.save(productId, manual("0", 0), WANG);
+    }
+    var frozen = versions.freeze(repository.lockProduct(productId).orElseThrow(), recipient(), saved.expectedVersion(), 101L);
+    var approved = versions.transition(versions.transition(frozen, "SUBMITTED", 101L), "APPROVED", 101L);
+    versions.state(repository.lockProduct(productId).orElseThrow(), recipient(), approved.getId(), "APPROVED");
+    // 构造整款已生效的共享边界，避免因另一个人的产品资料待办而误判为不可共享。
+    jdbc.update("""
+        UPDATE lp_quote_tech_module SET required_flag=0, module_status='NOT_REQUIRED', source_availability='AVAILABLE',
+          entry_mode='NONE' WHERE product_id=? AND module_type='PROFILE'
+        """, productId);
+    jdbc.update("UPDATE lp_quote_tech_product SET product_status='APPROVED', effective_version_id=? WHERE id=?", approved.getId(), productId);
+    jdbc.update("UPDATE lp_quote_tech_task SET task_status='APPROVED' WHERE id=?", taskId);
+    if (confirmPublic) rates.deleteById(rate.getId());
+    var scope = new TechnicalDataSharedModules.Scope(key, 999999L, "COMMERCIAL", "210", "2026-10");
+    assertThat(shareCandidates.submitted(scope, "NET_LOSS")).hasSize(confirmPublic ? 0 : 1);
+    var current = service.get(productId, null, WANG).applicableRate();
+    if (confirmPublic) {
+      assertThat(current.status()).isEqualTo("MISSING");
+      assertThat(current.rate()).isNull();
+    } else {
+      assertThat(current.sourceType()).isEqualTo("TECH_SUPPLEMENTAL");
+      assertThat(current.rate()).isZero();
+    }
+    assertThat(service.get(productId, approved.getId(), WANG).content().rate()).isZero();
   }
 
   @Test void publicRateWinsAfterApprovalAndInvalidPublicRateDoesNotFallBack() {
